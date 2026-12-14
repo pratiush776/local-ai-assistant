@@ -22,10 +22,11 @@ the rest is the Source the page reads (`source`):
   chat, a web page, or an item no longer found).
 * `url`: a web page's address, else None.
 
-The answer cites a piece by its number in square brackets (``[2]``, ``[1, 3]``,
-``[1][3]``). Code only resolves those markers against the pieces the turn read: an
-unknown number names nothing, and a piece the answer does not mark is not cited
-(`cited`).
+The model reads each passage after its source tag, ``[S<n>]`` (`tools.tool.tag`), and
+the answer cites a piece by that tag (``[S2]``, ``[S1, S3]``, ``[S1][S3]``; ``[S1, 3]``
+is read as ``[S1, S3]``). A bare number in brackets is the answer's own text. Code only
+resolves those markers against the pieces the turn read: an unknown number names
+nothing, and a piece the answer does not mark is not cited (`cited`).
 """
 
 import re
@@ -46,8 +47,9 @@ MAIL = "mail:"
 MEMORY = "memory:"
 PERSON = "person:"
 
-# One marker: a number in square brackets, or several separated by commas.
-_MARKER = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+# One marker: a source tag, or several in one pair of brackets separated by commas: the
+# first number after its S, the others with or without one.
+_MARKER = re.compile(r"\[S(\d+(?:\s*,\s*S?\d+)*)\]")
 
 SAVED_MEMORY = "Saved memory"
 A_FILE = "A file"  # a passage whose file is not known
@@ -106,14 +108,14 @@ def source(numbered: dict) -> dict:
 
 
 def cited(pieces: list[dict], text: str) -> list[dict]:
-    """The sources among `pieces` that `text` cites by number, in the order the text
+    """The sources among `pieces` that `text` cites by their tags, in the order the text
     first cites them (`source`). A number no piece has names nothing."""
     by_number = {p["n"]: p for p in pieces}
     out: list[dict] = []
     seen: set[int] = set()
     for marker in _MARKER.finditer(text):
         for number in marker[1].split(","):
-            n = int(number)
+            n = int(number.strip().lstrip("S"))
             if n in by_number and n not in seen:
                 seen.add(n)
                 out.append(source(by_number[n]))

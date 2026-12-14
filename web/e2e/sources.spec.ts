@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 // The sources of an answer, against the stand-in backend (mock/server.mjs): its "hike"
-// answer marks Mark's email and Garden plan.md with the model's numbers 7 and 12, which the
+// answer marks Mark's email and Garden plan.md with the model's tags [S7] and [S12], which the
 // page shows as 1 and 2, in the text and on the tags under the answer.
 
 async function startChat(page: Page, message: string) {
@@ -32,7 +32,7 @@ test('an answer with sources: markers hidden while it is written, then numbered,
   await ask(page)
   const answer = main(page).locator('.answer')
   await expect(answer).toContainText('Mark suggests meeting')
-  await expect(answer).not.toContainText('[7]')
+  await expect(answer).not.toContainText('[S7]')
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
 
   for (const reloaded of [false, true]) {
@@ -84,5 +84,5 @@ test('the copied answer has no markers', async ({ page }) => {
   await page.getByRole('button', { name: 'Copy answer' }).click()
   const [copied] = await page.evaluate(() => (window as unknown as { copied: string[] }).copied)
   expect(copied).toContain('at the island trailhead. Back by lunch')
-  expect(copied).not.toMatch(/\[\d+\]/)
+  expect(copied).not.toMatch(/\[S\d/)
 })

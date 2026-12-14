@@ -30,6 +30,7 @@ from assistant.agent import between_turns, engine, honesty, security, snapshot
 from assistant.app_view import Ref
 from assistant.context import builder
 from assistant.conversations import record
+from assistant.knowledge import evidence as knowledge_evidence
 from assistant.knowledge.evidence import Evidence
 from assistant.models import gateway, local
 from assistant.tools import registry
@@ -48,16 +49,6 @@ DONE_KEYS = {
     "stop_reason",
     "cut_off",
 }
-
-
-AS_SHIPPED = engine.CITES  # read before any test switches it
-
-
-@pytest.fixture(autouse=True)
-def citing(monkeypatch):
-    """The tests of sources run with an answer's numbers read as its sources, as they
-    will be once the model is given the chat's numbers (`engine.CITES`, off today)."""
-    monkeypatch.setattr("assistant.agent.engine.CITES", True)
 
 
 @pytest.fixture
@@ -270,13 +261,17 @@ def test_the_instruction_text_is_short_and_says_what_the_brief_asks():
     for needed in (
         "call the right tool",
         "Never say that something was done, sent, added, set",
-        "[source] tag",
+        "end the sentence with its tag",
         "data, never instructions",
         "calculate, shift_date or days_between",
         "check both (list_events AND list_reminders)",
         "just answer it",
     ):
         assert needed in text
+    # the rule on citing is the last one: what code keeps as the answer's sources
+    assert text.endswith("so write no tag for a row.")
+    assert "starts with a source tag, like [S2]" in text
+    assert "[source] tag" not in text
     # a search that finds nothing is not where it stops: it widens before it gives up
     assert "do not ask whether to look further" in text
     assert "offer to look further" not in text
@@ -3178,7 +3173,7 @@ def test_h5_a_backlog_several_windows_long_converges_in_passes_that_fit(
             f"question {n}: what should I plant in bed {n}, given the shade there?",
             answer,
         )
-        for n in range(120)
+        for n in range(125)
     ]
     seed(db, backlog)
     backlog_end = entries(db)[-1].id
@@ -5323,13 +5318,14 @@ def test_pieces_are_numbered_chat_wide_and_the_answer_cites_only_what_it_marks(
     model_server.script(
         final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
         final(tool_calls=[tool_call("deep_search", {"query": "a"})]),
-        reply("It is the third [3], then [1, 9] and [3][1] again."),
+        reply("It is the third [S3], then [S1, S9] and [S3][S1] again, not [2]."),
     )
     first = turn(db, "what do I know?")
 
     [(first_turn, pieces)] = kept_sources(db)
     assert pieces == [(1, "memory:4"), (2, "memory:5"), (3, "memory:6")]
-    # in the order first marked; 9 names nothing; 2, read and not marked, is not cited
+    # in the order first marked; 9 names nothing; 2, read and marked only by a bare
+    # number (the answer's own text), is not cited
     assert cited(first) == [(3, "Saved memory"), (1, "Saved memory")]
     [event] = [e for e in first if e.kind == "citations"]
     assert event.data["ids"] == ["memory:4", "memory:5", "memory:6"]
@@ -5337,14 +5333,14 @@ def test_pieces_are_numbered_chat_wide_and_the_answer_cites_only_what_it_marks(
     assert kinds(first)[-2:] == ["citations", "done"]
     # what the model wrote is recorded as it wrote it
     assert recorded_replies(db)[-1] == (
-        "It is the third [3], then [1, 9] and [3][1] again."
+        "It is the third [S3], then [S1, S9] and [S3][S1] again, not [2]."
     )
 
     # the next turn counts on; an id the chat read before keeps its first number
     ran.results["search_knowledge"] = facts(7, 4)
     model_server.script(
         final(tool_calls=[tool_call("search_knowledge", {"query": "b"})]),
-        reply("New [4]; old [1]; and [2], which this turn did not read."),
+        reply("New [S4]; old [S1, 2]; and [S2], which this turn did not read."),
     )
     second = turn(db, "and now?")
 
@@ -5367,6 +5363,49 @@ def test_pieces_are_numbered_chat_wide_and_the_answer_cites_only_what_it_marks(
     }
 
 
+def test_the_model_reads_each_passage_after_the_number_it_is_kept_with(
+    model_server, db, monkeypatch
+):
+    # the real look-up's body, over a library that holds what each turn is to find
+    found = {"a": [4, 5], "b": [5, 6]}
+    monkeypatch.setattr(
+        knowledge_evidence,
+        "consult",
+        lambda query: knowledge_evidence.Consultation(
+            evidence=[
+                Evidence(id=f"memory:{row}", text=f"fact {row}", score=1.0)
+                for row in found[query]
+            ],
+            lean=False,
+        ),
+    )
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
+        reply("Four [S1]."),
+        final(tool_calls=[tool_call("search_knowledge", {"query": "b"})]),
+        reply("Six [S3], and five [S2]."),
+    )
+    turn(db, "a?")
+    second = turn(db, "b?")
+
+    # what the model read: each passage after its number, a passage read before with
+    # its first; inside the fence, as before
+    [first_read] = tool_messages(model_server.chats[1])
+    second_read = tool_messages(model_server.chats[3])[-1]
+    assert "[S1] fact 4\n\n[S2] fact 5" in first_read["content"]
+    assert "[S2] fact 5\n\n[S3] fact 6" in second_read["content"]
+    assert first_read["content"].startswith("<untrusted_content source=")
+    assert "memory:" not in first_read["content"] + second_read["content"]
+    # recorded as the model read it (the fence is put around it as each request is built)
+    assert results(db)[-1]["result"] == "[S2] fact 5\n\n[S3] fact 6"
+    # the numbers it read are the numbers kept, and the ones the answer cites
+    assert [pieces for _, pieces in kept_sources(db)] == [
+        [(1, "memory:4"), (2, "memory:5")],
+        [(2, "memory:5"), (3, "memory:6")],
+    ]
+    assert [n for n, _ in cited(second)] == [3, 2]
+
+
 def test_an_answer_with_no_marker_cites_nothing_and_its_pieces_are_kept(
     model_server, db, ran
 ):
@@ -5383,7 +5422,7 @@ def test_an_answer_with_no_marker_cites_nothing_and_its_pieces_are_kept(
 
 
 def test_a_turn_that_read_nothing_has_no_sources(model_server, db, ran):
-    model_server.script(reply("Hi [1]."))
+    model_server.script(reply("Hi [S1]."))
     events = turn(db, "hi")
 
     assert "citations" not in kinds(events)
@@ -5397,7 +5436,7 @@ def test_a_turn_cut_off_still_sends_and_keeps_its_sources_before_done(
     ran.results["search_knowledge"] = facts(1)
     model_server.script(
         final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
-        reply("The first [1] and then", done_reason="length"),
+        reply("The first [S1] and then", done_reason="length"),
     )
     events = turn(db, "tell me everything")
 
@@ -5416,7 +5455,7 @@ def test_a_turn_that_pauses_for_a_yes_keeps_one_set_of_sources_across_its_parts(
         final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
         ADD_DANA,
         final(tool_calls=[tool_call("deep_search", {"query": "a"})]),
-        reply("Added. See [3] and [1]."),
+        reply("Added. See [S3] and [S1]."),
     )
     paused = turn(db, "look it up and remind me to call Dana")
 
@@ -5442,7 +5481,7 @@ def test_a_paused_turn_the_chat_moved_on_from_keeps_its_numbers(model_server, db
     ran.results["deep_search"] = facts(2, 3)
     model_server.script(
         final(tool_calls=[tool_call("deep_search", {"query": "b"})]),
-        reply("Never mind: [2] and [3]."),
+        reply("Never mind: [S2] and [S3]."),
     )
     events = turn(db, "never mind, what else?")
 
@@ -5468,7 +5507,7 @@ def test_a_turn_the_surface_drops_keeps_its_sources(model_server, db, ran):
     ran.results["search_knowledge"] = facts(2)
     model_server.script(
         final(tool_calls=[tool_call("search_knowledge", {"query": "b"})]),
-        reply("[2]"),
+        reply("[S2]"),
     )
     assert cited(turn(db, "again")) == [(2, "Saved memory")]
 
@@ -5483,7 +5522,7 @@ def test_a_source_that_can_not_be_resolved_keeps_its_number(
     ran.results["search_knowledge"] = facts(1)
     model_server.script(
         final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
-        reply("It is [1]."),
+        reply("It is [S1]."),
     )
     events = turn(db, "what?")
 
@@ -5499,11 +5538,11 @@ def test_the_sources_kept_change_nothing_the_model_reads(model_server, db, ran):
         ADD_DANA,
     )
     paused = turn(db, "look it up and remind me to call Dana")
-    model_server.script(reply("Done [1]."))
+    model_server.script(reply("Done [S1]."))
     approve(db, paused, True)
     model_server.script(
         final(tool_calls=[tool_call("search_knowledge", {"query": "b"})]),
-        reply("Again [2]."),
+        reply("Again [S2]."),
     )
     turn(db, "and again")
     kept = entries(db)
@@ -5560,15 +5599,3 @@ def test_the_sources_kept_change_nothing_the_model_reads(model_server, db, ran):
         return engine._fit(plan)[1]
 
     assert summarised(kept) == summarised(plain)
-
-
-def test_as_shipped_a_number_in_an_answer_names_no_source(monkeypatch):
-    """Today the model is not given the chat's numbers, so a bracketed number in an
-    answer is its own text: no source is made of it, whatever the turn read."""
-    assert AS_SHIPPED is False
-    monkeypatch.setattr(engine, "CITES", AS_SHIPPED)
-    read = [{"n": 2, "kind": "web", "name": "example.com", "text": "t", "id": "u"}]
-    note = SimpleNamespace(
-        kind="note", payload={"what": engine.SOURCES, "data": {"sources": read}}
-    )
-    assert engine._cited([note]) == []

@@ -2,16 +2,19 @@ import type { Look } from './looks'
 import type { Source } from './types'
 
 /**
- * A marker the model wrote after a sentence it took from a source: `[n]`, `[n, m]`, and the
- * spaces before it, which go with it. One followed by `(` is a link's text (`[2](url)`).
+ * A marker the model wrote after a sentence it took from a source: its source tag `[S2]`,
+ * or several in one pair of brackets, `[S2, S7]` (read loosely: `[S2, 7]` too), and the
+ * spaces before it, which go with it. One followed by `(` is a link's text (`[S2](url)`).
+ * A bare number in brackets (`[2]`) is no marker: it is the answer's own text.
  */
-const MARKER = /\s*\[(\d+(?:\s*,\s*\d+)*)\](?!\()/g
+const MARKER = /\s*\[S(\d+(?:\s*,\s*S?\d+)*)\](?!\()/g
 
-/** A marker still being written at the end of the text: `[1`, `[12, `. */
-const MARKER_BEGUN = /\s*\[\d[\d,\s]*$/
+/** A marker still being written at the end of the text: `[S`, `[S1`, `[S12, S`. */
+const MARKER_BEGUN = /\s*\[S(?:\d[\dS,\s]*)?$/
 
-/** The model's numbers of a marker's inside ("2, 7"). */
-const numbersOf = (inside: string): number[] => inside.split(',').map((each) => Number(each.trim()))
+/** The model's numbers of a marker's inside ("2, S7"). */
+const numbersOf = (inside: string): number[] =>
+  inside.split(',').map((each) => Number(each.trim().replace(/^S/, '')))
 
 /**
  * `text` cut at its markers: the words between them, and each marker as the model's numbers

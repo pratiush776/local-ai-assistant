@@ -53,6 +53,7 @@ from assistant.knowledge import rag
 from assistant.knowledge.evidence import Evidence
 from assistant.mcp import keychain
 from assistant.mcp.keychain import KeychainProblem
+from assistant.tools import tool
 from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult
 from assistant.tools.when import clock_time
 
@@ -767,10 +768,11 @@ class _Gmail:
     def read(self, number: Any = None, find: Any = None) -> ToolResult:
         """Open the email numbered `number` on the list its reply was written from
         (`_numbered`) and give its text (focused on `find` when it is too long): the
-        copy's, or Gmail's, then kept (`mail_copy.fetched`). Its result carries the
-        email opened beside the list it was opened from (``data["shown"]``,
-        `_opened_from`) and the source the answer can cite. An email
-        no longer in Gmail is named by its number."""
+        copy's, or Gmail's, then kept (`mail_copy.fetched`), after the number the chat
+        gives it as a source (`tool.number`; none outside a turn). Its result carries
+        the email opened beside the list it was opened from (``data["shown"]``,
+        `_opened_from`) and the source the answer can cite. An email no longer in Gmail
+        is named by its number."""
         n = _whole(number, "number")
         if n is None:
             raise Failure(
@@ -790,6 +792,9 @@ class _Gmail:
         evidence = _evidence(ref, content, text)
         if evidence:
             data["evidence"] = evidence
+            cited = tool.number(evidence[0].id)
+            if cited is not None:
+                text = f"[S{cited}] {text}"
         return ToolResult(text, data=data)
 
     def _adverts(self, ask: _Ask) -> int | None:

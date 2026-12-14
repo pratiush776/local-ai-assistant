@@ -241,10 +241,11 @@ class Answers:
 def planted(client, db, model_server, names, tools, *, after_done=None):
     """A chat holding every kind of thing a chat holds, each with a token of its own:
     a turn that says a sentence of the model's own and asks for a picture (its
-    description) and is answered yes, named by the model after it (its name); a picture uploaded and sent, and one uploaded and never sent; a turn with a
-    tool result, the passage it read (its source), and a reply; then a short last turn. `after_done` is called from inside
-    the last turn's stream as soon as its ``done`` arrives. The chat's id and its
-    tokens."""
+    description) and is answered yes, named by the model after it (its name); a picture
+    uploaded and sent, and one uploaded and never sent; a turn with a tool result, the
+    passage it read (its source), and a reply; then a short last turn. `after_done` is
+    called from inside the last turn's stream as soon as its ``done`` arrives. The
+    chat's id and its tokens."""
     tokens = {
         what: token(what)
         for what in (

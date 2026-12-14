@@ -37,8 +37,8 @@
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
 //   "tides"        two steps, a web search done and a page that could not be read, then
 //                  the answer: the turn's trail holds both, the second with its cross
-//   "hike"         two look-ups, then an answer that marks what it used ([7], [12], the
-//                  model's numbers) and its `sources` before `done`: Mark's email (Mail)
+//   "hike"         two look-ups, then an answer that marks what it used ([S7], [S12],
+//                  the model's tags) and its `sources` before `done`: Mark's email (Mail)
 //                  and Garden plan.md (Knowledge)
 //   "what's on"    shows today's events, or tomorrow's when the message says "tomorrow",
 //                  or the next 30 days' (a long list, no tab) when it says "month", then
@@ -203,9 +203,9 @@ const CUT_ANSWER =
 
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 const TIDES_ANSWER = 'High tide is at 4:12 PM. The tide table page could not be read, so that time is from the search.'
-/** The answer that marks its sources: the model's numbers, 7 and 12, which the page shows as 1 and 2. */
+/** The answer that marks its sources by their tags, the model's numbers 7 and 12, which the page shows as 1 and 2. */
 const HIKE_ANSWER =
-  'Mark suggests meeting at 8:00 on Saturday at the island trailhead [7]. Back by lunch leaves the afternoon for the roses, which go in the sunny bed by the fence [12].'
+  'Mark suggests meeting at 8:00 on Saturday at the island trailhead [S7]. Back by lunch leaves the afternoon for the roses, which go in the sunny bed by the fence [S12].'
 
 /** What the hike answer used, in the order it first marks them: Mark's email, then the garden plan. */
 function hikeSources() {

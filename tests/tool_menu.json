@@ -307,7 +307,7 @@
   "type": "function",
   "function": {
    "name": "web_search",
-   "description": "Search the public web for ranked results (title, URL, snippet). Use for outside-world facts — news, prices, public info, how things work — NOT the user's own files/calendar/email (use search_knowledge for those). Cite the URL you rely on.",
+   "description": "Search the public web for ranked results (title, URL, snippet). Use for outside-world facts — news, prices, public info, how things work — NOT the user's own files/calendar/email (use search_knowledge for those). Cite the number of the page you rely on.",
    "parameters": {
     "type": "object",
     "properties": {
@@ -326,7 +326,7 @@
   "type": "function",
   "function": {
    "name": "web_fetch",
-   "description": "Read a public web page's main text by URL (e.g. a web_search result) when the snippet isn't enough. Pass `query` (what you want) so only the relevant passages return. Cite the URL.",
+   "description": "Read a public web page's main text by URL (e.g. a web_search result) when the snippet isn't enough. Pass `query` (what you want) so only the relevant passages return. Cite the number of the page you rely on.",
    "parameters": {
     "type": "object",
     "properties": {

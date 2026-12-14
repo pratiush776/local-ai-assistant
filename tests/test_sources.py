@@ -231,12 +231,14 @@ def numbered(*ns: int) -> list[dict]:
     ("text", "cited"),
     [
         ("No markers here.", []),
-        ("It is due Friday [2].", [2]),
-        ("Both [3, 1] and again [1].", [3, 1]),
-        ("Side by side [1][3].", [1, 3]),
-        ("Spaced [ 1 ] and bare 2 name nothing.", []),
-        ("[9] names no piece; [1] does.", [1]),
-        ("A link [the page](https://x.example) and [2]", [2]),
+        ("It is due Friday [S2].", [2]),
+        ("Both [S3, S1] and again [S1].", [3, 1]),
+        ("Side by side [S1][S3].", [1, 3]),
+        ("The S read loosely [S3, 1].", [3, 1]),
+        ("Spaced [ S1 ], [s1] and bare S2 name nothing.", []),
+        ("A bare number [2] or [1, 3] is the answer's own text.", []),
+        ("[S9] names no piece; [S1] does.", [1]),
+        ("A link [the page](https://x.example) and [S2]", [2]),
     ],
 )
 def test_an_answer_cites_the_pieces_it_marks_in_the_order_it_first_marks_them(

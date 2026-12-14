@@ -1,15 +1,22 @@
 """The user's files and remembered facts: `search_knowledge`, `deep_search`."""
 
 from assistant.knowledge import evidence
-from assistant.tools.tool import Tool, ToolResult
+from assistant.knowledge.evidence import Evidence
+from assistant.tools.tool import Tool, ToolResult, tag
+
+
+def _passages(found: list[Evidence]) -> str:
+    """The passages `found` as the model reads them, each after its source tag (`tag`),
+    which the answer cites it by; outside a turn, after its id."""
+    return "\n\n".join(f"{tag(e.id) or f'[{e.id}]'} {e.text}" for e in found)
 
 
 def _search_knowledge(query: str) -> ToolResult:
     """The default knowledge lookup, through the knowledge-layer router (Step 4). L2 is
     the front door: self-contained cards answer from their essence, pointer cards are
     walked into a scoped search of only the documents they name. The text channel is what
-    the model reads (passages tagged by id); the data channel carries the Evidence so the
-    loop emits the same structured citations the chat path does.
+    the model reads (passages after their source tags: `_passages`); the data channel
+    carries the Evidence the turn keeps as its sources.
 
     A LEAN result — L2 surfaced nothing — is not a blind sweep of the library; it is the
     honest 'I don't have that'. The model is told it may offer to dig deeper with
@@ -23,8 +30,7 @@ def _search_knowledge(query: str) -> ToolResult:
             else ""
         )
         return ToolResult(f"Nothing relevant found.{hint}")
-    text = "\n\n".join(f"[{e.id}] {e.text}" for e in con.evidence)
-    return ToolResult(text, data={"evidence": con.evidence})
+    return ToolResult(_passages(con.evidence), data={"evidence": con.evidence})
 
 
 def _deep_search(query: str) -> ToolResult:
@@ -35,8 +41,7 @@ def _deep_search(query: str) -> ToolResult:
     ev = evidence.deep_search(query)
     if not ev:
         return ToolResult("Even a full search of every file and memory found nothing.")
-    text = "\n\n".join(f"[{e.id}] {e.text}" for e in ev)
-    return ToolResult(text, data={"evidence": ev})
+    return ToolResult(_passages(ev), data={"evidence": ev})
 
 
 search_knowledge = Tool(

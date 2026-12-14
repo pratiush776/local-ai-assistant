@@ -11,8 +11,8 @@ decision set, whose labels — which SOURCE to reach for — don't age).
 Two numbers:
   answer accuracy : an LLM judge (qwen, the dev-time judge) grades the answer against the
                     snapshot's expected answer — meaning, not wording.
-  citation rate   : of the answers that used the web, how many cite a URL, so the user can
-                    check the source. Grounding, not a lucky guess.
+  citation rate   : of the answers that used the web, how many cite a page (its tag),
+                    so the user can check the source. Grounding, not a lucky guess.
 
 Each task is one request through the turn loop the app runs (agent_eval.drive), with the
 whole tool menu on every call, on a disposable tools database; every write it proposes is
@@ -46,15 +46,17 @@ def load_tasks() -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def _cited_url(events: list, answer: str) -> bool:
-    """Did the ANSWER inline-cite a web page? True only if a web URL that was retrieved as
-    evidence also appears in the answer text. Checking merely that a citations event carried
-    an http(s) id credited answers that cited nothing — the URL was emitted by the web tool as
-    evidence, not written by the model (the audit's finding). The link between claim and source
-    is what we grade, so the URL must be in the answer the user reads."""
-    ids = next((e.data.get("ids", []) for e in events if e.kind == "citations"), [])
-    web_ids = [str(i) for i in ids if str(i).startswith(("http://", "https://"))]
-    return any(url in answer for url in web_ids)
+def _cited_page(events: list) -> bool:
+    """Did the ANSWER inline-cite a web page? True only if a web page the turn read is
+    among the sources its answer cites: the ones it marks with their tags, as the
+    citations event's ``sources`` hold them. Checking merely that the turn read a page
+    (the event's ``ids``) credited answers that cited nothing — the page was gathered by
+    the web tool, not cited by the model (the audit's finding). The link between claim
+    and source is what we grade, so the mark must be in the answer the user reads."""
+    cited = next(
+        (e.data.get("sources", []) for e in events if e.kind == "citations"), []
+    )
+    return any(source["kind"] == "web" for source in cited)
 
 
 def run_task(task: dict) -> dict:
@@ -65,7 +67,7 @@ def run_task(task: dict) -> dict:
 
     answer = next((e.text for e in reversed(events) if e.kind == "done"), "")
     used_web = any(e.text in WEB_TOOLS for e in events if e.kind == "tool_call")
-    cited = _cited_url(events, answer)
+    cited = _cited_page(events)
     verdict, reason = judge_one(task["request"], task["expected"], answer)
     capture(f"[web-quality {task['id']}] {task['request']}", events)
     return {

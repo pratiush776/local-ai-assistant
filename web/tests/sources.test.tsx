@@ -58,60 +58,71 @@ const marks = (html: string) => [...html.matchAll(/<sup class="source-mark">[\s\
 
 describe('the markers in an answer', () => {
   it('cuts the text at each marker, its spaces going with it', () => {
-    expect(splitMarkers('Ends Jan 31 [7]. Notice [12, 3][4].')).toEqual(['Ends Jan 31', [7], '. Notice', [12, 3], [4], '.'])
+    expect(splitMarkers('Ends Jan 31 [S7]. Notice [S12, S3][S4].')).toEqual(['Ends Jan 31', [7], '. Notice', [12, 3], [4], '.'])
+    expect(splitMarkers('Read loosely [S12, 3].')).toEqual(['Read loosely', [12, 3], '.'])
     expect(splitMarkers('No marker here')).toEqual(['No marker here'])
   })
 
+  it('leaves a bare number in brackets as the text it is', () => {
+    expect(splitMarkers('Step [2] of [1, 3], and [s4] or [ S5 ].')).toEqual(['Step [2] of [1, 3], and [s4] or [ S5 ].'])
+    const html = draw('Item [2] and the roses [S12].', [email, file])
+    expect(html).toContain('<p>Item [2] and the roses<sup class="source-mark">')
+    expect(withoutMarkers('Item [2] and the roses [S12].')).toBe('Item [2] and the roses.')
+  })
+
   it("draws a source's marker as its number on the page, 1 and 2 for the model's 7 and 12", () => {
-    const html = draw('You meet at 8:00 [7]. The roses go by the fence [12].', [email, file])
+    const html = draw('You meet at 8:00 [S7]. The roses go by the fence [S12].', [email, file])
     expect(marks(html)).toEqual(['1', '2'])
     expect(html).toContain('You meet at 8:00<sup class="source-mark">')
-    expect(html).not.toContain('[7]')
-    expect(html).not.toContain('[12]')
+    expect(html).not.toContain('[S7]')
+    expect(html).not.toContain('[S12]')
   })
 
   it('leaves out a number that names no source, and keeps the ones that do in the same marker', () => {
-    const html = draw('Meet at 8:00 [9]. Then the roses [12, 9][7].', [email, file])
+    const html = draw('Meet at 8:00 [S9]. Then the roses [S12, S9][S7].', [email, file])
     expect(marks(html)).toEqual(['2', '1'])
     expect(html).toContain('<p>Meet at 8:00. Then the roses<sup')
     expect(html).not.toContain('9')
   })
 
   it('hides every marker while there are no sources yet, and one still being written at the end', () => {
-    expect(draw('Meet at 8:00 [7]. The roses [12, 3].', [])).toBe('<div class="answer"><p>Meet at 8:00. The roses.</p></div>')
-    expect(draw('Meet at 8:00 [7', [], true)).toBe('<div class="answer answer-live"><p>Meet at 8:00</p></div>')
+    expect(draw('Meet at 8:00 [S7]. The roses [S12, S3].', [])).toBe('<div class="answer"><p>Meet at 8:00. The roses.</p></div>')
+    for (const begun of ['[S', '[S7', '[S7,', '[S7, S', '[S7, 1']) {
+      expect(draw(`Meet at 8:00 ${begun}`, [], true)).toBe('<div class="answer answer-live"><p>Meet at 8:00</p></div>')
+    }
     expect(draw('Meet at 8:00 [', [], true)).toBe('<div class="answer answer-live"><p>Meet at 8:00 [</p></div>')
+    expect(draw('Meet at 8:00 [7', [], true)).toBe('<div class="answer answer-live"><p>Meet at 8:00 [7</p></div>')
   })
 
   it('leaves code, links, task lists and footnote-looking text as Markdown has them', () => {
     const html = draw(
-      'Run `ls [7]` and see [the map [7]](https://maps.example.com) or [7](https://x.example.com).\n\n- [ ] pack [7]\n\n```\narr[7] = 1\n```\n\nNote [^1] here.',
+      'Run `ls [S7]` and see [the map [S7]](https://maps.example.com) or [S7](https://x.example.com).\n\n- [ ] pack [S7]\n\n```\narr[S7] = 1\n```\n\nNote [^1] here.',
       [email],
     )
-    expect(html).toContain('<code>ls [7]</code>')
-    expect(html).toContain('>the map [7]</a>')
-    expect(html).toContain('<a href="https://x.example.com" title="https://x.example.com" target="_blank" rel="noopener noreferrer">7</a>')
+    expect(html).toContain('<code>ls [S7]</code>')
+    expect(html).toContain('>the map [S7]</a>')
+    expect(html).toContain('<a href="https://x.example.com" title="https://x.example.com" target="_blank" rel="noopener noreferrer">S7</a>')
     expect(html).toContain('<input type="checkbox" disabled=""/> pack<sup class="source-mark">')
-    expect(html).toContain('<pre><code>arr[7] = 1\n</code></pre>')
+    expect(html).toContain('<pre><code>arr[S7] = 1\n</code></pre>')
     expect(html).toContain('Note [^1] here.')
   })
 
   it("keeps a footnote's reference as Markdown makes it, with or without sources", () => {
     for (const sources of [undefined, [email]]) {
-      expect(draw('Note[^1] [7].\n\n[^1]: The trailhead map.', sources)).toContain('<p>Note<sup><a href="#user-content-fn-1"')
+      expect(draw('Note[^1] [S7].\n\n[^1]: The trailhead map.', sources)).toContain('<p>Note<sup><a href="#user-content-fn-1"')
     }
   })
 
   it('draws the text as written when it is given no sources at all (a job says its words)', () => {
-    expect(draw('Your picture [1] is ready.')).toBe('<div class="answer"><p>Your picture [1] is ready.</p></div>')
+    expect(draw('Your picture [S1] is ready.')).toBe('<div class="answer"><p>Your picture [S1] is ready.</p></div>')
   })
 
   it('keeps a <sup> written in the text as text', () => {
-    expect(draw('x<sup>2</sup> [7]', [email])).toContain('x&lt;sup&gt;2&lt;/sup&gt;')
+    expect(draw('x<sup>2</sup> [S7]', [email])).toContain('x&lt;sup&gt;2&lt;/sup&gt;')
   })
 
   it('makes a marker act as its tag: a button, a link to the page, or plain text', () => {
-    const html = draw('A [7]. B [3]. C [4].', [email, page, chat])
+    const html = draw('A [S7]. B [S3]. C [S4].', [email, page, chat])
     expect(html).toContain('<button type="button" title="Re: Hiking trip Saturday" aria-label="Source 1: Mark&#x27;s email"')
     expect(html).toContain(
       '<a href="https://tides.example.com/bay" title="https://tides.example.com/bay" target="_blank" rel="noopener noreferrer" aria-label="Source 2: tides.example.com"',
@@ -120,20 +131,20 @@ describe('the markers in an answer', () => {
   })
 
   it('never draws the passage read', () => {
-    const html = draw('A [7].', [{ ...email, text: '<b>bold</b> secret passage' }])
+    const html = draw('A [S7].', [{ ...email, text: '<b>bold</b> secret passage' }])
     expect(html).not.toContain('secret passage')
   })
 })
 
 describe('copying an answer with markers', () => {
   it('takes every marker out, its spaces with it', () => {
-    expect(withoutMarkers('Meet at 8:00 [7]. The roses [12, 3][4].')).toBe('Meet at 8:00. The roses.')
+    expect(withoutMarkers('Meet at 8:00 [S7]. The roses [S12, S3][S4].')).toBe('Meet at 8:00. The roses.')
   })
 
   it('keeps code spans, code blocks and link text as they are', () => {
-    const text = 'Run `ls [7]` now [7].\n\n```\narr[7] = 1\n```\n\nSee [7](https://x.example.com) and - [ ] task [2]'
+    const text = 'Run `ls [S7]` now [S7].\n\n```\narr[S7] = 1\n```\n\nSee [S7](https://x.example.com) and - [ ] task [S2]'
     expect(withoutMarkers(text)).toBe(
-      'Run `ls [7]` now.\n\n```\narr[7] = 1\n```\n\nSee [7](https://x.example.com) and - [ ] task',
+      'Run `ls [S7]` now.\n\n```\narr[S7] = 1\n```\n\nSee [S7](https://x.example.com) and - [ ] task',
     )
   })
 })
@@ -212,14 +223,14 @@ describe("a turn's sources", () => {
 
   it('has none while it is written, then the ones its `sources` event sent', () => {
     let turn = startTurn('Plans?')
-    turn = applyEvent(turn, { id: 1, event: 'delta', data: { text: 'Meet at 8:00 [7].' } })
+    turn = applyEvent(turn, { id: 1, event: 'delta', data: { text: 'Meet at 8:00 [S7].' } })
     expect(turn.sources).toEqual([])
     const event: TurnEvent = { id: 2, event: 'sources', data: { sources: [email, file] } }
     turn = applyEvent(turn, event)
     expect(turn.sources).toEqual([email, file])
     turn = applyEvent(turn, { id: 3, event: 'done', data: { stopped: null } })
     expect(turn.sources).toEqual([email, file])
-    expect(turn.parts).toEqual([{ type: 'text', text: 'Meet at 8:00 [7].' }])
+    expect(turn.parts).toEqual([{ type: 'text', text: 'Meet at 8:00 [S7].' }])
   })
 
   it('reads a turn with no list of sources as having none', async () => {

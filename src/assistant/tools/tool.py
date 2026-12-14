@@ -1,8 +1,8 @@
 """What a tool is (`Tool`), what it gives back (`ToolResult`), how its body says it
 could not do what was asked (`Failure`), how a long list is given back (`listing`), the
 question the user is asked before it changes something (`Card`), and the chat and turn
-a tool runs in (`in_turn`, `turn`, and whether that turn had read text written by
-others: `read_outside`)."""
+a tool runs in (`in_turn`, `turn`, whether that turn had read text written by others:
+`read_outside`, and the number the chat gives a passage it reads: `number`, `tag`)."""
 
 import json
 from collections.abc import Callable, Iterator, Sequence
@@ -18,20 +18,29 @@ if TYPE_CHECKING:
 _turn: ContextVar[tuple[str, str] | None] = ContextVar("turn", default=None)
 # Whether that turn had read text written by others before the tool ran (`read_outside`).
 _read_outside: ContextVar[bool] = ContextVar("read_outside", default=False)
+# How that turn numbers a passage by its evidence id (`number`); None outside a turn.
+_number: ContextVar[Callable[[str], int] | None] = ContextVar("number", default=None)
 
 
 @contextmanager
 def in_turn(
-    thread_id: str, turn_id: str, *, read_outside: bool = False
+    thread_id: str,
+    turn_id: str,
+    *,
+    read_outside: bool = False,
+    number: Callable[[str], int] | None = None,
 ) -> Iterator[None]:
     """For the block: the tools that run in it run in the turn `turn_id` of the chat
     `thread_id` (`turn`), which had read text written by others before them when
-    `read_outside` (`read_outside`)."""
+    `read_outside` (`read_outside`), and which numbers the passages they give with
+    `number` (`number`)."""
     token = _turn.set((thread_id, turn_id))
     read = _read_outside.set(read_outside)
+    numbering = _number.set(number)
     try:
         yield
     finally:
+        _number.reset(numbering)
         _read_outside.reset(read)
         _turn.reset(token)
 
@@ -40,6 +49,28 @@ def turn() -> tuple[str, str] | None:
     """The chat and the turn the tool running now runs in, as ``(thread_id,
     turn_id)``; None when it runs outside a turn (a surface without a chat)."""
     return _turn.get()
+
+
+def number(evidence_id: str) -> int | None:
+    """The number the chat gives the passage whose evidence id is `evidence_id` (a
+    `knowledge.evidence.Evidence`'s): the one it was first given in the chat, else the
+    next. None outside a turn, or in a turn that numbers none (`numbering`)."""
+    numbering = _number.get()
+    return numbering(evidence_id) if numbering is not None else None
+
+
+def tag(evidence_id: str) -> str | None:
+    """The source tag the model reads in front of the passage whose evidence id is
+    `evidence_id`, and cites it by: ``[S<n>]``, `n` its number in the chat (`number`).
+    None outside a turn, or in a turn that numbers none."""
+    n = number(evidence_id)
+    return None if n is None else f"[S{n}]"
+
+
+def numbering() -> bool:
+    """Whether the tool running now runs in a turn that numbers the passages it reads
+    (`number`)."""
+    return _number.get() is not None
 
 
 def read_outside() -> bool:

@@ -3,7 +3,7 @@ claim->source link — the three places independent checks over-credited."""
 
 from assistant.evals import agent_checks
 from assistant.evals.agent_eval import _tool_stats
-from assistant.evals.web_quality_eval import _cited_url
+from assistant.evals.web_quality_eval import _cited_page
 from assistant.events import Event
 
 
@@ -33,9 +33,19 @@ def test_tool_grader_counts_only_real_tools_that_ran_and_did_it():
     assert _tool_stats(events) == (1, 4)
 
 
-def test_citation_grader_requires_the_url_in_the_answer():
-    # A URL present only in retrieved evidence is not an inline citation — the answer must cite.
+def test_citation_grader_requires_the_answer_to_mark_the_page():
+    # A page present only in retrieved evidence is not an inline citation — the answer
+    # must mark it (the event's sources are the ones the answer marks).
     url = "https://example.com/guide"
-    events = [Event("citations", data={"ids": [url], "texts": ["t"]})]
-    assert _cited_url(events, f"Per {url}, drink ~2L a day.") is True
-    assert _cited_url(events, "Drink about 2L a day.") is False
+
+    def citations(*cited):
+        return [
+            Event("citations", data={"ids": [url], "texts": ["t"], "sources": cited})
+        ]
+
+    page = {"n": 1, "kind": "web", "url": url}
+    memory = {"n": 2, "kind": "memory", "url": None}
+    assert _cited_page(citations(page)) is True
+    assert _cited_page(citations()) is False
+    assert _cited_page(citations(memory)) is False
+    assert _cited_page([]) is False

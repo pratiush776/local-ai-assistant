@@ -41,7 +41,7 @@ import httpx
 
 from assistant.agent import security
 from assistant.knowledge.evidence import Evidence
-from assistant.tools.tool import Failure, Tool, ToolResult, turn
+from assistant.tools.tool import Failure, Tool, ToolResult, numbering, tag, turn
 
 _MAX_RESULTS = 5  # hits returned by one web_search
 _ASKED_RESULTS = 10  # hits asked of the provider, so hits with a page address can fill
@@ -315,8 +315,10 @@ def _distinct(hits: list[dict]) -> list[dict]:
 def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
     """Search the public web; return up to `k` ranked hits as text, plus their URLs as
     citable evidence on the `.data` channel (same shape as search_knowledge). Hits with
-    a page address come first, in the provider's order; a hit without one only fills up
-    to `k`, its address line `NO_ADDRESS`, and is not evidence.
+    a page address come first, in the provider's order, each after its page's source tag
+    (`tag`); a hit without one only fills up to `k`, with no tag, its address line
+    `NO_ADDRESS`, and is not evidence. Outside a turn every hit is after its place in
+    the list (``[3]``).
 
     A provider call that fails, finds nothing, or finds no hit with an address is
     followed by one more call with the same query (the provider picks its engines per
@@ -345,15 +347,17 @@ def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
         return ToolResult(f"No web results for {q!r}.")
     addressed = [h for h in hits if _has_address(h.get("url") or "")]
     unaddressed = [h for h in hits if not _has_address(h.get("url") or "")]
+    numbered = numbering()
     lines, ev = [], []
     for i, h in enumerate([*addressed, *unaddressed][:k]):
         title = h.get("title") or "(untitled)"
         url = h.get("url") or ""
         snippet = h.get("snippet") or ""
         if not _has_address(url):
-            lines.append(f"[{i + 1}] {title}\n{NO_ADDRESS}\n{snippet}")
+            head = "" if numbered else f"[{i + 1}] "
+            lines.append(f"{head}{title}\n{NO_ADDRESS}\n{snippet}")
             continue
-        lines.append(f"[{i + 1}] {title}\n{url}\n{snippet}")
+        lines.append(f"{tag(url) or f'[{i + 1}]'} {title}\n{url}\n{snippet}")
         ev.append(
             Evidence(
                 id=url,
@@ -370,7 +374,8 @@ def _web_fetch(url: str, query: str = "") -> ToolResult:
     """Read one page's main text by URL (e.g. a web_search result) when the snippet is not
     enough. `query` (what you want from the page) focuses the result on the most relevant
     passages, keeping the model's context small; omit it to read the page head. The URL
-    becomes citable evidence on the `.data` channel.
+    becomes citable evidence on the `.data` channel, and the text starts with the page's
+    source tag (`tag`; none outside a turn).
 
     In a turn (`turn`), once `_MAX_FAILED_FETCHES` fetches have failed (`Failure`) in
     it, a further fetch is not tried: it fails with `STOP_FETCHING`. Outside a turn
@@ -402,7 +407,10 @@ def _fetch(url: str, query: str) -> ToolResult:
     q = (query or "").strip()
     text = _relevant(text, q) if q else text[:_MAX_TEXT_CHARS]
     ev = [Evidence(id=u, text=text, score=1.0, source="web")]
-    return ToolResult(text, data={"evidence": ev})
+    tagged = tag(u)
+    return ToolResult(
+        text if tagged is None else f"{tagged} {text}", data={"evidence": ev}
+    )
 
 
 web_search = Tool(
@@ -410,7 +418,7 @@ web_search = Tool(
     description="Search the public web for ranked results (title, URL, "
     "snippet). Use for outside-world facts — news, prices, public info, how "
     "things work — NOT the user's own files/calendar/email (use search_knowledge "
-    "for those). Cite the URL you rely on.",
+    "for those). Cite the number of the page you rely on.",
     parameters={
         "type": "object",
         "properties": {
@@ -430,7 +438,7 @@ web_fetch = Tool(
     name="web_fetch",
     description="Read a public web page's main text by URL (e.g. a web_search "
     "result) when the snippet isn't enough. Pass `query` (what you want) so only "
-    "the relevant passages return. Cite the URL.",
+    "the relevant passages return. Cite the number of the page you rely on.",
     parameters={
         "type": "object",
         "properties": {

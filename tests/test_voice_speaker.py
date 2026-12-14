@@ -658,3 +658,14 @@ def test_a_sentence_released_by_a_flush_first_caps_nothing(tails):
     sp.end()
     list(sp.chunks())
     assert tails == [("Let me check that.", None), (LONG, None)]
+
+
+def test_the_tag_of_a_source_is_never_read_aloud():
+    said = voice.clean_for_speech(
+        "The lease ends January 31 [S2]. Notice is due first [S1, S3][S4], by mail "
+        "[S5, 6]."
+    )
+    assert said == "The lease ends January 31. Notice is due first, by mail."
+    # a bare number in brackets is not read either
+    said = voice.clean_for_speech("Rent is due [2]. Keys go back [1, 3][4].")
+    assert said == "Rent is due. Keys go back."

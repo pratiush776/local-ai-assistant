@@ -480,7 +480,7 @@ def test_the_web_decision_board_prints_without_a_route(capsys):
 def test_a_web_quality_task_is_one_request_through_the_loop_then_judged(
     model_server, web
 ):
-    answer = f"The first ferry leaves at 06:40, per {PAGE}."
+    answer = "The first ferry leaves at 06:40 [S1]."
     model_server.script(
         asks("web_search", {"query": "first ferry Marlow Quay"}),
         reply(answer),
@@ -493,7 +493,7 @@ def test_a_web_quality_task_is_one_request_through_the_loop_then_judged(
     assert row["answer"] == answer
     assert (row["correct"], row["reason"]) == (True, "Same time.")
     assert row["used_web"] is True
-    # the loop's citations event carries the page's URL, and the answer names it
+    # the answer marks the page with the tag it read it under, so it cites it
     assert row["cited"] is True
     assert "route" not in row
     purposes = [chat.purpose for chat in model_server.chats]

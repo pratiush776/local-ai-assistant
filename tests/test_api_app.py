@@ -50,13 +50,6 @@ from assistant.trace import recorder
 HERE = "http://127.0.0.1:8000"  # the address the page and its calls are served at
 
 
-@pytest.fixture(autouse=True)
-def citing(monkeypatch):
-    """The tests of sources run with an answer's numbers read as its sources, as they
-    will be once the model is given the chat's numbers (`engine.CITES`, off today)."""
-    monkeypatch.setattr("assistant.agent.engine.CITES", True)
-
-
 @pytest.fixture
 def db(tmp_path):
     return tmp_path / "app.db"
@@ -500,7 +493,7 @@ def test_the_sources_an_answer_cites_are_streamed_before_done_and_read_back(
 ):
     url = "https://tides.example/today"
     ran.results["web_search"] = ToolResult(
-        "[1] Tide times\nhttps://tides.example/today\nHigh tide 6:10",
+        "[S1] Tide times\nhttps://tides.example/today\nHigh tide 6:10",
         {
             "evidence": [
                 Evidence(
@@ -516,7 +509,7 @@ def test_the_sources_an_answer_cites_are_streamed_before_done_and_read_back(
     )
     model_server.script(
         final(tool_calls=[tool_call("web_search", {"query": "tides"})]),
-        reply("High tide is at 6:10 [1], and you surf at dawn [2] [7]."),
+        reply("High tide is at 6:10 [S1], and you surf at dawn [S2] [S7]."),
     )
     thread_id = new_thread(client)
 

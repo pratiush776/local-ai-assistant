@@ -174,16 +174,17 @@ kind) and `data` (JSON):
 
 A comment line (`: waiting`) is sent after every 10 seconds of silence.
 
-**Sources.** The answer's text marks a sentence it took from something it read with the
-model's own number: `[n]`, `[n, m]` or `[n][m]`. A **Source** is `{"n", "kind", "name",
+**Sources.** The answer's text marks a sentence it took from something it read with that
+passage's source tag, the model's own number after an S: `[Sn]`, `[Sn, Sm]` or
+`[Sn][Sm]` (`[Sn, m]` is read as `[Sn, Sm]`). A bare number in brackets (`[2]`) is no
+marker: it is the answer's own text. A **Source** is `{"n", "kind", "name",
 "detail", "text", "ref", "url"}`: `n` the model's number (any, 7 or 12); `kind` one of
 `"mail"`, `"file"`, `"memory"`, `"person"`, `"chat"`, `"web"`; `name` the source in words
 ("Mark's email", "Lease 2026.pdf"); `detail` a line more about it, or `null`; `text` the
 passage read (someone else's words: plain text, never HTML); `ref` the item it is
 (`{"kind", "id"}`, as the apps name items) or `null`; `url` a web page's address or
 `null`. Only the sources the text marks are sent. The page numbers them 1, 2, … in their
-order: a marker of one of them is drawn as that number, any other number in brackets is
-not drawn, and while the answer is still being written none is. The text is recorded as
+order: a marker of one of them is drawn as that number, any other marker is not drawn, and while the answer is still being written none is. The text is recorded as
 the model wrote it, markers included; Copy copies it without them. A source with `ref`
 opens that item in the chat's island (an email in Mail, a memory, a person or a file in
 Knowledge); one with an `http` or `https` `url` opens that page in a new tab; any other is

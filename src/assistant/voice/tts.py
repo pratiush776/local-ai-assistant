@@ -151,13 +151,19 @@ def available() -> bool:
         return False
 
 
+# The tag of a source an answer cites (`knowledge.sources`), and a bare number in
+# brackets the same way: never read aloud.
+_CITED = re.compile(r"[ \t]*\[S?\d+(?:\s*,\s*S?\d+)*\]")
+
+
 def clean_for_speech(text: str | None) -> str | None:
     """Turn an answer bubble into speakable text: drop the meta/sources line, emoji and
     markdown, and strip any angle-bracketed run that isn't one of Libra's nonverbal tags
     (so a stray <...> is never read as an event). None if nothing is left."""
     if not text:
         return None
-    t = _SUB.sub(" ", text)
+    t = _CITED.sub("", text)  # a source's tag, "[S2]" or "[S2, S3]", is for the page
+    t = _SUB.sub(" ", t)
     t = _EMOJI.sub("", t)
     t = _ANGLE.sub(lambda m: m.group(0) if m.group(0).lower() in KNOWN_TAGS else " ", t)
     t = _MD.sub(" ", t)

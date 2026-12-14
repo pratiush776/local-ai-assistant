@@ -288,6 +288,38 @@ def test_web_search_shows_a_hit_both_calls_gave_once(monkeypatch):
     assert [e.id for e in out.data["evidence"]] == ["https://b.example/3"]
 
 
+def chat_numbers(given: dict[str, int]):
+    """A turn's numbering (`tool.in_turn`) whose chat has already given the numbers
+    `given`: a passage read before keeps its number, a new one takes the next."""
+
+    def number(evidence_id: str) -> int:
+        if evidence_id not in given:
+            given[evidence_id] = max(given.values(), default=0) + 1
+        return given[evidence_id]
+
+    return number
+
+
+def test_in_a_turn_a_page_is_shown_after_its_source_tag(monkeypatch):
+    hits = [
+        _hit(1, "https://a.example/1"),
+        _hit(2, ""),
+        _hit(3, "https://a.example/3"),
+    ]
+    monkeypatch.setattr(web, "_provider_search", lambda q, k: hits)
+    given = {"memory:7": 1, "https://a.example/3": 2}
+    with in_turn("chat", "turn-2", number=chat_numbers(given)):
+        out = web_search("anything")
+    # a page read before keeps its number, a new one takes the chat's next, and a hit
+    # with no page address has no tag
+    assert [b.split("\n")[0] for b in str(out).split("\n\n")] == [
+        "[S3] Hit 1",
+        "[S2] Hit 3",
+        "Hit 2",
+    ]
+    assert given == {"memory:7": 1, "https://a.example/3": 2, "https://a.example/1": 3}
+
+
 def test_web_search_two_empty_answers_say_no_results(monkeypatch):
     provider = _provider_answering([], [])
     monkeypatch.setattr(web, "_provider_search", provider)
@@ -315,6 +347,18 @@ def test_web_fetch_returns_text_and_cites_url(monkeypatch):
     assert str(out) == "The page body."
     assert out.data["evidence"][0].id == "https://example.com/post"
     assert out.data["evidence"][0].source == "web"
+
+
+def test_in_a_turn_a_fetched_page_starts_with_its_source_tag(monkeypatch):
+    monkeypatch.setattr(web, "_safe_url", lambda u: (True, ""))
+    monkeypatch.setattr(web, "_provider_fetch", lambda u: "The page body.")
+    given = {"https://example.com/post": 4}
+    with in_turn("chat", "turn-1", number=chat_numbers(given)):
+        again = web_fetch("https://example.com/post")
+        other = web_fetch("https://example.com/other")
+    assert str(again) == "[S4] The page body."
+    assert str(other) == "[S5] The page body."
+    assert other.data["evidence"][0].text == "The page body."
 
 
 def test_web_fetch_empty_page_message(monkeypatch):

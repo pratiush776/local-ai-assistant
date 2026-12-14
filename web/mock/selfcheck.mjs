@@ -422,7 +422,7 @@ try {
     for (const source of sources) keys(source, ['n', 'kind', 'name', 'detail', 'text', 'ref', 'url'], 'source')
     assert.deepEqual(sources.map((s) => [s.n, s.kind]), [[7, 'mail'], [12, 'file']])
     const said = sent.filter((e) => e.event === 'delta').map((e) => e.data.text).join('')
-    assert.ok(said.includes('[7]') && said.includes('[12]'), 'the text marks both')
+    assert.ok(said.includes('[S7]') && said.includes('[S12]'), 'the text marks both')
     const [turn] = (await get(`/v0/threads/${id}`)).body.turns
     assert.deepEqual(turn.sources, sources, 'read back as the stream gave them')
     const [mail, file] = sources

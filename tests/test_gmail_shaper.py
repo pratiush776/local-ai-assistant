@@ -35,7 +35,7 @@ from assistant.mcp.keychain import KeychainProblem
 from assistant.mcp.settings import Server
 from assistant.mcp.shapers import gmail as shaper
 from assistant.tools import registry, store
-from assistant.tools.tool import Card, Row, ToolResult
+from assistant.tools.tool import Card, Row, ToolResult, in_turn
 from gmail_double.mailbox import message_id
 
 SYNTHETIC = Path(__file__).with_name("gmail_double") / "synthetic_mailbox.json"
@@ -695,6 +695,25 @@ def test_an_opened_conversation_is_a_source_and_a_listing_is_none(
         "mara@example.org",
     )
     assert evidence.date.startswith("2026-11-20")
+
+
+def test_in_a_turn_an_opened_conversation_starts_with_its_source_tag(synthetic, chat):
+    found = find(words="coast")
+    plain = opened(chat, found, 1)
+    asked = []
+
+    def number(evidence_id: str) -> int:
+        asked.append(evidence_id)
+        return 3
+
+    with in_turn("chat", "turn-1", number=number):
+        read = opened(chat, found, 1)
+    # the tag on the head line, before the subject; the email's words as they were
+    [evidence] = read.data["evidence"]
+    assert asked == [evidence.id]
+    assert str(read) == f"[S3] {plain}"
+    assert str(read).startswith("[S3] Trip to the coast")
+    assert evidence.text == str(plain)
 
 
 def test_with_no_message_of_the_owner_the_newest_names_the_sender(synthetic, chat):
