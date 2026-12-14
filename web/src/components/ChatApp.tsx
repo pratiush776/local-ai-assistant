@@ -1,82 +1,33 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
-import { ApiError, type ActResult, type SendResult } from '../core/api'
-import { APP_CLOSE_ID, APP_SWITCHER_ID, appName, failureLine, REFUSED_LINE } from '../core/apps'
+import { APP_CLOSE_ID, APP_SWITCHER_ID, appName, failureLine } from '../core/apps'
 import { refusedNotConnected } from '../core/connections'
 import {
-  afterErase,
   backName,
   followed,
-  ITEM_HEADING_ID,
   knowledgeLinkId,
   knowledgeRowId,
-  listAfterAdding,
   readingEnded,
   readingEndedLine,
-  refusedChange,
-  refusedFile,
   stepBack,
 } from '../core/knowledge'
-import type { ChangeOutcome } from '../core/hand'
 import { loadedLine } from '../core/lists'
 import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../core/looks'
-import {
-  DRAFT_EDIT_ID,
-  MAIL_BACK_ID,
-  MAIL_HEADING_ID,
-  DraftAnswers,
-  mailRowId,
-  refusedDraft,
-  refusedSend,
-  startsNewEmail,
-  type DraftFields,
-  type Leaving,
-} from '../core/mail'
-import { doneChanging, focusAfterEdit, focusAfterTick, refusedReminder } from '../core/reminders'
-import { focusAfterEventEdit, refusedEvent } from '../core/calendar'
-import type {
-  CalendarRow,
-  KnowledgeRow,
-  OpenDraft,
-  OpenEmail,
-  OpenItem,
-  ReminderRow,
-  Ref,
-  Row,
-  Screen,
-} from '../core/types'
-import {
-  addHandLine,
-  appsQuery,
-  invalidateRefs,
-  itemQuery,
-  itemsGone,
-  itemsQuery,
-  knowledgeChanged,
-  rowsOf,
-  useLiveTurn,
-  useServices,
-  useShell,
-  waitingQuery,
-} from '../services'
+import { MAIL_BACK_ID, DraftAnswers, mailRowId, type Leaving } from '../core/mail'
+import { doneChanging } from '../core/reminders'
+import type { KnowledgeRow, OpenDraft, OpenEmail, OpenItem, Ref, Row, Screen } from '../core/types'
+import { appsQuery, itemQuery, itemsQuery, rowsOf, useLiveTurn, useServices, useShell, waitingQuery } from '../services'
 import type { IslandPhase } from '../theme/island'
-import { handFocusTo, handFocusToFirst } from '../theme/panel'
+import { handFocusTo } from '../theme/panel'
 import type { ListFeed } from './AppList'
 import { AppShell, type RowWait } from './AppShell'
-import { useIslandDismiss } from './islandDismiss'
 import { MESSAGE_FIELD_ID } from './Composer'
+import { useIslandDismiss } from './islandDismiss'
+import { useHandChanges } from './useHandChanges'
 
 /** The rows of a list not drawn: one array, so it compares as unchanged. */
 const NO_ROWS: readonly Row[] = []
-
-/** A Reminders or Calendar row's app's words for a refused change, and where the focus goes after a change. */
-interface RowChange<R> {
-  refused: (action: 'edit' | 'delete', word: string | null) => ChangeOutcome
-  focusAfter: (after: R[] | null, row: R) => string
-}
-const REMINDER_CHANGE: RowChange<ReminderRow> = { refused: refusedReminder, focusAfter: focusAfterEdit }
-const EVENT_CHANGE: RowChange<CalendarRow> = { refused: refusedEvent, focusAfter: focusAfterEventEdit }
 
 /** The first letter of `words` made capital, for a label that begins a line. */
 const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
@@ -86,13 +37,14 @@ const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1
  * the island looks there (`look`) and the lists the page keeps. Everything the person does
  * in it changes the look on this page alone: opening an email or a Knowledge item (and,
  * in Knowledge, a link of one, which keeps the way back), going back, a tab, a search,
- * closing; nothing of it is sent. Only a tick, and a memory corrected or erased, is a
- * change, sent by hand (`POST .../act`), with the chat on the screen (`threadId`) for its
- * quiet line, which is drawn in that chat at once; a tick refused says why in the island's
- * line, and one that fails says the app could not be reached (a memory's change says so
- * under it). A file added to Knowledge is sent too (`POST /v0/apps/knowledge/files`), its
- * quiet line drawn the same way, its refusal said in the island's line. A list, or an
- * item, that can not be read says so in the same line, and the rows the page kept stay.
+ * closing; nothing of it is sent. A change made by hand is sent (useHandChanges): a tick, a
+ * reminder or an event edited or deleted, a memory corrected or erased, a draft edited,
+ * deleted or sent (`POST .../act`), a file added to Knowledge (`POST
+ * /v0/apps/knowledge/files`), each with the chat on the screen (`threadId`) for its quiet
+ * line, which is drawn in that chat at once; a tick refused says why in the island's line,
+ * and one that fails says the app could not be reached (a form's change says so under it).
+ * A list, or an item, that can not be read says so in the same line, and the rows the page
+ * kept stay.
  * As a file of Knowledge's list ends being read, that is said politely, once.
  *
  * The app closes from its close button, from Escape while the focus is inside the island,
@@ -206,8 +158,6 @@ export function ChatApp({
 
   // The line of a tick that was refused or failed, for the look it was made on.
   const [said, setSaid] = useState<{ look: Look; line: string } | null>(null)
-  // A file is being added to Knowledge.
-  const [adding, setAdding] = useState(false)
   // What was said last of Knowledge's files whose reading ended.
   const [heard, setHeard] = useState('')
   // What the polite line last said of a batch that loaded, for this list.
@@ -333,272 +283,6 @@ export function ChatApp({
     else if (focus !== null) handFocusTo(focus)
   }
 
-  /** Refused because a question waits on the item, which the page did not know of: its row is locked now. */
-  function lockIfWaiting(reason: string) {
-    if (reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
-  }
-
-  /** The quiet line of a change made by hand, drawn at once in the chat on the screen. */
-  function drawHandLine(result: { line: string | null; changed: Ref[] }) {
-    if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
-  }
-
-  /**
-   * Ticks the reminder of `row` done or not done; true once it is made. The lists of
-   * reminders are read again, and the focus goes to the row that took its place (a ticked
-   * row leaves its tab).
-   */
-  async function tick(action: 'done' | 'undone', row: ReminderRow): Promise<boolean> {
-    const on = look
-    setSaid(null)
-    let result: ActResult
-    try {
-      result = await api.act(on.app, row.ref.id, action, threadId)
-    } catch {
-      setSaid({ look: on, line: failureLine('list', on.app) })
-      return false
-    }
-    if (result.kind === 'refused') {
-      setSaid({ look: on, line: REFUSED_LINE[result.reason] })
-      lockIfWaiting(result.reason)
-      return false
-    }
-    drawHandLine(result)
-    // A list the assistant showed is not read again: the row ticked is ticked in it here.
-    if (shownList && looks.get(place) === on) {
-      const ticked = shownList.rows.map((each) =>
-        sameRef(each.ref, row.ref) ? { ...(each as ReminderRow), done: action === 'done' } : each,
-      )
-      looks.set(place, { ...on, list: { shown: { ...shownList, rows: ticked } } })
-    }
-    await invalidateRefs(queryClient, apps, result.changed)
-    const after = ask && queryClient.getQueryData(itemsQuery(api, on.app, ask).queryKey)
-    const rowsAfter = shownList ? (shownList.rows as ReminderRow[]) : after ? rowsOf<ReminderRow>(after) : null
-    handFocusTo(focusAfterTick(rowsAfter, row.pos))
-    return true
-  }
-
-  /**
-   * Edits the item of a Reminders or a Calendar row (`row`) with the person's fields, or
-   * deletes it; how it was taken (`how`: the app's words for a refusal, and where the focus
-   * goes after). Made, its quiet line is drawn in the chat on the screen and the app's lists
-   * are read again (a list the assistant showed, which is not read again, lets the row go).
-   * A question waiting on it that the page did not know of locks its row.
-   */
-  async function changeRow<R extends ReminderRow | CalendarRow>(
-    how: RowChange<R>,
-    action: 'edit' | 'delete',
-    row: R,
-    fields?: Readonly<Record<string, string>>,
-  ): Promise<ChangeOutcome> {
-    const on = look
-    setSaid(null)
-    let result: ActResult
-    try {
-      result = await api.act(on.app, row.ref.id, action, threadId, undefined, fields ? { ...fields } : undefined)
-    } catch (error) {
-      return rowRefused(how, on, row, action, error instanceof ApiError ? error.error : null)
-    }
-    if (result.kind === 'refused') {
-      lockIfWaiting(result.reason)
-      return how.refused(action, result.reason)
-    }
-    drawHandLine(result)
-    if (action === 'delete') itemsGone(queryClient, on.app, result.changed)
-    looks.dropRows(result.changed)
-    await rowSettled(how, on, row, result.changed)
-    return { done: true }
-  }
-
-  /**
-   * A change of a row's item refused (`word`): said under its form or confirm; or, when the
-   * answer closes it (the item as it was, changed meanwhile, or gone), said by the island,
-   * the item read again.
-   */
-  async function rowRefused<R extends ReminderRow | CalendarRow>(
-    how: RowChange<R>,
-    on: Look,
-    row: R,
-    action: 'edit' | 'delete',
-    word: string | null,
-  ) {
-    const outcome = how.refused(action, word)
-    if (outcome.done || !outcome.close) return outcome
-    if (outcome.line !== null) setSaid({ look: on, line: outcome.line })
-    if (word === 'not_found') looks.dropRows([row.ref])
-    await rowSettled(how, on, row, [row.ref])
-    return outcome
-  }
-
-  /**
-   * The lists holding `refs` are read again after a change of the item of `row`; the focus
-   * follows it to where it is now, else goes to the row that took its place.
-   */
-  async function rowSettled<R extends ReminderRow | CalendarRow>(how: RowChange<R>, on: Look, row: R, refs: Ref[]) {
-    await invalidateRefs(queryClient, apps, refs)
-    const after = ask && queryClient.getQueryData(itemsQuery(api, on.app, ask).queryKey)
-    const now = looks.get(place)
-    const rowsAfter = now && 'shown' in now.list ? (now.list.shown.rows as R[]) : after ? rowsOf<R>(after) : null
-    handFocusTo(how.focusAfter(rowsAfter, row))
-  }
-
-  /**
-   * Corrects the memory open with the person's words (`text`), or erases it; how it was
-   * taken. Made, its quiet line is drawn in the chat on the screen, Knowledge's lists and
-   * items are read again, and an erased memory's island goes back to where the person came
-   * from, the memory out of its list and of the way back. A memory that changed meanwhile
-   * is read again; a question waiting on it that the page did not know of locks its row.
-   */
-  async function change(action: 'correct' | 'erase', text?: string): Promise<ChangeOutcome> {
-    const on = look
-    const ref = on.open?.ref
-    if (!ref) return { done: false, line: null, close: true }
-    let result: ActResult
-    try {
-      result = await api.act(on.app, ref.id, action, threadId, text)
-    } catch (error) {
-      const word = error instanceof ApiError ? error.error : null
-      if (word === 'changed') void queryClient.invalidateQueries({ queryKey: itemQuery(api, 'knowledge', ref.id).queryKey })
-      return refusedChange(action, word, text ?? '')
-    }
-    if (result.kind === 'refused') {
-      lockIfWaiting(result.reason)
-      return refusedChange(action, result.reason, text ?? '')
-    }
-    drawHandLine(result)
-    if (action === 'correct') {
-      await knowledgeChanged(queryClient, apps, result.changed, false)
-      return { done: true }
-    }
-    // Back where the person came from, if they are still on the memory erased.
-    const back = looks.get(place) === on ? afterErase(on) : null
-    if (back !== null) {
-      setArriving(null)
-      looks.set(place, back)
-    }
-    await knowledgeChanged(queryClient, apps, result.changed, true)
-    if (back !== null) {
-      // The row that took its place, or the one before; the item it was opened from.
-      const pos = on.open?.pos ?? null
-      const ids = back.open !== null ? [ITEM_HEADING_ID] : pos === null ? [] : [knowledgeRowId(pos), knowledgeRowId(pos - 1)]
-      handFocusToFirst([...ids, APP_CLOSE_ID])
-    }
-    return { done: true }
-  }
-
-  /**
-   * Edits the draft `draft` (the one open, or one at the end of the conversation open) with
-   * the person's fields, deletes it, or sends it (with its fields as shown); how it was
-   * taken. Made, its quiet line is drawn in the chat on the screen and Mail's lists, the
-   * draft and the conversation it answers are read again; a draft deleted or sent leaves the
-   * lists. The draft open deleted or sent takes the island back to the list, the focus on
-   * the row that took its place; one in the conversation open leaves the conversation open,
-   * the focus on its subject. A draft that changed meanwhile is read again; a question
-   * waiting on it that the page did not know of locks its row. A send may wait on Gmail's
-   * own question (the outcome's `asks`), which the person answers ("send_answer", with
-   * `answer`; sent as the page goes away when `answer.keepalive`); a send made carrying a
-   * line for the person (`note`) has it said once by the island.
-   */
-  async function changeDraft(
-    draft: OpenDraft,
-    action: 'edit' | 'delete' | 'send' | 'send_answer',
-    fields?: DraftFields,
-    answer?: { id: string; accept: boolean; keepalive?: boolean },
-  ): Promise<ChangeOutcome> {
-    const refused = (word: string | null, detail: string | null = null) =>
-      action === 'edit' || action === 'delete' ? refusedDraft(action, word) : refusedSend(word, detail)
-    const on = look
-    const ref = draft.ref
-    // The conversation it answers, read again with it: a send adds the reply to it.
-    const around = draft.reply ? [draft.reply.ref] : []
-    let result: ActResult | SendResult
-    try {
-      if (action === 'send_answer') {
-        if (answer === undefined) return refused(null)
-        result = await api.sendDraft(ref.id, threadId, { answer }, answer.keepalive)
-      } else if (action === 'send') {
-        result = await api.sendDraft(ref.id, threadId, { fields: fields ? { ...fields } : {} })
-      } else {
-        result = await api.act(on.app, ref.id, action, threadId, undefined, fields ? { ...fields } : undefined)
-      }
-    } catch (error) {
-      const word = error instanceof ApiError ? error.error : null
-      if (word === 'changed' || word === 'not_found') {
-        void invalidateRefs(queryClient, apps, [ref, ...around])
-      }
-      return refused(word, error instanceof ApiError ? error.detail : null)
-    }
-    if (result.kind === 'refused') {
-      lockIfWaiting(result.reason)
-      return refused(result.reason)
-    }
-    if (result.kind === 'asks') return { done: false, line: null, close: false, asks: result.asks }
-    drawHandLine(result)
-    if (action === 'edit') {
-      await invalidateRefs(queryClient, apps, [...result.changed, ...around])
-      // A new subject made it a new email: it leaves its conversation, as in Gmail. The focus
-      // goes to its Edit, the draft open alone; else to the subject of the conversation open.
-      if (fields && startsNewEmail(draft, fields.subject) && looks.get(place) === on) {
-        const opened = on.open !== null && sameRef(on.open.ref, ref)
-        handFocusTo(opened ? DRAFT_EDIT_ID : MAIL_HEADING_ID)
-      }
-      return { done: true }
-    }
-    // Back to the list, if the person is still on the draft deleted or sent; a draft in the
-    // conversation open leaves the conversation open.
-    const opened = on.open !== null && sameRef(on.open.ref, ref)
-    const back = opened && looks.get(place) === on
-    if (back) looks.set(place, { ...on, open: null })
-    // Said once, where the draft was: the island's line, on what the island shows now.
-    const note = 'note' in result ? result.note : null
-    const shown = looks.get(place)
-    if (note !== null && shown !== null && (back || shown === on)) setSaid({ look: shown, line: note })
-    itemsGone(queryClient, 'mail', result.changed)
-    // Gmail stopped asking: every draft is read again, so its foot asks the app's own question.
-    if (note !== null) void queryClient.invalidateQueries({ queryKey: ['item', 'mail'] })
-    await invalidateRefs(queryClient, apps, [...result.changed, ...around])
-    if (!opened) {
-      if (looks.get(place) === on) handFocusTo(MAIL_HEADING_ID)
-      return { done: true }
-    }
-    const pos = on.open?.pos ?? null
-    if (back) {
-      // The row that took its place, or the one before; else the close button.
-      const ids = pos === null ? [] : [mailRowId(pos), mailRowId(pos - 1)]
-      handFocusToFirst([...ids, APP_CLOSE_ID])
-    }
-    return { done: true }
-  }
-
-  /**
-   * Adds the file the person picked to Knowledge. Added, its quiet line is drawn in the
-   * chat on the screen, and Knowledge's list (All, in place of a search or a tab the file
-   * is not on: `listAfterAdding`) is read again and shown from its top, where the file's
-   * row is; refused or failed, the island's line says why. One file at a time.
-   */
-  async function addFile(file: File) {
-    if (adding) return
-    const on = look
-    setSaid(null)
-    setAdding(true)
-    try {
-      let result
-      try {
-        result = await api.addFile(file, threadId)
-      } catch (error) {
-        setSaid({ look: on, line: refusedFile(error instanceof ApiError ? error.error : null) })
-        return
-      }
-      drawHandLine(result)
-      const list = looks.get(place) === on ? listAfterAdding(on.list, tabs[0]?.id) : null
-      if (list !== null) show({ ...on, list }, null)
-      await invalidateRefs(queryClient, apps, result.changed)
-      island.current?.querySelector<HTMLElement>('.island-scroll')?.scrollTo({ top: 0 })
-    } finally {
-      setAdding(false)
-    }
-  }
-
   /**
    * Opens the item `ref` of a row at `pos`: the focus goes to the way back (Mail; a reply
    * draft drawn in its conversation then takes it), or to its heading once drawn (Knowledge).
@@ -653,6 +337,19 @@ export function ChatApp({
   }
 
   const tabs = info?.tabs ?? []
+  const { adding, tick, changeReminder, changeEvent, change, changeDraft, addFile } = useHandChanges({
+    place,
+    threadId,
+    look,
+    apps,
+    ask,
+    shownList,
+    tabs,
+    island,
+    show,
+    setSaid,
+    setArriving,
+  })
   const chosen = ask !== null && 'tab' in ask ? ask.tab : null
   const back =
     look.app === 'knowledge'
@@ -693,8 +390,8 @@ export function ChatApp({
         }}
         onOpenChat={(id) => void navigate(`/c/${encodeURIComponent(id)}`)}
         onTick={tick}
-        onReminder={(action, row, fields) => changeRow(REMINDER_CHANGE, action, row, fields ? { ...fields } : undefined)}
-        onEvent={(action, row, fields) => changeRow(EVENT_CHANGE, action, row, fields ? { ...fields } : undefined)}
+        onReminder={changeReminder}
+        onEvent={changeEvent}
         onChange={change}
         onDraft={changeDraft}
         leavingRef={leavingRef}
