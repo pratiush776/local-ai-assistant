@@ -95,6 +95,66 @@ def test_a_failed_distill_releases_the_thread(db):
     assert t.status == "retired" and t.extracted_at is None  # released, not extracted
 
 
+def test_a_thread_that_failed_rests_longer_each_time_before_it_is_tried_again(db):
+    bad = _retired_thread(db, last=OLD)
+    good = _retired_thread(db, last="2026-10-02T00:00:00+00:00")
+    tried: list[str] = []
+
+    def distill(thread, messages):
+        tried.append(thread.thread_id)
+        if thread.thread_id == bad:
+            raise RuntimeError("empty structured content")
+
+    def sweep(after: timedelta) -> list[str]:
+        tried.clear()
+        harvest.harvest_pending(NOW + after, distill=distill, db_path=db)
+        return list(tried)
+
+    # the first sweep tries both; the one that failed is released and rests an hour
+    assert sweep(timedelta(0)) == [bad, good]
+    assert store.get_thread(bad, db_path=db).extracted_at is None
+    assert sweep(timedelta(minutes=15)) == []
+    assert sweep(timedelta(minutes=59)) == []
+    # tried again after the hour; failing again, it rests two hours, then four
+    assert sweep(timedelta(hours=1)) == [bad]
+    assert sweep(timedelta(hours=2, minutes=59)) == []
+    assert sweep(timedelta(hours=3)) == [bad]
+    assert sweep(timedelta(hours=6, minutes=59)) == []
+    assert sweep(timedelta(hours=7)) == [bad]
+
+
+def test_the_rest_is_a_day_at_most_and_ends_when_the_thread_is_harvested(db):
+    tid = _retired_thread(db)
+    fails = [True]
+
+    def distill(thread, messages):
+        if fails[0]:
+            raise RuntimeError("model down")
+
+    at = NOW
+    for _ in range(8):  # an hour, two, four … a day at most
+        harvest.harvest_pending(at, distill=distill, db_path=db)
+        at = harvest._rests[tid][1]
+    assert harvest._rests[tid][1] - at <= harvest.REST_MOST
+    harvest.harvest_pending(at, distill=distill, db_path=db)
+    assert harvest._rests[tid][1] - at == harvest.REST_MOST
+
+    fails[0] = False
+    later = harvest._rests[tid][1]
+    assert harvest.harvest_pending(later, distill=distill, db_path=db) == [tid]
+    assert tid not in harvest._rests
+
+
+def test_a_thread_given_to_a_person_does_not_rest(db):
+    tid = _retired_thread(db)
+
+    def preempted(thread, messages):
+        raise gateway.Preempted("distill")
+
+    harvest.harvest_pending(NOW, distill=preempted, db_path=db)
+    assert tid not in harvest._rests
+
+
 def test_a_harvest_that_gave_the_model_to_a_person_waits_for_the_next_sweep(db, caplog):
     first = _retired_thread(db, last=OLD)
     second = _retired_thread(db, last="2026-10-02T00:00:00+00:00")

@@ -32,6 +32,27 @@ JOB_THREAD_TTL = timedelta(days=30)
 
 Distill = Callable[[store.Thread, list[store.Message]], None]
 
+# A thread whose distillation failed rests before it is tried again: an hour after its
+# first failure, twice as long after each one more, a day at most. Without the rest,
+# one chat the model can not distil was tried at every sweep, minutes of the one model
+# each time. Kept by this process only: a restart tries each once more.
+REST = timedelta(hours=1)
+REST_MOST = timedelta(days=1)
+_rests: dict[str, tuple[int, datetime]] = {}  # by thread: its failures, and until when
+
+
+def _resting(thread_id: str, now: datetime) -> bool:
+    rest = _rests.get(thread_id)
+    return rest is not None and now < rest[1]
+
+
+def _rest(thread_id: str, now: datetime) -> timedelta:
+    """Note one more failure of the thread; how long it rests now."""
+    failures = _rests.get(thread_id, (0, now))[0] + 1
+    rest = min(REST * 2 ** (failures - 1), REST_MOST)
+    _rests[thread_id] = (failures, now + rest)
+    return rest
+
 
 def harvest_pending(
     now: datetime, *, distill: Distill, db_path: Path = APP_DB_PATH
@@ -39,7 +60,8 @@ def harvest_pending(
     """Harvest every retired, not-yet-extracted thread. Claims each (so overlapping
     sweeps can't double-harvest), runs `distill` (which writes its meaning to memory +
     the detail store), then marks it extracted. A thread whose distillation fails is
-    released for a later retry and does not stop the sweep. Returns the ids harvested.
+    released for a later retry, after a rest that grows with each failure (`REST`),
+    and does not stop the sweep. Returns the ids harvested.
 
     The model is the person's first: before each thread, the sweep ends when a person's
     call has the model (`gateway.wanted`), and a thread whose distillation gave the
@@ -53,6 +75,8 @@ def harvest_pending(
         if gateway.wanted():
             log.info("harvest: a person's call has the model; the rest waits")
             break
+        if _resting(thread_id, now):
+            continue  # it failed lately: not yet
         if not store.claim_for_extraction(thread_id, db_path=db_path):
             continue  # another sweep got it
         try:
@@ -64,9 +88,15 @@ def harvest_pending(
             log.info("harvest: %s gave the model to a person; released", thread_id)
             break
         except Exception:  # one bad thread must not stop the sweep
-            log.exception("harvest: distilling %s failed; releasing", thread_id)
+            rest = _rest(thread_id, now)
+            log.exception(
+                "harvest: distilling %s failed; released, to be tried again in %s",
+                thread_id,
+                rest,
+            )
             store.recover_extracting(db_path=db_path)  # release the claim for retry
             continue
+        _rests.pop(thread_id, None)
         store.mark_extracted(thread_id, now=now.isoformat(), db_path=db_path)
         harvested.append(thread_id)
     return harvested
