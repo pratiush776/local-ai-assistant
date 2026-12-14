@@ -1,5 +1,4 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
 import type { ChangeOutcome } from '../core/hand'
 import {
   DELETE_REMINDER_QUESTION,
@@ -11,12 +10,12 @@ import {
 import type { ReminderRow, Ref } from '../core/types'
 import { IslandCheer } from '../theme/island'
 import { curve, motionMs, reducedMotion, useRowsArrive } from '../theme/motion'
-import { handFocusBack } from '../theme/panel'
 import { WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { CheckIcon } from './Icons'
 import { ReminderEdit } from './ReminderEdit'
 import { ROW_CONTROLS_WIDTH, RowConfirm, RowControls } from './RowControls'
+import { useRowModes, type RowMode } from './rowModes'
 
 /** How long a ticked row stays on its list, ticked, before it leaves (ms). */
 export const TICK_HOLD_MS = 600
@@ -36,9 +35,6 @@ interface Tick {
   /** The backend said yes: the list read again draws the row from now on. */
   answered: boolean
 }
-
-/** What a row has open in its place: its form, or the confirm before a delete. */
-type RowMode = 'edit' | 'delete'
 
 /** A row by the id it keeps while its position changes. */
 interface KeyedRow {
@@ -128,7 +124,9 @@ export function ReminderRows({
 }) {
   const cheer = useContext(IslandCheer)
   // The row whose form or delete confirm is open, by its key; one at a time.
-  const [open, setOpen] = useState<{ key: string; mode: RowMode } | null>(null)
+  const { open, setOpen, change: edit, cancel } = useRowModes(onEdit, (mode, pos) =>
+    mode === 'edit' ? reminderEditId(pos) : reminderDeleteId(pos),
+  )
   const [ticks, setTicks] = useState<Record<string, Tick>>({})
   const [leaving, setLeaving] = useState<Leaving[]>([])
   const [finished, setFinished] = useState(false)
@@ -253,19 +251,6 @@ export function ReminderRows({
         return drawn?.done === sent.done ? rest : { ...rest, [key]: { ...sent, answered: true } }
       }),
     )
-  }
-
-  async function edit(key: string, row: ReminderRow, action: 'edit' | 'delete', fields?: ReminderFields) {
-    const outcome = await onEdit(action, row, fields)
-    // The form goes at once, so the focus the island hands on finds the row drawn again.
-    if (outcome.done || outcome.close) flushSync(() => setOpen((now) => (now?.key === key ? null : now)))
-    return outcome
-  }
-
-  function cancel(key: string, pos: number, mode: RowMode) {
-    setOpen((now) => (now?.key === key ? null : now))
-    const back = mode === 'edit' ? reminderEditId(pos) : reminderDeleteId(pos)
-    handFocusBack(back)
   }
 
   const rows = drawnRows(list, ticks, leaving)

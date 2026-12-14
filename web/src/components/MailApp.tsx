@@ -18,7 +18,8 @@ import type { MailMessage, MailRow, OpenDraft, OpenEmail } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
 import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
-import { BackIcon, SearchIcon, StarIcon } from './Icons'
+import { BackBar } from './BackBar'
+import { SearchIcon, StarIcon } from './Icons'
 import { IslandScroll } from './Island'
 import { DraftCard } from './MailDrafts'
 
@@ -199,24 +200,14 @@ export function MailOpen({
 }) {
   return (
     <>
-      <div className="flex shrink-0 items-center justify-between gap-3 ps-2 pe-5 pt-1 @max-[32rem]:ps-0.5 @max-[32rem]:pe-3.5">
-        <button
-          type="button"
-          id={MAIL_BACK_ID}
-          onClick={onBack}
-          className="flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-meta font-medium text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
-        >
-          <BackIcon />
-          <span className="sr-only">Back to </span>
-          <span className="truncate">{back}</span>
-        </button>
+      <BackBar id={MAIL_BACK_ID} back={back} onBack={onBack}>
         {/* Its place alone: the list may go on past the rows loaded, and Mail has no total. */}
         {pos !== null && (
           <span className="shrink-0 text-meta text-ink-muted tabular-nums">
             {pos.noun} {pos.at}
           </span>
         )}
-      </div>
+      </BackBar>
       {open && (
         <h3
           className="shrink-0 px-5 pt-1 pb-4 font-display text-panel-title leading-[1.3] wrap-break-word @max-[32rem]:px-3.5 @max-[32rem]:pb-3"

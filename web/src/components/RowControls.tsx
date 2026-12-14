@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
-import { ownPress, type ChangeOutcome } from '../core/hand'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { escapeKey, ownPress, type ChangeOutcome } from '../core/hand'
 import { CloseIcon, EraseIcon, PencilIcon } from './Icons'
 
 /**
@@ -62,75 +62,6 @@ export function SwapLabel({ swapped, to, children }: { swapped: boolean; to: str
       </span>
       <span className={`col-start-1 row-start-1 flex items-center justify-center ${swapped ? '' : 'invisible'}`}>{to}</span>
     </span>
-  )
-}
-
-/**
- * The question before a draft is sent, inline in the draft's foot: the question (its
- * element is the caller's, holding the id `id` that names the group), then the action,
- * drawn with `actionClass` (Send keeps its filled button), and the way back (`keepLabel`)
- * as a small text button, any `detail` under them, and the line of a refusal. Escape
- * keeps, as the way back does, and leaves the island open. While `saving` both are off.
- */
-export function QuietConfirm({
-  id,
-  question,
-  action,
-  actionClass,
-  keepLabel,
-  keepRef,
-  saving,
-  line,
-  detail,
-  onAction,
-  onKeep,
-}: {
-  id: string
-  question: ReactNode
-  action: ReactNode
-  actionClass: string
-  keepLabel: string
-  keepRef?: Ref<HTMLButtonElement>
-  saving: boolean
-  line: string | null
-  detail?: ReactNode
-  onAction: () => void
-  onKeep: () => void
-}) {
-  return (
-    <div
-      role="group"
-      aria-labelledby={id}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape') return
-        event.stopPropagation()
-        if (!saving) onKeep()
-      }}
-      className="flex min-w-0 flex-col gap-1"
-    >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-1">
-        {question}
-        <button type="button" aria-disabled={saving || undefined} onClick={onAction} className={actionClass}>
-          {action}
-        </button>
-        <button
-          ref={keepRef}
-          type="button"
-          aria-disabled={saving || undefined}
-          onClick={() => {
-            if (!saving) onKeep()
-          }}
-          className="flex min-h-11 min-w-11 cursor-pointer items-center justify-center px-2 text-row text-ink-muted aria-disabled:cursor-default pointer-fine:hover:text-ink"
-        >
-          {keepLabel}
-        </button>
-      </div>
-      {detail}
-      {/* Said as it comes: always there, empty until then, so it is heard. */}
-      <p role="status" className="text-meta text-ink-muted empty:hidden">
-        {line ?? ''}
-      </p>
-    </div>
   )
 }
 
@@ -204,11 +135,9 @@ export function RowConfirm({
         ref={area}
         role="group"
         aria-labelledby={id}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape') return
-          event.stopPropagation()
+        onKeyDown={escapeKey(() => {
           if (!saving) onKeep()
-        }}
+        })}
         className={`flex justify-end ${className}`}
       >
         <span id={id} className="sr-only">

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { DANGER, FILLED, ownPress, QUIET, type ChangeOutcome } from '../core/hand'
+import { DANGER, escapeKey, FILLED, ownPress, QUIET, type ChangeOutcome } from '../core/hand'
 import { EraseIcon } from './Icons'
 
 /** The look of the form's fields (as a draft's, in MailDrafts.tsx). */
@@ -94,14 +94,12 @@ export function RowEdit<F extends { [K in keyof F]: string }>({
         event.preventDefault()
         if (!deleting) void send('edit', form)
       }}
-      onKeyDown={(event) => {
-        // Escape here closes the confirm, or the form, and leaves the island open.
-        if (event.key !== 'Escape') return
-        event.stopPropagation()
+      // Escape here closes the confirm, or the form, and leaves the island open.
+      onKeyDown={escapeKey(() => {
         if (saving) return
         if (deleting) setDeleting(false)
         else onCancel()
-      }}
+      })}
       className="col-span-2 flex min-w-0 flex-col gap-3 pt-2 pb-3"
     >
       <div className="flex flex-wrap gap-x-3 gap-y-3">

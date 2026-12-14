@@ -17,13 +17,24 @@ import {
   SEARCH_WORDS,
   shortDate,
 } from '../core/knowledge'
-import { DANGER, FILLED, FOOT_AT_START, footAfter, ownPress, QUIET, type ChangeOutcome, type Foot } from '../core/hand'
+import {
+  DANGER,
+  escapeKey,
+  FILLED,
+  FOOT_AT_START,
+  footAfter,
+  ownPress,
+  QUIET,
+  type ChangeOutcome,
+  type Foot,
+} from '../core/hand'
 import { chatTitle } from '../core/time'
 import type { ChatBlock, KnowledgeBlock, KnowledgeRow, LinesBlock, LinksBlock, OpenKnowledge, Ref } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
 import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
-import { BackIcon, ChevronRightIcon, EraseIcon, ItemIcon, PencilIcon, PlusIcon, SearchIcon } from './Icons'
+import { BackBar } from './BackBar'
+import { ChevronRightIcon, EraseIcon, ItemIcon, PencilIcon, PlusIcon, SearchIcon } from './Icons'
 import { IslandScroll } from './Island'
 import { SwapLabel } from './RowControls'
 
@@ -307,24 +318,14 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
 
   return (
     <>
-      <div className="flex shrink-0 items-center justify-between gap-3 ps-2 pe-5 pt-1 @max-[32rem]:ps-0.5 @max-[32rem]:pe-3.5">
-        <button
-          type="button"
-          id={KNOWLEDGE_BACK_ID}
-          onClick={onBack}
-          className="flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-meta font-medium text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
-        >
-          <BackIcon />
-          <span className="sr-only">Back to </span>
-          <span className="truncate">{back}</span>
-        </button>
+      <BackBar id={KNOWLEDGE_BACK_ID} back={back} onBack={onBack}>
         {open && (
           <span className="flex shrink-0 items-center gap-2 text-meta text-ink-muted">
             <ItemIcon kind={open.kind} />
             {KIND_LABEL[open.kind] ?? ''}
           </span>
         )}
-      </div>
+      </BackBar>
       {open && (
         <div className="flex shrink-0 flex-col gap-1 px-5 pt-1 pb-4 @max-[32rem]:px-3.5 @max-[32rem]:pb-3">
           {correcting ? (
@@ -401,11 +402,7 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
               role={erasing ? 'group' : undefined}
               aria-labelledby={erasing ? 'erase-question' : undefined}
               aria-describedby={erasing ? 'erase-line' : undefined}
-              onKeyDown={(event) => {
-                if (!erasing || event.key !== 'Escape') return
-                event.stopPropagation()
-                dispatch({ type: 'cancel' })
-              }}
+              onKeyDown={escapeKey(() => dispatch({ type: 'cancel' }), erasing !== null)}
             >
               {erasing && (
                 <>

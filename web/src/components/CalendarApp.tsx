@@ -1,5 +1,4 @@
-import { useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
+import { useRef } from 'react'
 import {
   deleteEventQuestion,
   EVENT_FIELDS,
@@ -13,17 +12,14 @@ import type { ChangeOutcome } from '../core/hand'
 import { carriesDay } from '../core/time'
 import type { CalendarRow } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
-import { handFocusBack } from '../theme/panel'
 import { WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { ROW_CONTROLS_WIDTH, RowConfirm, RowControls } from './RowControls'
 import { RowEdit } from './RowEdit'
+import { useRowModes } from './rowModes'
 
 const ROW =
   'group/row min-h-12 content-center items-baseline border-t border-rule ps-5 pe-3 py-2.5 text-row leading-[1.4] @max-[32rem]:ps-3.5 @max-[32rem]:pe-1.5 @max-[32rem]:py-3'
-
-/** What a row has open in its place: its form, or the confirm before a delete. */
-type RowMode = 'edit' | 'delete'
 
 /**
  * The events of the list, in the order of their times, with no number: each row is its
@@ -64,22 +60,11 @@ export function CalendarRows({
   const list = useRef<HTMLUListElement>(null)
   useRowsArrive(list, name)
   // The row whose form or delete confirm is open, by its id; one at a time.
-  const [open, setOpen] = useState<{ key: string; mode: RowMode } | null>(null)
+  const { open, setOpen, change: edit, cancel } = useRowModes(onEdit, (mode, pos) =>
+    mode === 'edit' ? eventEditId(pos) : eventDeleteId(pos),
+  )
   // A form or a confirm whose row has left the list closes.
   if (open !== null && !rows.some((row) => row.ref.id === open.key)) setOpen(null)
-
-  async function edit(key: string, row: CalendarRow, action: 'edit' | 'delete', fields?: EventFields) {
-    const outcome = await onEdit(action, row, fields)
-    // The form goes at once, so the focus the island hands on finds the row drawn again.
-    if (outcome.done || outcome.close) flushSync(() => setOpen((now) => (now?.key === key ? null : now)))
-    return outcome
-  }
-
-  function cancel(key: string, pos: number, mode: RowMode) {
-    setOpen((now) => (now?.key === key ? null : now))
-    const back = mode === 'edit' ? eventEditId(pos) : eventDeleteId(pos)
-    handFocusBack(back)
-  }
 
   return (
     // In a list of one day the rows share the list's columns: its last one holds a row's

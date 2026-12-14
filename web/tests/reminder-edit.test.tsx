@@ -5,7 +5,7 @@ import { ReminderEdit } from '../src/components/ReminderEdit'
 import { ReminderRows } from '../src/components/RemindersApp'
 import { ROW_CONTROLS_WIDTH, RowConfirm } from '../src/components/RowControls'
 import { APP_CLOSE_ID, REFUSED_LINE } from '../src/core/apps'
-import { ownPress } from '../src/core/hand'
+import { escapeKey, ownPress } from '../src/core/hand'
 import {
   DELETE_REMINDER_QUESTION,
   focusAfterEdit,
@@ -137,6 +137,18 @@ describe('a reminder row edited by hand', () => {
     key('Enter', false)
     key('Tab', true)
     expect(held).toBe(2)
+  })
+
+  it('takes Escape for its form or confirm alone, and only while it is on; other keys go on', () => {
+    let kept = 0
+    let stopped = 0
+    const press = (handler: ReturnType<typeof escapeKey>, key: string) =>
+      handler({ key, stopPropagation: () => (stopped += 1) })
+    press(escapeKey(() => (kept += 1)), 'Escape')
+    expect([kept, stopped]).toEqual([1, 1])
+    press(escapeKey(() => (kept += 1)), 'Enter')
+    press(escapeKey(() => (kept += 1), false), 'Escape')
+    expect([kept, stopped]).toEqual([1, 1])
   })
 
   it('opens a form of its text, a native date and a native time, labelled, from the reminder as stored', () => {

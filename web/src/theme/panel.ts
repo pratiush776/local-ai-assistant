@@ -44,6 +44,14 @@ export function handFocusTo(id: string): void {
   requestAnimationFrame(() => document.getElementById(id)?.focus())
 }
 
+/** Moves focus to the first of the elements with `ids` that is there once the page has drawn. */
+export function handFocusToFirst(ids: string[]): void {
+  requestAnimationFrame(() => {
+    const target = ids.map((id) => document.getElementById(id)).find((element) => element !== null)
+    target?.focus()
+  })
+}
+
 /**
  * Moves focus back to the element with `id` once the page has drawn it, unless something
  * took the focus meanwhile (a press elsewhere that closed what held it keeps its own).

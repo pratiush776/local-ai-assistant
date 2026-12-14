@@ -115,3 +115,16 @@ export function ownPress(onPress: () => void) {
     },
   }
 }
+
+/**
+ * A keydown handler for a form, a confirm or a question in the island: while `on`, Escape
+ * is its own (`onEscape`) and goes no further, so it leaves the island open. Any other key,
+ * and Escape while it is not `on`, goes on as it would.
+ */
+export function escapeKey(onEscape: () => void, on = true) {
+  return (event: { key: string; stopPropagation: () => void }) => {
+    if (!on || event.key !== 'Escape') return
+    event.stopPropagation()
+    onEscape()
+  }
+}

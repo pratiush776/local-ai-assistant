@@ -1,6 +1,7 @@
 import { useContext, useEffect, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   DANGER,
+  escapeKey,
   FILLED,
   FOOT_AT_START,
   footAfter,
@@ -38,7 +39,8 @@ import { useRowsArrive } from '../theme/motion'
 import { handFocusTo } from '../theme/panel'
 import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
-import { BackIcon, EraseIcon, PencilIcon, SendIcon } from './Icons'
+import { BackBar } from './BackBar'
+import { EraseIcon, PencilIcon, SendIcon } from './Icons'
 import { IslandScroll } from './Island'
 import { SwapLabel } from './RowControls'
 import { ConnectionsLink } from './Settings'
@@ -117,7 +119,7 @@ export function DraftRows({
  * An edit, a delete or a send of a draft by hand (`.../act`; a send carries the draft's
  * fields as shown), answered with how it was taken.
  */
-type DraftChange =(action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
+type DraftChange = (action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
 
 interface OpenProps {
   /** The words of the way back: the list's. */
@@ -145,19 +147,9 @@ interface OpenProps {
 export function DraftOpen({ back, pos, open, failure, waiting, onBack, onChange, leavingRef }: OpenProps) {
   return (
     <>
-      <div className="flex shrink-0 items-center justify-between gap-3 ps-2 pe-5 pt-1 @max-[32rem]:ps-0.5 @max-[32rem]:pe-3.5">
-        <button
-          type="button"
-          id={MAIL_BACK_ID}
-          onClick={onBack}
-          className="flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-meta font-medium text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
-        >
-          <BackIcon />
-          <span className="sr-only">Back to </span>
-          <span className="truncate">{back}</span>
-        </button>
+      <BackBar id={MAIL_BACK_ID} back={back} onBack={onBack}>
         {pos !== null && <span className="shrink-0 text-meta text-ink-muted tabular-nums">Draft {pos}</span>}
-      </div>
+      </BackBar>
       {open ? (
         <DraftCard
           open={open}
@@ -373,6 +365,11 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
     else fields.current.to?.focus()
   }
 
+  /** The form's Cancel, or Escape in it: the changes are dropped, unless they are being saved. */
+  function cancelEdit() {
+    if (editing && !editing.saving) dispatch({ type: 'cancel' })
+  }
+
   const line = foot.mode !== 'actions' ? foot.line : null
   const newEmail = editing !== null && startsNewEmail(open, editing.draft.subject)
 
@@ -386,12 +383,8 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
         event.preventDefault()
         void send('edit', editing.draft)
       }}
-      onKeyDown={(event) => {
-        // Escape here drops the changes, and leaves the island open.
-        if (event.key !== 'Escape') return
-        event.stopPropagation()
-        if (!editing.saving) dispatch({ type: 'cancel' })
-      }}
+      // Escape here drops the changes, and leaves the island open.
+      onKeyDown={escapeKey(cancelEdit)}
       className={`flex flex-col gap-4 ${alone ? 'pt-2 pb-4' : ''}`}
     >
       {DRAFT_FIELDS.map(({ name, label }) => {
@@ -477,7 +470,8 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
       role="group"
       aria-labelledby={ids.discardQuestion}
       onKeyDown={(event) => {
-        // Escape here keeps the changes, and leaves the island open.
+        // Escape here keeps the changes, and leaves the island open. (Inline: `keep` reads
+        // a ref, which may not be handed to a call made while drawing.)
         if (event.key !== 'Escape') return
         event.stopPropagation()
         keep()
@@ -505,15 +499,8 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
       </div>
     </div>
   ) : editing ? (
-    <div
-      onKeyDown={(event) => {
-        // Escape on Save or Cancel drops the changes too, as in the form.
-        if (event.key !== 'Escape') return
-        event.stopPropagation()
-        if (!editing.saving) dispatch({ type: 'cancel' })
-      }}
-      className="flex flex-col gap-2"
-    >
+    // Escape on Save or Cancel drops the changes too, as in the form.
+    <div onKeyDown={escapeKey(cancelEdit)} className="flex flex-col gap-2">
       <div className="flex flex-wrap gap-2">
         <button type="submit" form={ids.form} aria-disabled={editing.saving || undefined} className={FILLED}>
           Save
@@ -521,9 +508,7 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
         <button
           type="button"
           aria-disabled={editing.saving || undefined}
-          onClick={() => {
-            if (!editing.saving) dispatch({ type: 'cancel' })
-          }}
+          onClick={cancelEdit}
           className={QUIET}
         >
           Cancel
@@ -677,11 +662,7 @@ export function DraftFoot({
         <div
           role={erasing ? 'group' : undefined}
           aria-labelledby={erasing ? ids.deleteQuestion : undefined}
-          onKeyDown={(event) => {
-            if (!erasing || event.key !== 'Escape') return
-            event.stopPropagation()
-            onKeep()
-          }}
+          onKeyDown={escapeKey(onKeep, erasing !== null)}
           className={`flex flex-wrap gap-2 ${shown(!asking)}`}
         >
           {erasing && (
@@ -737,11 +718,7 @@ export function DraftFoot({
         <div
           role="group"
           aria-labelledby={ids.sendQuestion}
-          onKeyDown={(event) => {
-            if (!asking || event.key !== 'Escape') return
-            event.stopPropagation()
-            onAnswer(false)
-          }}
+          onKeyDown={escapeKey(() => onAnswer(false), asking)}
           className={`flex items-center gap-2 ${shown(asking)}`}
         >
           <button

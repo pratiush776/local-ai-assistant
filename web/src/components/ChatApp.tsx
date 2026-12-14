@@ -61,7 +61,7 @@ import {
   waitingQuery,
 } from '../services'
 import type { IslandPhase } from '../theme/island'
-import { handFocusTo } from '../theme/panel'
+import { handFocusTo, handFocusToFirst } from '../theme/panel'
 import type { ListFeed } from './AppList'
 import { AppShell, type RowWait } from './AppShell'
 import { APPS_MENU } from './AppsMenu'
@@ -340,6 +340,16 @@ export function ChatApp({
     else if (focus !== null) handFocusTo(focus)
   }
 
+  /** Refused because a question waits on the item, which the page did not know of: its row is locked now. */
+  function lockIfWaiting(reason: string) {
+    if (reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
+  }
+
+  /** The quiet line of a change made by hand, drawn at once in the chat on the screen. */
+  function drawHandLine(result: { line: string | null; changed: Ref[] }) {
+    if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
+  }
+
   /**
    * Ticks the reminder of `row` done or not done; true once it is made. The lists of
    * reminders are read again, and the focus goes to the row that took its place (a ticked
@@ -357,11 +367,10 @@ export function ChatApp({
     }
     if (result.kind === 'refused') {
       setSaid({ look: on, line: REFUSED_LINE[result.reason] })
-      // A question waits on it that the page did not know of: the row is locked now.
-      if (result.reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
+      lockIfWaiting(result.reason)
       return false
     }
-    if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
+    drawHandLine(result)
     // A list the assistant showed is not read again: the row ticked is ticked in it here.
     if (shownList && looks.get(place) === on) {
       const ticked = shownList.rows.map((each) =>
@@ -398,10 +407,10 @@ export function ChatApp({
       return rowRefused(how, on, row, action, error instanceof ApiError ? error.error : null)
     }
     if (result.kind === 'refused') {
-      if (result.reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
+      lockIfWaiting(result.reason)
       return how.refused(action, result.reason)
     }
-    if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
+    drawHandLine(result)
     if (action === 'delete') itemsGone(queryClient, on.app, result.changed)
     looks.dropRows(result.changed)
     await rowSettled(how, on, row, result.changed)
@@ -460,10 +469,10 @@ export function ChatApp({
       return refusedChange(action, word, text ?? '')
     }
     if (result.kind === 'refused') {
-      if (result.reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
+      lockIfWaiting(result.reason)
       return refusedChange(action, result.reason, text ?? '')
     }
-    if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
+    drawHandLine(result)
     if (action === 'correct') {
       await knowledgeChanged(queryClient, apps, result.changed, false)
       return { done: true }
@@ -479,10 +488,7 @@ export function ChatApp({
       // The row that took its place, or the one before; the item it was opened from.
       const pos = on.open?.pos ?? null
       const ids = back.open !== null ? [ITEM_HEADING_ID] : pos === null ? [] : [knowledgeRowId(pos), knowledgeRowId(pos - 1)]
-      requestAnimationFrame(() => {
-        const target = [...ids, APP_CLOSE_ID].map((id) => document.getElementById(id)).find((element) => element !== null)
-        target?.focus()
-      })
+      handFocusToFirst([...ids, APP_CLOSE_ID])
     }
     return { done: true }
   }
@@ -530,11 +536,11 @@ export function ChatApp({
       return refused(word, error instanceof ApiError ? error.detail : null)
     }
     if (result.kind === 'refused') {
-      if (result.reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
+      lockIfWaiting(result.reason)
       return refused(result.reason)
     }
     if (result.kind === 'asks') return { done: false, line: null, close: false, asks: result.asks }
-    if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
+    drawHandLine(result)
     if (action === 'edit') {
       await invalidateRefs(queryClient, apps, [...result.changed, ...around])
       // A new subject made it a new email: it leaves its conversation, as in Gmail. The focus
@@ -566,10 +572,7 @@ export function ChatApp({
     if (back) {
       // The row that took its place, or the one before; else the close button.
       const ids = pos === null ? [] : [mailRowId(pos), mailRowId(pos - 1)]
-      requestAnimationFrame(() => {
-        const target = [...ids, APP_CLOSE_ID].map((id) => document.getElementById(id)).find((element) => element !== null)
-        target?.focus()
-      })
+      handFocusToFirst([...ids, APP_CLOSE_ID])
     }
     return { done: true }
   }
@@ -593,7 +596,7 @@ export function ChatApp({
         setSaid({ look: on, line: refusedFile(error instanceof ApiError ? error.error : null) })
         return
       }
-      if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
+      drawHandLine(result)
       const list = looks.get(place) === on ? listAfterAdding(on.list, tabs[0]?.id) : null
       if (list !== null) show({ ...on, list }, null)
       await invalidateRefs(queryClient, apps, result.changed)
