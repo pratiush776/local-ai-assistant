@@ -15,6 +15,7 @@ sign-in page.
 
 import asyncio
 import html
+import logging
 import re
 import socket
 import threading
@@ -187,10 +188,43 @@ def provider(server: Server, *, interactive: bool) -> _Provider:
     return _Provider(server, _Callback(printed=True) if interactive else None)
 
 
+log = logging.getLogger(__name__)
+
+# Google's one-word reason in the body of an HTTP error ("RESOURCE_EXHAUSTED").
+_REASON = re.compile(r'"status"\s*:\s*"([A-Z_]{3,40})"')
+
+
+async def _refusals(response: httpx2.Response) -> None:
+    """Logs an HTTP answer that refuses a request: its status and, when the body names
+    one, the server's one-word reason; nothing else of the body, which may carry the
+    server's own words. The toolkit keeps the status to itself (`hub.NO_REASON`), and
+    without it a call refused for its rate can not be told from one refused for its
+    sign-in. A 401 is the sign-in's own business (it is renewed and the request made
+    again), so it is not a warning."""
+    if response.status_code < 400:
+        return
+    reason = ""
+    try:
+        body = (await response.aread())[:2000].decode("utf-8", "replace")
+        found = _REASON.search(body)
+        reason = f" ({found[1]})" if found else ""
+    except httpx2.HTTPError:
+        pass
+    log.log(
+        logging.INFO if response.status_code == 401 else logging.WARNING,
+        "%s answered HTTP %d%s",
+        response.request.url.host,
+        response.status_code,
+        reason,
+    )
+
+
 def transport(server: Server, auth: OAuthClientProvider, stack: AsyncExitStack) -> Any:
     """The streamable-HTTP transport to `server` with every request signed by `auth`;
-    its HTTP client is closed with `stack`."""
+    its HTTP client is closed with `stack`. An answer that refuses a request is logged
+    by its status (`_refusals`)."""
     http = create_mcp_http_client(auth=auth)
+    http.event_hooks["response"].append(_refusals)
     stack.push_async_callback(http.aclose)
     return streamable_http_client(server.url, http_client=http)
 
