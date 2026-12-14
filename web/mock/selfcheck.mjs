@@ -395,8 +395,9 @@ try {
       { name: 'web_fetch', ok: false, line: 'tides.example.com: could not be read' },
     ])
     const [turn] = (await get(`/v0/threads/${id}`)).body.turns
-    keys(turn, ['turn_id', 'user', 'user_attachments', 'parts', 'reply_attachments', 'jobs', 'steps', 'stopped', 'ending'], 'turn')
+    keys(turn, ['turn_id', 'user', 'user_attachments', 'parts', 'reply_attachments', 'jobs', 'steps', 'sources', 'stopped', 'ending'], 'turn')
     assert.deepEqual(turn.steps, ended, 'read back as the stream gave them')
+    assert.deepEqual(turn.sources, [], 'an answer that marks nothing has no sources')
     const plain = await chat('hello there')
     assert.deepEqual((await get(`/v0/threads/${plain}`)).body.turns[0].steps, [], 'a turn with no step has none')
     // after a yes the change is its receipt's, never a step
@@ -408,6 +409,25 @@ try {
     assert.deepEqual((await get(`/v0/threads/${asks}`)).body.turns[0].steps, [
       { name: 'find_emails', ok: true, line: 'Searched your email: electricity' },
     ])
+  })
+
+  await check("an answer's sources: one `sources` event before `done`, kept on the turn, each ref an item that opens", async () => {
+    const id = await chat(null)
+    const sent = await events(`/v0/threads/${id}/messages`, { text: "what's the plan for the hike and the garden", client_id: 'hike' })
+    const kinds = sent.map((e) => e.event)
+    assert.equal(kinds.filter((kind) => kind === 'sources').length, 1, 'one sources event')
+    assert.equal(kinds.at(-2), 'sources', 'right before done')
+    const { sources } = sent.find((e) => e.event === 'sources').data
+    keys(sent.find((e) => e.event === 'sources').data, ['sources'], 'sources')
+    for (const source of sources) keys(source, ['n', 'kind', 'name', 'detail', 'text', 'ref', 'url'], 'source')
+    assert.deepEqual(sources.map((s) => [s.n, s.kind]), [[7, 'mail'], [12, 'file']])
+    const said = sent.filter((e) => e.event === 'delta').map((e) => e.data.text).join('')
+    assert.ok(said.includes('[7]') && said.includes('[12]'), 'the text marks both')
+    const [turn] = (await get(`/v0/threads/${id}`)).body.turns
+    assert.deepEqual(turn.sources, sources, 'read back as the stream gave them')
+    const [mail, file] = sources
+    assert.equal((await get(`/v0/apps/mail/items/${mail.ref.id}`)).status, 200, "the email's ref opens")
+    assert.equal((await get(`/v0/apps/knowledge/items/${file.ref.id}`)).status, 200, "the file's ref opens")
   })
 
   await check("a step's early line: right after its show; then the same line as text, words in its place, or the next step", async () => {

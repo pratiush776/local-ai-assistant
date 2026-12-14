@@ -355,6 +355,25 @@ export interface Step {
   ok: boolean
 }
 
+/** What a source of an answer is. */
+export type SourceKind = 'mail' | 'file' | 'memory' | 'person' | 'chat' | 'web'
+
+/**
+ * Something the answer used, as the model marked it in its text (`[n]`): `n` is the
+ * model's own number, and the page numbers the sources 1, 2, … in their order. `ref` opens
+ * it in the island, `url` (a web page) in a new tab; neither, and it is only named.
+ * `text` is the passage read: someone else's words, never drawn as HTML.
+ */
+export interface Source {
+  n: number
+  kind: SourceKind
+  name: string
+  detail: string | null
+  text: string
+  ref: Ref | null
+  url: string | null
+}
+
 export interface Turn {
   turn_id: string
   user: string
@@ -367,6 +386,8 @@ export interface Turn {
   jobs: Job[]
   /** Its steps, in the order they ended. */
   steps: Step[]
+  /** What its answer used, in the order its text first marks them. */
+  sources: Source[]
   stopped: StopCode | null
   /** The sentence the turn ended with, when the backend keeps one (an `unsupported` turn's). */
   ending: string | null
@@ -708,6 +729,8 @@ export type TurnEvent =
   | { id: number; event: 'changed'; data: { refs: Ref[] } }
   /** A picture or a video was set to be made: the job as it stands. */
   | { id: number; event: 'job'; data: Job }
+  /** What the answer used, once, before `done`. */
+  | { id: number; event: 'sources'; data: { sources: Source[] } }
   | { id: number; event: 'done'; data: { stopped: StopCode | null } }
 
 export type TurnEventKind = TurnEvent['event']

@@ -473,9 +473,18 @@ button says "Copied". Where the device can hover, it shows on hover or focus of 
 and always under the last answer; where it can not, always. Never while the answer is
 still being written.
 
-### Source chip
-A paper pill with a hairline edge, a small line icon and the source's name ("Mark's
-email"). It follows the answer it supports.
+### Sources
+What an answer used, numbered 1, 2, … in the order its text first marks them. In the
+text, a marker is its number in a small paper pill with a hairline, `meta` size, muted
+ink, raised a little after the words it follows, adding no height to the line. Under the
+finished answer, one tag per source, all of one shape: a paper pill with a hairline edge,
+2.75rem tall, holding the number (muted), the kind's line icon (muted) and the source's
+name in `label`, its detail as its title. The tags wrap, and stack at a narrow width; a
+long name is cut with an ellipsis. A marker and its tag do the same: an item opens in the
+chat's island, the focus coming back to it when the island closes; a web page opens in a
+new tab, its address as the title; a source with neither (a past chat, an item gone) is
+plain text. While the answer is written no marker shows and there are no tags; an answer
+that used nothing has none, and no heading or empty row. The passage read is not drawn.
 
 ### The working line
 The amber dot and one plain sentence in `status`, muted ink, where the answer will appear.

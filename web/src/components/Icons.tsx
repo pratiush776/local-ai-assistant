@@ -364,6 +364,21 @@ export function ItemIcon({ kind }: { kind: string }) {
   )
 }
 
+/**
+ * A source's icon on its tag, by its kind: an email an envelope, a web page a globe, the
+ * rest as Knowledge draws them.
+ */
+export function SourceIcon({ kind }: { kind: string }) {
+  if (kind === 'mail') return <KindIcon kind="email" />
+  if (kind !== 'web') return <ItemIcon kind={kind} />
+  return (
+    <svg aria-hidden="true" className="size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="9" cy="9" r="6.5" />
+      <path d="M2.5 9h13M9 2.5c-2.25 2.5-2.25 10.5 0 13M9 2.5c2.25 2.5 2.25 10.5 0 13" />
+    </svg>
+  )
+}
+
 /** On a memory's "Correct". */
 export function PencilIcon() {
   return (

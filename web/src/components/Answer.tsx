@@ -2,7 +2,8 @@ import { Fragment } from 'react'
 import { copyText, mediaStarted } from '../core/decisions'
 import type { Ending } from '../core/endings'
 import { jobMeta, jobPlaces, lineState, ownAttachments, settledParts } from '../core/jobs'
-import type { Attachment, Job, Part, ShownList, ShownPart, Step } from '../core/types'
+import { withoutMarkers } from '../core/sources'
+import type { Attachment, Job, Part, ShownList, ShownPart, Source, Step } from '../core/types'
 import { useJobs } from '../services'
 import { AttachmentList } from './Attachments'
 import { CopyAnswer } from './CopyAnswer'
@@ -10,6 +11,8 @@ import { DecisionCard } from './DecisionCard'
 import { EndingLine } from './EndingLine'
 import { JobSaid, JobStatus, JobTile } from './JobTile'
 import { Markdown } from './Markdown'
+import { SourceTags } from './Sources'
+import type { OpenLook } from './sourcesContext'
 import { Trail } from './Trail'
 import { WorkingLine } from './WorkingLine'
 
@@ -25,6 +28,8 @@ interface Props {
   jobsArrivedFrom?: number
   /** The steps the turn took, as they ended: its line, above the answer. */
   steps: Step[]
+  /** What the answer used: its markers' numbers, and its tags once it is finished. None while it is written. */
+  sources: readonly Source[]
   /** The turn is still running: its text is a polite live region and ends in a caret. */
   live?: boolean
   /**
@@ -51,6 +56,8 @@ interface Props {
   pressed?: string | null
   /** Opens a list or an item the assistant showed in the chat's island (Open, on the turn's line). */
   onShow?: (show: ShownList, opener: HTMLElement) => void
+  /** Opens a source's item in the chat's island (a marker or a tag). */
+  onOpen?: OpenLook
 }
 
 /** The last list or item a turn showed: the one its line opens again. */
@@ -67,7 +74,8 @@ export function HandLine({ line }: { line: string }) {
  * last), what is attached to it, then its text plain on the page (no bubble, no avatar, no
  * name), its questions as cards or receipts, the quiet line of a change made by hand, and
  * each picture or video set to be made (its line, what it made under it, then what Splash
- * said once it ended) in the place of the card it was started from, in the order they came.
+ * said once it ended) in the place of the card it was started from, in the order they came;
+ * once finished, the tags of the sources its text used.
  */
 export function Answer({
   threadId,
@@ -76,6 +84,7 @@ export function Answer({
   jobs,
   jobsArrivedFrom = Infinity,
   steps,
+  sources,
   live = false,
   early = false,
   working,
@@ -87,6 +96,7 @@ export function Answer({
   onAnswer,
   pressed = null,
   onShow,
+  onOpen,
 }: Props) {
   const doing = parts.some((part) => part.type === 'decision' && part.outcome === 'doing')
   const caret = live && working === undefined && !ending && !finished && !early
@@ -99,7 +109,8 @@ export function Answer({
   const own = ownAttachments(attachments, madeJobs)
   // Once its jobs have ended, the words that held the turn until then are gone.
   const said = settledParts(parts, made)
-  const copy = copyText(said)
+  // Copy takes the text without its markers.
+  const copy = withoutMarkers(copyText(said))
   // A job's line comes with the reply: not while the working line still stands where it will be.
   const tiled = working === undefined
   // Each job at the place of its card among the parts, or after them (-1).
@@ -140,7 +151,12 @@ export function Answer({
         if (part.type === 'text') {
           return (
             <div key={`text-${index}`} aria-live={live ? 'polite' : undefined}>
-              <Markdown text={part.text} live={caret && index === said.length - 1} />
+              <Markdown
+                text={part.text}
+                live={caret && index === said.length - 1}
+                sources={sources}
+                onOpen={onOpen}
+              />
             </div>
           )
         }
@@ -169,6 +185,7 @@ export function Answer({
         <JobStatus key={each.job.id} shown={each} />
       ))}
       {working !== undefined && !doing && <WorkingLine sentence={working} />}
+      {finished && <SourceTags sources={sources} onOpen={onOpen} />}
       {ending && <EndingLine ending={ending} onRetry={onRetry} />}
       {finished && copy !== '' && <CopyAnswer text={copy} />}
     </div>

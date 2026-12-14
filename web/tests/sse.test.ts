@@ -59,7 +59,7 @@ describe('readEvents', () => {
   })
 
   it('skips an event kind the contract does not name', async () => {
-    const events = await collect(streamOf([sse(1, 'sources', { n: 1 }), sse(2, 'delta', { text: 'a' })]))
+    const events = await collect(streamOf([sse(1, 'mentions', { n: 1 }), sse(2, 'delta', { text: 'a' })]))
     expect(events).toEqual([{ id: 2, event: 'delta', data: { text: 'a' } }])
   })
 

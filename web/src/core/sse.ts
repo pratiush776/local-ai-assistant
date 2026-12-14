@@ -12,6 +12,7 @@ const KINDS: ReadonlySet<string> = new Set<TurnEventKind>([
   'show',
   'changed',
   'job',
+  'sources',
   'done',
 ])
 

@@ -1,5 +1,5 @@
 import { readJob } from './api'
-import type { Attachment, DecisionPart, Job, Part, Show, ShownPart, Step, TurnEvent } from './types'
+import type { Attachment, DecisionPart, Job, Part, Show, ShownPart, Source, Step, TurnEvent } from './types'
 
 /** A turn as it is being drawn from its event stream. */
 export interface LiveTurn {
@@ -13,6 +13,8 @@ export interface LiveTurn {
   jobs: Job[]
   /** The steps that ended, in order: those recorded for it, then one per `tool_result`. */
   steps: Step[]
+  /** What the answer used: none until its `sources` event, which comes once before `done`. */
+  sources: Source[]
   /** The sentence of the look-up (or change) in progress, until it is over or another replaces it. */
   label: string | null
   /** The id of the last event applied. Events at or below it are replays and are ignored. */
@@ -68,6 +70,7 @@ export function startTurn(
     parts,
     jobs,
     steps,
+    sources: [],
     label: null,
     lastId: 0,
     ended: false,
@@ -151,6 +154,8 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
       const jobs = known ? turn.jobs.map((j) => (j.id === job.id ? job : j)) : [...turn.jobs, job]
       return { ...next, jobs }
     }
+    case 'sources':
+      return { ...next, sources: Array.isArray(event.data.sources) ? event.data.sources : [] }
     case 'done':
       // An early line no text took the place of is not the answer: the turn went on.
       return {

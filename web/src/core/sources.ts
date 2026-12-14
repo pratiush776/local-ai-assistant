@@ -1,0 +1,91 @@
+import type { Look } from './looks'
+import type { Source } from './types'
+
+/**
+ * A marker the model wrote after a sentence it took from a source: `[n]`, `[n, m]`, and the
+ * spaces before it, which go with it. One followed by `(` is a link's text (`[2](url)`).
+ */
+const MARKER = /\s*\[(\d+(?:\s*,\s*\d+)*)\](?!\()/g
+
+/** A marker still being written at the end of the text: `[1`, `[12, `. */
+const MARKER_BEGUN = /\s*\[\d[\d,\s]*$/
+
+/** The model's numbers of a marker's inside ("2, 7"). */
+const numbersOf = (inside: string): number[] => inside.split(',').map((each) => Number(each.trim()))
+
+/**
+ * `text` cut at its markers: the words between them, and each marker as the model's numbers
+ * it holds, in order. Words are never empty.
+ */
+export function splitMarkers(text: string): (string | number[])[] {
+  const pieces: (string | number[])[] = []
+  let from = 0
+  for (const match of text.matchAll(MARKER)) {
+    if (match.index > from) pieces.push(text.slice(from, match.index))
+    pieces.push(numbersOf(match[1]))
+    from = match.index + match[0].length
+  }
+  if (from < text.length) pieces.push(text.slice(from))
+  return pieces
+}
+
+/** `text` without a marker begun at its end: the answer is still being written. */
+export const withoutBegunMarker = (text: string): string => text.replace(MARKER_BEGUN, '')
+
+/** A fence that opens or closes a code block. */
+const FENCE = /^ {0,3}(`{3,}|~{3,})/
+
+/** A code span: a run of backticks, its code, and the same run again. */
+const CODE_SPAN = /(`+)[\s\S]*?\1/g
+
+/**
+ * The answer's Markdown without its markers, for Copy: code blocks and code spans keep
+ * theirs, and a link's text (`[2](url)`) is no marker.
+ */
+export function withoutMarkers(text: string): string {
+  let fence: string | null = null
+  return text
+    .split('\n')
+    .map((line) => {
+      const opens = FENCE.exec(line)
+      if (fence !== null) {
+        if (opens && opens[1][0] === fence[0] && opens[1].length >= fence.length) fence = null
+        return line
+      }
+      if (opens) {
+        fence = opens[1]
+        return line
+      }
+      let out = ''
+      let from = 0
+      for (const span of line.matchAll(CODE_SPAN)) {
+        out += line.slice(from, span.index).replace(MARKER, '') + span[0]
+        from = span.index + span[0].length
+      }
+      return out + line.slice(from).replace(MARKER, '')
+    })
+    .join('\n')
+}
+
+/** The number the page shows for each of the model's numbers: the source's place in the list, from 1. */
+export const displayNumbers = (sources: readonly Source[]): Map<number, number> =>
+  new Map(sources.map((source, index) => [source.n, index + 1]))
+
+/** Where a press on a source goes: an item in the chat's island, a web page in a new tab, or nowhere. */
+export type SourceTarget = { look: Look } | { url: string } | null
+
+/** The kinds of item Knowledge holds. */
+const KNOWLEDGE: ReadonlySet<string> = new Set(['memory', 'person', 'file'])
+
+/**
+ * Where `source` opens: an email in Mail, at that conversation; a memory, a person or a
+ * file in Knowledge, at that item; a web page at its address, when it is one of the web
+ * (`http`, `https`). Anything else (a past chat, an item gone) is only named.
+ */
+export function sourceTarget(source: Source): SourceTarget {
+  const { ref, url } = source
+  if (ref?.kind === 'mail') return { look: { app: 'mail', list: { tab: null }, open: { ref, pos: null } } }
+  if (ref && KNOWLEDGE.has(ref.kind)) return { look: { app: 'knowledge', list: { tab: null }, open: { ref, pos: null } } }
+  if (url !== null && /^https?:\/\//i.test(url)) return { url }
+  return null
+}

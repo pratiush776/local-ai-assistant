@@ -18,7 +18,7 @@ import { APP_SWITCHER_ID, appName, fitsContent } from '../core/apps'
 import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
-import { lookOfShow } from '../core/looks'
+import { type Look, lookOfShow } from '../core/looks'
 import { momentOf } from '../core/turn'
 import type { Attachment, Job, Part, Screen, ShownList, Step } from '../core/types'
 import {
@@ -82,9 +82,10 @@ function ConversationView({ threadId }: { threadId: string }) {
   const screen = useRef<(() => Screen | null) | null>(null)
   const { phase, shown, folded, unfolding, island } = useIsland(look, splash)
 
-  // Open pressed on a turn's line: once the island is open on what it showed, the focus is on the
-  // app's name there, so a screen reader says the island and its app once; closing the
-  // island from its button or Escape gives the focus back to Open (`shownFrom`).
+  // Open pressed on a turn's line, or a source of an answer: once the island is open on what
+  // it opened, the focus is on the app's name there, so a screen reader says the island and
+  // its app once; closing the island from its button or Escape gives the focus back to the
+  // control pressed (`shownFrom`).
   const shownFrom = useRef<HTMLElement | null>(null)
   const focusShown = useRef(false)
   useEffect(() => {
@@ -190,12 +191,15 @@ function ConversationView({ threadId }: { threadId: string }) {
     return result !== 'busy'
   }
 
-  /** Open pressed on a turn's line: the list or the item the assistant showed opens in this chat's island. */
-  const showList = (show: ShownList, opener: HTMLElement) => {
+  /** A control of a turn pressed (`opener`): `look` opens in this chat's island. */
+  const openLook = (look: Look, opener: HTMLElement) => {
     shownFrom.current = opener
     focusShown.current = true
-    looks.set(threadId, lookOfShow(show))
+    looks.set(threadId, look)
   }
+
+  /** Open pressed on a turn's line: the list or the item the assistant showed opens in this chat's island. */
+  const showList = (show: ShownList, opener: HTMLElement) => openLook(lookOfShow(show), opener)
 
   const answer: AnswerCard = (turn, base, requestId, choice) => {
     following.current = true
@@ -248,6 +252,7 @@ function ConversationView({ threadId }: { threadId: string }) {
                   parts={drawn[index]}
                   jobs={turn.jobs}
                   steps={turn.steps}
+                  sources={turn.sources}
                   ending={endingFor(turn.stopped, turn.ending)}
                   onRetry={
                     last && !running ? () => void send(turn.user, { attachments: turn.user_attachments }) : undefined
@@ -258,6 +263,7 @@ function ConversationView({ threadId }: { threadId: string }) {
                   }
                   pressed={pressed}
                   onShow={showList}
+                  onOpen={openLook}
                 />
               </TurnView>
             )
@@ -272,6 +278,7 @@ function ConversationView({ threadId }: { threadId: string }) {
               onAnswer={(requestId, choice) => answer(entry.turn, entry.base, requestId, choice)}
               pressed={pressed}
               onShow={showList}
+              onOpen={openLook}
             />
           )}
         </div>
@@ -346,6 +353,7 @@ function LiveTurnView({
   onAnswer,
   pressed,
   onShow,
+  onOpen,
 }: {
   threadId: string
   entry: LiveEntry
@@ -355,6 +363,7 @@ function LiveTurnView({
   onAnswer: (requestId: string, answer: 'yes' | 'no') => void
   pressed: string | null
   onShow: (show: ShownList, opener: HTMLElement) => void
+  onOpen: (look: Look, opener: HTMLElement) => void
 }) {
   const { api } = useServices()
   const moment = momentOf(entry.turn)
@@ -394,6 +403,7 @@ function LiveTurnView({
         jobs={entry.turn.jobs}
         jobsArrivedFrom={entry.seededJobs}
         steps={entry.turn.steps}
+        sources={entry.turn.sources}
         live
         early={entry.turn.early !== null}
         working={working}
@@ -405,6 +415,7 @@ function LiveTurnView({
         onAnswer={onAnswer}
         pressed={pressed}
         onShow={onShow}
+        onOpen={onOpen}
       />
     </TurnView>
   )

@@ -37,6 +37,9 @@
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
 //   "tides"        two steps, a web search done and a page that could not be read, then
 //                  the answer: the turn's trail holds both, the second with its cross
+//   "hike"         two look-ups, then an answer that marks what it used ([7], [12], the
+//                  model's numbers) and its `sources` before `done`: Mark's email (Mail)
+//                  and Garden plan.md (Knowledge)
 //   "what's on"    shows today's events, or tomorrow's when the message says "tomorrow",
 //                  or the next 30 days' (a long list, no tab) when it says "month", then
 //                  one line
@@ -197,6 +200,34 @@ const CUT_ANSWER =
 
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 const TIDES_ANSWER = 'High tide is at 4:12 PM. The tide table page could not be read, so that time is from the search.'
+/** The answer that marks its sources: the model's numbers, 7 and 12, which the page shows as 1 and 2. */
+const HIKE_ANSWER =
+  'Mark suggests meeting at 8:00 on Saturday at the island trailhead [7]. Back by lunch leaves the afternoon for the roses, which go in the sunny bed by the fence [12].'
+
+/** What the hike answer used, in the order it first marks them: Mark's email, then the garden plan. */
+function hikeSources() {
+  const email = MAIL[0]
+  return [
+    {
+      n: 7,
+      kind: 'mail',
+      name: "Mark's email",
+      detail: email.subject,
+      text: email.messages[0].text,
+      ref: { kind: 'mail', id: email.id },
+      url: null,
+    },
+    {
+      n: 12,
+      kind: 'file',
+      name: 'Garden plan.md',
+      detail: null,
+      text: 'The climbing roses go in the sunny bed by the fence.',
+      ref: { kind: 'file', id: 'file-garden' },
+      url: null,
+    },
+  ]
+}
 /** Said after the latest emails were shown, in the line's place: it says more than the line. */
 const INBOX_SUMMARY =
   'Two of the five are from Maya about Saturday, and the one from the bank asks you to confirm a payment by Friday.'
@@ -1190,11 +1221,18 @@ const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state ==
 /** @typedef {{ id: string, kind: 'image' | 'audio' | 'video', media_type: string }} Attachment */
 /** A step of a turn as it ended (web/API.md, the event stream's `tool_result`). */
 /** @typedef {{ name: string, line: string, ok: boolean }} Step */
+/** Something the answer used (web/API.md, the event stream's `sources`). */
+/**
+ * @typedef {{
+ *   n: number, kind: string, name: string, detail: string | null, text: string,
+ *   ref: Ref | null, url: string | null
+ * }} Source
+ */
 /**
  * @typedef {{
  *   turn_id: string, user: string, user_attachments: Attachment[], parts: Part[],
- *   reply_attachments: Attachment[], jobIds: string[], steps: Step[], stopped: string | null,
- *   ending: string | null
+ *   reply_attachments: Attachment[], jobIds: string[], steps: Step[], sources: Source[],
+ *   stopped: string | null, ending: string | null
  * }} Turn
  */
 /**
@@ -2151,6 +2189,17 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     at += 300
     say(TIDES_ANSWER)
     done(null)
+  } else if (text.includes('hike')) {
+    call('find_emails', 'Searching your email: hike…')
+    at += LOOKUP_MS
+    result('find_emails', 'Searched your email: hike')
+    call('search_files', 'Searching your files: garden…')
+    at += LOOKUP_MS
+    result('search_files', 'Searched your files: garden')
+    at += 300
+    say(HIKE_ANSWER)
+    steps.push({ at, event: 'sources', data: { sources: hikeSources() } })
+    done(null)
   } else if (text.includes('five')) {
     const corrects = waiting?.decision.kind === 'reminder' ? waiting.decision.request_id : null
     decide(reminderQuestion('5:00 PM', corrects))
@@ -2412,6 +2461,7 @@ class Run {
     if (event === 'show' && data.app !== null) this.turn.parts.push({ type: 'shown', id: data.id })
     if (event === 'job' && !this.turn.jobIds.includes(data.id)) this.turn.jobIds.push(data.id)
     if (event === 'tool_result') this.turn.steps.push({ name: data.name, line: data.line, ok: data.ok })
+    if (event === 'sources') this.turn.sources = data.sources
     if (event === 'done') {
       this.ended = true
       this.endedAt = Date.now()
@@ -2605,6 +2655,7 @@ function answeredTurn(user, answer) {
     reply_attachments: [],
     jobIds: [],
     steps: [],
+    sources: [],
     stopped: null,
     ending: null,
   }
@@ -3611,6 +3662,7 @@ async function handle(req, res) {
       reply_attachments: [],
       jobIds: [],
       steps: [],
+      sources: [],
       stopped: null,
       ending: null,
     }
