@@ -37,8 +37,9 @@ to the backend (the page still calls its own origin).
 | `GET /v0/apps` | The apps the island holds, their tabs (see "The island's apps"). | `{"apps": [AppInfo]}` |
 | `GET /v0/apps/{app}/items?tab=&q=&cursor=` | One batch of an app's list. | `{"rows": [Row], "next", "what"}`; refusals below |
 | `GET /v0/apps/{app}/items/{id}` | One item, open (Mail's email or draft, a Knowledge item). | an open item; refusals below |
-| `POST /v0/apps/{app}/items/{id}/act` | A change made by hand (a reminder ticked, edited or deleted, a memory corrected or erased, a draft edited or deleted). Body `{"action", "thread_id"}`, with `"text"` or `"fields"` for an action that takes them. | `{"changed": [Ref], "line"}`; refusals below |
+| `POST /v0/apps/{app}/items/{id}/act` | A change made by hand (a reminder ticked, edited or deleted, a memory corrected or erased, a draft edited or deleted, a space edited, archived, brought back or deleted, a thing filed into a space or taken out). Body `{"action", "thread_id"}`, with `"text"` or `"fields"` for an action that takes them. | `{"changed": [Ref], "line"}`; refusals below |
 | `POST /v0/apps/knowledge/files` | Adds a file to Knowledge by hand. Body: a multipart form, its `file` part and an optional `thread_id`. | `201` `{"changed": [Ref], "line"}`; refusals below |
+| `POST /v0/apps/knowledge/spaces` | Makes a space in Knowledge by hand. Body `{"name", "description", "thread_id"}`, the last two optional. | `201` `{"changed": [Ref], "line"}`; refusals below |
 | `GET /v0/waiting` | The questions waiting across the chats, oldest first. | `{"waiting": [{"thread_id", "request_id", "title", "thread_title", "refs"}]}` |
 
 - `last_message_at` and `created_at` are ISO 8601 times in UTC.
@@ -529,7 +530,7 @@ is in them, says what the assistant showed and changed, and is told what is on t
 screen with each message.
 
 A **Ref** names one item: `{"kind": "mail" | "draft" | "reminder" | "event" | "memory" |
-"person" | "file", "id": "<string>"}`. A **Row** is an item as a list shows it, with its `ref` and its
+"person" | "file" | "space", "id": "<string>"}`. A **Row** is an item as a list shows it, with its `ref` and its
 `pos`, its position on that list counting from 1 (the number the row shows, the number the
 person says).
 
@@ -537,7 +538,7 @@ person says).
 
 The apps the island can hold, in the order the page lists them. The first tab is where an
 app opens. `kinds`: the kinds of its items' refs; `kind` is the first of them (Knowledge
-holds three kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `actions`: what
+holds four kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `actions`: what
 `.../act` takes. No refusals.
 
 ```json
@@ -558,10 +559,12 @@ holds three kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `acti
     {"app": "clock", "title": "Clock", "kind": "reminder", "kinds": ["reminder"],
      "search": false, "open": false, "actions": [], "tabs": []},
     {"app": "knowledge", "title": "Knowledge", "kind": "memory",
-     "kinds": ["memory", "person", "file"], "search": true, "open": true,
-     "actions": ["correct", "erase"],
-     "tabs": [{"id": "all", "label": "All"}, {"id": "memories", "label": "Memories"},
-              {"id": "people", "label": "People"}, {"id": "files", "label": "Files"}]}
+     "kinds": ["memory", "person", "file", "space"], "search": true, "open": true,
+     "actions": ["correct", "erase", "edit", "archive", "restore", "delete", "file",
+                 "unfile"],
+     "tabs": [{"id": "all", "label": "All"}, {"id": "spaces", "label": "Spaces"},
+              {"id": "memories", "label": "Memories"}, {"id": "people", "label": "People"},
+              {"id": "files", "label": "Files"}]}
   ]
 }
 ```
@@ -571,8 +574,17 @@ know and their files, all of them on its first tab (`all`) and each kind on a ta
 own (`memories`, `people`, `files`). The page alone opens it: the assistant is not told of
 it, has no tool that lists or opens it, and reads a message sent while it is open as one
 sent with no app open (see `screen`). An item's id is its kind and its store's id:
-`memory-12`, `person-3`, `file-<doc id>`, and its ref carries that id:
+`memory-12`, `person-3`, `file-<doc id>`, `space-4`, and its ref carries that id:
 `{"kind": "memory", "id": "memory-12"}`.
+
+**Spaces** (the `spaces` tab) are the person's areas of life ("Health", "Moving house"),
+each a name and what it is for, made by hand (`POST /v0/apps/knowledge/spaces`). Memories,
+people and files are filed into a space by hand (`act`'s `file`, `unfile`); a thing may be
+in several spaces or none; a chat is never filed. A space holds its name, what it is for,
+whether it is archived, and its links, never a copy of what is filed: what is filed stays
+where it is kept, and a space deleted takes only itself and its links. A thing erased or
+deleted (a memory erased, a person or a file removed) leaves the spaces it was in. A space
+is not in `all` or its search: `all` is what Splash keeps.
 
 **Mail's Drafts tab** (`drafts`) lists the person's drafts, the ones Splash wrote for them
 and kept in this Mac's store (not Gmail's drafts), most recently changed first. A draft's
@@ -586,7 +598,8 @@ the drafts on it, as for any list.
 
 ### `GET /v0/apps/{app}/items?tab=&q=&cursor=`
 
-At most one of `tab` and `q`; with neither, the app's first tab. `cursor` is the previous
+At most one of `tab` and `q`, but on Knowledge's `spaces` tab, whose search reads the
+spaces alone (below); with neither, the app's first tab. `cursor` is the previous
 answer's `next`, sent with the same `tab` / `q`. A batch is 25 rows (Clock: all, at most
 20); the page stops at 200 rows. `"next": null` at the list's end. A search may be slow
 (it goes to Gmail): the page shows its waiting state until the answer comes.
@@ -661,15 +674,27 @@ its passages is known), else `null`. While any row of a Knowledge list the page 
 search (`q`) keeps the items of every kind whose words hold the
 search words, in any case: a memory's text; a person's name, other names and labels,
 addresses and current notes; a file's name and title. It reads the words alone (no model
-call, nothing by meaning). `what` is the tab's label in lower case (`"all"`,
+call, nothing by meaning). `what` is the tab's label in lower case (`"all"`, `"spaces"`,
 `"memories"`, `"people"`, `"files"`), or for a search
 `items matching "<the search words>"`.
+
+The `spaces` tab holds the spaces alone, of the same row shape with one key more,
+`archived` (`true` or `false`; no other row has it): the active spaces, the most
+recently changed first, then the archived ones, the same way. `title` is the space's
+name; `line` says `Archived` when it is, how many things are filed in it (`Nothing
+filed`, `1 thing`, `<n> things`), and what it is for on one line, joined by ` · `
+(`Archived · 3 things · Check-ups and the 10K`, `Nothing filed`); `date` when it last
+changed (made, edited, archived, brought back, or something filed into it or taken out);
+`progress` `null`. A search on it (`?tab=spaces&q=`) keeps the spaces whose name or what
+they are for holds the words, in any case, with `what` `spaces matching "<the search
+words>"`; it is the one tab that takes `q` with it. A search with no tab, or with another
+tab, reads what Splash keeps, never a space.
 
 | Case | Answer |
 |---|---|
 | no such app | `404` `{"error": "not_found"}` |
 | `tab` not one of this app's tabs (any `tab` for Clock) | `422` `{"error": "tab"}` |
-| `q` to an app with no search, `q` empty after trimming, or both `tab` and `q` | `422` `{"error": "query"}` |
+| `q` to an app with no search, `q` empty after trimming, or both `tab` and `q` (but Knowledge's `spaces`) | `422` `{"error": "query"}` |
 | `cursor` this backend did not make for this `tab` / `q` | `422` `{"error": "cursor"}` |
 | Gmail not reached (a search, or past the copy's end) | `502` `{"error": "unreachable"}` |
 | Mail with neither Gmail nor the demo mailbox connected, Gmail signed out, or its sign-in not readable (never the Drafts tab) | `409` `{"error": "not_connected"}` |
@@ -771,8 +796,8 @@ knowing the kind:
 }
 ```
 
-`subtitle` may be `null`. `actions`: what `.../act` takes for this item (`[]` for a
-person or a file). A section with nothing to show is left out. The blocks, a closed set
+`subtitle` may be `null`. `actions`: what `.../act` takes for this item. A section with
+nothing to show is left out. The blocks, a closed set
 (the page leaves out a block of a type it does not know):
 
 - `{"type": "text", "text"}`: plain words, shown as plain text.
@@ -791,18 +816,31 @@ What each kind shows:
   that is no longer here` when it is gone); a memory of any other origin has no such
   section. "Linked": a `links` block of the people whose name or another of their names
   is in its text as a whole word, in any case ("Ann" is not in "Anna"), then the files it
-  points to. Actions `correct` and `erase`.
+  points to. "Spaces" (below). Actions `correct`, `erase`, `file` and `unfile`.
 - **A person**: `title` their name; `subtitle` their labels, joined by commas, or `null`.
   "How to reach them": a `lines` block, each address `{"label": "Email" | "Phone",
   "value", "state": "Confirmed" | "Not confirmed"}`. "Notes": a `text` block for each
   current note, then a `lines` block of the notes Splash proposed that wait for a yes
   (`{"label": "New note", "value", "state": "Waiting for your yes"}`). "Memories that
   mention them": a `links` block (the same rule for names). "Related": a `links` block to
-  each person linked to them, `line` saying how ("Mark is Dana's manager"). No actions.
+  each person linked to them, `line` saying how ("Mark is Dana's manager"). "Spaces"
+  (below). Actions `file` and `unfile`.
 - **A file**: `title` its name; `subtitle` `Added <day> · <state>`, the state one of
   `Being read`, `Could not be read`, `Held for your review`, `Replaced by a newer version`,
   `Ready`. "Memories from it": a `links` block of the memories it is the source of or that
-  point to it. No passage of the file is sent. No actions.
+  point to it. No passage of the file is sent. "Spaces" (below). Actions `file` and
+  `unfile`.
+- **A space**: `title` its name; `subtitle` `Archived` while it is, else `null`. "What
+  it's for": a `text` block of what it is for, as the person wrote it (lines kept); none
+  when it is empty. "In this space": a `links` block of the people filed in it, then one
+  of the memories, then one of the files (a group with nothing is left out), each the
+  most recently filed first, `line` as the thing's row has it; with nothing filed, a
+  `text` block `Nothing is filed here yet.`. Actions `edit`, `archive` (`restore` while
+  it is archived) and `delete`.
+
+"Spaces", last on a memory, a person or a file opened: a `links` block of the spaces it
+is filed in, in the `spaces` tab's order, `line` as the space's row has it; none when it
+is in none. A link whose thing is gone is not shown (and is taken away when it is met).
 
 ### `POST /v0/apps/{app}/items/{id}/act`
 
@@ -849,8 +887,10 @@ The quiet line is recorded under the chat's latest turn and reads back as that t
 part: `{"type": "hand", "line": "You marked \"Call the bank\" done.", "refs":
 [{"kind": "reminder", "id": "42"}]}`. The page draws it as one muted line, no bubble.
 
-Knowledge changes a memory only (an action on a person or a file is a `422`
-`{"error": "action"}`). The call does not ask: the page asks the person first.
+Knowledge corrects and erases a memory, changes a space, and files a memory, a person or
+a file into a space (an action of another kind of item is a `422` `{"error":
+"action"}`: `correct` of a person, `archive` of a memory, `file` of a space). The call
+does not ask: the page asks the person first.
 
 - `{"action": "erase"}` erases the memory: `{"changed": [{"kind": "memory", "id":
   "memory-12"}], "line": "You erased a memory."}`. Its words are overwritten in the
@@ -882,6 +922,47 @@ No line names the memory's text. Besides the refusals above:
 | the memory changed since the call read it (Splash rewrote it meanwhile) | `409` `{"error": "changed"}` |
 | `correct` with words another memory already says | `409` `{"error": "exists"}` |
 | `correct` while the model server is not reached | `502` `{"error": "unreachable"}` |
+
+A space, by its ref (`space-4`). The line names the space by its name, as the person
+wrote it:
+
+- `{"action": "edit", "fields": {"name": "Fitness", "description": "Running and the
+  gym"}}` puts either or both, checked as a space made checks them, in its place:
+  `"line": "You renamed Health to Fitness."` when the name changed, else `"You changed
+  what Health is about."`.
+- `{"action": "archive"}`: `"line": "You archived Health."`. An archived space keeps
+  what is filed in it, is listed after the active ones, and takes no new filing; a thing
+  is still taken out of it. `{"action": "restore"}` brings it back: `"line": "You
+  brought Health back."`.
+- `{"action": "delete"}` deletes the space and its links; what was filed in it stays in
+  Knowledge: `"line": "You deleted the space Health."`. Its name and what it was for are
+  overwritten in the database file (and its write-ahead log), as a memory's erase
+  overwrites. The page asks first: "Delete this space? What's filed in it stays in
+  Knowledge."
+
+A memory, a person or a file, by its ref, with the space's id as `text`
+(`{"action": "file", "text": "space-4"}`): filed into it by the person, or taken out
+(`unfile`). `changed` is the thing's ref, then the space's: `{"changed": [{"kind":
+"memory", "id": "memory-12"}, {"kind": "space", "id": "space-4"}], "line": "You added a
+memory to Health."}`. The lines: `You added a memory to Health.`, `You added Dr. Okoye
+to Health.`, `You added 10K plan.pdf to Health.`, and `You took a memory out of
+Health.` (`You took Dr. Okoye out of Health.`, and for a file the same); a person by
+their name, a file by its name, a memory never by its text.
+
+| Case | Answer |
+|---|---|
+| `edit` with no `fields`, or a field other than `name` and `description` | `422` `{"error": "fields"}` |
+| `edit` with a name or what it is for that a space made can not take (see `POST /v0/apps/knowledge/spaces`) | `422` `{"error": "text"}` |
+| `edit` with both as they are | `422` `{"error": "unchanged"}` |
+| `edit` with a name another space has, in any case | `409` `{"error": "exists"}` |
+| `archive` of an archived space, `restore` of an active one, or the space changed since the call read it | `409` `{"error": "changed"}` |
+| `file` or `unfile` whose `text` is not a space's id (`space-<n>`) | `422` `{"error": "text"}` |
+| `file` into a space that is gone or archived, or that holds the thing already; `unfile` from one that is gone or does not hold it | `409` `{"error": "changed"}` |
+
+The page says `exists` under the form ("There's already a space with that name."),
+`text` there too ("A space needs a name." / "That's too long."), `changed` where the
+island says what failed ("This space just changed. Look at it again."), and closes a
+form refused `unchanged`, saying nothing.
 
 Mail changes a draft only (an action on an email is a `422` `{"error": "action"}`), with
 the same checks Splash's own `update_draft` makes. The call does not ask: the page asks
@@ -1105,6 +1186,31 @@ anything else. As a file of the list the page shows ends being read (its `progre
 the page reads its item and says, politely and once, "<name> is ready." or "<name> could
 not be read." (nothing for another state).
 
+### `POST /v0/apps/knowledge/spaces`
+
+A space made by hand, from the Spaces tab's "New space" (or "New space…" on a thing
+opened, which then files the thing into it with `act`). The body: `name`, what it is for
+(`description`, optional; none is `""`), and the optional `thread_id` naming the chat on
+the screen, where the quiet line is written, as `act` writes one:
+
+```json
+{"changed": [{"kind": "space", "id": "space-4"}], "line": "You made the space Health."}
+```
+
+`line` is `null` as for `act`. The space is at the top of the `spaces` tab, with nothing
+filed. Its name is kept trimmed, 1 to 60 characters on one line (no control character);
+no two spaces have one name, in any case ("health" is "Health"). What it is for is kept
+trimmed, at most 500 characters, its lines kept (no other control character). Both are
+the person's own words: the assistant reads them as the person's.
+
+| Case | Answer |
+|---|---|
+| `thread_id` present and not a string | `422` `{"error": "thread_id"}` |
+| a name that is not words, empty after trimming, over 60 characters or of two lines; what it is for not words, over 500 characters, or holding a control character | `422` `{"error": "text"}` |
+| a name another space has, in any case | `409` `{"error": "exists"}` |
+| a turn runs in the chat `thread_id` names, or it is being saved | `409` `{"error": "busy"}` |
+| Splash is away making a video | `409` `{"error": "away"}` |
+
 ### `GET /v0/waiting`
 
 The questions waiting across all chats, oldest first. A question about nothing that
@@ -1160,7 +1266,8 @@ With a message (`POST /v0/threads/{id}/messages`), while an app is open:
   was when it was typed.
 - A ref the backend can not find is dropped, and the model is told that item is gone.
 - While Knowledge is open, the page sends its screen as for any app (`"what": {"tab":
-  "all"}`, another of its tabs, or `{"q": ...}`, its rows' refs of any of its kinds). It is checked the same,
+  "all"}`, another of its tabs, or `{"q": ...}`, its rows' refs of any of its kinds, a
+  space's too). It is checked the same,
   then read as `"screen": null`: the assistant is told nothing of Knowledge, and nothing
   is kept.
 - `422` `{"error": "screen"}` (nothing is started) when `screen` is not that shape: an

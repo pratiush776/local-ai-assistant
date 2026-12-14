@@ -19,6 +19,7 @@ from pydantic import Field, field_validator
 
 from ..knowledge.rag import embed
 from ..models import gateway
+from ..spaces import store as spaces
 from ..storage import APP_DB_PATH
 from .memory import FactCandidate, StoredFact, decide_write
 
@@ -438,9 +439,10 @@ def _delete(
     memory_id: int, expected: StoredFact | None, path: Path, *, mark: bool
 ) -> bool:
     """Delete the memory (only while it is the version `expected`, when given), its
-    words and vector overwritten in the file. With `mark`, in the same transaction, a
-    mark is left on the chat it came from (`_mark`). A write-ahead log the file keeps
-    is the caller's to empty (`storage.empty_write_ahead_log`)."""
+    words and vector overwritten in the file, and its links to the spaces it is filed
+    in (`spaces.unlink`). With `mark`, in the same transaction, a mark is left on the
+    chat it came from (`_mark`). A write-ahead log the file keeps is the caller's to
+    empty (`storage.empty_write_ahead_log`)."""
     where, params = "id = ?", [memory_id]
     if expected is not None:
         where += " AND observed_at = ?"
@@ -454,6 +456,7 @@ def _delete(
         ).fetchone()
         if row is None:
             return False
+        spaces.unlink(db, "memory", [memory_id])
         if mark:
             _mark(db, row["source_trace_id"], row["embedding"])
     return True
@@ -479,15 +482,20 @@ def erase_memory(
 
 def forget_pointers(doc_id: str, *, path: Path = APP_DB_PATH) -> int:
     """Delete every memory that points at the document `doc_id` alone, overwritten in
-    the file as `delete_memory` overwrites. A pointer that also points at other
-    documents is left as it is. Returns how many went."""
+    the file as `delete_memory` overwrites, with its links to spaces. A pointer that
+    also points at other documents is left as it is. Returns how many went."""
     if not path.exists():
         return 0
     with _connect(path) as db:
-        gone = db.execute(
-            "DELETE FROM memories WHERE points_to = ?", (_dump_points_to({doc_id}),)
-        ).rowcount
-    return gone
+        gone = [
+            row["id"]
+            for row in db.execute(
+                "DELETE FROM memories WHERE points_to = ? RETURNING id",
+                (_dump_points_to({doc_id}),),
+            ).fetchall()
+        ]
+        spaces.unlink(db, "memory", gone)
+    return len(gone)
 
 
 def has_erased(thread_id: str, *, path: Path = APP_DB_PATH) -> bool:

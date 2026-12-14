@@ -103,9 +103,14 @@
 // (`connections/gmail/signout`), Mail's reads are refused (409 `not_connected`). A reminder
 // is ticked done or not done by hand (`…/act`): the store changes at once (every chat sees
 // it), and the chat named by `thread_id` gets its quiet line as the last part of its latest
-// turn. Knowledge's list (38 memories, 5 people, 4 files; two files being read, one of
+// turn. Knowledge's list (39 memories, 5 people, 5 files; two files being read, one of
 // unknown size) is searched in its words; a memory is corrected or erased by hand, the
-// same way, and `actOnKnowledge` lists the words that make a correction refused. A file is
+// same way, and `actOnKnowledge` lists the words that make a correction refused. Its
+// Spaces tab holds Health (Dr. Okoye, two memories and 10K plan.pdf), Moving house (one
+// memory) and Old flat (archived, one memory), searched in their names and what they are
+// for; a space is made by hand (`POST /v0/apps/knowledge/spaces`, `makeSpace`), edited,
+// archived, brought back or deleted (`changeSpace`), and a memory, a person or a file is
+// filed into one or taken out (`fileIn`), each listing its refusals. A file is
 // added by hand (`POST /v0/apps/knowledge/files`, `addKnowledgeFile`): it goes through the
 // four stages of its reading in about five seconds, then is ready; its refusals are
 // scripted there. Mail's Drafts tab lists three drafts (one a reply to an email the copy
@@ -867,8 +872,10 @@ const GARDEN = [
  * have their names (the first is shown), labels, addresses, notes, notes that wait for a
  * yes, and the people they are related to; memories their words, where they came from
  * (`source`: a chat by title, a file by id, or `null`) and the files they point to; files
- * their name, title, state, and how far a file being read is. Every name and address is
- * invented.
+ * their name, title, state, and how far a file being read is; spaces their name, what
+ * they are for, active or archived, when they last changed (`date`) and the things filed
+ * in them (`links`, by kind and id, the most recently filed first). Every name and address
+ * is invented.
  */
 function knowledgeAtStart() {
   const people = [
@@ -912,6 +919,7 @@ function knowledgeAtStart() {
     { id: 'file-quote', name: 'Bayline Movers quote.pdf', title: 'Moving quote', date: momentAgo(0, 2), state: 'Being read', reading: { stage: 'Waiting to be read, stage 1 of 4', done: 0, of: 0 } },
     { id: 'file-lease', name: 'Lease 2026.pdf', title: 'Residential lease, 18 Alder Street', date: momentAgo(40), state: 'Ready', reading: null },
     { id: 'file-garden', name: 'Garden plan.md', title: 'Garden plan', date: momentAgo(8), state: 'Ready', reading: null },
+    { id: 'file-10k', name: '10K plan.pdf', title: 'Fourteen weeks to a 10K', date: momentAgo(30), state: 'Ready', reading: null },
   ]
   const memories = [
     { text: 'Your dentist is Dr. Okoye at Harbor Dental.', source: { chat: 'Dentist appointment' }, points: [], date: momentAgo(2) },
@@ -928,16 +936,39 @@ function knowledgeAtStart() {
       points: index === 0 ? ['file-garden'] : [],
       date: momentAgo(5, 60 + index * 7),
     })),
+    // memory-39, last so that the ids before it stay as they were
+    { text: 'Your knee hurts at around 3 km, so runs stay at 3 km for now.', source: null, points: [], date: momentAgo(10) },
   ].map((memory, index) => ({ id: `memory-${index + 1}`, ...memory }))
+  const spaces = [
+    {
+      id: 'space-1', name: 'Health', description: 'Check-ups, my knee, and training for a 10K in April.',
+      state: 'active', date: momentAgo(0, 20),
+      links: [{ kind: 'file', id: 'file-10k' }, { kind: 'memory', id: 'memory-39' }, { kind: 'memory', id: 'memory-1' }, { kind: 'person', id: 'person-4' }],
+    },
+    {
+      id: 'space-2', name: 'Moving house', description: 'Leaving 18 Alder Street by the end of February.',
+      state: 'active', date: momentAgo(1), links: [{ kind: 'memory', id: 'memory-4' }],
+    },
+    {
+      id: 'space-3', name: 'Old flat', description: 'The flat before this one.',
+      state: 'archived', date: momentAgo(30), links: [{ kind: 'memory', id: 'memory-8' }],
+    },
+  ]
   return {
     people: people.map((person) => ({ kind: 'person', ...person })),
     memories: memories.map((memory) => ({ kind: 'memory', ...memory })),
     files: files.map((file) => ({ kind: 'file', ...file })),
+    spaces: spaces.map((space) => ({ kind: 'space', ...space })),
   }
 }
 
-/** Knowledge's store: one for every chat, changed in place by a correction or an erase. */
-let knowledge = { people: [], memories: [], files: [] }
+/** Knowledge's store: one for every chat, changed in place by a change by hand. */
+let knowledge = { people: [], memories: [], files: [], spaces: [] }
+/** The last space made; a space's id is never given again, as the backend's are not. */
+let lastSpace = 3
+/** A space's name and what it is for, at most, in characters (web/API.md). */
+const MOST_SPACE_NAME = 60
+const MOST_SPACE_ABOUT = 500
 
 /** The kinds of file Knowledge takes, and its largest (web/API.md). */
 const FILE_KINDS = ['.pdf', '.md', '.txt']
@@ -950,8 +981,54 @@ const readingTimers = new Set()
 const addedFiles = new Map()
 let lastFile = 0
 
-/** Every Knowledge item, of any kind. */
+/** Every Knowledge item Splash keeps (no space), of any kind. */
 const knowledgeItems = () => [...knowledge.memories, ...knowledge.people, ...knowledge.files]
+
+/** What is filed in a space, the most recently filed first: a link whose thing is gone is taken away when met. */
+function filedIn(space) {
+  space.links = space.links.filter(({ id }) => knowledgeItems().some((item) => item.id === id))
+  return space.links.map(({ id }) => knowledgeItems().find((item) => item.id === id))
+}
+
+/** The spaces a thing is in, in the Spaces tab's order. */
+const spacesOf = (item) => spacesList(null).filter((space) => filedIn(space).includes(item))
+
+/** How many things a space holds, in words. */
+const filedWords = (n) => (n === 0 ? 'Nothing filed' : n === 1 ? '1 thing' : `${n} things`)
+
+/** A space's name as kept: trimmed, 1 to 60 characters, no control character; null otherwise. */
+function spaceName(text) {
+  if (typeof text !== 'string') return null
+  const kept = text.trim()
+  const n = [...kept].length
+  const control = [...kept].some((c) => c.charCodeAt(0) < 32 || (c.charCodeAt(0) >= 127 && c.charCodeAt(0) < 160))
+  return n < 1 || n > MOST_SPACE_NAME || control ? null : kept
+}
+
+/** What a space is for, as kept: trimmed, at most 500 characters, lines but no other control character; null otherwise. */
+function spaceAbout(text) {
+  if (typeof text !== 'string') return null
+  const kept = text.trim()
+  const control = [...kept].some((c) => c !== '\n' && (c.charCodeAt(0) < 32 || (c.charCodeAt(0) >= 127 && c.charCodeAt(0) < 160)))
+  return [...kept].length > MOST_SPACE_ABOUT || control ? null : kept
+}
+
+/** Whether another space than `space` has the name, in any case. */
+const nameTaken = (name, space = null) =>
+  knowledge.spaces.some((each) => each !== space && each.name.toLowerCase() === name.toLowerCase())
+
+/** The spaces, the active ones first, each the most recently changed first; with `q`, those whose name or what they are for holds it. */
+function spacesList(q) {
+  const words = q?.toLowerCase() ?? null
+  return knowledge.spaces
+    .filter((space) => words === null || [space.name, space.description].some((text) => text.toLowerCase().includes(words)))
+    .sort(
+      (a, b) =>
+        (a.state === 'archived') - (b.state === 'archived') ||
+        b.date.localeCompare(a.date) ||
+        b.id.localeCompare(a.id, 'en', { numeric: true }),
+    )
+}
 
 /** The chat a memory came from, found by its title among the chats there are now. */
 const chatTitled = (title) => [...threads.values()].find((thread) => thread.title === title)
@@ -984,15 +1061,32 @@ function knowledgeLine(item) {
     if (item.proposed.length === 0) return label ?? ''
     return label ? `${label}, a change waits for your yes` : 'A change waits for your yes'
   }
+  if (item.kind === 'space') {
+    const about = item.description.replace(/\s+/g, ' ')
+    return [...(item.state === 'archived' ? ['Archived'] : []), filedWords(filedIn(item).length), ...(about ? [about] : [])].join(' · ')
+  }
   return item.reading ? item.reading.stage : `Added ${dayOfMoment(item.date)}`
 }
 
 /** A link to `item` in an item opened: its title and its row's line (or `line`). */
 const linkTo = (item, line = knowledgeLine(item)) => ({
   ref: { kind: item.kind, id: item.id },
-  title: item.kind === 'person' ? item.names[0] : item.kind === 'file' ? item.name : item.text,
+  title: knowledgeTitle(item),
   line,
 })
+
+/** A Knowledge item's title, as its row has it. */
+function knowledgeTitle(item) {
+  if (item.kind === 'person') return item.names[0]
+  if (item.kind === 'file') return item.name
+  return item.kind === 'space' ? item.name : item.text
+}
+
+/** The section of the spaces a thing is in; none when it is in none. */
+function inSpaces(item) {
+  const held = spacesOf(item).map((space) => linkTo(space))
+  return { heading: 'Spaces', blocks: held.length > 0 ? [{ type: 'links', items: held }] : [] }
+}
 
 /** The sections that hold something, as an item opened has them. */
 const sections = (...all) => all.filter((section) => section.blocks.length > 0)
@@ -1000,6 +1094,22 @@ const sections = (...all) => all.filter((section) => section.blocks.length > 0)
 /** A Knowledge item opened (web/API.md), one shape whatever its kind. */
 function knowledgeOpen(item) {
   const ref = { kind: item.kind, id: item.id }
+  if (item.kind === 'space') {
+    const things = filedIn(item)
+    const groups = ['person', 'memory', 'file']
+      .map((kind) => things.filter((thing) => thing.kind === kind))
+      .filter((group) => group.length > 0)
+      .map((group) => ({ type: 'links', items: group.map((thing) => linkTo(thing)) }))
+    const archived = item.state === 'archived'
+    return {
+      ref, kind: 'space', title: item.name, subtitle: archived ? 'Archived' : null,
+      sections: sections(
+        { heading: "What it's for", blocks: item.description ? [{ type: 'text', text: item.description }] : [] },
+        { heading: 'In this space', blocks: groups.length > 0 ? groups : [{ type: 'text', text: 'Nothing is filed here yet.' }] },
+      ),
+      actions: ['edit', archived ? 'restore' : 'archive', 'delete'],
+    }
+  }
   if (item.kind === 'memory') {
     const { source } = item
     let origin = []
@@ -1022,8 +1132,9 @@ function knowledgeOpen(item) {
       sections: sections(
         { heading: 'Where it came from', blocks: origin },
         { heading: 'Linked', blocks: linked.length > 0 ? [{ type: 'links', items: linked }] : [] },
+        inSpaces(item),
       ),
-      actions: ['correct', 'erase'],
+      actions: ['correct', 'erase', 'file', 'unfile'],
     }
   }
   if (item.kind === 'person') {
@@ -1047,15 +1158,19 @@ function knowledgeOpen(item) {
         { heading: 'Notes', blocks: notes },
         { heading: 'Memories that mention them', blocks: mentions.length > 0 ? [{ type: 'links', items: mentions }] : [] },
         { heading: 'Related', blocks: related.length > 0 ? [{ type: 'links', items: related }] : [] },
+        inSpaces(item),
       ),
-      actions: [],
+      actions: ['file', 'unfile'],
     }
   }
   const from = knowledge.memories.filter((memory) => memory.source?.file === item.id || memory.points.includes(item.id))
   return {
     ref, kind: 'file', title: item.name, subtitle: `Added ${dayOfMoment(item.date)} · ${item.state}`,
-    sections: sections({ heading: 'Memories from it', blocks: from.length > 0 ? [{ type: 'links', items: from.map((memory) => linkTo(memory)) }] : [] }),
-    actions: [],
+    sections: sections(
+      { heading: 'Memories from it', blocks: from.length > 0 ? [{ type: 'links', items: from.map((memory) => linkTo(memory)) }] : [] },
+      inSpaces(item),
+    ),
+    actions: ['file', 'unfile'],
   }
 }
 
@@ -1082,15 +1197,22 @@ function knowledgeList(q) {
 }
 
 /** The kinds an item may be of, on the wire. */
-const KINDS = ['mail', 'draft', 'reminder', 'event', 'memory', 'person', 'file']
+const KINDS = ['mail', 'draft', 'reminder', 'event', 'memory', 'person', 'file', 'space']
 
-/** Knowledge's tabs: everything it keeps, then each kind alone, newest first. */
+/**
+ * Knowledge's tabs: everything Splash keeps, the spaces (listed by `spacesList`), then each
+ * kind alone, newest first.
+ */
 const KNOWLEDGE_TABS = [
   { id: 'all', label: 'All', words: 'all', keep: () => true },
+  { id: 'spaces', label: 'Spaces', words: 'spaces', keep: (item) => item.kind === 'space' },
   { id: 'memories', label: 'Memories', words: 'memories', keep: (item) => item.kind === 'memory' },
   { id: 'people', label: 'People', words: 'people', keep: (item) => item.kind === 'person' },
   { id: 'files', label: 'Files', words: 'files', keep: (item) => item.kind === 'file' },
 ]
+
+/** The tabs, by app, whose search reads the tab's own items alone (`?tab=&q=`, web/API.md). */
+const SEARCHED_TABS = { knowledge: ['spaces'] }
 
 /**
  * The apps the island holds, in the order the page lists them, each over its store:
@@ -1198,19 +1320,23 @@ const APPS = {
   knowledge: {
     title: 'Knowledge',
     kind: 'memory',
-    kinds: ['memory', 'person', 'file'],
+    kinds: ['memory', 'person', 'file', 'space'],
     search: true,
-    actions: ['correct', 'erase'],
+    actions: ['correct', 'erase', 'edit', 'archive', 'restore', 'delete', 'file', 'unfile'],
     tabs: KNOWLEDGE_TABS,
-    find: (id) => knowledgeItems().find((item) => item.id === id),
-    // A search reads every kind, whatever the tab.
-    list: (tab, q) => (q === null ? knowledgeList(null).filter(KNOWLEDGE_TABS.find((t) => t.id === tab).keep) : knowledgeList(q)),
+    find: (id) => [...knowledgeItems(), ...knowledge.spaces].find((item) => item.id === id),
+    // A search reads every kind Splash keeps, whatever the tab, but the Spaces tab's its spaces.
+    list: (tab, q) => {
+      if (tab === 'spaces') return spacesList(q)
+      return q === null ? knowledgeList(null).filter(KNOWLEDGE_TABS.find((t) => t.id === tab).keep) : knowledgeList(q)
+    },
     fields: (item) => ({
       kind: item.kind,
-      title: item.kind === 'person' ? item.names[0] : item.kind === 'file' ? item.name : item.text,
+      title: knowledgeTitle(item),
       line: knowledgeLine(item),
       date: item.date,
       progress: item.kind === 'file' && item.reading ? { done: item.reading.done, of: item.reading.of } : null,
+      ...(item.kind === 'space' ? { archived: item.state === 'archived' } : {}),
     }),
     open: knowledgeOpen,
   },
@@ -1218,6 +1344,7 @@ const APPS = {
 
 /** The app's own words for a list: its tab's, the person's search's, or its list with neither. */
 function wordsOf(app, tab, q) {
+  if (q !== null && tab === 'spaces') return `spaces matching "${q}"`
   if (q !== null) return app === 'knowledge' ? `items matching "${q}"` : `emails matching "${q}"`
   if (tab !== null) return APPS[app].tabs.find((t) => t.id === tab).words
   if (app === 'reminders') return 'reminders still open'
@@ -2712,6 +2839,7 @@ function seed() {
   }
 
   knowledge = knowledgeAtStart()
+  lastSpace = 3
 }
 
 /** @returns {Turn} */
@@ -2972,11 +3100,12 @@ async function listItems(res, name, params) {
   const app = APPS[name]
   const tabbed = params.has('tab')
   const searched = params.has('q')
-  if (tabbed && searched) return json(res, 422, { error: 'query' })
+  const searchedTab = tabbed && (SEARCHED_TABS[name] ?? []).includes(params.get('tab'))
+  if (tabbed && searched && !searchedTab) return json(res, 422, { error: 'query' })
   if (tabbed && !app.tabs.some((t) => t.id === params.get('tab'))) return json(res, 422, { error: 'tab' })
   const q = searched ? params.get('q').trim() : null
   if (searched && (!app.search || !q)) return json(res, 422, { error: 'query' })
-  const tab = searched || app.tabs.length === 0 ? null : (params.get('tab') ?? app.tabs[0].id)
+  const tab = searchedTab ? params.get('tab') : searched || app.tabs.length === 0 ? null : (params.get('tab') ?? app.tabs[0].id)
   let offset = 0
   if (params.has('cursor')) {
     offset = offsetOf(params.get('cursor'), name, tab, q)
@@ -3284,31 +3413,58 @@ async function actOnDraft(req, res, id) {
 /** The note of a send Gmail was marked to confirm and did not (the backend's `mail_view.UNASKED_NOTE`). */
 const QUIET_NOTE = "Sent. Gmail didn't ask to confirm this time, so Splash will ask you itself before the next send."
 
+/** The quiet line of a hand change in the chat on the screen, as `act` writes a tick's; the line written or null. */
+function handLine(thread, line, refs) {
+  const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined
+  if (turn) turn.parts.push({ type: 'hand', line, refs })
+  return turn ? line : null
+}
+
 /**
- * A memory corrected or erased by hand (web/API.md): changed at once, and the quiet line
- * written as `act` writes a tick's. A person or a file takes no action. Scripted refusals
- * of a correction, besides the shape of its words (none, or over 2,000 characters: `text`)
- * and the memory's own words (`unchanged`): another memory's words (`exists`); words
- * holding "meanwhile" (Splash rewrites the memory first: `changed`); words holding
- * "unreachable" (the embedding model not reached: 502).
+ * A change by hand in Knowledge (web/API.md), made at once, and the quiet line written as
+ * `act` writes a tick's. A memory is corrected or erased (its links go with it); a space
+ * is edited, archived, brought back or deleted (`changeSpace`); a memory, a person or a
+ * file is filed into a space or taken out (`fileIn`). An action of another kind of item is
+ * `action`. Scripted refusals of a correction, besides the shape of its words (none, or
+ * over 2,000 characters: `text`) and the memory's own words (`unchanged`): another
+ * memory's words (`exists`); words holding "meanwhile" (Splash rewrites the memory first:
+ * `changed`); words holding "unreachable" (the embedding model not reached: 502).
  */
 async function actOnKnowledge(req, res, id) {
   const item = APPS.knowledge.find(id)
   if (!item) return json(res, 404, { error: 'not_found' })
   const body = await readJson(req)
-  if (item.kind !== 'memory' || !APPS.knowledge.actions.includes(body.action)) return json(res, 422, { error: 'action' })
+  if (!APPS.knowledge.actions.includes(body.action)) return json(res, 422, { error: 'action' })
   if (Object.hasOwn(body, 'thread_id') && typeof body.thread_id !== 'string') {
     return json(res, 422, { error: 'thread_id' })
   }
   if (Object.hasOwn(body, 'text') && typeof body.text !== 'string') return json(res, 422, { error: 'text' })
-  const ref = { kind: 'memory', id }
+  const { fields } = body
+  if (
+    Object.hasOwn(body, 'fields') &&
+    fields !== null &&
+    (typeof fields !== 'object' || Array.isArray(fields) || Object.values(fields).some((v) => typeof v !== 'string'))
+  ) {
+    return json(res, 422, { error: 'fields' })
+  }
+  const ref = { kind: item.kind, id }
   if (isWaiting(ref)) return json(res, 409, { error: 'waiting' })
   const thread = body.thread_id === undefined ? undefined : threads.get(body.thread_id)
   if (thread && running(thread)) return json(res, 409, { error: 'busy' })
   if (away) return json(res, 409, { error: 'away' })
+  if (body.action === 'file' || body.action === 'unfile') {
+    if (item.kind === 'space') return json(res, 422, { error: 'action' })
+    return fileIn(res, item, body, thread)
+  }
+  if (['edit', 'archive', 'restore', 'delete'].includes(body.action)) {
+    if (item.kind !== 'space') return json(res, 422, { error: 'action' })
+    return changeSpace(res, item, body, thread)
+  }
+  if (item.kind !== 'memory') return json(res, 422, { error: 'action' })
   let line
   if (body.action === 'erase') {
     knowledge.memories = knowledge.memories.filter((memory) => memory !== item)
+    for (const space of knowledge.spaces) space.links = space.links.filter((link) => link.id !== id)
     line = 'You erased a memory.'
   } else {
     const words = (body.text ?? '').trim()
@@ -3327,9 +3483,96 @@ async function actOnKnowledge(req, res, id) {
     item.date = new Date().toISOString()
     line = 'You corrected a memory.'
   }
-  const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined
-  if (turn) turn.parts.push({ type: 'hand', line, refs: [ref] })
-  return json(res, 200, { changed: [ref], line: turn ? line : null })
+  return json(res, 200, { changed: [ref], line: handLine(thread, line, [ref]) })
+}
+
+/**
+ * A space edited (`fields`: its `name`, its `description`, either or both), archived,
+ * brought back or deleted (its links with it; what was filed stays). Refused: fields of
+ * another name or none (`fields`), words a space can not take (`text`), both as they are
+ * (`unchanged`), another space's name in any case (409 `exists`), archived when it is or
+ * brought back when it is active (409 `changed`).
+ */
+function changeSpace(res, space, body, thread) {
+  const ref = { kind: 'space', id: space.id }
+  const before = space.name
+  let line
+  if (body.action === 'edit') {
+    const fields = body.fields ?? {}
+    const names = Object.keys(fields)
+    if (names.length === 0 || names.some((name) => name !== 'name' && name !== 'description')) {
+      return json(res, 422, { error: 'fields' })
+    }
+    const name = spaceName(fields.name ?? space.name)
+    const about = spaceAbout(fields.description ?? space.description)
+    if (name === null || about === null) return json(res, 422, { error: 'text' })
+    if (name === space.name && about === space.description) return json(res, 422, { error: 'unchanged' })
+    if (nameTaken(name, space)) return json(res, 409, { error: 'exists' })
+    space.name = name
+    space.description = about
+    line = name === before ? `You changed what ${name} is about.` : `You renamed ${before} to ${name}.`
+  } else if (body.action === 'delete') {
+    knowledge.spaces = knowledge.spaces.filter((each) => each !== space)
+    line = `You deleted the space ${before}.`
+  } else {
+    const state = body.action === 'archive' ? 'archived' : 'active'
+    if (space.state === state) return json(res, 409, { error: 'changed' })
+    space.state = state
+    line = state === 'archived' ? `You archived ${before}.` : `You brought ${before} back.`
+  }
+  space.date = new Date().toISOString()
+  return json(res, 200, { changed: [ref], line: handLine(thread, line, [ref]) })
+}
+
+/**
+ * A memory, a person or a file filed into the space `text` names (`space-<id>`), or taken
+ * out; the thing's ref and the space's. Refused: a `text` that names no space's id
+ * (`text`); a space that is gone, archived (for a filing) or already holding the thing (for
+ * a filing) or not (for a taking out) (409 `changed`).
+ */
+function fileIn(res, item, body, thread) {
+  if (!/^space-[1-9][0-9]*$/.test(body.text ?? '')) return json(res, 422, { error: 'text' })
+  const space = knowledge.spaces.find((each) => each.id === body.text)
+  const held = space ? filedIn(space).includes(item) : false
+  if (!space || (body.action === 'file' ? held || space.state === 'archived' : !held)) {
+    return json(res, 409, { error: 'changed' })
+  }
+  if (body.action === 'file') space.links.unshift({ kind: item.kind, id: item.id })
+  else space.links = space.links.filter((link) => link.id !== item.id)
+  space.date = new Date().toISOString()
+  const what = item.kind === 'memory' ? 'a memory' : knowledgeTitle(item)
+  const line = body.action === 'file' ? `You added ${what} to ${space.name}.` : `You took ${what} out of ${space.name}.`
+  const refs = [
+    { kind: item.kind, id: item.id },
+    { kind: 'space', id: space.id },
+  ]
+  return json(res, 200, { changed: refs, line: handLine(thread, line, refs) })
+}
+
+/**
+ * A space made by hand (web/API.md): `name`, `description` (none is one too), and the
+ * chat on the screen as an optional `thread_id` for the quiet line. Refused while Splash is
+ * away, while a turn runs in that chat (`busy`); a `thread_id` that is not words
+ * (`thread_id`); words a space can not take (`text`); another space's name, in any case
+ * (409 `exists`).
+ */
+async function makeSpace(req, res) {
+  const body = await readJson(req)
+  if (Object.hasOwn(body, 'thread_id') && body.thread_id !== null && typeof body.thread_id !== 'string') {
+    return json(res, 422, { error: 'thread_id' })
+  }
+  if (away) return json(res, 409, { error: 'away' })
+  const thread = typeof body.thread_id === 'string' ? threads.get(body.thread_id) : undefined
+  if (thread && running(thread)) return json(res, 409, { error: 'busy' })
+  const name = spaceName(body.name)
+  const about = spaceAbout(body.description ?? '')
+  if (name === null || about === null) return json(res, 422, { error: 'text' })
+  if (nameTaken(name)) return json(res, 409, { error: 'exists' })
+  lastSpace += 1
+  const space = { kind: 'space', id: `space-${lastSpace}`, name, description: about, state: 'active', date: new Date().toISOString(), links: [] }
+  knowledge.spaces.push(space)
+  const ref = { kind: 'space', id: space.id }
+  return json(res, 201, { changed: [ref], line: handLine(thread, `You made the space ${name}.`, [ref]) })
 }
 
 /** One step of a file's reading, after `ms`; cleared by `reset`. */
@@ -3458,6 +3701,9 @@ async function handleApps(req, res, method, parts, params) {
   }
   if (name === 'knowledge' && items === 'files' && id === undefined && method === 'POST') {
     return addKnowledgeFile(req, res)
+  }
+  if (name === 'knowledge' && items === 'spaces' && id === undefined && method === 'POST') {
+    return makeSpace(req, res)
   }
   if (!Object.hasOwn(APPS, name) || items !== 'items' || rest.length > 0) {
     return json(res, 404, { error: 'not_found' })

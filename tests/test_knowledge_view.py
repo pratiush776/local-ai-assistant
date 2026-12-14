@@ -1,6 +1,7 @@
 """Knowledge, the island's app of what Splash keeps (`assistant.knowledge_view`): its
 memories, people and files, newest first, in batches, all on one tab and each kind on its
-own; the search, of every kind whatever the tab; each row's line;
+own; the search, of every kind whatever the tab but Spaces (`tests/test_spaces.py`);
+each row's line;
 an item opened as sections and blocks; a memory erased or corrected by hand through the
 real app, with its quiet line naming no text; and what the model reads of it: its
 words, a screen naming it read in full, a file's text fenced.
@@ -217,6 +218,8 @@ def test_search_reads_every_kind_whatever_the_tab(db, knowledge):
     found = [f"file-{doc}", f"person-{pid}", f"memory-{mid}"]
 
     for tab in (None, *knowledge_view.TABS):
+        if tab in knowledge_view.SEARCHED_TABS:
+            continue  # the Spaces tab searches its spaces (`tests/test_spaces.py`)
         searched = listed(knowledge, tab=tab, q="trek")
         assert ids(searched) == found
         assert searched.what == 'items matching "trek"'
@@ -373,7 +376,7 @@ def test_a_memory_opened_shows_its_source_and_what_it_names(db, knowledge):
     assert opened["kind"] == "memory"
     assert opened["title"] == "Dee and the user share the bank statement"
     assert opened["subtitle"] == "Saved Tuesday, December 1, 2026"
-    assert opened["actions"] == ["correct", "erase"]
+    assert opened["actions"] == ["correct", "erase", "file", "unfile"]
     came, linked = opened["sections"]
     assert came["heading"] == "Where it came from"
     [block] = came["blocks"]
@@ -448,7 +451,7 @@ def test_a_person_opened_shows_how_to_reach_them_notes_memories_and_relations(
     opened = knowledge.open(f"person-{dana}")
 
     assert (opened["title"], opened["subtitle"]) == ("Dana Whitfield", "my dentist")
-    assert opened["actions"] == []
+    assert opened["actions"] == ["file", "unfile"]
     reach, notes, memories, related = opened["sections"]
     assert reach == {
         "heading": "How to reach them",
@@ -508,7 +511,7 @@ def test_a_file_opened_shows_its_state_and_the_memories_from_it(db, knowledge):
 
     assert opened["title"] == "insurance.pdf"
     assert opened["subtitle"] == "Added Thursday, December 3, 2026 · Ready"
-    assert opened["actions"] == []
+    assert opened["actions"] == ["file", "unfile"]
     [from_it] = opened["sections"]
     assert from_it["heading"] == "Memories from it"
     [links] = from_it["blocks"]
@@ -568,12 +571,22 @@ def test_the_apps_list_knowledge_last_with_its_kinds(client):
         "app": "knowledge",
         "title": "Knowledge",
         "kind": "memory",
-        "kinds": ["memory", "person", "file"],
+        "kinds": ["memory", "person", "file", "space"],
         "search": True,
         "open": True,
-        "actions": ["correct", "erase"],
+        "actions": [
+            "correct",
+            "erase",
+            "edit",
+            "archive",
+            "restore",
+            "delete",
+            "file",
+            "unfile",
+        ],
         "tabs": [
             {"id": "all", "label": "All"},
+            {"id": "spaces", "label": "Spaces"},
             {"id": "memories", "label": "Memories"},
             {"id": "people", "label": "People"},
             {"id": "files", "label": "Files"},

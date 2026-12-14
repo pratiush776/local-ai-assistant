@@ -11,7 +11,8 @@ shutdown it stops the sweeps and the turns still running, so each turn is record
 stopped. The background jobs and the long-TTL delete are not started here: a chat is
 deleted by its user only.
 
-A file is added to Knowledge by hand (`POST /v0/apps/knowledge/files`, one of
+A space is made in Knowledge by hand (`POST /v0/apps/knowledge/spaces`), and a file is
+added to it by hand (`POST /v0/apps/knowledge/files`, one of
 `FILE_KINDS`, at most `MAX_FILE_BYTES`): it is handed to the ingestion front door
 (`ingest.ingest`), and read in stages by the file reader (`ingest.start_worker`), which
 the app starts at start-up and stops at shutdown. The front door, the reader and
@@ -117,7 +118,7 @@ from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from assistant import app_view, apps, ingest, mail_copy, mcp
+from assistant import app_view, apps, ingest, knowledge_view, mail_copy, mcp
 from assistant import voice as speech_engines
 from assistant.agent import engine, snapshot
 from assistant.api import labels, runs
@@ -1005,6 +1006,15 @@ class Act(BaseModel):
     thread_id: object = None  # the chat the quiet line goes to, or none
     text: object = None  # the person's new words, for an action that takes them
     fields: object = None  # an item's new field values, for an edit: names to strings
+
+
+class NewSpace(BaseModel):
+    """A space made by hand in Knowledge; checked by the call and the app (a 422 for
+    what they can not read)."""
+
+    name: object = None
+    description: object = None  # none is a description too
+    thread_id: object = None  # the chat the quiet line goes to, or none
 
 
 def _cursor(inner: str, tab: str | None, q: str | None) -> str:
@@ -2025,13 +2035,15 @@ def create_app(
         cursor: str | None = None,
     ):
         """One batch of an app's list: a tab (its first when neither is given) or the
-        person's search words (`q`), never both; each row with its ref and its
-        position in the list as the app counts it (`app_view.Listed.first`), the
-        cursor of the next batch (null at the end), and the list's label."""
+        person's search words (`q`), not both but on a tab whose search reads its own
+        items alone (`apps.SEARCHED_TABS`); each row with its ref and its position in
+        the list as the app counts it (`app_view.Listed.first`), the cursor of the next
+        batch (null at the end), and the list's label."""
         provider = apps.PROVIDERS.get(name)
         if provider is None:
             return _not_found()
-        if tab is not None and q is not None:
+        searched_tab = tab in apps.SEARCHED_TABS.get(name, ())
+        if tab is not None and q is not None and not searched_tab:
             return JSONResponse({"error": "query"}, status_code=422)
         if q is not None:
             q = q.strip()
@@ -2141,6 +2153,36 @@ def create_app(
         if isinstance(changed, app_view.Noted):
             answer["note"] = changed.note
         return answer
+
+    @app.post(f"{API}/apps/knowledge/spaces")
+    def make_space(body: NewSpace):
+        """Make a space in Knowledge by hand: its ``name`` and ``description``, which
+        the app checks (`knowledge_view.Knowledge.make`), with the chat on the screen as
+        the optional ``thread_id``, where the quiet line is written
+        (`snapshot.hand_line`, as `act` writes one): 201 ``{"changed": [its ref],
+        "line"}``. Refused while Splash is away (409 ``away``), while a turn runs in
+        that chat or it is held for its save (409 ``busy``); a ``thread_id`` that is not
+        words (422 ``thread_id``); a name or description the app can not take (422
+        ``text``); a name another space has, in any case (409 ``exists``)."""
+        thread_id = body.thread_id
+        if thread_id is not None and not isinstance(thread_id, str):
+            return JSONResponse({"error": "thread_id"}, status_code=422)
+        if away():
+            return JSONResponse({"error": "away"}, status_code=409)
+        if thread_id is not None and (
+            live.running(thread_id) or live.held(thread_id) == "saving"
+        ):
+            return JSONResponse({"error": "busy"}, status_code=409)
+        if thread_id is not None and live.deleting(thread_id):
+            thread_id = None  # no line: the chat is being deleted
+        try:
+            ref = apps.PROVIDERS["knowledge"].make(body.name, body.description)
+        except _PROVIDER_ERRORS as exc:
+            return _refused(exc)
+        line = snapshot.hand_line(
+            thread_id, "knowledge", knowledge_view.MAKE, [ref], db_path=db_path
+        )
+        return JSONResponse({"changed": [ref.page()], "line": line}, status_code=201)
 
     @app.post(f"{API}/apps/knowledge/files")
     async def add_file(request: Request):

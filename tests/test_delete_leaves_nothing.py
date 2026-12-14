@@ -48,7 +48,7 @@ from test_api_app import (
 )
 from test_pictures import PNG
 
-from assistant import clock, storage
+from assistant import clock, knowledge_view, storage
 from assistant.agent import engine
 from assistant.api import runs
 from assistant.context import builder
@@ -60,6 +60,7 @@ from assistant.machine import Machine
 from assistant.media import jobs as media_jobs
 from assistant.memory import store as memory_store
 from assistant.models import gateway
+from assistant.spaces import store as spaces
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 from assistant.trace import recorder
@@ -610,6 +611,80 @@ def test_a_deleted_chat_takes_the_marks_of_what_was_erased_from_it(
     assert not any(marked in path.read_bytes() for path in database_files(db.parent))
     assert not memory_store.has_erased(thread_id, path=db)
     assert memory_store.has_erased(other, path=db)
+
+
+@pytest.fixture
+def fake_embed(monkeypatch):
+    monkeypatch.setattr(
+        memory_store,
+        "embed",
+        lambda texts, prefix, **_: np.ones((len(texts), 8), dtype="float32"),
+    )
+
+
+def test_a_deleted_space_leaves_no_word_of_it(logged_db, fake_embed):
+    # A space deleted by hand (no chat on the screen, so no quiet line names it): its
+    # name and description, the person's own words, are overwritten in the database
+    # file and its write-ahead log, with its links; what was filed in it stays.
+    db, _ = logged_db
+    name, about = token("space"), token("about")
+    knowledge = knowledge_view.Knowledge(db)
+    ref = knowledge.make(name, f"What {about} is for")
+    mid = memory_store.add_entry(
+        "The user runs on Sundays",
+        observed_at=datetime.now(UTC),
+        source_trace_id="turn-1",
+        path=db,
+    )
+    knowledge.act(f"memory-{mid}", "file", ref.id)
+    words = {"name": name, "about": about}
+    assert set(found(database_files(db.parent), words)) == {"name", "about"}
+
+    assert knowledge.act(ref.id, "delete") == [ref]
+
+    assert found(database_files(db.parent), words) == {}
+    assert spaces.every(path=db) == [] and spaces.links(path=db) == []
+    assert [r.id for r in memory_store.list_memories(path=db)] == [mid]
+
+
+@pytest.mark.parametrize("how", ["by hand", "expired"])
+def test_a_deleted_chat_leaves_its_memory_filed_and_no_link_to_the_chat(
+    logged_db, fake_embed, how
+):
+    # What a chat saved to memory stays when the chat is deleted, and so does its
+    # filing: the link names the memory alone, so nothing of the chat is in it.
+    db, _ = logged_db
+    thread_id = chat_saying(db, "hi")
+    mid = memory_store.add_entry(
+        "The user's knee hurts after 3 km",
+        observed_at=datetime.now(UTC),
+        source_trace_id=f"thread:{thread_id}",
+        path=db,
+    )
+    space = spaces.make("Health", "", path=db)
+    spaces.file(space.id, "memory", str(mid), by="person", path=db)
+
+    if how == "by hand":
+        assert conversations.delete_chat(thread_id, discard=True, db_path=db) == (
+            "deleted"
+        )
+    else:
+        harvested(db, thread_id)
+        with conversations.connect(db) as con:
+            con.execute(
+                "UPDATE conversations SET last_message_at = '2020-01-01' "
+                "WHERE thread_id = ?",
+                (thread_id,),
+            )
+        assert harvest.delete_expired(datetime.now(UTC), db_path=db) == [thread_id]
+
+    assert spaces.links(path=db) == [(space.id, "memory", str(mid))]
+    with closing(sqlite3.connect(db)) as con:
+        kept = con.execute("SELECT * FROM spaces").fetchall()
+        kept += con.execute("SELECT * FROM space_links").fetchall()
+    assert thread_id not in repr(kept)
+    [item] = knowledge_view.Knowledge(db).list("spaces", None, None).items
+    assert item.fields["line"] == "1 thing"
 
 
 def test_a_write_ahead_log_another_reader_holds_is_a_leftover(logged_db, caplog):

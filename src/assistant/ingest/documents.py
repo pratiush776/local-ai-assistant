@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..spaces import store as spaces
 from ..storage import APP_DB_PATH
 
 
@@ -211,9 +212,11 @@ def set_blob_key(doc_id: str, blob_key: str, *, db_path: Path = APP_DB_PATH) -> 
 
 def delete(doc_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
     """Remove a document row (the provisional pending doc after Replace, or a cancelled
-    upload). The content-addressed blob is left in place (cheap; GC is a later cleanup)."""
+    upload), and its links to the spaces it is filed in (`spaces.unlink`). The
+    content-addressed blob is left in place (cheap; GC is a later cleanup)."""
     with _connect(db_path) as db:
         cur = db.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
+        spaces.unlink(db, "file", [doc_id])
         return cur.rowcount > 0
 
 

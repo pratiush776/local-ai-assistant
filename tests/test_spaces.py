@@ -1,0 +1,870 @@
+"""Spaces in Knowledge (`assistant.spaces.store`, `assistant.knowledge_view`): the store's
+rules; the Spaces tab, its rows and its search; a space opened, and the spaces a memory,
+a person or a file is in; each change by hand through the real app (a space made,
+edited, archived, brought back, deleted; a thing filed into it and taken out), with its
+quiet line and every refusal; a link whose thing is gone, removed by the store that
+removes the thing or when it is met; and what the model reads of the tab and a space.
+
+Every store is on the test's own database, as `tests/test_knowledge_view.py` sets it
+up (its fixtures); the model is scripted. No model server, no network.
+"""
+
+import json
+import sqlite3
+from contextlib import closing
+
+import pytest
+import test_api_app
+import test_knowledge_view
+from test_knowledge_view import (
+    a_chat_with_a_turn,
+    act,
+    file,
+    hand_notes,
+    memory,
+    person,
+)
+
+from assistant import app_view, ingest, knowledge_view
+from assistant.agent import snapshot
+from assistant.api import runs
+from assistant.app_view import Ref
+from assistant.ingest import documents
+from assistant.media.keeper import Keeper
+from assistant.memory import store as memory_store
+from assistant.people import store as people
+from assistant.spaces import store as spaces
+from assistant.tools import screen
+
+db = test_api_app.db
+start = test_api_app.start
+ran = test_api_app.ran
+names = test_api_app.names
+client = test_api_app.client
+embedded = test_knowledge_view.embedded
+knowledge = test_knowledge_view.knowledge
+asking_about_a_memory = test_knowledge_view.asking_about_a_memory
+
+SPACES = "/v0/apps/knowledge/spaces"
+
+
+def make(client, name, description="", **body):
+    return client.post(SPACES, json={"name": name, "description": description, **body})
+
+
+def made(client, name, description="") -> str:
+    answer = make(client, name, description)
+    assert answer.status_code == 201, answer.json()
+    [ref] = answer.json()["changed"]
+    return ref["id"]
+
+
+def key(space_id: str) -> int:
+    return int(space_id.removeprefix("space-"))
+
+
+def filed(db) -> list[tuple]:
+    with closing(sqlite3.connect(db)) as con:
+        return con.execute(
+            "SELECT space_id, kind, thing, filed_by FROM space_links ORDER BY rowid"
+        ).fetchall()
+
+
+def rows(knowledge, tab="spaces", q=None) -> list[dict]:
+    return [item.fields for item in knowledge.list(tab, q, None).items]
+
+
+# ---------- the store ----------
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ("  Health  ", "Health"),
+        ("x" * 60, "x" * 60),
+        ("x" * 61, None),
+        ("", None),
+        ("   ", None),
+        ("Two\nlines", None),
+        ("Tab\there", None),
+        (7, None),
+    ],
+)
+def test_a_name_is_trimmed_one_line_of_at_most_sixty(given, kept):
+    assert spaces.name_of(given) == kept
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ("", ""),
+        ("  Runs and the knee  ", "Runs and the knee"),
+        ("Line one\nline two", "Line one\nline two"),
+        ("y" * 500, "y" * 500),
+        ("y" * 501, None),
+        ("bell\x07", None),
+        (None, None),
+    ],
+)
+def test_a_description_is_at_most_five_hundred(given, kept):
+    assert spaces.description_of(given) == kept
+
+
+def test_a_name_is_unique_in_any_case(tmp_path):
+    path = tmp_path / "app.db"
+    spaces.make("Ärzte", "", path=path)
+    for taken in ("ärzte", "ÄRZTE"):
+        with pytest.raises(spaces.Taken):
+            spaces.make(taken, "", path=path)
+    other = spaces.make("Health", "", path=path)
+    with pytest.raises(spaces.Taken):
+        spaces.edit(other, "ärzte", "", path=path)
+    # its own name in another case is its own
+    assert spaces.edit(other, "HEALTH", "", path=path).name == "HEALTH"
+
+
+def test_a_change_is_made_to_the_version_read(tmp_path):
+    path = tmp_path / "app.db"
+    space = spaces.make("Health", "", path=path)
+    now = spaces.edit(space, "Fitness", "Runs", path=path)
+    assert (now.name, now.description, now.made_at) == (
+        "Fitness",
+        "Runs",
+        space.made_at,
+    )
+    for change in (
+        lambda: spaces.edit(space, "Other", "", path=path),
+        lambda: spaces.set_state(space, spaces.ARCHIVED, path=path),
+        lambda: spaces.delete(space, path=path),
+    ):
+        with pytest.raises(spaces.Changed):
+            change()
+    assert spaces.get(space.id, path=path) == now
+
+
+def test_an_archived_space_takes_no_filing_but_gives_things_back(tmp_path):
+    path = tmp_path / "app.db"
+    space = spaces.make("Health", "", path=path)
+    spaces.file(space.id, "memory", "1", by="person", path=path)
+    with pytest.raises(spaces.Changed):  # in it already
+        spaces.file(space.id, "memory", "1", by="person", path=path)
+    archived = spaces.set_state(
+        spaces.get(space.id, path=path), spaces.ARCHIVED, path=path
+    )
+    with pytest.raises(spaces.Changed):  # already archived
+        spaces.set_state(archived, spaces.ARCHIVED, path=path)
+    with pytest.raises(spaces.Changed):
+        spaces.file(space.id, "person", "2", by="person", path=path)
+    assert spaces.links(path=path) == [(space.id, "memory", "1")]
+    spaces.unfile(space.id, "memory", "1", path=path)
+    with pytest.raises(spaces.Changed):  # not in it
+        spaces.unfile(space.id, "memory", "1", path=path)
+    with pytest.raises(spaces.Changed):  # no such space
+        spaces.file(999, "memory", "1", by="person", path=path)
+    assert spaces.links(path=path) == []
+
+
+def test_a_space_deleted_takes_its_links_and_nothing_else(tmp_path):
+    path = tmp_path / "app.db"
+    health = spaces.make("Health", "", path=path)
+    moving = spaces.make("Moving house", "", path=path)
+    for space in (health, moving):
+        spaces.file(space.id, "memory", "1", by="person", path=path)
+    spaces.delete(spaces.get(health.id, path=path), path=path)
+    assert spaces.get(health.id, path=path) is None
+    assert spaces.links(path=path) == [(moving.id, "memory", "1")]
+
+
+def test_unlink_does_nothing_in_a_database_with_no_spaces():
+    with closing(sqlite3.connect(":memory:")) as con:
+        spaces.unlink(con, "person", [1])  # an eval's in-memory tools database
+        assert con.execute("SELECT name FROM sqlite_master").fetchall() == []
+
+
+# ---------- the tab and its rows ----------
+
+
+def test_the_spaces_tab_lists_the_active_then_the_archived(client, db, knowledge):
+    old = made(client, "Old flat", "Packing  list\nand keys")
+    health = made(client, "Health", "Doctor visits and running")
+    moving = made(client, "Moving house")
+    mid = memory(db, "The user's knee hurts after 3 km")
+    pid = person(db, "Dr. Okoye")
+    doc = file(db, "10K plan.pdf")
+    for thing in (f"memory-{mid}", f"person-{pid}", f"file-{doc}"):
+        assert act(client, thing, action="file", text=health).status_code == 200
+    assert act(client, old, action="archive").status_code == 200
+
+    listed = knowledge.list("spaces", None, None)
+
+    assert listed.what == "spaces"
+    assert [item.ref.id for item in listed.items] == [health, moving, old]
+    assert [item.fields for item in listed.items] == [
+        {
+            "kind": "space",
+            "title": "Health",
+            "line": "3 things · Doctor visits and running",
+            "date": listed.items[0].fields["date"],
+            "progress": None,
+            "archived": False,
+        },
+        {
+            "kind": "space",
+            "title": "Moving house",
+            "line": "Nothing filed",
+            "date": listed.items[1].fields["date"],
+            "progress": None,
+            "archived": False,
+        },
+        {
+            "kind": "space",
+            "title": "Old flat",
+            "line": "Archived · Nothing filed · Packing list and keys",
+            "date": listed.items[2].fields["date"],
+            "progress": None,
+            "archived": True,
+        },
+    ]
+    # filing changed Health: it is the most recently changed
+    assert listed.items[0].fields["date"] > listed.items[1].fields["date"]
+    # the row as the model reads it
+    assert listed.items[2].line == (
+        "space | Old flat | Archived · Nothing filed · Packing list and keys"
+    )
+    one = act(client, f"memory-{mid}", action="unfile", text=health)
+    assert one.status_code == 200
+    assert rows(knowledge)[0]["line"] == "2 things · Doctor visits and running"
+    assert act(client, f"person-{pid}", action="unfile", text=health).status_code == 200
+    assert rows(knowledge)[0]["line"] == "1 thing · Doctor visits and running"
+
+
+def test_all_and_its_search_hold_no_space(client, db, knowledge):
+    made(client, "Health", "Doctor visits")
+    mid = memory(db, "Health insurance renews in May")
+
+    assert [item.ref.id for item in knowledge.list("all", None, None).items] == [
+        f"memory-{mid}"
+    ]
+    for tab in (None, "all", "memories"):
+        searched = knowledge.list(tab, "health", None)
+        assert [item.ref.id for item in searched.items] == [f"memory-{mid}"]
+
+
+def test_the_spaces_tab_searches_names_and_descriptions(client, db, knowledge):
+    health = made(client, "Health", "Doctor visits and running")
+    moving = made(client, "Moving house", "Boxes, the van, the DOCTOR's new address")
+    made(client, "Garden")
+    memory(db, "The doctor is on Elm Street")
+
+    searched = knowledge.list("spaces", "doctor", None)
+
+    assert [item.ref.id for item in searched.items] == [moving, health]
+    assert searched.what == 'spaces matching "doctor"'
+    assert [i.ref.id for i in knowledge.list("spaces", "moving", None).items] == [
+        moving
+    ]
+    # through the app: a search names its tab when it is the Spaces tab, no other
+    answer = client.get(
+        "/v0/apps/knowledge/items", params={"tab": "spaces", "q": " doctor "}
+    ).json()
+    assert [row["ref"]["id"] for row in answer["rows"]] == [moving, health]
+    assert answer["what"] == 'spaces matching "doctor"'
+    refused = client.get(
+        "/v0/apps/knowledge/items", params={"tab": "memories", "q": "doctor"}
+    )
+    assert (refused.status_code, refused.json()) == (422, {"error": "query"})
+
+
+def test_the_spaces_tab_comes_in_batches(client, db, knowledge, monkeypatch):
+    monkeypatch.setattr(knowledge_view, "BATCH", 2)
+    ids = [made(client, f"Space {n}") for n in range(3)]
+    archived = made(client, "Archived one")
+    assert act(client, archived, action="archive").status_code == 200
+
+    first = client.get("/v0/apps/knowledge/items", params={"tab": "spaces"}).json()
+    then = client.get(
+        "/v0/apps/knowledge/items", params={"tab": "spaces", "cursor": first["next"]}
+    ).json()
+
+    got = [(r["ref"]["id"], r["pos"]) for r in first["rows"] + then["rows"]]
+    assert got == [(ids[2], 1), (ids[1], 2), (ids[0], 3), (archived, 4)]
+    assert then["next"] is None
+
+
+# ---------- a space opened, and a thing's spaces ----------
+
+
+def test_a_space_opened_shows_what_is_filed_people_then_memories_then_files(
+    client, db, knowledge
+):
+    health = made(client, "Health", "Doctor visits\nand running")
+    mid = memory(db, "The user's knee hurts after 3 km")
+    pid = person(db, "Dr. Okoye", labels=("my GP",))
+    doc = file(db, "10K plan.pdf")
+    for thing in (f"file-{doc}", f"memory-{mid}", f"person-{pid}"):
+        assert act(client, thing, action="file", text=health).status_code == 200
+
+    opened = knowledge.open(health)
+
+    assert opened["ref"] == {"kind": "space", "id": health}
+    assert (opened["kind"], opened["title"], opened["subtitle"]) == (
+        "space",
+        "Health",
+        None,
+    )
+    assert opened["actions"] == ["edit", "archive", "delete"]
+    about, held = opened["sections"]
+    assert about == {
+        "heading": "What it's for",
+        "blocks": [{"type": "text", "text": "Doctor visits\nand running"}],
+    }
+    assert held["heading"] == "In this space"
+    assert [[i["ref"]["id"] for i in block["items"]] for block in held["blocks"]] == [
+        [f"person-{pid}"],
+        [f"memory-{mid}"],
+        [f"file-{doc}"],
+    ]
+    assert held["blocks"][0]["items"][0]["line"] == "My GP"
+    file_line = held["blocks"][2]["items"][0]["line"]
+    # as the model reads it
+    assert opened["text"] == (
+        "space | Health\n"
+        "What it's for:\n"
+        "- Doctor visits and running\n"
+        "In this space:\n"
+        "- Dr. Okoye | My GP\n"
+        "- The user's knee hurts after 3 km | From a chat that was deleted\n"
+        f"- 10K plan.pdf | {file_line}"
+    )
+    # through the app, as the page reads it
+    page = client.get(f"/v0/apps/knowledge/items/{health}").json()
+    assert page == {k: v for k, v in opened.items() if k != "text"}
+
+
+def test_a_space_with_nothing_filed_and_an_archived_one(client, db, knowledge):
+    empty = made(client, "Garden")
+    assert knowledge.open(empty)["sections"] == [
+        {
+            "heading": "In this space",
+            "blocks": [{"type": "text", "text": "Nothing is filed here yet."}],
+        }
+    ]
+    assert act(client, empty, action="archive").status_code == 200
+    opened = knowledge.open(empty)
+    assert opened["subtitle"] == "Archived"
+    assert opened["actions"] == ["edit", "restore", "delete"]
+    assert opened["text"].splitlines()[:2] == ["space | Garden", "Archived"]
+    for gone in ("space-999", "space-0", "space-01"):
+        with pytest.raises(app_view.NotFound):
+            knowledge.open(gone)
+
+
+def test_a_thing_opened_shows_the_spaces_it_is_in(client, db, knowledge):
+    health = made(client, "Health", "Doctor visits")
+    old = made(client, "Old flat")
+    made(client, "Garden")
+    mid = memory(db, "The user's knee hurts after 3 km")
+    pid = person(db, "Dr. Okoye")
+    doc = file(db, "10K plan.pdf")
+    things = (f"memory-{mid}", f"person-{pid}", f"file-{doc}")
+    for thing in things:
+        for space in (health, old):
+            assert act(client, thing, action="file", text=space).status_code == 200
+    assert act(client, old, action="archive").status_code == 200
+
+    for thing in things:
+        section = knowledge.open(thing)["sections"][-1]
+        assert section["heading"] == "Spaces"
+        [links] = section["blocks"]
+        assert [(i["ref"]["id"], i["title"], i["line"]) for i in links["items"]] == [
+            (health, "Health", "3 things · Doctor visits"),
+            (old, "Old flat", "Archived · 3 things"),
+        ]
+    assert knowledge.open(f"memory-{mid}")["text"].endswith(
+        "Spaces:\n- Health | 3 things · Doctor visits\n- Old flat | Archived · 3 things"
+    )
+    lone = memory(db, "Unfiled")
+    headings = [s["heading"] for s in knowledge.open(f"memory-{lone}")["sections"]]
+    assert "Spaces" not in headings
+
+
+# ---------- a link whose thing is gone ----------
+
+
+def test_the_stores_that_remove_a_thing_remove_its_links(client, db, knowledge):
+    health = made(client, "Health")
+    erased = memory(db, "The user's PIN is 4321")
+    plan, _ = documents.get_or_create("blob-plan", "plan.pdf", db_path=db)
+    pointer = memory(db, "Pointer to the plan", points_to={plan.doc_id})
+    pid = person(db, "Dr. Okoye")
+    kept = memory(db, "The user dislikes olives")
+    for thing in (
+        f"memory-{erased}",
+        f"memory-{pointer}",
+        f"person-{pid}",
+        f"file-{plan.doc_id}",
+        f"memory-{kept}",
+    ):
+        assert act(client, thing, action="file", text=health).status_code == 200
+
+    assert act(client, f"memory-{erased}", action="erase").status_code == 200
+    people.delete_person(pid)
+    assert ingest.erase(plan.doc_id, db_path=db)  # the file, and its pointer memory
+
+    # each went in its own store's change: nothing was healed by a read
+    assert filed(db) == [(key(health), "memory", str(kept), "person")]
+
+
+def test_a_link_whose_thing_is_gone_is_not_shown_and_is_removed_when_met(
+    client, db, knowledge
+):
+    health = made(client, "Health")
+    gone = memory(db, "Gone by another road")
+    kept = memory(db, "The user dislikes olives")
+    for mid in (gone, kept):
+        assert (
+            act(client, f"memory-{mid}", action="file", text=health).status_code == 200
+        )
+    with sqlite3.connect(db) as con:  # gone without its store's unlink
+        con.execute("DELETE FROM memories WHERE id = ?", (gone,))
+
+    [row] = rows(knowledge)
+    assert row["line"] == "1 thing"
+    assert filed(db) == [(key(health), "memory", str(kept), "person")]
+    [_, held] = [None, *knowledge.open(health)["sections"]][-2:]
+    assert [i["ref"]["id"] for i in held["blocks"][0]["items"]] == [f"memory-{kept}"]
+
+
+# ---------- a space made by hand ----------
+
+
+def test_a_space_made_by_hand_leaves_its_line(client, db, knowledge, model_server):
+    thread_id = a_chat_with_a_turn(client, model_server)
+
+    answer = make(client, "  Health  ", "  Doctor visits  ", thread_id=thread_id)
+
+    assert answer.status_code == 201
+    [ref] = answer.json()["changed"]
+    assert answer.json()["line"] == "You made the space Health."
+    space = spaces.get(key(ref["id"]), path=db)
+    assert (space.name, space.description, space.state) == (
+        "Health",
+        "Doctor visits",
+        "active",
+    )
+    [note] = hand_notes(db, thread_id)
+    assert note == {
+        "app": "knowledge",
+        "action": "make",
+        "refs": [ref],
+        "line": "You made the space Health.",
+    }
+    # a description is not needed, and no chat writes no line
+    bare = client.post(SPACES, json={"name": "Garden"})
+    assert bare.status_code == 201 and bare.json()["line"] is None
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "word"),
+    [
+        ({"name": ""}, 422, "text"),
+        ({"name": "   "}, 422, "text"),
+        ({"name": "x" * 61}, 422, "text"),
+        ({"name": "A\nB"}, 422, "text"),
+        ({"name": 7}, 422, "text"),
+        ({}, 422, "text"),
+        ({"name": "Garden", "description": "y" * 501}, 422, "text"),
+        ({"name": "Garden", "description": 3}, 422, "text"),
+        ({"name": "health"}, 409, "exists"),
+        ({"name": "Garden", "thread_id": 4}, 422, "thread_id"),
+    ],
+)
+def test_a_space_made_refuses_what_it_can_not_take(
+    client, db, knowledge, body, status, word
+):
+    made(client, "Health")
+
+    refused = client.post(SPACES, json=body)
+
+    assert (refused.status_code, refused.json()) == (status, {"error": word})
+    assert [s.name for s in spaces.every(path=db)] == ["Health"]
+
+
+def test_a_space_made_is_refused_while_away_or_busy(
+    client, db, knowledge, model_server, monkeypatch
+):
+    thread_id = a_chat_with_a_turn(client, model_server)
+    with monkeypatch.context() as m:
+        m.setattr(Keeper, "away", lambda self: {"job_id": "j", "kind": "video"})
+        away = make(client, "Health", thread_id=thread_id)
+    with monkeypatch.context() as m:
+        m.setattr(runs.Runs, "running", lambda self, chat: chat == thread_id)
+        busy = make(client, "Health", thread_id=thread_id)
+    with monkeypatch.context() as m:
+        m.setattr(runs.Runs, "held", lambda self, chat: "saving")
+        saving = make(client, "Health", thread_id=thread_id)
+
+    assert (away.status_code, away.json()) == (409, {"error": "away"})
+    assert (busy.status_code, busy.json()) == (409, {"error": "busy"})
+    assert (saving.status_code, saving.json()) == (409, {"error": "busy"})
+    assert spaces.every(path=db) == []
+
+
+# ---------- a space changed by hand ----------
+
+
+@pytest.mark.parametrize(
+    ("fields", "line"),
+    [
+        ({"name": "Fitness"}, "You renamed Health to Fitness."),
+        ({"name": "Fitness", "description": "Runs"}, "You renamed Health to Fitness."),
+        ({"description": "Runs and the knee"}, "You changed what Health is about."),
+        ({"name": "Health", "description": ""}, "You changed what Health is about."),
+    ],
+)
+def test_an_edit_names_the_space_as_it_was_and_is(
+    client, db, knowledge, model_server, fields, line
+):
+    thread_id = a_chat_with_a_turn(client, model_server)
+    health = made(client, "Health", "Doctor visits")
+
+    answer = act(client, health, action="edit", fields=fields, thread_id=thread_id)
+
+    assert answer.status_code == 200
+    assert answer.json() == {
+        "changed": [{"kind": "space", "id": health}],
+        "line": line,
+    }
+    space = spaces.get(key(health), path=db)
+    assert space.name == fields.get("name", "Health")
+    assert space.description == fields.get("description", "Doctor visits")
+    [note] = hand_notes(db, thread_id)
+    assert (note["action"], note["line"]) == ("edit", line)
+
+
+@pytest.mark.parametrize(
+    ("fields", "status", "word"),
+    [
+        (None, 422, "fields"),
+        ({}, 422, "fields"),
+        ({"title": "Fitness"}, 422, "fields"),
+        ({"name": "Fitness", "notes": "x"}, 422, "fields"),
+        ({"name": ""}, 422, "text"),
+        ({"name": "x" * 61}, 422, "text"),
+        ({"description": "y" * 501}, 422, "text"),
+        ({"name": " Health ", "description": "Doctor visits"}, 422, "unchanged"),
+        ({"name": "GARDEN"}, 409, "exists"),
+    ],
+)
+def test_an_edit_refuses_what_it_can_not_take(
+    client, db, knowledge, fields, status, word
+):
+    health = made(client, "Health", "Doctor visits")
+    made(client, "Garden")
+    body = {} if fields is None else {"fields": fields}
+
+    refused = act(client, health, action="edit", **body)
+
+    assert (refused.status_code, refused.json()) == (status, {"error": word})
+    space = spaces.get(key(health), path=db)
+    assert (space.name, space.description) == ("Health", "Doctor visits")
+
+
+def test_an_edit_refuses_a_space_changed_meanwhile(client, db, knowledge, monkeypatch):
+    health = made(client, "Health")
+    real = spaces.edit
+
+    def meanwhile(space, name, description, *, path):  # renamed elsewhere first
+        real(space, "Wellbeing", "", path=path)
+        return real(space, name, description, path=path)
+
+    monkeypatch.setattr(spaces, "edit", meanwhile)
+
+    refused = act(client, health, action="edit", fields={"name": "Fitness"})
+
+    assert (refused.status_code, refused.json()) == (409, {"error": "changed"})
+    assert spaces.get(key(health), path=db).name == "Wellbeing"
+
+
+def test_archive_and_bring_back(client, db, knowledge, model_server):
+    thread_id = a_chat_with_a_turn(client, model_server)
+    health = made(client, "Health")
+
+    archived = act(client, health, action="archive", thread_id=thread_id)
+    again = act(client, health, action="archive", thread_id=thread_id)
+    back = act(client, health, action="restore", thread_id=thread_id)
+    active = act(client, health, action="restore", thread_id=thread_id)
+
+    assert archived.json()["line"] == "You archived Health."
+    assert back.json()["line"] == "You brought Health back."
+    for refused in (again, active):
+        assert (refused.status_code, refused.json()) == (409, {"error": "changed"})
+    assert [n["line"] for n in hand_notes(db, thread_id)] == [
+        "You archived Health.",
+        "You brought Health back.",
+    ]
+    assert spaces.get(key(health), path=db).state == "active"
+
+
+def test_delete_takes_the_space_and_its_links_and_leaves_the_things(
+    client, db, knowledge, model_server
+):
+    thread_id = a_chat_with_a_turn(client, model_server)
+    health = made(client, "Health", "Doctor visits")
+    garden = made(client, "Garden")
+    mid = memory(db, "The user's knee hurts after 3 km")
+    for space in (health, garden):
+        assert (
+            act(client, f"memory-{mid}", action="file", text=space).status_code == 200
+        )
+
+    answer = act(client, health, action="delete", thread_id=thread_id)
+
+    assert answer.status_code == 200
+    assert answer.json() == {
+        "changed": [{"kind": "space", "id": health}],
+        "line": "You deleted the space Health.",
+    }
+    assert spaces.get(key(health), path=db) is None
+    assert filed(db) == [(key(garden), "memory", str(mid), "person")]
+    assert [r.id for r in memory_store.list_memories(path=db)] == [mid]
+    gone = act(client, health, action="delete")
+    assert (gone.status_code, gone.json()) == (404, {"error": "not_found"})
+
+
+def test_a_space_takes_no_memory_change_and_a_thing_no_space_change(
+    client, db, knowledge
+):
+    health = made(client, "Health")
+    mid = memory(db, "A fact")
+    for action in ("correct", "erase", "file", "unfile"):
+        refused = act(client, health, action=action, text=health)
+        assert (refused.status_code, refused.json()) == (422, {"error": "action"})
+    for action in ("edit", "archive", "restore", "delete"):
+        refused = act(client, f"memory-{mid}", action=action, fields={"name": "X"})
+        assert (refused.status_code, refused.json()) == (422, {"error": "action"})
+    assert spaces.get(key(health), path=db).name == "Health"
+    assert len(memory_store.list_memories(path=db)) == 1
+
+
+# ---------- a thing filed by hand ----------
+
+
+def test_filing_and_taking_out_name_the_thing_and_the_space(
+    client, db, knowledge, model_server
+):
+    thread_id = a_chat_with_a_turn(client, model_server)
+    health = made(client, "Health")
+    mid = memory(db, "The user's PIN is 4321")
+    pid = person(db, "Dr. Okoye")
+    doc = file(db, "10K plan.pdf")
+    lines = []
+    for thing, added, taken in (
+        (
+            f"memory-{mid}",
+            "You added a memory to Health.",
+            "You took a memory out of Health.",
+        ),
+        (
+            f"person-{pid}",
+            "You added Dr. Okoye to Health.",
+            "You took Dr. Okoye out of Health.",
+        ),
+        (
+            f"file-{doc}",
+            "You added 10K plan.pdf to Health.",
+            "You took 10K plan.pdf out of Health.",
+        ),
+    ):
+        kind = thing.partition("-")[0]
+        answer = act(client, thing, action="file", text=health, thread_id=thread_id)
+        assert answer.status_code == 200
+        assert answer.json() == {
+            "changed": [{"kind": kind, "id": thing}, {"kind": "space", "id": health}],
+            "line": added,
+        }
+        out = act(client, thing, action="unfile", text=health, thread_id=thread_id)
+        assert out.json()["line"] == taken
+        lines += [added, taken]
+
+    notes = hand_notes(db, thread_id)
+    assert [n["line"] for n in notes] == lines
+    assert notes[0]["refs"] == [
+        {"kind": "memory", "id": f"memory-{mid}"},
+        {"kind": "space", "id": health},
+    ]
+    # a memory's words are never in a line
+    assert "4321" not in json.dumps(notes)
+    assert filed(db) == []
+
+
+def test_filing_by_hand_is_filed_by_the_person(client, db, knowledge):
+    health = made(client, "Health")
+    mid = memory(db, "A fact")
+    assert act(client, f"memory-{mid}", action="file", text=health).status_code == 200
+    assert filed(db) == [(key(health), "memory", str(mid), "person")]
+
+
+@pytest.mark.parametrize("named", [None, "", "health", "space-x", "memory-1", 7])
+def test_a_filing_must_name_a_space(client, db, knowledge, named):
+    made(client, "Health")
+    mid = memory(db, "A fact")
+    body = {} if named is None else {"text": named}
+
+    refused = act(client, f"memory-{mid}", action="file", **body)
+
+    assert (refused.status_code, refused.json()) == (422, {"error": "text"})
+    assert filed(db) == []
+
+
+def test_a_filing_is_refused_when_the_space_is_not_as_read(client, db, knowledge):
+    health = made(client, "Health")
+    old = made(client, "Old flat")
+    mid = memory(db, "A fact")
+    assert act(client, old, action="archive").status_code == 200
+    assert act(client, f"memory-{mid}", action="file", text=health).status_code == 200
+
+    for action, space in (
+        ("file", old),  # archived: no new filing until it is brought back
+        ("file", health),  # in it already
+        ("file", "space-999"),  # gone
+        ("unfile", old),  # not in it
+    ):
+        refused = act(client, f"memory-{mid}", action=action, text=space)
+        assert (refused.status_code, refused.json()) == (409, {"error": "changed"})
+    gone = act(client, "memory-999", action="file", text=health)
+    assert (gone.status_code, gone.json()) == (404, {"error": "not_found"})
+    assert filed(db) == [(key(health), "memory", str(mid), "person")]
+    # taken out of an archived space, all the same
+    assert act(client, old, action="restore").status_code == 200
+    assert act(client, f"memory-{mid}", action="file", text=old).status_code == 200
+    assert act(client, old, action="archive").status_code == 200
+    assert act(client, f"memory-{mid}", action="unfile", text=old).status_code == 200
+
+
+def test_a_filing_waits_while_a_question_names_the_thing(
+    client, db, knowledge, model_server, asking_about_a_memory
+):
+    from fake_model_server import final, tool_call
+    from test_api_app import new_thread, whole_turn
+
+    health = made(client, "Health")
+    assert memory(db, "A fact") == 1
+    thread_id = new_thread(client)
+    model_server.script(final(tool_calls=[tool_call("forget_it", {})]))
+    whole_turn(client, thread_id, "forget it")
+
+    held = act(client, "memory-1", action="file", text=health, thread_id=thread_id)
+
+    assert (held.status_code, held.json()) == (409, {"error": "waiting"})
+    assert filed(db) == []
+
+
+def test_a_change_of_a_space_is_refused_while_away_or_busy(
+    client, db, knowledge, model_server, monkeypatch
+):
+    thread_id = a_chat_with_a_turn(client, model_server)
+    health = made(client, "Health")
+    mid = memory(db, "A fact")
+    with monkeypatch.context() as m:
+        m.setattr(Keeper, "away", lambda self: {"job_id": "j", "kind": "video"})
+        away = act(client, health, action="archive", thread_id=thread_id)
+    with monkeypatch.context() as m:
+        m.setattr(runs.Runs, "running", lambda self, chat: chat == thread_id)
+        busy = act(
+            client, f"memory-{mid}", action="file", text=health, thread_id=thread_id
+        )
+
+    assert (away.status_code, away.json()) == (409, {"error": "away"})
+    assert (busy.status_code, busy.json()) == (409, {"error": "busy"})
+    assert spaces.get(key(health), path=db).state == "active"
+    assert filed(db) == []
+
+
+# ---------- what the model reads ----------
+
+
+def seen(what, rows=(), opened=None):
+    return snapshot.Snapshot(
+        "s_1", "screen", None, "knowledge", what, tuple(rows), opened
+    )
+
+
+def test_the_spaces_tab_and_a_space_read_to_the_model_as_the_page_shows_them(
+    client, db, knowledge
+):
+    health = made(client, "Health", "Doctor visits and running")
+    mid = memory(db, "The user's knee hurts after 3 km")
+    assert act(client, f"memory-{mid}", action="file", text=health).status_code == 200
+    ref = Ref("space", health)
+    tab = app_view.What("spaces", None, "spaces")
+
+    listed = snapshot.render(seen(tab, [(ref, 1)]))
+    opened = snapshot.render(seen(tab, [(ref, 1)], ref))
+
+    assert listed.text == (
+        "Knowledge is open on the screen, on its Spaces tab. A space holds what "
+        "belongs to one area of the user's life. The user is looking at this list "
+        "(1 space):\n"
+        "1. space | Health | 1 thing · Doctor visits and running\n"
+        "The user can see this list: do not read it out."
+    )
+    assert listed.outside_text is False
+    assert opened.text.endswith(
+        "This space is open on the screen. The user is reading it. Its full text:\n"
+        "space | Health\n"
+        "What it's for:\n"
+        "- Doctor visits and running\n"
+        "In this space:\n"
+        "- The user's knee hurts after 3 km | From a chat that was deleted\n"
+        "The user can see this item. Answer questions about it from this text."
+    )
+    assert "untrusted_content" not in opened.text
+    with sqlite3.connect(db) as con:
+        con.execute("DELETE FROM spaces")
+    assert snapshot.render(seen(tab)).text == (
+        "Knowledge is open on the screen. Its list (spaces) is empty."
+    )
+
+
+def test_screen_moves_to_the_spaces_tab_and_opens_a_space_by_its_number(
+    client, db, knowledge, monkeypatch
+):
+    health = made(client, "Health")
+    monkeypatch.setattr(
+        snapshot,
+        "seen",
+        lambda: seen(app_view.What("all", None, "all"), (), None),
+    )
+
+    moved = screen.move("tab", tab="my spaces")
+
+    assert moved == (
+        "Knowledge is now open on the screen, showing 1 space (spaces). The user can "
+        "see them. Do not read them out."
+    )
+    shown = moved.data["shown"]
+    assert shown["what"] == app_view.What("spaces", None, "spaces")
+    assert shown["rows"] == [(Ref("space", health), 1)]
+    monkeypatch.setattr(
+        snapshot,
+        "seen",
+        lambda: seen(shown["what"], shown["rows"], None),
+    )
+    opened = screen.move("open", number=1)
+    assert opened == "Space 1 is open on the screen."
+    assert opened.data["shown"]["open"] == Ref("space", health)
+
+
+def test_a_screen_naming_a_space_is_taken(client, db, knowledge):
+    health = made(client, "Health")
+    message = {
+        "app": "knowledge",
+        "what": {"tab": "spaces"},
+        "rows": [{"ref": {"kind": "space", "id": health}, "pos": 1}],
+        "open": {"kind": "space", "id": health},
+    }
+    got = snapshot.from_screen("t", message, db_path=db)
+    assert got is not None
+    assert got.what == app_view.What("spaces", None, "spaces")
+    assert got.open == Ref("space", health)

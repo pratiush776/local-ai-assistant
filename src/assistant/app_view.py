@@ -20,7 +20,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
-KINDS = frozenset({"mail", "draft", "reminder", "event", "memory", "person", "file"})
+KINDS = frozenset(
+    {"mail", "draft", "reminder", "event", "memory", "person", "file", "space"}
+)
 # their text is someone else's: an email, and a file (as its text is everywhere else,
 # `tools.knowledge`)
 OUTSIDE_KINDS = frozenset({"mail", "file"})

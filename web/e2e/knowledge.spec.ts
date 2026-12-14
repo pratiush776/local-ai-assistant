@@ -4,10 +4,10 @@ import { expect, test } from './fixtures'
 
 // Knowledge in the island: everything Splash keeps about the person (people, memories,
 // files), all on one tab and each kind on its own, an item opened, a memory corrected or erased, a file added. Against the
-// stand-in (mock/server.mjs), which starts each test afresh: 38 memories (one from a chat
-// that was deleted), 5 people, 4 files (two being read). Opening, searching, following a
-// link and going back send nothing; a correction, an erase and a file added are the
-// changes, sent by hand.
+// stand-in (mock/server.mjs), which starts each test afresh: 39 memories (one from a chat
+// that was deleted), 5 people, 5 files (two being read), and three spaces (their tab:
+// e2e/spaces.spec.ts). Opening, searching, following a link and going back send
+// nothing; a correction, an erase and a file added are the changes, sent by hand.
 
 const WIDTHS = [320, 390, 720, 864, 1024, 1440, 1920]
 const HEIGHT = 900
@@ -158,9 +158,9 @@ test('on the new-chat screen Knowledge opens from Apps on All; a search answers 
   await expect(rows(page)).toHaveCount(25)
   await expect(box(page)).toBeFocused()
 
-  // The list goes on as it scrolls, to its 47 items.
+  // The list goes on as it scrolls, to its 49 items.
   await scroller(page).evaluate((list) => list.scrollTo({ top: list.scrollHeight }))
-  await expect(rows(page)).toHaveCount(47)
+  await expect(rows(page)).toHaveCount(49)
 
   await expect(page).toHaveURL(/\/$/)
   expect(sent).toEqual([])
@@ -205,7 +205,7 @@ test('each tab holds its own kind, newest first, by batches; a search is of ever
   await openNewChat(page)
   const sent = writesSent(page)
   await openKnowledge(page)
-  await expect(tabs(page).getByRole('button')).toHaveText(['All', 'Memories', 'People', 'Files'])
+  await expect(tabs(page).getByRole('button')).toHaveText(['All', 'Spaces', 'Memories', 'People', 'Files'])
   /** The kind each row says to a screen reader, in order. */
   const kinds = () => rows(page).evaluateAll((all) => all.map((each) => each.querySelector('.sr-only')?.textContent ?? ''))
 
@@ -228,7 +228,7 @@ test('each tab holds its own kind, newest first, by batches; a search is of ever
   await expect(rows(page)).toHaveCount(25)
   expect(new Set(await kinds())).toEqual(new Set(['Memory: ']))
   await scroller(page).evaluate((list) => list.scrollTo({ top: list.scrollHeight }))
-  await expect(rows(page)).toHaveCount(38)
+  await expect(rows(page)).toHaveCount(39)
   expect(new Set(await kinds())).toEqual(new Set(['Memory: ']))
 
   // From People, a search reads every kind, with no tab chosen; emptied, People is back.

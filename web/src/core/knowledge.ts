@@ -11,7 +11,7 @@ import type { AppTab, KnowledgeKind, Ref } from './types'
  */
 
 /** The label over a Knowledge item opened, by its kind. */
-export const KIND_LABEL: Record<KnowledgeKind, string> = { memory: 'Memory', person: 'Person', file: 'File' }
+export const KIND_LABEL: Record<KnowledgeKind, string> = { memory: 'Memory', person: 'Person', file: 'File', space: 'Space' }
 
 /** The search box's name and placeholder. */
 export const SEARCH_WORDS = 'Search people, memories and files'
