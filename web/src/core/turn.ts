@@ -24,6 +24,8 @@ export interface LiveTurn {
   stopped: string | null
   /** The sentence the backend ended it with, if it sent one (an `unsupported` turn's). */
   ending: string | null
+  /** The sources its answer cites, in the order it first cites them, once they are sent. */
+  sources: Source[]
   /**
    * Code's line for a step that only changed the screen (`early`), while the turn decides
    * whether there is more: the text part at `at`, and the blank lines sent since that set
@@ -54,8 +56,8 @@ export function withoutMail(parts: Part[]): Part[] {
 }
 
 /**
- * A turn drawn live from `parts`, `jobs` and `steps` on: nothing (a message just sent) or
- * what was recorded.
+ * A turn drawn live from `parts`, `jobs`, `steps` and `sources` on: nothing (a message just
+ * sent) or what was recorded.
  */
 export function startTurn(
   user: string,
@@ -63,6 +65,7 @@ export function startTurn(
   attachments: Attachment[] = [],
   jobs: Job[] = [],
   steps: Step[] = [],
+  sources: Source[] = [],
 ): LiveTurn {
   return {
     user,
@@ -76,6 +79,7 @@ export function startTurn(
     ended: false,
     stopped: null,
     ending: null,
+    sources,
     early: null,
   }
 }
@@ -146,6 +150,8 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
       return { ...next, parts: [...turn.parts, shownPart(event.data)] }
     case 'changed':
       return next
+    case 'sources':
+      return { ...next, sources: event.data.sources }
     case 'job': {
       // A job of a kind or state the page does not know is not drawn.
       const job = readJob(event.data)

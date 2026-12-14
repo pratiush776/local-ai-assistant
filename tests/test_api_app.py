@@ -37,6 +37,7 @@ from assistant.conversations import record, retirement, titles
 from assistant.conversations import store as conversations
 from assistant.events import Event
 from assistant.jobs import control
+from assistant.knowledge.evidence import Evidence
 from assistant.machine import Machine, Voice
 from assistant.mcp import keychain, signin
 from assistant.mcp import settings as connection_settings
@@ -348,9 +349,11 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
         "steps",
         "stopped",
         "ending",
+        "sources",
     }
     assert only["parts"] == [{"type": "text", "text": "Hello there."}]
     assert only["steps"] == []  # a turn with no step has none
+    assert only["sources"] == []  # nor sources
     assert (only["user"], text_of(only), only["stopped"]) == (
         "Say hello to me",
         "Hello there.",
@@ -483,6 +486,81 @@ def test_a_tool_that_fails_is_not_ok(client, model_server, ran):
         "ok": False,
         "line": "Could not work it out",  # the tool's words, never the error's
     }
+
+
+def test_the_sources_an_answer_cites_are_streamed_before_done_and_read_back(
+    client, model_server, ran
+):
+    url = "https://tides.example/today"
+    ran.results["web_search"] = ToolResult(
+        "[1] Tide times\nhttps://tides.example/today\nHigh tide 6:10",
+        {
+            "evidence": [
+                Evidence(
+                    id=url,
+                    text="Tide times — High tide 6:10",
+                    score=1.0,
+                    source="web",
+                    title="Tide times",
+                ),
+                Evidence(id="memory:3", text="You surf at dawn.", score=1.0),
+            ]
+        },
+    )
+    model_server.script(
+        final(tool_calls=[tool_call("web_search", {"query": "tides"})]),
+        reply("High tide is at 6:10 [1], and you surf at dawn [2] [7]."),
+    )
+    thread_id = new_thread(client)
+
+    messages = whole_turn(client, thread_id, "when is high tide?")
+
+    assert [m["event"] for m in messages][-2:] == ["sources", "done"]
+    [sent] = [m["data"] for m in messages if m["event"] == "sources"]
+    assert sent == {
+        "sources": [
+            {
+                "n": 1,
+                "kind": "web",
+                "name": "tides.example",
+                "detail": "Tide times",
+                "text": "Tide times — High tide 6:10",
+                "ref": None,
+                "url": url,
+            },
+            {
+                "n": 2,
+                "kind": "memory",
+                "name": "Saved memory",
+                "detail": None,
+                "text": "You surf at dawn.",
+                "ref": {"kind": "memory", "id": "memory-3"},
+                "url": None,
+            },
+        ]
+    }
+    [only] = read_thread(client, thread_id)["turns"]
+    assert only["sources"] == sent["sources"]
+    # the answer is as the model wrote it, markers and all
+    assert text_of(only) == glued(messages)
+
+
+def test_an_answer_that_cites_nothing_streams_no_sources(client, model_server, ran):
+    ran.results["search_knowledge"] = ToolResult(
+        "[memory:3] You surf at dawn.",
+        {"evidence": [Evidence(id="memory:3", text="You surf at dawn.", score=1.0)]},
+    )
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "surf"})]),
+        reply("You surf at dawn."),
+    )
+    thread_id = new_thread(client)
+
+    messages = whole_turn(client, thread_id, "when do I surf?")
+
+    assert "sources" not in [m["event"] for m in messages]
+    [only] = read_thread(client, thread_id)["turns"]
+    assert only["sources"] == []
 
 
 def lines(messages):

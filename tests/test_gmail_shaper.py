@@ -675,30 +675,33 @@ def test_an_email_gmail_no_longer_has_is_named_by_its_number(synthetic, chat):
 # ---------- (g) the sources the app cites ----------
 
 
-def test_an_opened_conversation_is_a_source_and_a_listing_is_none(synthetic, chat):
+def test_an_opened_conversation_is_a_source_and_a_listing_is_none(
+    synthetic, chat, monkeypatch
+):
+    monkeypatch.setattr(security, "OWNER", "owner@example.com")
     found = find(words="coast")
     assert "evidence" not in found.data  # a listing opened nothing
     read = opened(chat, found, 1)
     [evidence] = read.data["evidence"]
     assert (evidence.text, evidence.source, evidence.score) == (str(read), "mail", 1.0)
-    assert evidence.id.startswith("https://mail.google.com/mail/?authuser=")
-    assert evidence.id.endswith(f"#all/thread-f:{int(TRIP, 16)}")
+    # by its conversation id, never by its address in Gmail, which names the owner
+    [ref] = [ref for ref, n in found.data["shown"]["rows"] if n == 1]
+    assert evidence.id == f"mail:{ref.id}"
+    assert "mail.google.com" not in repr(evidence)
+    # the owner's own reply is the newest message: the sender named is the other one's
+    assert (evidence.title, evidence.sender, evidence.address) == (
+        "Trip to the coast",
+        "Mara Lind",
+        "mara@example.org",
+    )
+    assert evidence.date.startswith("2026-11-20")
 
 
-def test_a_mail_source_reaches_the_app_as_a_citation_of_its_gmail_address(
-    synthetic, chat
-):
-    read = opened(chat, find(words="coast"), 1)
-    [event] = engine._emit_citations(read.data["evidence"])
-    [citation] = event.data["citations"]
-    url = read.data["evidence"][0].id
-    assert citation == {
-        "id": url,
-        "name": "mail.google.com",
-        "kind": "web",
-        "text": str(read),
-        "open": url,
-    }
+def test_with_no_message_of_the_owner_the_newest_names_the_sender(synthetic, chat):
+    assert security.OWNER not in ("owner@example.com", "mara@example.org")
+    [evidence] = opened(chat, find(words="coast"), 1).data["evidence"]
+    assert (evidence.sender, evidence.address) == (None, "owner@example.com")
+    assert evidence.date.startswith("2026-11-21")
 
 
 # ---------- (i) marking: mark_emails ----------

@@ -35,17 +35,28 @@ PEOPLE_NOTE_CHARS = 240
 
 @dataclass(frozen=True)
 class Evidence:
-    id: str  # stable passage id: content hash for a file chunk, "memory:<row>" for a fact
+    # stable passage id: content hash for a file chunk, "memory:<row>" for a fact,
+    # "person:<pid>:note:<nid>" for a note, "mail:<conversation id>" for an email, the
+    # address of a web page
+    id: str
     text: str  # the passage the answer may be grounded on
     score: float  # retrieval score, higher = better, comparable only within one source
     source: str = "files"  # the fuzzy source this came from
-    # The date this knowledge is about (ISO, memory only). Carried so the reader can tell a
-    # current value from a superseded one when both cards surface — memory retains history.
+    # The date this knowledge is about (ISO; memory, and the day an email was sent).
+    # Carried so the reader can tell a current value from a superseded one when both
+    # cards surface — memory retains history.
     date: str | None = None
     # A memory pointer's scope: the stable document ids where its detail lives. Empty
     # for a self-contained entry and for files. Carried here as a forward-prep; the read
     # router (Step 4) is what follows it into a second, scoped search of the detail store.
     points_to: tuple[str, ...] = ()
+    # What only the tool that read it knows of where it came from, for the source an
+    # answer shows (`knowledge.sources`): an email's subject or a web page's title
+    # (`title`), and an email's sender, by name (`sender`) and address (`address`).
+    # The email's day is its `date`.
+    title: str | None = None
+    sender: str | None = None
+    address: str | None = None
 
 
 def retrieve(

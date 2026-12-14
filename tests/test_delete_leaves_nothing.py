@@ -4,7 +4,8 @@ What was saved to memory stays; nothing is saved to memory here (the distiller i
 stub).
 
 Each test plants long tokens of its own in everything a chat holds (the user's message,
-the reply, a tool result, the chat's written name, a picture's description, an uploaded
+the reply, a tool result, a passage a tool read and the turn keeps as a source (in its
+``sources`` note only), the chat's written name, a picture's description, an uploaded
 picture, a video's description), checks that each is found where it is kept, deletes the chat by one of the
 paths that erase a chat, and then reads the raw bytes and the names of every file under
 the test's data folder (the database and its sidecar files, the turn records, the
@@ -54,6 +55,7 @@ from assistant.context import builder
 from assistant.conversations import harvest, record
 from assistant.conversations import store as conversations
 from assistant.jobs import Job, run_job
+from assistant.knowledge.evidence import Evidence
 from assistant.machine import Machine
 from assistant.media import jobs as media_jobs
 from assistant.memory import store as memory_store
@@ -97,15 +99,16 @@ def data(db, start, monkeypatch):
 
 @pytest.fixture
 def tools(monkeypatch):
-    """Every tool returns `results[name]`, but the picture tool, which runs as it is and
-    starts a job for the fake engine."""
-    results: dict[str, str] = {}
+    """Every tool returns `results[name]` (a text, or a whole `ToolResult`), but the
+    picture tool, which runs as it is and starts a job for the fake engine."""
+    results: dict[str, str | ToolResult] = {}
     real = registry.run
 
     def execute(name, args):
         if name == "make_picture":
             return real(name, args)
-        return ToolResult(results.get(name, f"{name} ok"))
+        result = results.get(name, f"{name} ok")
+        return result if isinstance(result, ToolResult) else ToolResult(result)
 
     monkeypatch.setattr(registry, "run", execute)
     return results
@@ -239,15 +242,28 @@ def planted(client, db, model_server, names, tools, *, after_done=None):
     """A chat holding every kind of thing a chat holds, each with a token of its own:
     a turn that says a sentence of the model's own and asks for a picture (its
     description) and is answered yes, named by the model after it (its name); a picture uploaded and sent, and one uploaded and never sent; a turn with a
-    tool result and a reply; then a short last turn. `after_done` is called from inside
+    tool result, the passage it read (its source), and a reply; then a short last turn. `after_done` is called from inside
     the last turn's stream as soon as its ``done`` arrives. The chat's id and its
     tokens."""
     tokens = {
         what: token(what)
-        for what in ("message", "second", "third", "reply", "result", "name", "picture")
+        for what in (
+            "message",
+            "second",
+            "third",
+            "reply",
+            "result",
+            "passage",
+            "name",
+            "picture",
+        )
     }
     thread_id = new_thread(client)
-    tools["calculate"] = f"{tokens['result']} " + "x" * LONG
+    # the passage is kept as the turn's source, not in what the model read
+    passage = Evidence(id="memory:7", text=f"the {tokens['passage']} fact", score=1.0)
+    tools["calculate"] = ToolResult(
+        f"{tokens['result']} " + "x" * LONG, {"evidence": [passage]}
+    )
     answers = Answers(
         # the chat is named from its first reply with text: the model's words here, as
         # the picture tool writes none
@@ -326,8 +342,9 @@ def assert_kept_everywhere(db, data, wanted):
         k: wanted[k]
         for k in ("message", "second", "third", "reply", "result", "picture")
     }
-    in_database = found(database_files(data), {**texts, "name": wanted["name"]})
-    assert set(in_database) == {*texts, "name"}, in_database
+    kept = {"name": wanted["name"], "passage": wanted["passage"]}
+    in_database = found(database_files(data), {**texts, **kept})
+    assert set(in_database) == {*texts, *kept}, in_database
     in_traces = found([data / "traces"], {**texts, "thread_id": wanted["thread_id"]})
     assert set(in_traces) == {*texts, "thread_id"}, in_traces
     turns = {k: v for k, v in wanted.items() if k.startswith("turn ")}

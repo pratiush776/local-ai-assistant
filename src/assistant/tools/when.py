@@ -89,17 +89,27 @@ def span(start: datetime, end: datetime) -> str:
     )
 
 
+def month_day(day: date) -> str:
+    """'December 10', with the year after it when it is not this year (the app's
+    clock): 'December 10, 2027'. Day first on a clock that writes it so: '10 December
+    2027'."""
+    other_year = day.year != date.fromisoformat(clock.today()).year
+    # %B is English: no locale is set
+    if clock.style().month_first:
+        text = f"{day:%B} {day.day}"
+        return f"{text}, {day.year}" if other_year else text
+    text = f"{day.day} {day:%B}"
+    return f"{text} {day.year}" if other_year else text
+
+
 def _day_in_words(day: date) -> str:
     """'Thursday, December 10', with the year after it when it is not this year (the
     app's clock): 'Thursday, December 10, 2027'. Day first on a clock that writes it
     so: 'Thursday 10 December 2027'."""
-    other_year = day.year != date.fromisoformat(clock.today()).year
-    # %A, %B are English: no locale is set
+    # %A is English: no locale is set
     if clock.style().month_first:
-        text = f"{day:%A}, {day:%B} {day.day}"
-        return f"{text}, {day.year}" if other_year else text
-    text = f"{day:%A} {day.day} {day:%B}"
-    return f"{text} {day.year}" if other_year else text
+        return f"{day:%A}, {month_day(day)}"
+    return f"{day:%A} {month_day(day)}"
 
 
 def in_words(day: date, at: str | None = None) -> str:

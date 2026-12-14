@@ -227,3 +227,15 @@ def test_the_hour_style_and_the_date_order_are_two_facts(monkeypatch):
         assert when.span_in_words(
             datetime(2026, 12, 8, 12, 30), datetime(2026, 12, 8, 13, 30)
         ) == ("Tuesday 8 December, 12:30–1:30 PM")
+
+
+def test_a_day_without_its_weekday_follows_the_clock_and_says_another_year():
+    with clock.pinned("2026-12-04"):
+        assert when.month_day(date(2026, 11, 18)) == "November 18"
+        assert when.month_day(date(2027, 1, 4)) == "January 4, 2027"
+
+
+def test_a_24_hour_clock_writes_a_day_without_its_weekday_day_first(twenty_four_hour):
+    with clock.pinned("2026-12-04"):
+        assert when.month_day(date(2026, 11, 18)) == "18 November"
+        assert when.month_day(date(2025, 12, 10)) == "10 December 2025"

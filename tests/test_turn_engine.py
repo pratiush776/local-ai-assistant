@@ -30,6 +30,7 @@ from assistant.agent import between_turns, engine, honesty, security, snapshot
 from assistant.app_view import Ref
 from assistant.context import builder
 from assistant.conversations import record
+from assistant.knowledge.evidence import Evidence
 from assistant.models import gateway, local
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
@@ -168,7 +169,7 @@ def menu_names():
 def test_a_turn_with_one_tool_records_and_emits_it_in_order(model_server, db, ran):
     ran.results["search_knowledge"] = ToolResult(
         "Your copay is $20 [memory:7]",
-        {"evidence": [SimpleNamespace(id="memory:7", text="copay is $20")]},
+        {"evidence": [Evidence(id="memory:7", text="copay is $20", score=1.0)]},
     )
     model_server.script(
         final(
@@ -188,9 +189,10 @@ def test_a_turn_with_one_tool_records_and_emits_it_in_order(model_server, db, ra
         ("tool", "search_knowledge"),
         ("assistant", []),
         ("note", "cleared"),
+        ("note", "sources"),
     ]
-    cleared = entries(db)[-1]
-    assert cleared.payload["data"] == {"through": entries(db)[-2].id}
+    cleared = entries(db)[-2]
+    assert cleared.payload["data"] == {"through": entries(db)[-3].id}
     assert kinds(events) == [
         "model_call",
         "tool_call",
@@ -5274,3 +5276,277 @@ def test_honesty_floor_quiet_on_a_plain_answer(model_server, db, ran):
 
     assert honesty.CORRECTION not in said(events)
     assert "corrected_claim" not in done(events).data
+
+
+# ---------- what a turn read, numbered, and what its answer cites ----------
+
+
+def facts(*rows: int) -> ToolResult:
+    """A look-up that read the saved memories `rows`."""
+    found = [
+        Evidence(id=f"memory:{row}", text=f"fact {row}", score=1.0) for row in rows
+    ]
+    return ToolResult(
+        "\n".join(f"[{e.id}] {e.text}" for e in found), {"evidence": found}
+    )
+
+
+def kept_sources(db):
+    """The ``sources`` notes of the chat, each as (turn id, [(n, evidence id)])."""
+    return [
+        (e.turn_id, [(p["n"], p["id"]) for p in e.payload["data"]["sources"]])
+        for e in entries(db)
+        if e.kind == "note" and e.payload["what"] == engine.SOURCES
+    ]
+
+
+def cited(events):
+    [event] = [e for e in events if e.kind == "citations"]
+    return [(s["n"], s["name"]) for s in event.data["sources"]]
+
+
+def test_pieces_are_numbered_chat_wide_and_the_answer_cites_only_what_it_marks(
+    model_server, db, ran
+):
+    ran.results["search_knowledge"] = facts(4, 5)
+    ran.results["deep_search"] = facts(5, 6)  # a repeat in the turn is one piece
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
+        final(tool_calls=[tool_call("deep_search", {"query": "a"})]),
+        reply("It is the third [3], then [1, 9] and [3][1] again."),
+    )
+    first = turn(db, "what do I know?")
+
+    [(first_turn, pieces)] = kept_sources(db)
+    assert pieces == [(1, "memory:4"), (2, "memory:5"), (3, "memory:6")]
+    # in the order first marked; 9 names nothing; 2, read and not marked, is not cited
+    assert cited(first) == [(3, "Saved memory"), (1, "Saved memory")]
+    [event] = [e for e in first if e.kind == "citations"]
+    assert event.data["ids"] == ["memory:4", "memory:5", "memory:6"]
+    assert event.data["texts"] == ["fact 4", "fact 5", "fact 6"]
+    assert kinds(first)[-2:] == ["citations", "done"]
+    # what the model wrote is recorded as it wrote it
+    assert recorded_replies(db)[-1] == (
+        "It is the third [3], then [1, 9] and [3][1] again."
+    )
+
+    # the next turn counts on; an id the chat read before keeps its first number
+    ran.results["search_knowledge"] = facts(7, 4)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "b"})]),
+        reply("New [4]; old [1]; and [2], which this turn did not read."),
+    )
+    second = turn(db, "and now?")
+
+    assert kept_sources(db)[1][1] == [(4, "memory:7"), (1, "memory:4")]
+    assert cited(second) == [(4, "Saved memory"), (1, "Saved memory")]
+    # read back the same as sent live
+    back = engine.turns(THREAD, db_path=db)
+    assert back[0]["turn_id"] == first_turn
+    for events, read_back in zip((first, second), back, strict=True):
+        [event] = [e for e in events if e.kind == "citations"]
+        assert read_back["sources"] == event.data["sources"]
+    assert back[0]["sources"][0] == {
+        "n": 3,
+        "kind": "memory",
+        "name": "Saved memory",
+        "detail": None,
+        "text": "fact 6",
+        "ref": {"kind": "memory", "id": "memory-6"},
+        "url": None,
+    }
+
+
+def test_an_answer_with_no_marker_cites_nothing_and_its_pieces_are_kept(
+    model_server, db, ran
+):
+    ran.results["search_knowledge"] = facts(1)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
+        reply("Your copay is $20."),
+    )
+    events = turn(db, "copay?")
+
+    assert cited(events) == []
+    assert [pieces for _, pieces in kept_sources(db)] == [[(1, "memory:1")]]
+    assert engine.turns(THREAD, db_path=db)[0]["sources"] == []
+
+
+def test_a_turn_that_read_nothing_has_no_sources(model_server, db, ran):
+    model_server.script(reply("Hi [1]."))
+    events = turn(db, "hi")
+
+    assert "citations" not in kinds(events)
+    assert kept_sources(db) == []
+    assert engine.turns(THREAD, db_path=db)[0]["sources"] == []
+
+
+def test_a_turn_cut_off_still_sends_and_keeps_its_sources_before_done(
+    model_server, db, ran
+):
+    ran.results["search_knowledge"] = facts(1)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
+        reply("The first [1] and then", done_reason="length"),
+    )
+    events = turn(db, "tell me everything")
+
+    assert done(events).data["stopped"] == "cut_off"
+    assert kinds(events)[-2:] == ["citations", "done"]
+    assert cited(events) == [(1, "Saved memory")]
+    assert [pieces for _, pieces in kept_sources(db)] == [[(1, "memory:1")]]
+
+
+def test_a_turn_that_pauses_for_a_yes_keeps_one_set_of_sources_across_its_parts(
+    model_server, db, ran
+):
+    ran.results["search_knowledge"] = facts(1, 2)
+    ran.results["deep_search"] = facts(2, 3)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
+        ADD_DANA,
+        final(tool_calls=[tool_call("deep_search", {"query": "a"})]),
+        reply("Added. See [3] and [1]."),
+    )
+    paused = turn(db, "look it up and remind me to call Dana")
+
+    assert "citations" not in kinds(paused)  # the turn has not ended
+    assert kept_sources(db) == []
+    resumed = approve(db, paused, True)
+
+    assert kinds(resumed)[-2:] == ["citations", "done"]
+    [(_, pieces)] = kept_sources(db)
+    assert pieces == [(1, "memory:1"), (2, "memory:2"), (3, "memory:3")]
+    assert cited(resumed) == [(3, "Saved memory"), (1, "Saved memory")]
+    [event] = [e for e in resumed if e.kind == "citations"]
+    assert event.data["ids"] == ["memory:1", "memory:2", "memory:3"]
+    assert engine.turns(THREAD, db_path=db)[0]["sources"] == event.data["sources"]
+
+
+def test_a_paused_turn_the_chat_moved_on_from_keeps_its_numbers(model_server, db, ran):
+    ran.results["search_knowledge"] = facts(1, 2)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]), ADD_DANA
+    )
+    turn(db, "look it up and remind me to call Dana")
+    ran.results["deep_search"] = facts(2, 3)
+    model_server.script(
+        final(tool_calls=[tool_call("deep_search", {"query": "b"})]),
+        reply("Never mind: [2] and [3]."),
+    )
+    events = turn(db, "never mind, what else?")
+
+    # the question's turn wrote no note; its part kept what it read
+    [(_, pieces)] = kept_sources(db)
+    assert pieces == [(2, "memory:2"), (3, "memory:3")]
+    assert cited(events) == [(2, "Saved memory"), (3, "Saved memory")]
+    back = engine.turns(THREAD, db_path=db)
+    assert [s["n"] for s in back[0]["sources"]] == []
+    assert [s["n"] for s in back[1]["sources"]] == [2, 3]
+
+
+def test_a_turn_the_surface_drops_keeps_its_sources(model_server, db, ran):
+    ran.results["search_knowledge"] = facts(1)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "a"})])
+    )
+    events = started("look", db)()
+    until(events, "tool_result")
+    events.close()
+
+    assert [pieces for _, pieces in kept_sources(db)] == [[(1, "memory:1")]]
+    ran.results["search_knowledge"] = facts(2)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "b"})]),
+        reply("[2]"),
+    )
+    assert cited(turn(db, "again")) == [(2, "Saved memory")]
+
+
+def test_a_source_that_can_not_be_resolved_keeps_its_number(
+    model_server, db, ran, monkeypatch, caplog
+):
+    def broken(evidence, n, **_):
+        raise OSError("the store is gone")
+
+    monkeypatch.setattr(engine.sources, "piece", broken)
+    ran.results["search_knowledge"] = facts(1)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
+        reply("It is [1]."),
+    )
+    events = turn(db, "what?")
+
+    assert "stopped" not in done(events).data
+    assert cited(events) == [(1, "Saved memory")]
+    assert "a source of the turn could not be resolved" in caplog.text
+
+
+def test_the_sources_kept_change_nothing_the_model_reads(model_server, db, ran):
+    ran.results["search_knowledge"] = facts(1, 2)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
+        ADD_DANA,
+    )
+    paused = turn(db, "look it up and remind me to call Dana")
+    model_server.script(reply("Done [1]."))
+    approve(db, paused, True)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "b"})]),
+        reply("Again [2]."),
+    )
+    turn(db, "and again")
+    kept = entries(db)
+    asked = [
+        e
+        for e in kept
+        if e.kind == "note" and e.payload["what"] == "approval_requested"
+    ]
+    assert kept_sources(db) and asked[0].payload["data"]["segment"]["sources"]
+
+    def without_sources(entry):
+        if entry in asked:
+            data = dict(entry.payload["data"])
+            data["segment"] = {
+                k: v for k, v in data["segment"].items() if k != "sources"
+            }
+            return dataclasses.replace(entry, payload={**entry.payload, "data": data})
+        return entry
+
+    plain = [
+        without_sources(e)
+        for e in kept
+        if not (e.kind == "note" and e.payload["what"] == engine.SOURCES)
+    ]
+    # a sources note anywhere: between a result and the next reply, mid-step
+    first_result = next(i for i, e in enumerate(plain) if e.kind == "tool")
+    note = next(
+        e for e in kept if e.kind == "note" and e.payload["what"] == engine.SOURCES
+    )
+    moved = [*plain[: first_result + 1], note, *plain[first_result + 1 :]]
+    settings = engine.context_settings(gateway.primary_model())
+
+    def sent(these):
+        built = builder.build(
+            these,
+            instructions=engine.INSTRUCTIONS,
+            tools=registry.menu(),
+            settings=settings,
+        )
+        return json.dumps({"messages": built.messages, "tools": built.tools}).encode()
+
+    assert sent(kept) == sent(plain) == sent(moved)
+
+    # nor what the summary of the oldest turns reads
+    small = dataclasses.replace(settings, summarise_above=2, summarise_down_to=1)
+
+    def summarised(these):
+        plan = builder.plan_summary(
+            these,
+            instructions=engine.INSTRUCTIONS,
+            tools=registry.menu(),
+            settings=small,
+        )
+        return engine._fit(plan)[1]
+
+    assert summarised(kept) == summarised(plain)

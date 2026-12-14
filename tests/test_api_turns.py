@@ -119,6 +119,7 @@ def test_turns_reads_each_turn_with_its_answer_and_how_it_stopped(model_server, 
         "reply_attachments": [],
         "stopped": None,
         "ending": None,
+        "sources": [],
     }
     assert second["user"] == "2+2?" and second["stopped"] == "cut_off"
     assert second["ending"] is None  # a sentence of `ENDINGS` is the screen's own

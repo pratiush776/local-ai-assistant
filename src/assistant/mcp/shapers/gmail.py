@@ -787,7 +787,7 @@ class _Gmail:
             return content
         text = _conversation_text(content, RESULT_CHARS, _text(find), self.door.server)
         data: dict = {"shown": _opened_from(ref)}
-        evidence = _evidence(content, text)
+        evidence = _evidence(ref, content, text)
         if evidence:
             data["evidence"] = evidence
         return ToolResult(text, data=data)
@@ -1932,10 +1932,27 @@ def _focused(
     return _written(title, messages, rest)[:room].rstrip()
 
 
-def _evidence(content: dict, text: str) -> list[Evidence]:
-    """The opened conversation as a source the answer can cite: its address in Gmail,
-    and the text the model read."""
-    url = content.get("viewUrl")
-    if not url or not content.get("messages"):
+def _evidence(ref: app_view.Ref, content: dict, text: str) -> list[Evidence]:
+    """The opened conversation `ref` as a source the answer can cite: by its
+    conversation id (never its address in Gmail, which names the owner), with the text
+    the model read, its subject, and the sender and day of its newest message written
+    by someone other than the owner (`security.OWNER`), else of its newest."""
+    raw = [m for m in content.get("messages") or [] if isinstance(m, dict)]
+    if not raw or not ref.id:
         return []
-    return [Evidence(id=str(url), text=text, score=1.0, source="mail")]
+    owner = security.OWNER.lower()
+    others = [m for m in raw if str(m.get("sender") or "").lower() != owner]
+    newest = (others or raw)[-1]
+    instant = _instant(newest)
+    return [
+        Evidence(
+            id=f"mail:{ref.id}",
+            text=text,
+            score=1.0,
+            source="mail",
+            date=instant.isoformat() if instant is not None else None,
+            title=_subject(raw[0]),
+            sender=_sender_name(newest),
+            address=str(newest.get("sender") or "") or None,
+        )
+    ]

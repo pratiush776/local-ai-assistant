@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { answerStart, applyEvent, joinStart, momentOf, startTurn, type LiveTurn } from '../src/core/turn'
-import type { StopCode, TurnEvent } from '../src/core/types'
+import type { Source, StopCode, TurnEvent } from '../src/core/types'
 import { asked, reminder, text } from './helpers'
 
 function run(events: TurnEvent[], turn: LiveTurn = startTurn('Hi')): LiveTurn {
@@ -24,9 +24,42 @@ describe('the live turn', () => {
       ended: false,
       stopped: null,
       ending: null,
+      sources: [],
       early: null,
     })
     expect(momentOf(turn)).toEqual({ kind: 'waiting' })
+  })
+
+  it('keeps the sources the answer cites, as their event sends them', () => {
+    const sources: Source[] = [
+      {
+        n: 1,
+        kind: 'mail',
+        name: "Mark's email",
+        detail: 'Re: Your lease renewal · November 3',
+        text: 'I need written notice by December 31.',
+        ref: { kind: 'mail', id: '18c24a9b7e01d55' },
+        url: null,
+      },
+      {
+        n: 2,
+        kind: 'file',
+        name: 'Lease 2026.pdf',
+        detail: 'Added November 18',
+        text: "At least 30 days' written notice.",
+        ref: { kind: 'file', id: 'file-lease' },
+        url: null,
+      },
+    ]
+    const turn = run([
+      turnEvent,
+      { id: 2, event: 'delta', data: { text: 'Notice by December 31 [1], 30 days ahead [2].' } },
+      { id: 3, event: 'sources', data: { sources } },
+      { id: 4, event: 'done', data: { stopped: null } },
+    ])
+    expect(turn.sources).toEqual(sources)
+    expect(turn.parts).toEqual([{ type: 'text', text: 'Notice by December 31 [1], 30 days ahead [2].' }])
+    expect(turn.ended).toBe(true)
   })
 
   it("keeps the sentence of an ending delta as the turn's ending, not as its text", () => {

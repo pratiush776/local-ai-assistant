@@ -91,6 +91,7 @@ from assistant.conversations import attachments as files
 from assistant.conversations import record
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE, Event
 from assistant.media import jobs
+from assistant.knowledge import sources
 from assistant.models import gateway
 from assistant.models.local import sampling_for
 from assistant.storage import APP_DB_PATH
@@ -232,6 +233,10 @@ ACKNOWLEDGED = "acknowledged"
 # started ended (``{"entry", "job_id"}``, `add_said`): the page shows those words under
 # the job's line, from the job itself, so the reply is not one of its turn's parts.
 JOB_SAID = "job_said"
+# The note that keeps every piece of evidence a turn read (``{"sources": [piece]}``,
+# `knowledge.sources.piece`), numbered chat-wide, written as the turn ends: what its
+# answer may cite, and where the chat's next number starts. The model never reads it.
+SOURCES = "sources"
 # A reply held back after a step (`_Turn.held`) in words alone is shown when it has more
 # than this many words or asks a question (`_says_more`): in a sample of 240 replies
 # after a yes on four cases, those with nothing left to say had at most 14 words and no
@@ -612,9 +617,9 @@ class _Held:
 class _Turn:
     """One turn: where it lives and its settings, plus what this run of the loop has
     seen that the record does not hold (model time, calls that left no reply, the
-    retrieval evidence for citations, the text of the answer so far, whether thinking
-    is still on). Totals, the step count, the repeat guard and the taint are read from
-    the record."""
+    pieces of evidence it read and their numbers, the text of the answer so far,
+    whether thinking is still on). Totals, the step count, the repeat guard and the
+    taint are read from the record."""
 
     thread_id: str
     turn_id: str | None  # None only between turns (`read_ahead`): notes of no turn
@@ -629,7 +634,11 @@ class _Turn:
     wrap_reason: str | None = None  # "max_steps" or "working_room" once wrapping up
     model_ms: int = 0
     unrecorded: list[dict] = field(default_factory=list)  # calls with no reply entry
-    evidence: list = field(default_factory=list)
+    # the pieces of evidence this part read, numbered (`sources.piece`), in order; and
+    # the chat's numbers by evidence id, read from the record at this part's first
+    # piece (`number`)
+    sources: list[dict] = field(default_factory=list)
+    numbers: dict[str, int] | None = None
     answer: list[str] = field(default_factory=list)  # replies since the last tool step
     wrote: bool = False  # a write tool ran and succeeded this turn (honesty floor)
     last_call: dict | None = None  # the gateway's record of the latest call
@@ -837,11 +846,40 @@ class _Turn:
         )
 
     def flush_part(self) -> dict:
-        """What this part of the turn spent that the record does not hold, handed
-        over to be stored in the note that pauses the turn."""
-        part = {"model_ms": self.model_ms, "unrecorded_calls": self.unrecorded}
-        self.model_ms, self.unrecorded = 0, []
+        """What this part of the turn spent and read that the record does not hold,
+        handed over to be stored in the note that pauses the turn."""
+        part = {
+            "model_ms": self.model_ms,
+            "unrecorded_calls": self.unrecorded,
+            "sources": self.sources,
+        }
+        self.model_ms, self.unrecorded, self.sources = 0, [], []
         return part
+
+    # the pieces of evidence the turn read
+    def number(self, evidence_id: str) -> int:
+        """The chat-wide number of the evidence `evidence_id`: the one it was given when
+        the chat first read it, else the next after the highest the chat has given."""
+        if self.numbers is None:
+            self.numbers = _numbers(self.entries())
+        if evidence_id not in self.numbers:
+            self.numbers[evidence_id] = max(self.numbers.values(), default=0) + 1
+        return self.numbers[evidence_id]
+
+    def keep(self, evidence: Sequence) -> None:
+        """Keep the evidence a tool gathered (`knowledge.evidence.Evidence`), in its
+        order, each numbered (`number`) and resolved to its source (`_piece`): once per
+        evidence id in the turn, the first time it is read."""
+        kept = {piece["id"] for piece in self.pieces()}
+        for each in evidence:
+            if each.id not in kept:
+                kept.add(each.id)
+                self.sources.append(_piece(each, self.number(each.id), self.db_path))
+
+    def pieces(self) -> list[dict]:
+        """Every piece the turn has read: its earlier parts' (`_kept_pieces`), then
+        this part's."""
+        return _kept_pieces(self.own_entries()) + self.sources
 
     def wrap_up(self, reason: str) -> None:
         """D6: from now on the model is asked to answer with what it has."""
@@ -886,9 +924,10 @@ def run_turn(
     item for the person, `snapshot.show`) and ``changed`` (it changed items: their
     refs, `snapshot.changed`), each after its ``tool_result``,
     ``approval_request`` (the turn pauses: continue it with `resolve_approval`),
-    ``citations`` and, last, exactly one ``done``. After ``done`` the summary of the
-    oldest turns is written when one is due, followed by a ``compaction`` event: a
-    surface that stops reading at ``done`` misses nothing it needs.
+    ``citations`` (when the turn read evidence, in any of its parts: `_citations`)
+    and, last, exactly one ``done``. After ``done`` the summary of the oldest turns is
+    written when one is due, followed by a ``compaction`` event: a surface that stops
+    reading at ``done`` misses nothing it needs.
 
     While another turn runs on the same thread, this one waits for it, at most
     `settings.turn_seconds`; if it is still running then, nothing is recorded and the
@@ -1193,16 +1232,17 @@ def history(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
 
 def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     """The turns of the thread, oldest first, from the record alone, as ``{"turn_id",
-    "user", "user_attachments", "parts", "reply_attachments", "stopped", "ending"}``:
-    the user's message (empty for a reply with no user message before it, which a
+    "user", "user_attachments", "parts", "reply_attachments", "stopped", "ending",
+    "sources"}``: the user's message (empty for a reply with no user message before it, which a
     migrated thread can have) and the files it carries; what the turn showed, in order,
     without the sentence it ended with (`_turn_parts`), and the files its replies carry,
     in order; how it stopped (`_stopped`), None when it ended naturally or has not
     ended; and the sentence written at the turn that it ended with (`_written`), None
-    when the record keeps none (the sentences of `ENDINGS` are the screen's own).
-    Files are as the record holds them (``{"id", "kind", "media_type"}``), ``[]`` when
-    there are none. `history` is the same conversation as text, with that sentence in
-    place, in messages."""
+    when the record keeps none (the sentences of `ENDINGS` are the screen's own); and
+    the sources its answer cites, in the order it first cites them (`_cited`), ``[]``
+    when it cites none. Files are as the record holds them (``{"id", "kind",
+    "media_type"}``), ``[]`` when there are none. `history` is the same conversation as
+    text, with that sentence in place, in messages."""
     entries = record.entries(thread_id, db_path=db_path)
     asked = {
         r["id"]: r
@@ -1235,6 +1275,7 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
             ],
             "stopped": _stopped(own),
             "ending": _written(own),
+            "sources": _cited(own),
         }
         for turn_id, own in by_turn.items()
     ]
@@ -1492,12 +1533,12 @@ def _dropped(turn: _Turn) -> None:
     """H3: the surface closed the generator of a running turn before its ``done`` or
     its ``approval_request``. The reply in flight was already recorded with what
     reached the user (`_stream`). Every request of the turn without a result gets one
-    saying it was not run, then a ``cancelled`` note says the surface stopped it and
-    a ``cleared`` note ends the turn. A turn stopped while the reply after a step was
-    held back keeps what it held, recorded as its reply (`_fall_back`): the fact lines
-    of a yes's changes, or code's line after a step that only changed the screen.
-    Nothing is yielded: a closing generator can not. The next request is then well
-    formed: user, the partial reply, user."""
+    saying it was not run, then a ``cancelled`` note says the surface stopped it, a
+    ``cleared`` note ends the turn, and its ``sources`` note follows. A turn stopped
+    while the reply after a step was held back keeps what it held, recorded as its
+    reply (`_fall_back`): the fact lines of a yes's changes, or code's line after a step
+    that only changed the screen. Nothing is yielded: a closing generator can not. The
+    next request is then well formed: user, the partial reply, user."""
     if turn.held is not None:
         _fall_back(turn)
     for waiting in record.unanswered_requests(turn.thread_id, db_path=turn.db_path):
@@ -1512,6 +1553,7 @@ def _dropped(turn: _Turn) -> None:
             )
     turn.note("cancelled", {"by": "surface"})
     turn.note("cleared", {"through": turn.own_entries()[-1].id, "stopped": "cancelled"})
+    _record_sources(turn)
 
 
 # ---------- the loop ----------
@@ -2219,11 +2261,11 @@ def _run_tool(
 ) -> Generator[Event, None, ToolResult | None]:
     """Run one request (`registry.run`), in the turn's chat and turn (`tool.in_turn`),
     and record its result in full, with how long it took; a tool that failed is
-    recorded as an error. Returns its result; None when a guard refused it. Its
-    retrieval evidence is kept for the turn's citations. A result that carries the
-    sentence the turn ends with (its ``reply``: pictures switched off; empty for a
-    picture or a video started) has code write the turn's answer (`_Turn.coded`), and
-    the job it started (its ``job``) is handed out
+    recorded as an error. Returns its result; None when a guard refused it. The
+    evidence it gathered is kept with the turn, numbered (`_Turn.keep`). A result that
+    carries the sentence the turn ends with (its ``reply``: pictures switched off;
+    empty for a picture or a video started) has code write the turn's answer
+    (`_Turn.coded`), and the job it started (its ``job``) is handed out
     as a ``job`` event after its ``tool_result``. A request the user said yes to
     (`approved`) that ran keeps its fact line (`CONFIRMED`): the line its result
     carries (an app's change), else one made from its question (`_fact_line`).
@@ -2279,7 +2321,7 @@ def _run_tool(
     trusted = trusted and not result.outside_text
     data = result.data or {}
     if data.get("evidence"):
-        turn.evidence.extend(data["evidence"])
+        turn.keep(data["evidence"])
     answer = data.get("answer")
     shown = None
     if isinstance(data.get("shown"), dict) and not result.failed:
@@ -2731,9 +2773,10 @@ def _end(
     `UNSUPPORTED` with the `sentence` written for it, which the note keeps, or
     "preempted" with no sentence: a background turn, a job's, whose model call gave the
     model to a person's call, which its job undoes), so the
-    conversation read back can say it too (H7). Then the thread is free, and the
-    sentence
-    saying why the turn stopped, ``citations`` and the one ``done`` follow.
+    conversation read back can say it too (H7), and the ``sources`` note that keeps
+    every piece of evidence the turn read, in all its parts (`_record_sources`). Then
+    the thread is free, and the sentence saying why the turn stopped, ``citations``
+    (`_citations`) and the one ``done`` follow.
 
     The sentence's ``delta`` follows the turn's shown-text rule (`_shown_text`): set
     off as a last part when the turn showed anything, bare when it showed nothing. It
@@ -2795,6 +2838,8 @@ def _end(
     if written:
         cleared["sentence"] = sentence
     turn.note("cleared", cleared)
+    _record_sources(turn)
+    citations = _citations(turn.own_entries())
     stop_reason, cut_off = turn.stop_state()
     data = {**turn.totals(), "stop_reason": stop_reason, "cut_off": cut_off}
     if stopped:
@@ -2811,32 +2856,92 @@ def _end(
     if tail:
         tagged = {"ending": True, "written": True} if written else {"ending": True}
         yield Event("delta", text=tail, data=tagged)
-    yield from _emit_citations(turn.evidence)
+    if citations is not None:
+        yield citations
     correction = SHOWN_SEPARATOR + honesty.CORRECTION if corrected else ""
     yield Event("done", text=answer + correction + ending, data=data)
     return True
 
 
-def _emit_citations(collected: list) -> Iterator[Event]:
-    """One ``citations`` event for the retrieval evidence the turn gathered, without
-    duplicates (by id; the first text wins), or none when it gathered nothing. The data
-    is `{ids, texts}`, plus `citations`: each id resolved to a source record a surface
-    can show and open. That resolve is best-effort: when it fails, the event carries the
-    ids and texts alone and the turn goes on."""
-    seen: dict[str, str] = {}
-    for ev in collected:
-        seen.setdefault(ev.id, ev.text)
-    if not seen:
-        return
-    ids, texts = list(seen), list(seen.values())
-    data: dict = {"ids": ids, "texts": texts}
-    try:
-        from assistant.knowledge import citations
+def _record_sources(turn: _Turn) -> None:
+    """The turn's ``sources`` note (`SOURCES`): every piece of evidence it read, in all
+    its parts, numbered (`_Turn.pieces`); none when it read none. Written once, as the
+    turn ends."""
+    pieces = turn.pieces()
+    if pieces:
+        turn.note(SOURCES, {"sources": pieces})
 
-        data["citations"] = [vars(c) for c in citations.resolve(ids, texts)]
-    except Exception:  # noqa: BLE001, S110 — a failed resolve never fails a turn
-        pass
-    yield Event("citations", text=f"{len(seen)} source(s)", data=data)
+
+def _citations(own: list[record.Entry]) -> Event | None:
+    """The ``citations`` event of the turn whose entries are `own`, or None when it
+    read no evidence: the ids and passages of every piece it read (``ids``,
+    ``texts``), and the sources its answer cites (``sources``, `_cited`)."""
+    pieces = _kept_pieces(own)
+    if not pieces:
+        return None
+    return Event(
+        "citations",
+        text=f"{len(pieces)} source(s)",
+        data={
+            "ids": [piece["id"] for piece in pieces],
+            "texts": [piece["text"] for piece in pieces],
+            "sources": _cited(own),
+        },
+    )
+
+
+def _cited(own: list[record.Entry]) -> list[dict]:
+    """The sources the turn whose entries are `own` cites: the pieces it read that what
+    it showed marks by number, in the order it first marks them (`sources.cited`). The
+    same live, at its ``citations`` event, and read back (`turns`)."""
+    shown = SHOWN_SEPARATOR.join(_shown_parts(own))
+    return sources.cited(_kept_pieces(own), shown)
+
+
+def _kept_pieces(own: list[record.Entry]) -> list[dict]:
+    """The pieces of evidence the turn whose entries are `own` read, as the record
+    keeps them: its ``sources`` note's; for a turn that has none (it waits on a
+    question, or the chat moved on from one), those its parts kept when each paused
+    (`_Turn.flush_part`)."""
+    for e in own:
+        if e.kind == "note" and e.payload["what"] == SOURCES:
+            return e.payload["data"]["sources"]
+    return [
+        piece
+        for e in own
+        if e.kind == "note" and e.payload["what"] == "approval_requested"
+        for piece in (e.payload["data"].get("segment") or {}).get("sources", [])
+    ]
+
+
+def _numbers(entries: list[record.Entry]) -> dict[str, int]:
+    """The numbers the chat whose entries are `entries` has given its pieces of
+    evidence, by evidence id: from every turn's ``sources`` note, and from the parts
+    of a turn that paused (`_kept_pieces`)."""
+    numbers: dict[str, int] = {}
+    for e in entries:
+        if e.kind != "note":
+            continue
+        if e.payload["what"] == SOURCES:
+            kept = e.payload["data"]["sources"]
+        elif e.payload["what"] == "approval_requested":
+            kept = (e.payload["data"].get("segment") or {}).get("sources", [])
+        else:
+            continue
+        for piece in kept:
+            numbers.setdefault(piece["id"], piece["n"])
+    return numbers
+
+
+def _piece(evidence, n: int, db_path: Path) -> dict:
+    """`evidence` as the piece numbered `n` (`sources.piece`). Resolving its source
+    reads the stores; when that fails the piece keeps its number and passage with a
+    plain name (`sources.unresolved`), and the turn goes on."""
+    try:
+        return sources.piece(evidence, n, db_path=db_path)
+    except Exception:  # a failed resolve never fails a turn
+        log.warning("a source of the turn could not be resolved", exc_info=True)
+        return sources.unresolved(evidence, n)
 
 
 # ---------- after the turn: the summary (D8) ----------

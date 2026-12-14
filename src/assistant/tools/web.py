@@ -357,9 +357,10 @@ def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
         ev.append(
             Evidence(
                 id=url,
-                text=f"{title} — {snippet}"[:300],
+                text=f"{title} — {snippet}",
                 score=round(1.0 - i * 0.05, 3),
                 source="web",
+                title=title,
             )
         )
     return ToolResult("\n\n".join(lines), data={"evidence": ev})
@@ -400,7 +401,7 @@ def _fetch(url: str, query: str) -> ToolResult:
         return ToolResult(f"The page at {u} had no readable text.")
     q = (query or "").strip()
     text = _relevant(text, q) if q else text[:_MAX_TEXT_CHARS]
-    ev = [Evidence(id=u, text=text[:200], score=1.0, source="web")]
+    ev = [Evidence(id=u, text=text, score=1.0, source="web")]
     return ToolResult(text, data={"evidence": ev})
 
 
