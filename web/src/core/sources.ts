@@ -105,18 +105,26 @@ export const citedOf = (sources: readonly Source[]): Source[] => sources.filter(
 export const displayNumbers = (sources: readonly Source[]): Map<number, number> =>
   new Map(citedOf(sources).map((source, index) => [source.n, index + 1]))
 
-/** The most tags shown under an answer before the rest fold behind "+N more". */
-export const TAGS_SHOWN = 4
+/**
+ * The most tags shown under an answer while the rest are folded: from the `wide` switch up,
+ * and under it. Past them the rest fold behind a last tag, "+N".
+ */
+export const TAGS_WIDE = 3
+export const TAGS_NARROW = 2
 
-/** How many of an answer's tags fold behind "+N more": those after the first `TAGS_SHOWN`. */
-export const tagsFolded = (sources: readonly Source[]): number => Math.max(0, sources.length - TAGS_SHOWN)
+/** How many of an answer's tags fold behind "+N" where `most` of them show: those after the first `most`. */
+export const tagsFolded = (sources: readonly Source[], most: number): number => Math.max(0, sources.length - most)
 
 /**
  * The tags drawn under an answer: all of them when the folded ones are `open`, else the
- * first `TAGS_SHOWN`. The cited ones come first, so they are the last to fold.
+ * first `TAGS_WIDE` (the page hides those past `TAGS_NARROW` under the `wide` switch). The
+ * cited ones come first, so they are the last to fold.
  */
 export const tagsShown = (sources: readonly Source[], open: boolean): readonly Source[] =>
-  open ? sources : sources.slice(0, TAGS_SHOWN)
+  open ? sources : sources.slice(0, TAGS_WIDE)
+
+/** How the "+N" tag is read out: "3 more sources", "1 more source". */
+export const moreLabel = (folded: number): string => `${folded} more ${folded === 1 ? 'source' : 'sources'}`
 
 /** The label in front of the tags: "Sources" when the answer cites any of them, else "Read". */
 export const tagsLabel = (sources: readonly Source[]): string => (sources.some((source) => source.cited) ? 'Sources' : 'Read')

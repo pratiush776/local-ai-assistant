@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 // The sources of an answer, against the stand-in backend (mock/server.mjs): its "hike"
@@ -25,6 +25,55 @@ async function ask(page: Page) {
 }
 
 const tags = (page: Page) => main(page).getByRole('list', { name: 'Sources' })
+
+/**
+ * How tall the area is where a press lands on `tag`, through the middle of the chip, in
+ * pixels: the chip and the unseen room above and below it that is its target too.
+ */
+async function targetReach(tag: Locator): Promise<number> {
+  await tag.scrollIntoViewIfNeeded()
+  return tag.evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    const x = box.left + box.width / 2
+    let reach = 0
+    for (let y = Math.floor(box.top - box.height); y <= box.bottom + box.height; y += 1) {
+      if (document.elementFromPoint(x, y)?.closest('button') === el) reach += 1
+    }
+    return reach
+  })
+}
+
+/** The heights of the label's row and of one chip, in pixels: one line when they are about equal. */
+async function rowHeights(page: Page): Promise<{ row: number; chip: number }> {
+  const list = tags(page)
+  const row = (await list.boundingBox())?.height ?? 0
+  const chip = (await list.getByRole('button').first().boundingBox())?.height ?? 0
+  return { row, chip }
+}
+
+/** The six sources of an answer the stand-in has none of: two cited, four read, one name far too long. */
+const SIX = [
+  { n: 7, kind: 'mail', name: "Mark's email", cited: true },
+  { n: 12, kind: 'file', name: 'Garden plan.md', cited: true },
+  { n: 20, kind: 'web', name: 'trails.example.org', cited: false },
+  { n: 21, kind: 'web', name: 'a-very-long-page-name-about-island-trail-conditions.example.org', cited: false },
+  { n: 22, kind: 'memory', name: 'Hikes with Mark', cited: false },
+  { n: 23, kind: 'web', name: 'weather.example.com', cited: false },
+].map((each) => ({ ...each, detail: null, text: 'A passage.', ref: null, url: null }))
+
+/** Every chat the page loads comes with `SIX` as the sources of each turn that read any. */
+async function sixSources(page: Page) {
+  await page.route(
+    (url) => /^\/v0\/threads\/[^/]+$/.test(url.pathname),
+    async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      const response = await route.fetch()
+      const thread = await response.json()
+      for (const turn of thread.turns) if (turn.sources?.length) turn.sources = SIX
+      await route.fulfill({ response, json: thread })
+    },
+  )
+}
 
 /** The panel beside the chat, by how it is read out. */
 const aside = (page: Page, name: string) => page.getByRole('complementary', { name })
@@ -69,10 +118,13 @@ test('an answer with sources: markers hidden while it is written, then numbered 
     await expect(tags(page).getByRole('listitem')).toHaveText(["1Mark's email", '2Garden plan.md', 'trails.example.org'])
     await expect(tags(page).getByRole('button')).toHaveCount(3)
     await expect(tags(page).getByRole('link')).toHaveCount(0)
-    // Each tag is a whole 2.75rem target, at the page's own size of a rem.
+    // Each tag is a small chip, 1.75rem tall, at the page's own size of a rem, and still a
+    // whole 2.75rem target: a press just above or below the chip lands on it.
     const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
     for (const tag of await tags(page).getByRole('button').all()) {
-      expect((await tag.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(2.75 * rem - 0.5)
+      const chip = await tag.boundingBox()
+      expect(chip?.height ?? 0).toBeCloseTo(1.75 * rem, 0)
+      expect(await targetReach(tag)).toBeGreaterThanOrEqual(2.75 * rem - 1)
     }
     // A number is a small pill raised 0.125rem off the line, as the boards draw it: not a
     // superscript's half line. Its number is 12px here, where the root is fluid.
@@ -298,4 +350,121 @@ test('screenshots: the panel beside the chat at 1280 (an email, a file; light an
     await expect(page.getByRole('dialog', { name: "Source 1: Mark's email" })).toBeVisible()
     await take(`sheet-${width}-mail-light`)
   }
+})
+
+/** The tags shown (a tag hidden at this width is not in the list's tree), as they are read out. */
+const shownTags = async (page: Page) => tags(page).getByRole('button').evaluateAll((all) => all.map((el) => el.getAttribute('aria-label') ?? el.textContent))
+
+test('folded, the tags keep to one line at every width: three from the wide switch up, two under it, then "+N"; opened, all of them, and "Fewer"', async ({ page }) => {
+  await ask(page)
+  const address = page.url()
+  // The hike answer's three tags, beside the open panel at 1280: one line, all three shown.
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await tags(page).getByRole('button', { name: "Source 1: Mark's email" }).click()
+  await expect(aside(page, "Source 1: Mark's email")).toBeVisible()
+  let { row, chip } = await rowHeights(page)
+  expect(row).toBeCloseTo(chip, 0)
+  expect(await shownTags(page)).toEqual(["Source 1: Mark's email", 'Source 2: Garden plan.md', 'Read: trails.example.org'])
+  // Under the switch: two of them and "+1".
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await shownTags(page)).toEqual(["Source 1: Mark's email", 'Source 2: Garden plan.md', '1 more source'])
+  ;({ row, chip } = await rowHeights(page))
+  expect(row).toBeCloseTo(chip, 0)
+
+  await sixSources(page)
+  const rem = () => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
+  for (const [width, panel] of [
+    [1280, false],
+    [1280, true],
+    // Just over the switch, beside the chats panel and the source's panel: the narrowest the row gets.
+    [900, true],
+    [720, false],
+    [390, false],
+    [320, false],
+  ] as const) {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto(address)
+    await expect(tags(page)).toBeVisible()
+    if (panel) {
+      await tags(page).getByRole('button', { name: "Source 1: Mark's email" }).click()
+      await expect(aside(page, "Source 1: Mark's email")).toBeVisible()
+    }
+    const where = `${width}${panel ? ' beside the panel' : ''}`
+    ;({ row, chip } = await rowHeights(page))
+    expect(row, where).toBeCloseTo(chip, 0)
+    expect(chip, where).toBeCloseTo(1.75 * (await rem()), 0)
+    const wide = width >= 896 // the `wide` switch, 56rem at the browser's own text size
+    expect(await shownTags(page), where).toEqual([
+      "Source 1: Mark's email",
+      'Source 2: Garden plan.md',
+      ...(wide ? ['Read: trails.example.org', '3 more sources'] : ['4 more sources']),
+    ])
+    await expect(tags(page).getByRole('button', { name: wide ? '3 more sources' : '4 more sources' })).toHaveText(wide ? '+3' : '+4')
+    // No chip spills past the list, nor the list past the column, nor the page sideways.
+    const fits = await tags(page).evaluate((ul) => {
+      const shown = [...ul.querySelectorAll('button')].filter((button) => button.getClientRects().length > 0)
+      const last = shown[shown.length - 1].getBoundingClientRect()
+      const list = ul.getBoundingClientRect()
+      const row = ul.parentElement as HTMLElement
+      const column = (row.parentElement as HTMLElement).getBoundingClientRect()
+      return (
+        last.right <= list.right + 0.5 &&
+        list.right <= column.right + 0.5 &&
+        document.documentElement.scrollWidth <= window.innerWidth
+      )
+    })
+    expect(fits, where).toBe(true)
+  }
+
+  // A long name is cut, so its tag is never wider than 12rem; its whole name is read out.
+  await page.setViewportSize({ width: 1280, height: 844 })
+  await page.goto(address)
+  const more = tags(page).getByRole('button', { name: '3 more sources' })
+  await more.focus()
+  await page.keyboard.press('Enter')
+  const fewer = tags(page).getByRole('button', { name: 'Fewer' })
+  await expect(fewer).toBeFocused()
+  await expect(fewer).toHaveAttribute('aria-expanded', 'true')
+  expect(await shownTags(page)).toHaveLength(7)
+  const long = tags(page).getByRole('button', { name: 'Read: a-very-long-page-name-about-island-trail-conditions.example.org' })
+  expect((await long.boundingBox())?.width ?? 0).toBeLessThanOrEqual(12 * (await rem()) + 0.5)
+  expect(await long.locator('.truncate').evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+  await page.keyboard.press('Enter')
+  await expect(tags(page).getByRole('button', { name: '3 more sources' })).toBeFocused()
+  expect(await shownTags(page)).toHaveLength(4)
+})
+
+test('screenshots: the tags of the hike answer at 1280 (panel closed and open), 720 and 390; six tags folded and opened at 1280', async ({ page }) => {
+  const shots = join(test.info().project.outputDir, 'shots')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await ask(page)
+  const address = page.url()
+  const take = async (name: string) => {
+    await settled(page)
+    await page.screenshot({ path: join(shots, `${name}.png`) })
+  }
+
+  await expect(tags(page)).toBeVisible({ timeout: 15_000 })
+  await take('tags-hike-1280')
+  await tags(page).getByRole('button', { name: "Source 1: Mark's email" }).click()
+  await expect(aside(page, "Source 1: Mark's email")).toBeVisible()
+  await take('tags-hike-1280-panel')
+  await page.keyboard.press('Escape')
+  for (const width of [720, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto(address)
+    await expect(tags(page)).toBeVisible()
+    await take(`tags-hike-${width}`)
+  }
+
+  await sixSources(page)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto(address)
+  await expect(tags(page)).toBeVisible()
+  await take('tags-six-1280-folded')
+  await tags(page).getByRole('button', { name: '3 more sources' }).click()
+  await expect(tags(page).getByRole('button', { name: 'Fewer' })).toBeVisible()
+  await take('tags-six-1280-opened')
 })
