@@ -90,6 +90,29 @@ class Listed:
     first: int = 1
 
 
+@dataclass(frozen=True)
+class Asks:
+    """A change by hand that waits on the person's answer to a question its source
+    asked (Gmail's own confirmation of a send): its id, which the answer names, and
+    the source's words as one clean line. For the person alone: the answer carries
+    them, and nothing the model reads does."""
+
+    id: str
+    text: str
+
+    def page(self) -> dict:
+        return {"id": self.id, "text": self.text}
+
+
+class Noted(list):
+    """The refs a change by hand changed, with a line for the person about how it went
+    (`note`), shown once on the page and written nowhere else."""
+
+    def __init__(self, refs: Sequence[Ref], note: str) -> None:
+        super().__init__(refs)
+        self.note = note
+
+
 class NotFound(Exception):
     """No such item, or nothing of that kind to read: 404 ``not_found``."""
 
@@ -166,11 +189,12 @@ class Provider(Protocol):
         action: str,
         text: str | None = None,
         fields: dict[str, str] | None = None,
-    ) -> Sequence[Ref]:
-        """Do a change by hand; the refs it changed. `text` is the person's new words
-        for an action that takes them (Knowledge's "correct"), `fields` the new values
-        of an item's fields for an edit (a draft's, a reminder's); an action that takes
-        neither leaves them unread."""
+    ) -> Sequence[Ref] | Asks:
+        """Do a change by hand; the refs it changed (`Noted` when they come with a
+        line for the person), or the question it waits on (`Asks`). `text` is the
+        person's new words for an action that takes them (Knowledge's "correct"),
+        `fields` the new values of an item's fields for an edit (a draft's, a
+        reminder's); an action that takes neither leaves them unread."""
         ...
 
 

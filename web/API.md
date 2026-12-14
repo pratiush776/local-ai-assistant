@@ -508,7 +508,7 @@ holds three kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `acti
 {
   "apps": [
     {"app": "mail", "title": "Mail", "kind": "mail", "kinds": ["mail", "draft"],
-     "search": true, "open": true, "actions": ["edit", "delete", "send"],
+     "search": true, "open": true, "actions": ["edit", "delete", "send", "send_answer"],
      "tabs": [{"id": "all", "label": "All"}, {"id": "unread", "label": "Unread"},
               {"id": "starred", "label": "Starred"}, {"id": "drafts", "label": "Drafts"}]},
     {"app": "reminders", "title": "Reminders", "kind": "reminder", "kinds": ["reminder"],
@@ -691,9 +691,15 @@ A draft opened (`GET /v0/apps/mail/items/draft-4`) is the person's own text, as 
   "subject": "Re: Saturday hike",
   "body": "8 at the trailhead works. I'll bring the map.",
   "when": "9:27 AM",
+  "confirms": false,
   "reply": {"ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"}, "subject": "Saturday hike"}
 }
 ```
+
+`confirms` says whether Gmail asks its own confirmation of a send (its connection's send
+is marked so, and it has not stopped asking): the page then skips its own question, and
+puts Gmail's to the person when it comes (`send`, below). `false` when Gmail is not
+connected.
 
 `reply` is `null` for a draft that answers no email; for a reply, the conversation it
 answers: its ref, and its subject (its first message's), read from the copy kept on this
@@ -766,10 +772,13 @@ What each kind shows:
 
 A change made by hand. `thread_id` (optional) names the chat on the screen, where the
 quiet line is written. `text` (optional) is the person's new words, for an action that
-takes them (Knowledge's `correct`); `fields` (optional) an object of strings, the item's
-new field values, for an edit (Mail's `edit` of a draft, Reminders' and Calendar's
-`edit`) or for Mail's `send` (the draft as the page showed it); other actions leave
-them unread.
+takes them (Knowledge's `correct`; Mail's `send_answer` takes the id of the question it
+answers); `fields` (optional) an object of strings, the item's new field values, for an
+edit (Mail's `edit` of a draft, Reminders' and Calendar's `edit`), for Mail's `send`
+(the draft as the page showed it) or its `send_answer` (the answer); other actions leave
+them unread. A change that waits on the person's answer to a question its source asks
+answers `{"asks": {...}}` instead (Mail's `send`, below), and a change made may carry a
+`note`, a line for the person about how it went.
 
 `POST /v0/apps/reminders/items/42/act` with `{"action": "done", "thread_id": "c8a1f0e2"}`:
 
@@ -862,11 +871,33 @@ the person before a delete.
   null) is sent inside the conversation it answers, which the draft keeps by its Gmail
   conversation id: code links it when Splash writes the draft, to the email it answers
   among those in front of the chat (open on the screen, opened, or on the list) whose
-  sender it is to. The page's question before a send is "Send this reply to …?" for a
-  reply, else "Send this email to …?". Sent, the draft is deleted (the same ref in `changed`): `"line": "You
+  sender it is to. The page's question before a send shows "Send to …" with the subject
+  after it, muted, and is said as "Send this reply to …?" for a reply, else "Send this
+  email to …?". Sent, the draft is deleted (the same ref in `changed`): `"line": "You
   sent the email to mara.quinn@example.com."`. The call is made once: never tried
   again by itself. Refused, nothing is sent and the draft is kept. The page asks first,
-  in the draft's foot.
+  in the draft's foot, unless the draft's `confirms` is true.
+- When Gmail asks its own confirmation of the send (`confirms`), the call waits on the
+  person's answer: it answers `200` `{"asks": {"id": "Xq3…", "text": "Send this email to
+  mara.quinn@example.com?"}}` and nothing is written into the chat. `text` is Gmail's
+  question as one line, at most 300 characters, text from outside for the person alone:
+  the page shows it in the draft's foot as "Gmail asks: <text>", under "Send to <to>"
+  and the subject, with Cancel and Send. It is not written into the chat, and the model
+  never reads it. The draft is held meanwhile: another `send`, an `edit` or a `delete` is
+  `409` `{"error": "sending"}`.
+- `{"action": "send_answer", "text": "<the question's id>", "fields": {"answer": "send"}}`
+  (or `"cancel"`) answers it. Send goes on with the send, and its answer is the send's
+  (the line is the send's, `changed`, or a refusal of the table below); Cancel is `409`
+  `{"error": "declined"}`, nothing sent, and the page closes the question saying nothing.
+  A Send answered after the draft changed or went is a Cancel to Gmail, and answers
+  `changed`. The question is declined, nothing sent, when it is not answered within 120
+  seconds (the page sends Cancel then, and as the person leaves the draft, closes the
+  island or the page goes away). Only a question Gmail asks during the person's own send
+  is ever put to them; one Splash can't answer here (not a plain yes or no) is declined.
+- A draft sent when Gmail was marked to ask and did not answers its `200` with a `note`
+  for the person, shown once in the island's line: "Sent. Gmail didn't ask to confirm
+  this time, so Splash will ask you itself before the next send." From then on, until
+  the backend restarts, the draft's `confirms` is false and the page asks first.
 
 No line names a draft's subject or text. A question Splash asks about a draft (to change
 or delete it) waits on its ref, so the draft is not changed by hand meanwhile (`waiting`).
@@ -892,6 +923,12 @@ Besides the refusals above:
 | `send` of a reply whose conversation could not be looked up | `502` `{"error": "unreachable"}`, with `"detail"` when Gmail said why |
 | `send` that Gmail refused or failed | `409` `{"error": "not_sent"}`, with `"detail"` when Gmail said why |
 | `send` whose outcome is not known (Gmail did not answer in time, its answer was lost, gave no reason, or could not be read) | `409` `{"error": "unconfirmed"}` |
+| `edit` or `delete` while Gmail's question about the draft's send waits | `409` `{"error": "sending"}` |
+| `send_answer` with `fields` other than `{"answer": "send"}` or `{"answer": "cancel"}` | `422` `{"error": "answer"}` |
+| `send_answer` with no question waiting on the draft, or another question's id | `409` `{"error": "unanswered"}` |
+| `send_answer` of Cancel | `409` `{"error": "declined"}` |
+| `send` (or its `send_answer`) whose question was not answered in time | `409` `{"error": "unanswered"}` |
+| `send` (or its `send_answer`) where Gmail asked something Splash can't answer here, or asked again | `409` `{"error": "unanswerable"}` |
 
 The page says a refusal under the draft's form, the field it is about taking the focus:
 "That isn't an email address.", "A draft needs a subject.", "A draft needs some text.";
@@ -903,8 +940,11 @@ being sent." (`sending`), "Gmail isn't connected, so nothing was sent." (`not_co
 "Gmail's sign-in doesn't allow sending, so nothing was sent." (`sign_in`),
 "The email this answers is no longer in Gmail, so nothing was sent." (`reply`), "Couldn't
 reach Gmail. Nothing was sent." (`unreachable`), "Gmail didn't send it. The draft is
-kept." (`not_sent`), and, for `unconfirmed` and anything else (the backend not reached
-too), "Couldn't confirm it was sent. Check Gmail before sending again."
+kept." (`not_sent`), "Not sent: the confirmation wasn't answered." (`unanswered`),
+"Gmail asked for something Splash can't answer here. Nothing was sent."
+(`unanswerable`), nothing for `declined`, and, for `unconfirmed` and anything else (the
+backend not reached too), "Couldn't confirm it was sent. Check Gmail before sending
+again."
 
 `detail` is what Gmail itself said of the refusal (`"Invalid To header"`): its words as
 one line, spaces squeezed, control characters taken out, at most 300 characters. It is

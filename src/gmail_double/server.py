@@ -9,6 +9,14 @@ way the protocol of 2026-07-28 carries it: the call's answer is an input-require
 result holding the question, and the client calls again with the user's answer. A
 client that can not be asked gets the result with that mail held back. With `allowed`
 nothing is held back.
+
+With `send_asks` other than "none", `send_message` asks for a confirmation before it
+sends, the same way (`CONFIRMATIONS`): "confirm" asks for nothing but the answer,
+"flag" for one yes or no, "text" for a line of text, "twice" asks two "confirm"
+questions at once.
+Unless every question is accepted with what it asks for (yes, for "flag"), nothing is
+sent and the call's answer is an error result, `CANCELED`; also for a client that can
+not be asked.
 """
 
 import json
@@ -34,8 +42,30 @@ CHOICES = {
 }
 SUBJECTS_SHOWN = 3
 
+# The confirmation `send_message` asks before it sends, by `send_asks`: the keys of its
+# questions and the form each asks to be filled.
+_NOTHING = {"type": "object", "properties": {}}
+_FLAG = {
+    "type": "object",
+    "properties": {"confirm": {"type": "boolean", "title": "Send"}},
+    "required": ["confirm"],
+}
+_TEXT = {
+    "type": "object",
+    "properties": {"note": {"type": "string", "title": "Add a note"}},
+    "required": ["note"],
+}
+CONFIRMATIONS = {
+    "none": {},
+    "confirm": {"confirm": _NOTHING},
+    "flag": {"confirm": _FLAG},
+    "text": {"confirm": _TEXT},
+    "twice": {"confirm": _NOTHING, "confirm_again": _NOTHING},
+}
+CANCELED = "Action canceled. The user declined the confirmation request."
 
-def build(double: Double, approval: str) -> Server:
+
+def build(double: Double, approval: str, send_asks: str = "none") -> Server:
     always: set[str] = set()  # the tools allowed for the life of the process
 
     async def list_tools(ctx, params) -> types.ListToolsResult:
@@ -47,6 +77,22 @@ def build(double: Double, approval: str) -> Server:
         if params.name not in {tool.name for tool in TOOLS}:
             raise MCPError(types.INVALID_PARAMS, f"Unknown tool: {params.name}")
         arguments = params.arguments or {}
+        confirmations = (
+            CONFIRMATIONS[send_asks] if params.name == "send_message" else {}
+        )
+        if confirmations:
+            if params.input_responses is None and _can_ask(ctx):
+                return types.InputRequiredResult(
+                    input_requests={
+                        key: _confirmation(arguments, schema)
+                        for key, schema in confirmations.items()
+                    }
+                )
+            if not _confirmed(params, confirmations):
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=CANCELED)],
+                    is_error=True,
+                )
         try:
             held = []
             if approval == "ask" and params.name not in always:
@@ -112,6 +158,33 @@ def _question(tool: str, held: list[Thread]) -> types.ElicitRequest:
     )
 
 
+def _confirmation(arguments: dict, schema: dict) -> types.ElicitRequest:
+    to = ", ".join(str(a) for a in arguments.get("to") or ())
+    return types.ElicitRequest(
+        params=types.ElicitRequestFormParams(
+            message=f"Send this email to {to}?", requested_schema=schema
+        )
+    )
+
+
+def _confirmed(params: types.CallToolRequestParams, asked: dict[str, dict]) -> bool:
+    """Whether every question of `asked` was accepted with what it asks for: a yes for
+    a yes or no, some text for a line of text."""
+    responses = params.input_responses or {}
+    for key, schema in asked.items():
+        response = responses.get(key)
+        if not isinstance(response, types.ElicitResult) or response.action != "accept":
+            return False
+        content = response.content or {}
+        for name, spec in schema["properties"].items():
+            value = content.get(name)
+            if spec["type"] == "boolean" and value is not True:
+                return False
+            if spec["type"] == "string" and not isinstance(value, str):
+                return False
+    return True
+
+
 def _answer(params: types.CallToolRequestParams) -> str | None:
     """The user's answer to the question, when the call carries one: the choice when
     they accepted, else "DENY_ONCE" (declined, cancelled, or no choice of ours)."""
@@ -130,9 +203,9 @@ def render(result: dict) -> str:
     return json.dumps(result, indent=2, ensure_ascii=False)
 
 
-def serve(double: Double, approval: str) -> None:
+def serve(double: Double, approval: str, send_asks: str = "none") -> None:
     """Answer over standard input and output until the client closes them."""
-    server = build(double, approval)
+    server = build(double, approval, send_asks)
 
     async def run() -> None:
         async with stdio_server() as (read, write):

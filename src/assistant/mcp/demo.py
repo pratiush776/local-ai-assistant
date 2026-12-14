@@ -7,6 +7,7 @@ process of the door sees only a few variables of ours, so the day and the mailbo
 fixed here, when the server is made.
 """
 
+import dataclasses
 import os
 import sys
 from pathlib import Path
@@ -23,11 +24,20 @@ MAILBOX = Path("data/assets/persona/inbox.json")
 SOURCE = Path(assistant.__file__).resolve().parent.parent
 
 
-def gmail(mailbox: Path | None = None, *, today: str | None = None) -> Server:
+def gmail(
+    mailbox: Path | None = None,
+    *,
+    today: str | None = None,
+    send_asks: str | None = None,
+) -> Server:
     """The server `gmail`, with the `gmail` definition, as the double over `mailbox`
     (`MAILBOX` against the working folder of now, when None). Its dates slide from the
     persona's anchor to `today`; with `today` None, to the assistant's day when it is
-    pinned now (`ASSISTANT_TODAY`), else to the wall clock's day at each call."""
+    pinned now (`ASSISTANT_TODAY`), else to the wall clock's day at each call. With
+    `send_asks` None its send asks no confirmation of its own, and its entry is not
+    marked as one that does (`Entry.confirms`): the app asks its own question first.
+    Else the double's send asks as `send_asks` says (`gmail_double --send-asks`), and
+    the entry is marked as Google's is."""
     path = (MAILBOX if mailbox is None else mailbox).resolve()
     if today is None and os.environ.get("ASSISTANT_TODAY"):
         today = clock.today()
@@ -36,9 +46,17 @@ def gmail(mailbox: Path | None = None, *, today: str | None = None) -> Server:
     args += ["--anchor", clock.PERSONA_ANCHOR]
     if today is not None:
         args += ["--today", today]
+    definition = settings.definition("gmail")
+    if send_asks is None:
+        entries = tuple(
+            dataclasses.replace(entry, confirms=False) for entry in definition.entries
+        )
+        definition = dataclasses.replace(definition, entries=entries)
+    else:
+        args += ["--send-asks", send_asks]
     return Server(
         name="gmail",
-        definition=settings.definition("gmail"),
+        definition=definition,
         command=sys.executable,
         args=tuple(args),
         env={"PYTHONPATH": str(SOURCE)},

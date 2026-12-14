@@ -10,6 +10,8 @@ test has a database of its own.
 
 import dataclasses
 import json
+import time
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -18,16 +20,17 @@ from fake_model_server import final, reply, tool_call
 from mcp.types import CallToolResult, TextContent
 from test_api_app import new_thread, read_thread, whole_turn
 
-from assistant import app_view, mail_copy, mail_view
+from assistant import app_view, clock, mail_copy, mail_view
 from assistant.app_view import Ref
 from assistant.conversations import record
 from assistant.conversations import store as conversations
-from assistant.mcp import demo, entries, hub, settings
+from assistant.mcp import connected, demo, entries, hub, settings
 from assistant.mcp.keychain import KeychainProblem
 from assistant.mcp.shapers import gmail
 from assistant.tools import registry, store
 from assistant.tools.tool import ToolResult
 from gmail_double.mailbox import message_id
+from gmail_double.server import CANCELED
 
 PROVIDER = mail_view.PROVIDER
 MAILBOX = Path(__file__).parent / "gmail_double" / "synthetic_mailbox.json"
@@ -467,6 +470,299 @@ def test_a_question_waiting_on_a_draft_holds_its_send(
     assert (held.status_code, held.json()) == (409, {"error": "waiting"})
     assert sends(gmail_calls) == []
     assert stored(did) is not None
+
+
+# ---------- Gmail's own confirmation of a send, put to the person ----------
+
+QUESTION = "Send this email to mara@example.org?"  # the double's words
+
+
+@pytest.fixture
+def asking():
+    """`asking(how)`: the double connected over the small mailbox, its send asking the
+    confirmation `how` before it sends (`demo.gmail`'s `send_asks`), the entry marked
+    as Google's is; gives back its hub, settled."""
+    with ExitStack() as stack:
+
+        def connect(how: str) -> hub.Hub:
+            server = demo.gmail(
+                mailbox=MAILBOX, today=clock.PERSONA_ANCHOR, send_asks=how
+            )
+            connected_hub = stack.enter_context(connected([server]))
+            deadline = time.monotonic() + server.connect_seconds
+            while time.monotonic() < deadline and any(
+                s.state == "starting" for s in connected_hub.status()
+            ):
+                time.sleep(0.02)
+            return connected_hub
+
+        yield connect
+
+
+def sent_with(subject: str) -> list:
+    """The conversations the mailbox holds as sent with `subject`."""
+    return mail_copy.threads(door().search(f"in:sent subject:{subject}", 5, None))
+
+
+def press(did: int):
+    return PROVIDER.act(f"draft-{did}", "send", fields=shown(did))
+
+
+def answer(did: int, asks: app_view.Asks, word: str):
+    return PROVIDER.act(f"draft-{did}", "send_answer", asks.id, {"answer": word})
+
+
+def let_go(did: int) -> None:
+    """Wait until the send of the draft `did` has ended and let the draft go."""
+    deadline = time.monotonic() + 10
+    while did in mail_view._SENDING and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert did not in mail_view._SENDING
+
+
+def send_entry() -> settings.Entry:
+    [entry] = [
+        e for e in settings.definition("gmail").entries if e.name == mail_view.SEND_CALL
+    ]
+    return entry
+
+
+def send_elsewhere(through: hub.Hub, subject: str):
+    """A call of Gmail's `send_message` made other than by the person's press."""
+    arguments = {"to": ["mara@example.org"], "subject": subject, "body": "Hi"}
+    return through.fetch("gmail", send_entry(), arguments)
+
+
+@pytest.mark.parametrize("how", ["confirm", "flag"])
+def test_gmails_question_is_put_to_the_person_and_their_send_answers_it(
+    asking, caplog, how
+):
+    asking(how)
+    did = seed()
+    assert PROVIDER.open(f"draft-{did}")["confirms"] is True
+
+    with caplog.at_level("INFO", logger="assistant.mcp.hub"):
+        asks = press(did)
+        assert isinstance(asks, app_view.Asks)
+        assert asks.text == QUESTION
+        assert stored(did) is not None and sent_with("Sunday") == []
+        sent = answer(did, asks, "send")
+
+    assert sent == [Ref("draft", f"draft-{did}")]
+    assert stored(did) is None
+    assert len(sent_with("Sunday")) == 1
+    assert f"the confirmation for draft {did} was accepted by the person" in caplog.text
+    assert QUESTION not in caplog.text  # nothing of the question is logged
+    let_go(did)
+
+
+def test_cancel_declines_gmails_question_and_nothing_is_sent(asking):
+    asking("confirm")
+    did = seed()
+
+    asks = press(did)
+    with pytest.raises(app_view.Conflict, match="declined") as refused:
+        answer(did, asks, "cancel")
+
+    assert refused.value.detail is None
+    assert stored(did) is not None
+    assert sent_with("Sunday") == []
+    let_go(did)
+
+
+def test_while_the_question_waits_the_draft_is_held(asking):
+    asking("confirm")
+    did = seed()
+
+    asks = press(did)
+    with pytest.raises(app_view.Conflict, match="sending"):
+        press(did)
+    for action, fields in (
+        ("edit", {**shown(did), "body": "8 works."}),
+        ("delete", None),
+    ):
+        with pytest.raises(app_view.Conflict, match="sending"):
+            PROVIDER.act(f"draft-{did}", action, fields=fields)
+    with pytest.raises(app_view.Conflict, match="unanswered"):  # another question's id
+        PROVIDER.act(f"draft-{did}", "send_answer", "x", {"answer": "send"})
+    with pytest.raises(app_view.BadRequest, match="answer"):
+        PROVIDER.act(f"draft-{did}", "send_answer", asks.id, {"answer": "yes"})
+    answer(did, asks, "send")
+    with pytest.raises(app_view.Conflict, match="unanswered"):  # answered once
+        answer(did, asks, "send")
+    assert len(sent_with("Sunday")) == 1
+
+
+def test_a_yes_to_a_draft_changed_while_the_question_waited_is_a_no(asking):
+    asking("confirm")
+    did = seed()
+
+    asks = press(did)
+    with store.connect() as conn:  # Splash changed it meanwhile
+        conn.execute("UPDATE drafts SET changed='2024-05-14T10:00:00+00:00'")
+    with pytest.raises(app_view.Conflict, match="changed"):
+        answer(did, asks, "send")
+
+    assert sent_with("Sunday") == []
+    assert stored(did) is not None
+    let_go(did)
+
+
+def test_a_question_not_answered_in_time_is_declined(asking, monkeypatch):
+    monkeypatch.setattr(hub, "ANSWER_SECONDS", 0.3)
+    asking("confirm")
+    did = seed()
+
+    asks = press(did)
+    let_go(did)  # declined after the wait, and the send ended
+    with pytest.raises(app_view.Conflict, match="unanswered"):
+        answer(did, asks, "send")
+
+    assert sent_with("Sunday") == []
+    assert stored(did) is not None
+    assert isinstance(press(did), app_view.Asks)  # a new press asks again
+
+
+def test_a_refusal_before_gmail_asks_is_said_as_today(asking, monkeypatch):
+    connected_hub = asking("confirm")
+    did = seed()
+    monkeypatch.setattr(
+        connected_hub,
+        "fetch",
+        lambda *_: ToolResult("gmail answered with an error: Invalid To", failed=True),
+    )
+
+    with pytest.raises(app_view.Conflict, match="not_sent") as refused:
+        press(did)
+
+    assert refused.value.detail == "Invalid To"
+    assert stored(did) is not None
+    assert did not in mail_view._SENDING
+
+
+@pytest.mark.parametrize("how", ["text", "twice"])
+def test_a_question_that_is_not_one_plain_confirmation_is_declined(asking, how):
+    """A question asking for text is declined at once; with two at once, the first is
+    put to the person and the second declined. Nothing is sent."""
+    asking(how)
+    did = seed()
+
+    with pytest.raises(app_view.Conflict, match="unanswerable"):
+        asks = press(did)
+        answer(did, asks, "send")
+
+    assert stored(did) is not None
+    assert sent_with("Sunday") == []
+    let_go(did)
+
+
+def test_a_marked_gmail_that_sends_without_asking_is_noted_and_asked_by_the_app_after(
+    asking, caplog
+):
+    connected_hub = asking("none")
+    did, after = seed(), seed(subject="Monday")
+
+    with caplog.at_level("WARNING", logger="assistant.mcp.hub"):
+        sent = press(did)
+
+    assert sent == [Ref("draft", f"draft-{did}")]
+    assert sent.note == mail_view.UNASKED_NOTE
+    assert len(sent_with("Sunday")) == 1
+    assert "send_message without asking its confirmation" in caplog.text
+    assert connected_hub.confirms("gmail", send_entry()) is False
+    # the next draft is sent the page's way: its own question first
+    assert PROVIDER.open(f"draft-{after}")["confirms"] is False
+    assert not isinstance(press(after), app_view.Noted)
+
+
+def test_the_same_question_outside_the_persons_press_is_declined(asking):
+    connected_hub = asking("confirm")
+
+    declined = send_elsewhere(connected_hub, "Elsewhere")
+    # a hand call held for another entry, or another server, answers nothing here
+    elsewhere = hub.HandCall("gmail", "search_threads", "test")
+    elsewhere.answer.set_result(True)
+    with hub.by_hand(elsewhere):
+        other_entry = send_elsewhere(connected_hub, "Elsewhere")
+    outlook = hub.HandCall("outlook", mail_view.SEND_CALL, "test")
+    outlook.answer.set_result(True)
+    with hub.by_hand(outlook):
+        other_server = send_elsewhere(connected_hub, "Elsewhere")
+
+    for result in (declined, other_entry, other_server):
+        assert isinstance(result, ToolResult) and result.failed
+        assert str(result) == CANCELED
+    assert not (elsewhere.asked or outlook.asked)
+    assert sent_with("Elsewhere") == []
+
+
+def test_a_hand_call_answers_for_its_own_call_alone(asking):
+    connected_hub = asking("confirm")
+    did = seed()
+    asks = press(did)
+    answer(did, asks, "send")
+
+    after = send_elsewhere(connected_hub, "After")
+    hand = hub.HandCall("gmail", mail_view.SEND_CALL, "test")
+    hand.answer.set_result(True)  # the person's yes, given before the question
+    with hub.by_hand(hand):
+        first = send_elsewhere(connected_hub, "First")
+        second = send_elsewhere(connected_hub, "Second")
+
+    assert str(after) == CANCELED
+    assert isinstance(first, dict)
+    assert str(second) == CANCELED
+    assert [len(sent_with(s)) for s in ("After", "First", "Second")] == [0, 1, 0]
+
+
+def test_gmails_question_through_the_app_reaches_neither_the_chat_nor_the_model(
+    client, db, model_server, asking
+):
+    asking("confirm")
+    did = seed()
+    thread_id = new_thread(client)
+    model_server.script(reply("Hello."))
+    whole_turn(client, thread_id, "hi")
+
+    pressed = act(client, did, action="send", fields=shown(did), thread_id=thread_id)
+    asks = pressed.json()["asks"]
+    assert pressed.status_code == 200 and asks["text"] == QUESTION
+    sent = act(
+        client,
+        did,
+        action="send_answer",
+        text=asks["id"],
+        fields={"answer": "send"},
+        thread_id=thread_id,
+    )
+
+    line = "You sent the email to Mara Lind <mara@example.org>."
+    assert sent.json() == {
+        "changed": [{"kind": "draft", "id": f"draft-{did}"}],
+        "line": line,
+    }
+    assert QUESTION not in str(read_thread(client, thread_id))
+    model_server.script(reply("Sure."))
+    whole_turn(client, thread_id, "did it go?", client_id="c2")
+    asked = [json.dumps(request.json) for request in model_server.chats]
+    assert any("did it go?" in request for request in asked)
+    assert all("Send this email to" not in request for request in asked)
+    let_go(did)
+
+
+def test_a_send_gmail_did_not_ask_about_carries_its_note_through_the_app(
+    client, db, asking
+):
+    asking("none")
+    did = seed()
+
+    sent = act(client, did, action="send", fields=shown(did))
+
+    assert sent.json() == {
+        "changed": [{"kind": "draft", "id": f"draft-{did}"}],
+        "line": None,
+        "note": mail_view.UNASKED_NOTE,
+    }
 
 
 # ---------- the model can not send ----------

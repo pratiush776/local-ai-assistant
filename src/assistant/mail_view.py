@@ -17,13 +17,16 @@ tools are Gmail's (`mcp.shapers.gmail`, which writes its rows and its open email
 Google's answers).
 """
 
+import concurrent.futures
 import json
 import logging
 import re
+import secrets
 import sqlite3
 import threading
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Any
 
 from assistant import app_view, mail_copy
 from assistant.agent import security
@@ -61,10 +64,11 @@ DRAFTS_LABEL = "drafts"
 DRAFT_KIND = mail.DRAFT
 _DRAFT_ID = re.compile(r"draft-([1-9][0-9]*)")
 # The changes by hand of a draft, and the fields an edit or a send gives
-# (`Provider.act`).
+# (`Provider.act`); the person's answer to Gmail's own confirmation of a send.
 EDIT = "edit"
 DELETE = "delete"
 SEND = "send"
+SEND_ANSWER = "send_answer"
 # The Gmail call a send makes (`mcp/definitions/gmail.json`): only `_send` makes it.
 SEND_CALL = "send_message"
 DRAFT_FIELDS = ("to", "subject", "body")
@@ -160,7 +164,7 @@ class Provider:
     title = APP.title
     kinds = (KIND, DRAFT_KIND)
     search = True
-    actions = (EDIT, DELETE, SEND)
+    actions = (EDIT, DELETE, SEND, SEND_ANSWER)
     opens = True
 
     def __init__(self) -> None:
@@ -258,10 +262,12 @@ class Provider:
         action: str,
         text: str | None = None,
         fields: dict[str, str] | None = None,
-    ) -> Sequence[app_view.Ref]:
+    ) -> Sequence[app_view.Ref] | app_view.Asks:
         """Edit a draft ("edit", with its `fields` ``to``, ``subject`` and ``body``,
         all three), delete it ("delete"), or send it (`_send`, with its `fields` as the
-        person saw them); an email takes none (`BadRequest` "action"). An edit keeps
+        person saw them; it may wait on Gmail's own confirmation, which the person
+        answers with "send_answer", `text` the question's id: `_answer_send`); an
+        email takes none (`BadRequest` "action"). An edit keeps
         the conversation the draft answers, unless its subject changes to one that is
         not the conversation's (`kept_link`): the draft is then a new email. An edit is
         checked by `update_draft`'s own checks (`tools.mail`): an address that is none
@@ -269,15 +275,21 @@ class Provider:
         it reads already ("unchanged"); `fields` that are not those three strings is
         "fields". Made, it moves the draft to the top of its list, as `update_draft`
         does. Refused when the draft changed between its read here and the write
-        (`Conflict` "changed"); `NotFound` when it is gone."""
+        (`Conflict` "changed"); `NotFound` when it is gone; an edit or a delete while
+        a send of it runs or waits on the person's answer (`Conflict` "sending")."""
         did = _draft_id(id)
         if action not in self.actions or did is None:
             raise app_view.BadRequest("action")
+        if action == SEND_ANSWER:
+            return _answer_send(did, text, fields)
         row = _stored([id]).get(id)
         if row is None:
             raise app_view.NotFound(id)
         if action == SEND:
             return _send(id, did, row, fields)
+        with _SENDING_LOCK:
+            if did in _SENDING:  # sent now, or waiting on the person's answer: held
+                raise app_view.Conflict("sending")
         if action == DELETE:
             with store.connect() as conn:
                 gone = conn.execute(
@@ -412,10 +424,25 @@ def _plain_subject(subject: str) -> str:
 
 # The drafts being sent now: a second send of one is refused while the first runs.
 _SENDING: set[int] = set()
+# The sends waiting on the person's answer to Gmail's own confirmation, by draft id
+# (`_send`, `_answer_send`): the question, the send's `hub.HandCall`, its outcome, and
+# the draft as it was sent.
+_ASKED: dict[
+    int, tuple[app_view.Asks, Any, concurrent.futures.Future, sqlite3.Row]
+] = {}
 _SENDING_LOCK = threading.Lock()
 
+# Said to the person once, after a send whose Gmail is marked to ask its own
+# confirmation went without asking (`_sent`).
+UNASKED_NOTE = (
+    "Sent. Gmail didn't ask to confirm this time, so Splash will ask you itself before "
+    "the next send."
+)
 
-def _send(id: str, did: int, row: sqlite3.Row, fields: dict | None) -> list:
+
+def _send(
+    id: str, did: int, row: sqlite3.Row, fields: dict | None
+) -> list | app_view.Asks:
     """Send the draft `id` (`did`, stored as `row`) through Gmail, by the person's
     hand: its recipients' addresses, its subject and its plain text; a reply in the
     conversation its ``reply_to`` names (a Gmail conversation id, as the copy of the
@@ -425,14 +452,21 @@ def _send(id: str, did: int, row: sqlite3.Row, fields: dict | None) -> list:
     person saw another text; "fields" when not the three strings); no address in its
     recipient (`BadRequest` "to") or no text ("body"); no Gmail to send by, or a
     sign-in that can not be read (`NotConnected`); a sign-in that does not permit
-    sending (`Conflict` "sign_in"); a send of it already running (`Conflict`
-    "sending"), or one that ended, or a change, since it was read here ("changed";
-    `NotFound` when it is gone); a reply whose conversation Gmail does not hold
-    (`Conflict` "reply"), or could not be looked up (`Unreachable`); Gmail refused
-    (`Conflict` "not_sent"). Gmail's outcome not known (no answer, an answer with no
-    reason, or one that could not be read): `Conflict` "unconfirmed", the draft
-    kept. A refusal that carries Gmail's own words has them as its `detail`
-    (`_gmail_said`), for the person alone."""
+    sending (`Conflict` "sign_in"); a send of it already running, or waiting on the
+    person's answer (`Conflict` "sending"), or one that ended, or a change, since it
+    was read here ("changed"; `NotFound` when it is gone); a reply whose conversation
+    Gmail does not hold (`Conflict` "reply"), or could not be looked up
+    (`Unreachable`); Gmail refused (`Conflict` "not_sent"). Gmail's outcome not known
+    (no answer, an answer with no reason, or one that could not be read): `Conflict`
+    "unconfirmed", the draft kept. A refusal that carries Gmail's own words has them as
+    its `detail` (`_gmail_said`), for the person alone.
+
+    When Gmail asks its own confirmation of a send (`Door.confirms`), the page asks no
+    question of its own before this press: the call is made on a thread of its own
+    (`_sending`) as one made on the person's press (`hub.HandCall`), and when Gmail
+    asks, its question is given back (`app_view.Asks`) while the call waits, the draft
+    held, for the person's answer (`_answer_send`). Else the person answered the page's
+    own question before this press, and the call is made here."""
     from assistant.mcp import hub  # the door's own hub and shaper: not at import
     from assistant.mcp.keychain import KeychainProblem
     from assistant.mcp.shapers import gmail
@@ -456,6 +490,7 @@ def _send(id: str, did: int, row: sqlite3.Row, fields: dict | None) -> list:
         if did in _SENDING:
             raise app_view.Conflict("sending")
         _SENDING.add(did)
+    handed = False  # to the thread of the send, which lets the draft go when it ends
     # Claimed, it is read again: a send that ended between the first read and the
     # claim has deleted it, or Splash has changed it.
     try:
@@ -473,44 +508,151 @@ def _send(id: str, did: int, row: sqlite3.Row, fields: dict | None) -> list:
                     raise app_view.Conflict("reply", detail=detail)
                 raise app_view.Unreachable(str(thread), detail=detail)
             arguments["replyThreadId"] = str(row["reply_to"])
-        sent = door.call(SEND_CALL, arguments)
-        if isinstance(sent, ToolResult):
-            # The words of a send whose outcome is not known are the hub's, never Gmail's.
-            if hub.may_have_run(door.server, sent):
-                raise app_view.Conflict("unconfirmed")
-            if hub.NOT_CONNECTED in str(sent):
-                raise app_view.NotConnected(APP.name)
-            raise app_view.Conflict(
-                "not_sent", detail=_gmail_said(did, door.server, sent)
-            )
-        with store.connect() as conn:
-            conn.execute(
-                "DELETE FROM drafts WHERE id=? AND changed IS ?",
-                (did, row["changed"]),
-            )
+        if not door.confirms(SEND_CALL):
+            return _sent(door, did, row, door.call(SEND_CALL, arguments), None)
+        hand = hub.HandCall(door.server, SEND_CALL, f"draft {did}")
+        outcome: concurrent.futures.Future = concurrent.futures.Future()
+        threading.Thread(
+            target=_sending,
+            args=(door, did, row, arguments, hand, outcome),
+            name=f"send-draft-{did}",
+            daemon=True,
+        ).start()
+        handed = True
+        concurrent.futures.wait(
+            [outcome, hand.question], return_when=concurrent.futures.FIRST_COMPLETED
+        )
+        with _SENDING_LOCK:
+            if not outcome.done():
+                asks = app_view.Asks(
+                    secrets.token_urlsafe(12), _one_line(hand.question.result())
+                )
+                _ASKED[did] = (asks, hand, outcome, row)
+                return asks
+        return outcome.result()  # Gmail answered, or the call failed, before it asked
+    finally:
+        if not handed:
+            with _SENDING_LOCK:
+                _SENDING.discard(did)
+
+
+def _sending(
+    door: mail_copy.Door,
+    did: int,
+    row: sqlite3.Row,
+    arguments: dict,
+    hand: Any,
+    outcome: concurrent.futures.Future,
+) -> None:
+    """The call of a send whose Gmail asks its own confirmation, on a thread of its
+    own, made on the person's press (`hub.by_hand`): the one plain confirmation Gmail
+    asks during it is put to the person. Its outcome as `_sent` gives it, in
+    `outcome`; ended, the draft is let go of."""
+    from assistant.mcp import hub  # the door's own hub: not at import
+
+    try:
+        with hub.by_hand(hand):
+            sent = door.call(SEND_CALL, arguments)
+        outcome.set_result(_sent(door, did, row, sent, hand))
+    except Exception as exc:  # noqa: BLE001 — raised again where the outcome is read
+        outcome.set_exception(exc)
     finally:
         with _SENDING_LOCK:
+            _ASKED.pop(did, None)
             _SENDING.discard(did)
+
+
+def _sent(
+    door: mail_copy.Door, did: int, row: sqlite3.Row, sent: Any, hand: Any
+) -> list:
+    """What became of the send of the draft `did` (`row`) that Gmail answered with
+    `sent`: sent, the draft is deleted (left when it changed meanwhile); else the
+    refusal (`_send`). For a send whose Gmail asks its own confirmation (`hand`): Gmail
+    asked for something other than one plain yes (`Conflict` "unanswerable"), the
+    person did not answer in time ("unanswered") or said no ("declined"). Sent without
+    Gmail asking, Gmail is taken not to ask from now on (`Door.stopped_confirming`), so
+    the next send asks the page's own question first, and the person is told
+    (`UNASKED_NOTE`)."""
+    from assistant.mcp import hub  # the door's own hub: not at import
+
+    if isinstance(sent, ToolResult):
+        if hand is not None and hand.unanswerable:
+            raise app_view.Conflict("unanswerable")
+        if hand is not None and hand.asked and hand.answer.cancelled():
+            raise app_view.Conflict("unanswered")
+        if hand is not None and hand.asked and hand.answer.result() is False:
+            raise app_view.Conflict("declined")
+        # The words of a send whose outcome is not known are the hub's, never Gmail's.
+        if hub.may_have_run(door.server, sent):
+            raise app_view.Conflict("unconfirmed")
+        if hub.NOT_CONNECTED in str(sent):
+            raise app_view.NotConnected(APP.name)
+        raise app_view.Conflict("not_sent", detail=_gmail_said(did, door.server, sent))
+    with store.connect() as conn:
+        conn.execute(
+            "DELETE FROM drafts WHERE id=? AND changed IS ?",
+            (did, row["changed"]),
+        )
+    if hand is not None and not hand.asked:
+        door.stopped_confirming(SEND_CALL)
+        return app_view.Noted([mail.draft_ref(did)], UNASKED_NOTE)
     return [mail.draft_ref(did)]
 
 
-DETAIL_MOST = 300  # characters of Gmail's words a refused send shows the person
+def _answer_send(did: int, asked: str | None, fields: dict | None) -> list:
+    """The person's answer to Gmail's own confirmation of the send of the draft `did`
+    (`app_view.Asks`, by its id `asked`): `fields` ``{"answer": "send"}`` or
+    ``{"answer": "cancel"}``. It is passed to Gmail, and the send ends as `_send`'s does
+    (a no: `Conflict` "declined"). A yes to a draft that changed or went while the
+    question waited is a no (`Conflict` "changed"): Gmail would send the text the
+    person no longer sees. Refused: no such question waits, or it was answered already
+    (`Conflict` "unanswered"; one not answered in time was declined); fields that are
+    not one of those two (`BadRequest` "answer")."""
+    answer = (fields or {}).get("answer")
+    if set(fields or {}) != {"answer"} or answer not in ("send", "cancel"):
+        raise app_view.BadRequest("answer")
+    with _SENDING_LOCK:
+        waiting = _ASKED.get(did)
+        if waiting is None or waiting[0].id != asked:
+            raise app_view.Conflict("unanswered")
+        del _ASKED[did]  # answered once
+    _, hand, outcome, row = waiting
+    now = _stored([mail.draft_ref(did).id]).get(mail.draft_ref(did).id)
+    changed = now is None or now["changed"] != row["changed"]
+    try:
+        hand.answer.set_result(answer == "send" and not changed)
+    except concurrent.futures.InvalidStateError:
+        pass  # not answered in time: declined, as the outcome says
+    try:
+        return outcome.result()
+    except app_view.Conflict as refused:
+        if answer == "send" and changed and refused.args[0] == "declined":
+            raise app_view.Conflict("changed") from None
+        raise
+
+
+DETAIL_MOST = 300  # characters of Gmail's words shown to the person
+
+
+def _one_line(said: str) -> str:
+    """Words of Gmail's as one line for the person: spaces squeezed, control
+    characters taken out, at most `DETAIL_MOST` characters."""
+    line = " ".join(said.split())
+    line = "".join(c for c in line if not (ord(c) < 32 or 127 <= ord(c) < 160))
+    return line.strip()[:DETAIL_MOST]
 
 
 def _gmail_said(did: int, server: str, failed: ToolResult) -> str | None:
     """Gmail's own words in the `failed` answer to a call a send of the draft `did`
-    made (`hub.server_said`), as one line for the person: spaces squeezed, control
-    characters taken out, at most `DETAIL_MOST` characters. Logged with the draft's id.
-    None when the words are not Gmail's, or none are left. They are text from outside:
-    they go to the page alone, never into the chat or to the model."""
+    made (`hub.server_said`), as one line for the person (`_one_line`). Logged with the
+    draft's id. None when the words are not Gmail's, or none are left. They are text
+    from outside: they go to the page alone, never into the chat or to the model."""
     from assistant.mcp import hub  # the door's own hub: not at import
 
     said = hub.server_said(server, failed)
     if said is None:
         return None
-    line = " ".join(said.split())
-    line = "".join(c for c in line if not (ord(c) < 32 or 127 <= ord(c) < 160))
-    line = line.strip()[:DETAIL_MOST]
+    line = _one_line(said)
     if not line:
         return None
     log.warning("draft %s was not sent; Gmail said: %s", did, line)
@@ -660,8 +802,10 @@ def _opened_draft(id: str) -> dict:
 
 def _draft_page(row) -> dict:
     """A stored draft as the page shows it opened: whom it is to, its subject, its
-    text, when it was changed, and for a reply the conversation it answers (its ref,
-    and its subject as the copy holds it, `_held_subject`)."""
+    text, when it was changed, for a reply the conversation it answers (its ref, and
+    its subject as the copy holds it, `_held_subject`), and whether Gmail asks its own
+    confirmation of its send (`confirms`, `Door.confirms`: the page then asks none of
+    its own before the press)."""
     reply = None
     if row["reply_to"]:
         email_id = str(row["reply_to"])
@@ -669,6 +813,7 @@ def _draft_page(row) -> dict:
             "ref": app_view.Ref(KIND, email_id).page(),
             "subject": _held_subject(email_id),
         }
+    door = mail_copy.door()
     return {
         "ref": mail.draft_ref(row["id"]).page(),
         "to": row["recipient"],
@@ -676,6 +821,7 @@ def _draft_page(row) -> dict:
         "body": row["body"],
         "when": _when(row["changed"], page=True),
         "reply": reply,
+        "confirms": door is not None and door.confirms(SEND_CALL),
     }
 
 

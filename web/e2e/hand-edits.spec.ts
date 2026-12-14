@@ -182,6 +182,130 @@ test('a send Gmail refused says so under the actions, and what Gmail said as a s
   await expect(page.getByText(/Message rejected/)).toHaveText(/^Gmail said: /)
 })
 
+test("Gmail's own confirmation: Send goes at once, Gmail's question takes the foot with Cancel and Send; Cancel sends nothing, Send sends; nothing above the foot moves, and the question keeps the foot's size", async ({ page }) => {
+  test.setTimeout(90_000)
+  const id = await openChat(page)
+  const sent = actsSent(page)
+  await openDrafts(page)
+  await rows(page).nth(1).click()
+
+  const question = island(page).getByRole('group', { name: /^Send to priya\.shah@example\.com/ })
+  const asks = island(page).getByText('Gmail asks: Send this email to priya.shah@example.com?', { exact: true })
+  const foot = page.locator('#send-question').locator('xpath=../../..')
+  const text = island(page).getByText('Here is the plan for the beds by the fence', { exact: false })
+  /** Where the heading, the draft's text and the foot are, and the island's size. */
+  const where = async () => {
+    await still(page)
+    return Promise.all([heading(page), text, foot, page.locator('.island')].map((each) => each.boundingBox()))
+  }
+  /** Where what is above the foot is, and where the foot starts. */
+  const above = async () => {
+    const [title, words, footBox] = await where()
+    return [title, words, footBox && { x: footBox.x, y: footBox.y, width: footBox.width }]
+  }
+
+  // A draft Gmail does not ask about gets the app's own question first: the same block,
+  // without Gmail's line, and nothing moves either.
+  await page.setViewportSize({ width: 720, height: HEIGHT })
+  const unasked = await where()
+  await button(page, 'Send this email').click()
+  await expect(question).toBeVisible()
+  await expect(island(page).getByText(/^Gmail asks:/)).toHaveCount(0)
+  expect(await where(), "the app's own question").toEqual(unasked)
+  await page.keyboard.press('Escape')
+  await expect(question).toBeHidden()
+
+  await button(page, 'Edit').click()
+  // The stand-in's Gmail asks its own confirmation of a draft whose subject holds "asks";
+  // one holding "refused" too is refused by Gmail once the person answers Send.
+  await field(page, 'Subject').fill('Garden plan, Gmail asks, refused')
+  await button(page, 'Save').click()
+  await expect(heading(page)).toHaveText('Garden plan, Gmail asks, refused')
+
+  for (const width of [1440, 720, 390]) {
+    await page.setViewportSize({ width, height: HEIGHT })
+    const before = await where()
+    const aboveBefore = await above()
+    await button(page, 'Send this email').click()
+    await expect(question).toBeVisible()
+    await expect(asks).toBeVisible()
+    await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    expect(await where(), `the question shown, at ${width}`).toEqual(before)
+    if (width !== 1440) await page.screenshot({ path: join(screens(), `gmail-asks-${width}-light.png`) })
+
+    // Escape is Cancel: nothing sent, the draft kept, the foot as it was.
+    await page.keyboard.press('Escape')
+    await expect(question).toBeHidden()
+    await expect(button(page, 'Send this email')).toBeFocused()
+    await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+    expect(await where(), `the question cancelled, at ${width}`).toEqual(before)
+
+    // Send: Gmail refuses it, said where the question's words were (as a refusal is said
+    // today: Gmail's words wrap, all of them, so only they may make the foot grow, downward).
+    await button(page, 'Send this email').click()
+    await question.getByRole('button', { name: 'Send' }).click()
+    await expect(island(page).getByText("Gmail didn't send it. The draft is kept.")).toBeVisible()
+    await expect(island(page).getByText(/^Gmail said: Message rejected\./)).toBeVisible()
+    expect(await above(), `the refusal shown, at ${width}`).toEqual(aboveBefore)
+    if (width !== 1440) await page.screenshot({ path: join(screens(), `gmail-asks-refused-${width}-light.png`) })
+    // The form opened and closed leaves the foot as it started, for the next width.
+    await button(page, 'Edit').click()
+    await button(page, 'Cancel').click()
+    await expect(island(page).getByText("Gmail didn't send it. The draft is kept.")).toHaveCount(0)
+  }
+
+  // Gmail's words are for the person, in the foot while it asks: never in the chat.
+  await expect(page.getByText(/Send this email to priya\.shah@example\.com\?/)).toHaveCount(0)
+  expect(sent.map((each) => (each.body as { action: string }).action)).toEqual(
+    ['edit', ...Array(3).fill(['send', 'send_answer', 'send', 'send_answer'])].flat(),
+  )
+  expect(sent[2]).toEqual({ id: 'draft-2', body: { action: 'send_answer', thread_id: id, text: expect.any(String), fields: { answer: 'cancel' } } })
+
+  // Left while Gmail asks (back to the list), the question is declined: nothing sent, the
+  // draft kept and free again; opened again, Send asks again.
+  await button(page, 'Edit').click()
+  await field(page, 'Subject').fill('Garden plan, Gmail asks')
+  await button(page, 'Save').click()
+  await expect(heading(page)).toHaveText('Garden plan, Gmail asks')
+  const fromHere = sent.length
+  await button(page, 'Send this email').click()
+  await expect(asks).toBeVisible()
+  await back(page).click()
+  await expect(rows(page)).toHaveCount(3)
+  await expect
+    .poll(() => sent.slice(fromHere).map((each) => each.body))
+    .toEqual([
+      expect.objectContaining({ action: 'send' }),
+      { action: 'send_answer', thread_id: id, text: expect.any(String), fields: { answer: 'cancel' } },
+    ])
+  await rows(page).nth(0).click()
+  await expect(heading(page)).toHaveText('Garden plan, Gmail asks')
+  await button(page, 'Send this email').click()
+  await expect(asks).toBeVisible()
+  await expect(island(page).getByText('This email is already being sent.')).toHaveCount(0)
+
+  // Answered Send, it is sent: gone from the drafts, its line in the chat.
+  await question.getByRole('button', { name: 'Send' }).click()
+  await expect(page.locator('main').getByText('You sent the email to priya.shah@example.com.')).toBeVisible()
+  await expect(rows(page)).toHaveCount(2)
+
+  // A draft Gmail was marked to ask about and did not ("quiet", in the stand-in): sent at
+  // the one press, and the island says once that Splash will ask itself next time.
+  await rows(page).nth(1).click()
+  await button(page, 'Edit').click()
+  await field(page, 'Subject').fill('Boiler service, Gmail asks, quiet')
+  await button(page, 'Save').click()
+  await expect(heading(page)).toHaveText('Boiler service, Gmail asks, quiet')
+  const quietFrom = sent.length
+  await button(page, 'Send this email').click()
+  const note = "Sent. Gmail didn't ask to confirm this time, so Splash will ask you itself before the next send."
+  await expect(island(page).getByText(note)).toBeVisible()
+  await expect(rows(page)).toHaveCount(1)
+  await expect(question).toBeHidden()
+  expect(sent.slice(quietFrom).map((each) => (each.body as { action: string }).action)).toEqual(['send'])
+  await expect(page.getByText(note)).toHaveCount(1)
+})
+
 test('a refused edit says why under the form and puts the focus in the field it is about; Escape and Cancel drop the changes and keep the island open', async ({ page }) => {
   await openChat(page)
   await openDrafts(page)

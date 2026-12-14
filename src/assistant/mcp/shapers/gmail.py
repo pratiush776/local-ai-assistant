@@ -407,6 +407,10 @@ def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
         fetch=lambda name, arguments: hub.fetch(server.name, entries[name], arguments),
         sign_in=lambda: _sign_in(server),
         granted=lambda: hub.granted(server.name),
+        confirms=lambda name: hub.confirms(server.name, entries[name]),
+        stopped_confirming=lambda name: hub.stopped_confirming(
+            server.name, entries[name]
+        ),
     )
     gmail = _Gmail(door)
     marks = _Marks(door, hub)

@@ -1,5 +1,7 @@
+import { createContext } from 'react'
 import { REFUSED_LINE } from './apps'
 import type { ChangeOutcome } from './hand'
+import type { OpenDraft } from './types'
 
 /**
  * The sender as a row shows it: the name of `Name <address>`, or the address when the
@@ -108,6 +110,21 @@ export const DELETE_DRAFT_QUESTION = 'Delete this draft?'
  */
 export const sendQuestion = (to: string, reply: boolean) => `Send this ${reply ? 'reply' : 'email'} to ${to}?`
 
+/** The confirm's first line, what will happen in the person's terms; the subject follows it, muted. */
+export const sendTo = (to: string) => `Send to ${to}`
+
+/** What starts the line of Gmail's own confirmation question, under the confirm's first line. */
+export const GMAIL_ASKS = 'Gmail asks:'
+
+/**
+ * How long Gmail's own question waits on the person's answer before it is declined (the
+ * backend's own wait is the same, `hub.ANSWER_SECONDS`).
+ */
+export const ANSWER_MS = 120_000
+
+/** The line said when Gmail's own question was not answered in time, or the person left it. */
+export const UNANSWERED_LINE = "Not sent: the confirmation wasn't answered."
+
 /** The mark of a draft in its conversation, and of the row of a conversation a draft answers. */
 export const DRAFT_MARK = 'Draft'
 
@@ -210,6 +227,22 @@ export function refusedDraft(action: 'edit' | 'delete', word: string | null): Ch
  */
 export type Leaving = (go: () => void) => boolean
 
+/**
+ * The person's answer to Gmail's own question about the send of the draft `draft`: the
+ * question's id, Send (`accept`) or Cancel, and whether it goes out as the page goes away
+ * (`keepalive`); how the send was taken.
+ */
+export type DraftAnswer = (
+  draft: OpenDraft,
+  answer: { id: string; accept: boolean; keepalive?: boolean },
+) => Promise<ChangeOutcome>
+
+/**
+ * Where a draft's foot finds `DraftAnswer` (ChatApp gives it, past the apps between). With
+ * none given, an answer is not taken, as when the backend is not reached.
+ */
+export const DraftAnswers = createContext<DraftAnswer>(async () => refusedSend(null))
+
 /** The line said when Gmail's sign-in doesn't permit sending; it ends with the way to allow it. */
 export const SEND_SIGN_IN_LINE = "Gmail's sign-in doesn't allow sending, so nothing was sent."
 
@@ -222,12 +255,19 @@ export const UNCONFIRMED_LINE = "Couldn't confirm it was sent. Check Gmail befor
  * question, so a send is asked again from the start. A draft changed meanwhile or gone is
  * read again. An outcome not known, and anything else, says to look in Gmail first: the
  * email may have gone. What Gmail said of it (`detail`, the refusal's own), when it said
- * anything, goes with the line, to be shown under it.
+ * anything, goes with the line, to be shown under it. Gmail's own question answered
+ * "Cancel" closes it saying nothing.
  */
 export function refusedSend(word: string | null, detail: string | null = null): ChangeOutcome {
   const line = (said: string): ChangeOutcome =>
     detail === null ? { done: false, line: said, close: true } : { done: false, line: said, close: true, detail }
   switch (word) {
+    case 'declined':
+      return { done: false, line: null, close: true }
+    case 'unanswered':
+      return line(UNANSWERED_LINE)
+    case 'unanswerable':
+      return line("Gmail asked for something Splash can't answer here. Nothing was sent.")
     case 'changed':
       return line('This draft just changed. Look at it again.')
     case 'not_found':

@@ -111,6 +111,7 @@
       "asks": true,
       "outside_text": false,
       "destroys": false,
+      "confirms": true,
       "reviewed": "08720cf58e6b5480185218a11368fa90f1a1aa4df9cb4117444612d73f5a9659"
     }
   ],

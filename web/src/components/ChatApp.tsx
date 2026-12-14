@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
-import { ApiError, type ActResult } from '../core/api'
+import { ApiError, type ActResult, type SendResult } from '../core/api'
 import { APP_CLOSE_ID, APP_SWITCHER_ID, appName, failureLine, REFUSED_LINE } from '../core/apps'
 import { refusedNotConnected } from '../core/connections'
 import {
@@ -25,6 +25,7 @@ import {
   DRAFT_EDIT_ID,
   MAIL_BACK_ID,
   MAIL_HEADING_ID,
+  DraftAnswers,
   mailRowId,
   refusedDraft,
   refusedSend,
@@ -492,22 +493,33 @@ export function ChatApp({
    * lists. The draft open deleted or sent takes the island back to the list, the focus on
    * the row that took its place; one in the conversation open leaves the conversation open,
    * the focus on its subject. A draft that changed meanwhile is read again; a question
-   * waiting on it that the page did not know of locks its row.
+   * waiting on it that the page did not know of locks its row. A send may wait on Gmail's
+   * own question (the outcome's `asks`), which the person answers ("send_answer", with
+   * `answer`; sent as the page goes away when `answer.keepalive`); a send made carrying a
+   * line for the person (`note`) has it said once by the island.
    */
   async function changeDraft(
     draft: OpenDraft,
-    action: 'edit' | 'delete' | 'send',
+    action: 'edit' | 'delete' | 'send' | 'send_answer',
     fields?: DraftFields,
+    answer?: { id: string; accept: boolean; keepalive?: boolean },
   ): Promise<ChangeOutcome> {
     const refused = (word: string | null, detail: string | null = null) =>
-      action === 'send' ? refusedSend(word, detail) : refusedDraft(action, word)
+      action === 'edit' || action === 'delete' ? refusedDraft(action, word) : refusedSend(word, detail)
     const on = look
     const ref = draft.ref
     // The conversation it answers, read again with it: a send adds the reply to it.
     const around = draft.reply ? [draft.reply.ref] : []
-    let result: ActResult
+    let result: ActResult | SendResult
     try {
-      result = await api.act(on.app, ref.id, action, threadId, undefined, fields ? { ...fields } : undefined)
+      if (action === 'send_answer') {
+        if (answer === undefined) return refused(null)
+        result = await api.sendDraft(ref.id, threadId, { answer }, answer.keepalive)
+      } else if (action === 'send') {
+        result = await api.sendDraft(ref.id, threadId, { fields: fields ? { ...fields } : {} })
+      } else {
+        result = await api.act(on.app, ref.id, action, threadId, undefined, fields ? { ...fields } : undefined)
+      }
     } catch (error) {
       const word = error instanceof ApiError ? error.error : null
       if (word === 'changed' || word === 'not_found') {
@@ -519,6 +531,7 @@ export function ChatApp({
       if (result.reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
       return refused(result.reason)
     }
+    if (result.kind === 'asks') return { done: false, line: null, close: false, asks: result.asks }
     if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
     if (action === 'edit') {
       await invalidateRefs(queryClient, apps, [...result.changed, ...around])
@@ -535,7 +548,13 @@ export function ChatApp({
     const opened = on.open !== null && sameRef(on.open.ref, ref)
     const back = opened && looks.get(place) === on
     if (back) looks.set(place, { ...on, open: null })
+    // Said once, where the draft was: the island's line, on what the island shows now.
+    const note = 'note' in result ? result.note : null
+    const shown = looks.get(place)
+    if (note !== null && shown !== null && (back || shown === on)) setSaid({ look: shown, line: note })
     itemsGone(queryClient, 'mail', result.changed)
+    // Gmail stopped asking: every draft is read again, so its foot asks the app's own question.
+    if (note !== null) void queryClient.invalidateQueries({ queryKey: ['item', 'mail'] })
     await invalidateRefs(queryClient, apps, [...result.changed, ...around])
     if (!opened) {
       if (looks.get(place) === on) handFocusTo(MAIL_HEADING_ID)
@@ -696,56 +715,59 @@ export function ChatApp({
   }, [dismissable, island])
 
   return (
-    <AppShell
-      look={look}
-      name={drawnName}
-      rows={rows}
-      rowsIn={shownList !== null || listIn || before}
-      tabs={tabs}
-      chosen={chosen}
-      more={ask !== null && items.hasNextPage}
-      back={back}
-      open={open}
-      conversation={conversation}
-      arriving={look.open !== null && arriving === refKey(look.open.ref)}
-      failure={failure}
-      notConnected={notConnected}
-      feed={feed}
-      wait={wait}
-      changing={changing}
-      onOpen={openRow}
-      onFollow={(ref, from) => {
-        setArriving(refKey(ref))
-        show(followed(look, ref, from), null)
-      }}
-      onOpenChat={(id) => void navigate(`/c/${encodeURIComponent(id)}`)}
-      onTick={tick}
-      onReminder={(action, row, fields) => changeRow(REMINDER_CHANGE, action, row, fields ? { ...fields } : undefined)}
-      onEvent={(action, row, fields) => changeRow(EVENT_CHANGE, action, row, fields ? { ...fields } : undefined)}
-      onChange={change}
-      onDraft={changeDraft}
-      leavingRef={leavingRef}
-      adding={adding}
-      onAddFile={(file) => void addFile(file)}
-      heard={heard}
-      onBack={goBack}
-      // The focus stays on the tab, or in the search box.
-      onTab={(tab) => {
-        if (tab !== chosen) show({ ...look, list: { tab }, open: null }, null)
-      }}
-      // A search keeps the tab it was made from, through each change of its words.
-      onSearch={(q) => {
-        const from = 'tab' in look.list ? look.list.tab : 'q' in look.list ? look.list.from : null
-        show({ ...look, list: { q, from }, open: null }, null)
-      }}
-      onSwitch={(app) => {
-        const go = () => {
-          refocus.current = true
-          openApp(app)
-        }
-        if (!leavingRef.current?.(go)) go()
-      }}
-      onClose={() => show(null, MESSAGE_FIELD_ID)}
-    />
+    // Gmail's own question about a draft's send is answered from the draft's foot (MailDrafts).
+    <DraftAnswers.Provider value={(draft, answer) => changeDraft(draft, 'send_answer', undefined, answer)}>
+      <AppShell
+        look={look}
+        name={drawnName}
+        rows={rows}
+        rowsIn={shownList !== null || listIn || before}
+        tabs={tabs}
+        chosen={chosen}
+        more={ask !== null && items.hasNextPage}
+        back={back}
+        open={open}
+        conversation={conversation}
+        arriving={look.open !== null && arriving === refKey(look.open.ref)}
+        failure={failure}
+        notConnected={notConnected}
+        feed={feed}
+        wait={wait}
+        changing={changing}
+        onOpen={openRow}
+        onFollow={(ref, from) => {
+          setArriving(refKey(ref))
+          show(followed(look, ref, from), null)
+        }}
+        onOpenChat={(id) => void navigate(`/c/${encodeURIComponent(id)}`)}
+        onTick={tick}
+        onReminder={(action, row, fields) => changeRow(REMINDER_CHANGE, action, row, fields ? { ...fields } : undefined)}
+        onEvent={(action, row, fields) => changeRow(EVENT_CHANGE, action, row, fields ? { ...fields } : undefined)}
+        onChange={change}
+        onDraft={changeDraft}
+        leavingRef={leavingRef}
+        adding={adding}
+        onAddFile={(file) => void addFile(file)}
+        heard={heard}
+        onBack={goBack}
+        // The focus stays on the tab, or in the search box.
+        onTab={(tab) => {
+          if (tab !== chosen) show({ ...look, list: { tab }, open: null }, null)
+        }}
+        // A search keeps the tab it was made from, through each change of its words.
+        onSearch={(q) => {
+          const from = 'tab' in look.list ? look.list.tab : 'q' in look.list ? look.list.from : null
+          show({ ...look, list: { q, from }, open: null }, null)
+        }}
+        onSwitch={(app) => {
+          const go = () => {
+            refocus.current = true
+            openApp(app)
+          }
+          if (!leavingRef.current?.(go)) go()
+        }}
+        onClose={() => show(null, MESSAGE_FIELD_ID)}
+      />
+    </DraftAnswers.Provider>
   )
 }

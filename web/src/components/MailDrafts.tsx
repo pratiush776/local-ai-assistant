@@ -1,19 +1,34 @@
-import { useEffect, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { DANGER, FILLED, FOOT_AT_START, footAfter, ownPress, QUIET, type ChangeOutcome, type Foot } from '../core/hand'
+import { useContext, useEffect, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
+  DANGER,
+  FILLED,
+  FOOT_AT_START,
+  footAfter,
+  ownPress,
+  QUIET,
+  type ChangeOutcome,
+  type Foot,
+  type SourceAsks,
+} from '../core/hand'
+import {
+  ANSWER_MS,
   DELETE_DRAFT_QUESTION,
+  DraftAnswers,
   DISCARD_QUESTION,
   DRAFT_FIELDS,
   DRAFT_MARK,
   draftFields,
   draftIds,
   fieldsChanged,
+  GMAIL_ASKS,
   MAIL_BACK_ID,
   mailRowId,
   NEW_SUBJECT_LINE,
   SEND_SIGN_IN_LINE,
+  refusedSend,
   SENDING,
   sendQuestion,
+  sendTo,
   startsNewEmail,
   type DraftFields,
   type Leaving,
@@ -25,7 +40,7 @@ import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { BackIcon, EraseIcon, PencilIcon, SendIcon } from './Icons'
 import { IslandScroll } from './Island'
-import { QuietConfirm, SwapLabel } from './RowControls'
+import { SwapLabel } from './RowControls'
 import { ConnectionsLink } from './Settings'
 
 /*
@@ -231,21 +246,105 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
   }, [dirty, leavingRef])
   if (asking !== null && !dirty) setAsking(null)
 
+  // The question before the send (the app's own, or Gmail's: `asked`) waits on the
+  // person's answer; or the send, or the answer, is on its way (`sending`).
+  const confirming = foot.mode === 'confirming' ? foot : null
+  const asked = confirming !== null && !confirming.saving ? (confirming.asks ?? null) : null
+  const stage: FootStage =
+    foot.mode === 'confirming' ? (foot.saving ? 'sending' : 'question') : foot.mode
+
   // The focus follows the foot: into the form's first field, onto Delete (filled to
-  // confirm) or "Not yet", and back to the button that opened it when it closes (after a
-  // save, "Edit"; after a send refused, "Send", or "Edit" while it is not offered).
-  const lastMode = useRef<Foot<DraftFields>['mode']>(foot.mode)
+  // confirm) or the question's Cancel, and back to the button that opened it when it
+  // closes (after a save, "Edit"; after a send refused, "Send", or "Edit" while it is not
+  // offered). While a send is on its way it stays where it was.
+  const lastStage = useRef<FootStage>(stage)
   useEffect(() => {
-    const was = lastMode.current
-    lastMode.current = foot.mode
-    if (was === foot.mode) return
-    if (foot.mode === 'correcting') fields.current.to?.focus()
-    else if (foot.mode === 'erasing') deleteButton.current?.focus()
-    else if (foot.mode === 'confirming') notYetButton.current?.focus()
+    const was = lastStage.current
+    lastStage.current = stage
+    if (was === stage || stage === 'sending') return
+    if (stage === 'correcting') fields.current.to?.focus()
+    else if (stage === 'erasing') deleteButton.current?.focus()
+    else if (stage === 'question') notYetButton.current?.focus()
     else if (was === 'correcting') editButton.current?.focus()
-    else if (was === 'confirming') (sendButton.current ?? editButton.current)?.focus()
+    else if (was === 'question' || was === 'sending') (sendButton.current ?? editButton.current)?.focus()
     else deleteButton.current?.focus()
-  }, [foot.mode])
+  }, [stage])
+
+  // Gmail's question waits on the person: not answered in `ANSWER_MS`, it is declined and
+  // the foot says so; left unanswered (the draft left, the island closed, the page gone),
+  // it is declined too. The decline goes out with the page when the page goes away.
+  const answerDraft = useContext(DraftAnswers)
+  const answerRef = useRef(answerDraft)
+  const openRef = useRef(open)
+  useEffect(() => {
+    answerRef.current = answerDraft
+    openRef.current = open
+  })
+  const live = useRef(true)
+  useEffect(() => {
+    live.current = true
+    return () => {
+      live.current = false
+    }
+  }, [])
+  const waitingAsk = useRef<SourceAsks | null>(null)
+  useEffect(() => {
+    waitingAsk.current = asked
+  }, [asked])
+  const askedId = asked?.id ?? null
+  useEffect(() => {
+    if (askedId === null) return
+    const decline = (keepalive: boolean) => {
+      const waiting = waitingAsk.current
+      if (waiting === null) return null
+      waitingAsk.current = null
+      return answerRef.current(openRef.current, { id: waiting.id, accept: false, keepalive })
+    }
+    const timer = setTimeout(() => {
+      dispatch({ type: 'send' })
+      void decline(false)?.then((outcome) =>
+        dispatch({ type: 'answer', outcome: outcome.done ? outcome : refusedSend('unanswered') }),
+      )
+    }, ANSWER_MS)
+    const away = () => void decline(true)
+    window.addEventListener('pagehide', away)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('pagehide', away)
+      void decline(true)
+    }
+  }, [askedId])
+
+  async function pressSend() {
+    if (foot.mode !== 'actions' || waiting) return
+    setFlagged(null)
+    if (!open.confirms) {
+      dispatch({ type: 'confirm' })
+      return
+    }
+    dispatch({ type: 'press' })
+    const outcome = await onChange('send', draftFields(open))
+    // Left before Gmail's question came, it is declined: no one is there to answer it.
+    if (!live.current && !outcome.done && outcome.asks !== undefined) {
+      void answerRef.current(open, { id: outcome.asks.id, accept: false, keepalive: true })
+      return
+    }
+    dispatch({ type: 'answer', outcome })
+  }
+
+  /** The question's Send, or its Cancel: the app's own sends, or closes; Gmail's is answered. */
+  async function answerQuestion(accept: boolean) {
+    if (confirming === null || confirming.saving) return
+    const answering = confirming.asks
+    if (answering === undefined) {
+      if (accept) void send('send', draftFields(open))
+      else dispatch({ type: 'cancel' })
+      return
+    }
+    waitingAsk.current = null
+    dispatch({ type: 'send' })
+    dispatch({ type: 'answer', outcome: await answerDraft(open, { id: answering.id, accept }) })
+  }
 
   // Asked whether to discard, the focus is on "Keep editing".
   const isAsking = asking !== null
@@ -363,8 +462,10 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
     <p aria-live="polite" className="sr-only">
       {foot.mode === 'erasing'
         ? DELETE_DRAFT_QUESTION
-        : foot.mode === 'confirming'
-          ? sendQuestion(open.to, open.reply !== null)
+        : foot.mode === 'confirming' && (foot.asks !== undefined || !open.confirms)
+          ? [sendQuestion(open.to, open.reply !== null), foot.asks && `${GMAIL_ASKS} ${foot.asks.text}`]
+              .filter(Boolean)
+              .join(' ')
           : asking
             ? DISCARD_QUESTION
             : ''}
@@ -403,31 +504,6 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
         </button>
       </div>
     </div>
-  ) : foot.mode === 'confirming' ? (
-    // Escape here keeps the draft unsent, and leaves the island open. Send stays filled:
-    // it goes out of the Mac.
-    <QuietConfirm
-      id={ids.sendQuestion}
-      question={
-        <h4 id={ids.sendQuestion} className="me-1 text-row font-normal wrap-break-word text-ink-muted">
-          {sendQuestion(open.to, open.reply !== null)}
-        </h4>
-      }
-      action={
-        <>
-          <SendIcon />
-          {foot.saving ? SENDING : 'Send'}
-        </>
-      }
-      actionClass={FILLED}
-      keepLabel="Not yet"
-      keepRef={notYetButton}
-      saving={foot.saving}
-      line={foot.line}
-      detail={<p className="text-meta wrap-break-word text-ink-muted">{open.subject}</p>}
-      onAction={() => void send('send', draftFields(open))}
-      onKeep={() => dispatch({ type: 'cancel' })}
-    />
   ) : editing ? (
     <div
       onKeyDown={(event) => {
@@ -460,83 +536,31 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
       )}
     </div>
   ) : (
-    // The actions, and the confirm before a delete in their place: Delete filled in the
-    // danger colour, the focus on it, "Cancel" where "Edit" was, "Send" off; nothing moves
-    // and no words are added (the group is named by the question for a screen reader).
-    // Escape, or Cancel, keeps the draft and leaves the island open.
-    <div
-      role={erasing ? 'group' : undefined}
-      aria-labelledby={erasing ? ids.deleteQuestion : undefined}
-      onKeyDown={(event) => {
-        if (!erasing || event.key !== 'Escape') return
-        event.stopPropagation()
-        dispatch({ type: 'cancel' })
+    <DraftFoot
+      open={open}
+      foot={foot}
+      ids={ids}
+      waiting={waiting}
+      sendRef={sendButton}
+      editRef={editButton}
+      deleteRef={deleteButton}
+      cancelRef={notYetButton}
+      onSend={() => void pressSend()}
+      onAnswer={(accept) => void answerQuestion(accept)}
+      onEdit={() => {
+        if (erasing) {
+          dispatch({ type: 'cancel' })
+          return
+        }
+        setFlagged(null)
+        dispatch({ type: 'correct', text: draftFields(open) })
       }}
-    >
-      {erasing && (
-        <span id={ids.deleteQuestion} className="sr-only">
-          {DELETE_DRAFT_QUESTION}
-        </span>
-      )}
-      <div className="flex flex-wrap gap-2">
-        {!waiting && (
-          <button
-            ref={sendButton}
-            id={ids.send}
-            type="button"
-            aria-disabled={erasing !== null || undefined}
-            onClick={() => {
-              if (!erasing) dispatch({ type: 'confirm' })
-            }}
-            className={FILLED}
-          >
-            <SendIcon />
-            Send<span className="sr-only"> this email</span>
-          </button>
-        )}
-        <button
-          ref={editButton}
-          id={ids.edit}
-          type="button"
-          aria-disabled={erasing?.saving || undefined}
-          onClick={() => {
-            if (erasing) {
-              dispatch({ type: 'cancel' })
-              return
-            }
-            setFlagged(null)
-            dispatch({ type: 'correct', text: draftFields(open) })
-          }}
-          className={QUIET}
-        >
-          <SwapLabel swapped={erasing !== null} to="Cancel">
-            <PencilIcon />
-            Edit
-          </SwapLabel>
-        </button>
-        <button
-          ref={deleteButton}
-          type="button"
-          aria-disabled={erasing?.saving || undefined}
-          {...ownPress(() => {
-            if (erasing) void send('delete')
-            else dispatch({ type: 'erase' })
-          })}
-          className={erasing ? DANGER : QUIET}
-        >
-          <EraseIcon />
-          Delete
-        </button>
-      </div>
-      {erasing ? (
-        // Said as it comes: always there, empty until then, so it is heard.
-        <p role="status" className="pt-2 text-meta text-ink-muted empty:hidden">
-          {erasing.line ?? ''}
-        </p>
-      ) : (
-        foot.mode === 'actions' && foot.line !== null && <ActionsLine line={foot.line} detail={foot.detail} />
-      )}
-    </div>
+      onDelete={() => {
+        if (erasing) void send('delete')
+        else dispatch({ type: 'erase' })
+      }}
+      onKeep={() => dispatch({ type: 'cancel' })}
+    />
   )
 
   if (alone) {
@@ -567,6 +591,183 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
       {said}
       <div className="pt-1">{footer}</div>
     </InConversation>
+  )
+}
+
+/** Where a draft's foot is: what the focus follows, and what the answer to Gmail's question waits on. */
+type FootStage = 'actions' | 'correcting' | 'erasing' | 'question' | 'sending'
+
+/**
+ * The foot of a draft not being edited, one control in every state: the actions ("Send",
+ * "Edit", "Delete"); a delete asked in place (Delete filled in the danger colour, "Cancel"
+ * where "Edit" was, Send off); the press of Send (its words turn to "Sending…" in place, the
+ * others off); the question before the send, in the actions' place: one line of what will
+ * happen ("Send to …", the subject after it, muted, cut to one line) and, for Gmail's own
+ * question, a muted line of its words ("Gmail asks: …", at most two lines), with "Cancel"
+ * and "Send" at the foot's end (Send says "Sending…" while the answer goes, Cancel gone);
+ * and the line of a refusal, with what Gmail said under it, where the question's words
+ * were. Every state is laid out at once, the ones not shown invisible, in two cells (the
+ * words, the buttons), so at any window width the actions, the question (the app's or
+ * Gmail's), the press and the answer on its way keep one height and width, and nothing
+ * above the foot moves. A refusal's line takes the question's place too; only what Gmail
+ * said of it, wrapping in full, may make the foot taller, downward. Escape cancels a
+ * question or a delete, and leaves the island open.
+ */
+export function DraftFoot({
+  open,
+  foot,
+  ids,
+  waiting,
+  sendRef,
+  editRef,
+  deleteRef,
+  cancelRef,
+  onSend,
+  onAnswer,
+  onEdit,
+  onDelete,
+  onKeep,
+}: {
+  open: OpenDraft
+  /** Never the form's: the form has a foot of its own. */
+  foot: Foot<DraftFields>
+  ids: ReturnType<typeof draftIds>
+  waiting: boolean
+  sendRef: RefObject<HTMLButtonElement | null>
+  editRef: RefObject<HTMLButtonElement | null>
+  deleteRef: RefObject<HTMLButtonElement | null>
+  cancelRef: RefObject<HTMLButtonElement | null>
+  onSend: () => void
+  onAnswer: (accept: boolean) => void
+  onEdit: () => void
+  onDelete: () => void
+  onKeep: () => void
+}) {
+  const erasing = foot.mode === 'erasing' ? foot : null
+  const confirming = foot.mode === 'confirming' ? foot : null
+  // The press of Send where Gmail asks its own question: on its way, nothing asked yet.
+  const pressed = confirming !== null && confirming.saving && confirming.asks === undefined && open.confirms
+  const asking = confirming !== null && !pressed
+  const answering = asking && confirming.saving
+  const asks = confirming?.asks
+  const line = foot.mode === 'actions' || foot.mode === 'erasing' ? foot.line : null
+  const detail = foot.mode === 'actions' ? foot.detail : undefined
+  const busy = pressed || (erasing?.saving ?? false)
+  const shown = (on: boolean) => (on ? '' : 'invisible')
+  const title = `${sendTo(open.to)} · ${open.subject}`
+
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-2.5 @max-[32rem]:grid-cols-1">
+      {/* The words: the question's, or a refusal's; both in one cell. */}
+      <div className="grid min-w-0 *:col-start-1 *:row-start-1">
+        <div className={`min-w-0 ${shown(asking)}`}>
+          <p id={ids.sendQuestion} title={title} className="truncate text-row text-ink">
+            {sendTo(open.to)}
+            <span className="text-ink-muted"> · {open.subject}</span>
+          </p>
+          <p className="line-clamp-2 min-h-[2lh] text-meta wrap-break-word text-ink-muted">
+            {asks === undefined ? '' : `${GMAIL_ASKS} ${asks.text}`}
+          </p>
+        </div>
+        {/* Said as it comes: always there, empty until then, so it is heard. */}
+        <ActionsLine line={asking ? null : line} detail={asking ? undefined : detail} />
+      </div>
+      {/* The buttons, at the foot's end: the actions, or the question's; both in one cell. */}
+      <div className="grid justify-items-end *:col-start-1 *:row-start-1 @max-[32rem]:justify-items-start">
+        <div
+          role={erasing ? 'group' : undefined}
+          aria-labelledby={erasing ? ids.deleteQuestion : undefined}
+          onKeyDown={(event) => {
+            if (!erasing || event.key !== 'Escape') return
+            event.stopPropagation()
+            onKeep()
+          }}
+          className={`flex flex-wrap gap-2 ${shown(!asking)}`}
+        >
+          {erasing && (
+            <span id={ids.deleteQuestion} className="sr-only">
+              {DELETE_DRAFT_QUESTION}
+            </span>
+          )}
+          {!waiting && (
+            <button
+              ref={sendRef}
+              id={ids.send}
+              type="button"
+              aria-disabled={erasing !== null || pressed || undefined}
+              onClick={() => {
+                if (!erasing && !pressed) onSend()
+              }}
+              className={FILLED}
+            >
+              <SwapLabel swapped={pressed} to={SENDING}>
+                <SendIcon />
+                Send<span className="sr-only"> this email</span>
+              </SwapLabel>
+            </button>
+          )}
+          <button
+            ref={editRef}
+            id={ids.edit}
+            type="button"
+            aria-disabled={busy || undefined}
+            onClick={() => {
+              if (!busy) onEdit()
+            }}
+            className={QUIET}
+          >
+            <SwapLabel swapped={erasing !== null} to="Cancel">
+              <PencilIcon />
+              Edit
+            </SwapLabel>
+          </button>
+          <button
+            ref={deleteRef}
+            type="button"
+            aria-disabled={busy || undefined}
+            {...ownPress(() => {
+              if (!busy) onDelete()
+            })}
+            className={erasing ? DANGER : QUIET}
+          >
+            <EraseIcon />
+            Delete
+          </button>
+        </div>
+        <div
+          role="group"
+          aria-labelledby={ids.sendQuestion}
+          onKeyDown={(event) => {
+            if (!asking || event.key !== 'Escape') return
+            event.stopPropagation()
+            onAnswer(false)
+          }}
+          className={`flex items-center gap-2 ${shown(asking)}`}
+        >
+          <button
+            ref={cancelRef}
+            type="button"
+            onClick={() => onAnswer(false)}
+            className={`flex min-h-11 min-w-11 cursor-pointer items-center justify-center px-3 text-row text-ink-muted pointer-fine:hover:text-ink ${shown(!answering)}`}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            aria-disabled={answering || undefined}
+            onClick={() => {
+              if (!answering) onAnswer(true)
+            }}
+            className={FILLED}
+          >
+            <SwapLabel swapped={answering} to={SENDING}>
+              <SendIcon />
+              Send
+            </SwapLabel>
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -609,24 +810,28 @@ function InConversation({ id, when, children }: { id: string; when: string; chil
 }
 
 /**
- * The line under a draft's actions after a send or a change was refused; a send refused for
- * Gmail's sign-in ends with the way to allow sending, in Settings. What Gmail said of a
- * refused send (`detail`) is a second, quieter line under it: Gmail's words as plain text,
- * set off by a hairline as quoted, wrapping.
+ * The line in a draft's foot after a send or a change was refused (none: `null`; the status
+ * stays, empty, so a line is heard as it comes); a send refused for Gmail's sign-in ends with
+ * the way to allow sending, in Settings. What Gmail said of a refused send (`detail`) is a
+ * second, quieter line under it: Gmail's words as plain text, set off by a hairline as
+ * quoted, wrapping, all of them. It is laid over the question's words (DraftFoot), so the
+ * foot keeps its place; only Gmail's longer words make it grow, downward.
  */
-export function ActionsLine({ line, detail }: { line: string; detail?: string }) {
+export function ActionsLine({ line, detail }: { line: string | null; detail?: string }) {
   return (
-    <div role="status" className="pt-2 text-meta text-ink-muted">
-      <p>
-        {line}
-        {line === SEND_SIGN_IN_LINE && (
-          <>
-            {' '}
-            <ConnectionsLink>Allow sending in Settings</ConnectionsLink>
-          </>
-        )}
-      </p>
-      {detail !== undefined && (
+    <div role="status" className="min-w-0 text-meta text-ink-muted">
+      {line !== null && (
+        <p className="wrap-break-word">
+          {line}
+          {line === SEND_SIGN_IN_LINE && (
+            <>
+              {' '}
+              <ConnectionsLink>Allow sending in Settings</ConnectionsLink>
+            </>
+          )}
+        </p>
+      )}
+      {line !== null && detail !== undefined && (
         <p className="mt-1 border-s border-rule ps-2 wrap-break-word">Gmail said: {detail}</p>
       )}
     </div>

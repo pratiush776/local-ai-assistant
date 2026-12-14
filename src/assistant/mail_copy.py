@@ -131,7 +131,10 @@ class Door:
     mailbox is read under now: None when it may not be read (a Gmail that needs a
     sign-in has none kept), "" for a mailbox that needs none, and `granted` the scopes
     the kept sign-in grants (`Hub.granted`: None for a mailbox that needs no sign-in;
-    raises `KeychainProblem` when the Keychain can not be read)."""
+    raises `KeychainProblem` when the Keychain can not be read). `confirms` says
+    whether Gmail asks its own confirmation of a call of an entry, by its name
+    (`Hub.confirms`), and `stopped_confirming` notes that it carried one out without
+    asking (`Hub.stopped_confirming`)."""
 
     mailbox: str
     server: str
@@ -139,6 +142,8 @@ class Door:
     fetch: Callable[[str, dict], dict | ToolResult]
     sign_in: Callable[[], str | None]
     granted: Callable[[], frozenset[str] | None]
+    confirms: Callable[[str], bool]
+    stopped_confirming: Callable[[str], None]
 
     def signed_in(self) -> bool:
         """Whether the mailbox may be read now."""

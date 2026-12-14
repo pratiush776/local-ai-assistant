@@ -952,6 +952,11 @@ class Answer(BaseModel):
     answer: object = None  # checked by the call: anything but "yes" or "no" is a 422
 
 
+# An answer to a question a change by hand waited on, by the change it ends: its quiet
+# line is that change's.
+_ENDS = {"send_answer": "send"}
+
+
 class Act(BaseModel):
     """A change by hand of an app's item; checked by the call (a 422 for what it can
     not read)."""
@@ -2021,9 +2026,14 @@ def create_app(
         """A change by hand of an app's item (one of its `actions`): code does it, with
         no model call, and the chat the page names (`thread_id`) gets its quiet line
         (`snapshot.hand_line`); none in a chat that is not there or is being deleted
-        (the answer's ``line`` is null). `text` carries the person's new words to an
-        action that takes them, `fields` an item's new field values to an edit (an
-        object of strings); the app checks them. Refused while Splash is away (409
+        (the answer's ``line`` is null). A line for the person about how it went comes
+        as ``note`` (`app_view.Noted`). A change that waits on the person's answer to a
+        question its source asked answers ``{"asks": {"id", "text"}}``
+        (`app_view.Asks`), and nothing is written until the answer ("send_answer")
+        ends it, as the change it answers. `text` carries the person's new words to an
+        action that takes them (an answer's question id), `fields` an item's new field
+        values to an edit (an object of strings); the app checks them. Refused while
+        Splash is away (409
         ``away``), while a turn runs in that chat or it is held for its save (409
         ``busy``), while a question waits on the item (409 ``waiting``), and when the
         item's state refuses the change (409 with the app's word)."""
@@ -2066,16 +2076,21 @@ def create_app(
             changed = provider.act(item_id, body.action, body.text, fields)
         except _PROVIDER_ERRORS as exc:
             return _refused(exc)
+        if isinstance(changed, app_view.Asks):
+            return {"asks": changed.page()}
         line = snapshot.hand_line(
             thread_id,
             name,
-            body.action,
+            _ENDS.get(body.action, body.action),
             changed or [ref],
             db_path=db_path,
             before=item,
         )
         _behind(lambda: _sync_mail(keeper))
-        return {"changed": [each.page() for each in changed], "line": line}
+        answer = {"changed": [each.page() for each in changed], "line": line}
+        if isinstance(changed, app_view.Noted):
+            answer["note"] = changed.note
+        return answer
 
     @app.post(f"{API}/apps/knowledge/files")
     async def add_file(request: Request):

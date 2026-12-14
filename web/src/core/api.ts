@@ -231,6 +231,16 @@ export type ActResult =
   | { kind: 'refused'; reason: 'waiting' | 'busy' | 'away' }
 
 /**
+ * How a draft's send, or the person's answer to Gmail's own question about it, was taken:
+ * as `ActResult`, a send made carrying a line for the person (`note`, `null` when none),
+ * or waiting on the person's answer to Gmail's question (`asks`).
+ */
+export type SendResult =
+  | { kind: 'done'; changed: Ref[]; line: string | null; note: string | null }
+  | { kind: 'asks'; asks: { id: string; text: string } }
+  | { kind: 'refused'; reason: 'waiting' | 'busy' | 'away' }
+
+/**
  * The calls of web/API.md. `base` is the backend's origin; an empty string means the
  * page's own origin. The four streaming calls return the raw response, because their
  * status codes (204, 404, 409) are part of the conversation, not errors.
@@ -251,6 +261,51 @@ export function createApi(base: string) {
       throw new ApiError(res.status, `${init?.method ?? 'GET'} ${path} answered ${res.status}`)
     }
     return (await res.json()) as T
+  }
+
+  /**
+   * One `.../act` of the item `id`: the answer's body when it was taken, or a refusal named
+   * in `ActResult`; any other refusal throws, carrying its word and, for a refused send,
+   * what Gmail said (`detail`), when it said anything.
+   */
+  async function acted(
+    name: AppId,
+    id: string,
+    action: string,
+    threadId: string | null,
+    text?: string,
+    fields?: Readonly<Record<string, string>>,
+    keepalive = false,
+  ): Promise<
+    | {
+        kind: 'taken'
+        body: {
+          changed?: Ref[]
+          line?: string | null
+          note?: string | null
+          asks?: { id?: unknown; text?: unknown }
+        }
+      }
+    | { kind: 'refused'; reason: 'waiting' | 'busy' | 'away' }
+  > {
+    const path = `${app(name)}/items/${encodeURIComponent(id)}/act`
+    const res = await fetch(url(path), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      keepalive,
+      body: JSON.stringify({
+        action,
+        ...(threadId === null ? {} : { thread_id: threadId }),
+        ...(text === undefined ? {} : { text }),
+        ...(fields === undefined ? {} : { fields }),
+      }),
+    })
+    if (res.ok) return { kind: 'taken', body: await res.json() }
+    const { word, detail } = await refusal(res)
+    if (res.status === 409 && (word === 'waiting' || word === 'busy' || word === 'away')) {
+      return { kind: 'refused', reason: word }
+    }
+    throw new ApiError(res.status, `POST ${path} answered ${res.status}`, word, detail)
   }
 
   /** As `json`, and a refusal's error word is kept on the `ApiError`. */
@@ -497,26 +552,42 @@ export function createApi(base: string) {
       text?: string,
       fields?: Readonly<Record<string, string>>,
     ): Promise<ActResult> => {
-      const path = `${app(name)}/items/${encodeURIComponent(id)}/act`
-      const res = await fetch(url(path), {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          action,
-          ...(threadId === null ? {} : { thread_id: threadId }),
-          ...(text === undefined ? {} : { text }),
-          ...(fields === undefined ? {} : { fields }),
-        }),
-      })
-      if (res.ok) {
-        const body = (await res.json()) as { changed?: Ref[]; line?: string | null }
-        return { kind: 'done', changed: body.changed ?? [], line: body.line ?? null }
+      const taken = await acted(name, id, action, threadId, text, fields)
+      if (taken.kind === 'refused') return taken
+      return { kind: 'done', changed: taken.body.changed ?? [], line: taken.body.line ?? null }
+    },
+
+    /**
+     * The person's send of the draft `id` (with its fields as shown, `fields`), or their
+     * answer to Gmail's own question about it (`answer`: the question's id, and Send or
+     * Cancel), through `.../act`, with the chat in view (`threadId`). An answer may be sent
+     * as the page goes away (`keepalive`). Refused as `act` is.
+     */
+    sendDraft: async (
+      id: string,
+      threadId: string | null,
+      send: { fields: Readonly<Record<string, string>> } | { answer: { id: string; accept: boolean } },
+      keepalive = false,
+    ): Promise<SendResult> => {
+      const taken =
+        'fields' in send
+          ? await acted('mail', id, 'send', threadId, undefined, send.fields)
+          : await acted(
+              'mail',
+              id,
+              'send_answer',
+              threadId,
+              send.answer.id,
+              { answer: send.answer.accept ? 'send' : 'cancel' },
+              keepalive,
+            )
+      if (taken.kind === 'refused') return taken
+      const { body } = taken
+      const asks = body.asks
+      if (asks && typeof asks.id === 'string' && typeof asks.text === 'string') {
+        return { kind: 'asks', asks: { id: asks.id, text: asks.text } }
       }
-      const { word, detail } = await refusal(res)
-      if (res.status === 409 && (word === 'waiting' || word === 'busy' || word === 'away')) {
-        return { kind: 'refused', reason: word }
-      }
-      throw new ApiError(res.status, `POST ${path} answered ${res.status}`, word, detail)
+      return { kind: 'done', changed: body.changed ?? [], line: body.line ?? null, note: body.note ?? null }
     },
 
     /**

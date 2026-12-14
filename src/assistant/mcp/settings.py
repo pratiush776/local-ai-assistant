@@ -47,6 +47,9 @@ class Entry:
     recipients: tuple[str, ...] = ()  # the arguments that hold addresses
     destroys: bool = False
     trust_changing: bool = False
+    # The server asks the person its own confirmation before the call does anything
+    # (a send by hand: `mail_view._send` then relays it in place of the app's question).
+    confirms: bool = False
     reviewed: str | None = None  # the server tool's fingerprint when it was reviewed
     omit: tuple[str, ...] = ()  # result fields left out (see `entries.leave_out`)
 
@@ -135,10 +138,11 @@ _ENTRY_KEYS = {
     "recipients",
     "destroys",
     "trust_changing",
+    "confirms",
     "reviewed",
     "omit",
 }
-_LABELS = ("asks", "outside_text", "destroys", "trust_changing")
+_LABELS = ("asks", "outside_text", "destroys", "trust_changing", "confirms")
 
 
 class _Fault(Exception):

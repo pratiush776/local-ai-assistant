@@ -144,7 +144,8 @@ function openItem(item, where) {
 
 /** A draft opened (web/API.md), alone or in the conversation it answers. */
 function openDraft(draft, where) {
-  keys(draft, ['ref', 'to', 'subject', 'body', 'when', 'reply'], where)
+  keys(draft, ['ref', 'to', 'subject', 'body', 'when', 'confirms', 'reply'], where)
+  assert.equal(typeof draft.confirms, 'boolean', `${where}.confirms`)
   ref(draft.ref, 'draft', where)
   if (draft.reply !== null) {
     keys(draft.reply, ['ref', 'subject'], `${where}.reply`)
@@ -188,7 +189,7 @@ try {
     assert.deepEqual(body, {
       apps: [
         { app: 'mail', title: 'Mail', kind: 'mail', kinds: ['mail', 'draft'], search: true, open: true,
-          actions: ['edit', 'delete', 'send'],
+          actions: ['edit', 'delete', 'send', 'send_answer'],
           tabs: [{ id: 'all', label: 'All' }, { id: 'unread', label: 'Unread' }, { id: 'starred', label: 'Starred' },
             { id: 'drafts', label: 'Drafts' }] },
         { app: 'reminders', title: 'Reminders', kind: 'reminder', kinds: ['reminder'], search: false, open: false,
@@ -762,12 +763,40 @@ try {
     assert.equal(JSON.stringify((await get(`/v0/threads/${id}`)).body), before, 'what Gmail said is not written into the chat')
     assert.equal((await get('/v0/apps/mail/items/draft-2')).status, 200, 'refused: the draft kept')
 
+    const quiet = await act('draft-2', { action: 'edit', fields: { ...fields, subject: 'Garden plan, at last again' } })
+    assert.equal(quiet.body.line, null, 'no chat named: no line')
+
+    // Gmail's own confirmation, put to the person: the send waits on their answer.
+    assert.equal((await get('/v0/apps/mail/items/draft-2')).body.confirms, false, 'not asked by Gmail')
+    await act('draft-2', { action: 'edit', fields: { ...fields, subject: 'Gmail asks, at last' } })
+    assert.equal((await get('/v0/apps/mail/items/draft-2')).body.confirms, true, 'Gmail asks its own')
+    const asking = await act('draft-2', { action: 'send', fields: await shown('draft-2'), thread_id: id })
+    keys(asking.body, ['asks'], 'a send waiting on the answer')
+    keys(asking.body.asks, ['id', 'text'], 'asks')
+    assert.equal(asking.body.asks.text, 'Send this email to priya.shah@example.com?')
+    const question = asking.body.asks.id
+    const waitingLine = JSON.stringify((await get(`/v0/threads/${id}`)).body)
+    await refused(act('draft-2', { action: 'send', fields: await shown('draft-2') }), 409, 'sending', 'one question at a time')
+    await refused(act('draft-2', { action: 'edit', fields }), 409, 'sending', 'held while asked')
+    await refused(act('draft-2', { action: 'delete' }), 409, 'sending', 'held while asked')
+    await refused(act('draft-2', { action: 'send_answer', text: question, fields: { answer: 'maybe' } }), 422, 'answer', 'send or cancel')
+    await refused(act('draft-2', { action: 'send_answer', text: 'ask-0', fields: { answer: 'send' } }), 409, 'unanswered', 'another question')
+    assert.equal(JSON.stringify((await get(`/v0/threads/${id}`)).body), waitingLine, 'nothing written while asked')
+    await refused(act('draft-2', { action: 'send_answer', text: question, fields: { answer: 'cancel' } }), 409, 'declined', 'Cancel')
+    await refused(act('draft-2', { action: 'send_answer', text: question, fields: { answer: 'send' } }), 409, 'unanswered', 'answered once')
+    // Answered Send, the send goes on to Gmail, whose own refusal is said as before (a send
+    // answered and made is the browser tests'; a later check needs a draft left here).
+    await act('draft-2', { action: 'edit', fields: { ...fields, subject: 'Gmail asks, refused' } })
+    const again = (await act('draft-2', { action: 'send', fields: await shown('draft-2'), thread_id: id })).body.asks
+    const answered = await act('draft-2', { action: 'send_answer', text: again.id, fields: { answer: 'send' }, thread_id: id })
+    assert.deepEqual([answered.status, answered.body.error], [409, 'not_sent'], 'answered, then refused by Gmail')
+    assert.equal((await get('/v0/apps/mail/items/draft-2')).status, 200, 'refused: the draft kept')
+    assert.ok(!JSON.stringify((await get(`/v0/threads/${id}`)).body).includes(again.text), "Gmail's words are not in the chat")
+
     const deleted = await act('draft-1', { action: 'delete', thread_id: id })
     assert.deepEqual(deleted.body, { changed: [{ kind: 'draft', id: 'draft-1' }], line: 'You deleted the draft to landlord@example.com.' })
     await refused(get('/v0/apps/mail/items/draft-1'), 404, 'not_found', 'deleted')
     assert.ok(!(await get('/v0/apps/mail/items?tab=drafts')).body.rows.some((row) => row.ref.id === 'draft-1'), 'off the tab')
-    const quiet = await act('draft-2', { action: 'edit', fields: { ...fields, subject: 'Garden plan, at last again' } })
-    assert.equal(quiet.body.line, null, 'no chat named: no line')
   })
 
   await check('Reminders: a reminder edited and deleted by hand in its row; every refusal of a change', async () => {
@@ -1156,6 +1185,25 @@ try {
     assert.ok(week.some((r) => r.text === 'Book the train to Lisbon' && r.time === null), 'the reminder edited before, as it was')
     const later = (await get('/v0/apps/reminders/items?tab=later')).body.rows
     assert.ok(later.some((r) => r.text === 'Renew the car insurance'), 'and the one deleted, back')
+  })
+
+  await check("Mail: a send Gmail was marked to confirm and did not carries the note for the person", async () => {
+    const id = await chat()
+    const shown = async () => {
+      const { to, subject, body } = (await get('/v0/apps/mail/items/draft-1')).body
+      return { to, subject, body }
+    }
+    const act = (body) => post('/v0/apps/mail/items/draft-1/act', body)
+    await act({ action: 'edit', fields: { ...(await shown()), subject: 'Boiler, Gmail asks, quiet' } })
+    assert.equal((await get('/v0/apps/mail/items/draft-1')).body.confirms, true, 'marked to ask')
+    const sent = await act({ action: 'send', fields: await shown(), thread_id: id })
+    assert.deepEqual(sent.body, {
+      changed: [{ kind: 'draft', id: 'draft-1' }],
+      line: 'You sent the email to landlord@example.com.',
+      note: "Sent. Gmail didn't ask to confirm this time, so Splash will ask you itself before the next send.",
+    })
+    const turn = (await get(`/v0/threads/${id}`)).body.turns.at(-1)
+    assert.ok(!JSON.stringify(turn).includes("didn't ask"), 'the note is not written into the chat')
   })
 
   console.log(`\nAll ${checks} checks passed.`)

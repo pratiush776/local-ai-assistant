@@ -518,9 +518,26 @@ function draftOpen(draft) {
     subject: draft.subject,
     body: draft.body,
     when: draftWhen(draft.changed),
+    confirms: gmailAsks(draft),
     reply:
       draft.reply === null ? null : { ref: { kind: 'mail', id: replied?.id ?? GONE_EMAIL }, subject: replied?.subject ?? null },
   }
+}
+
+/**
+ * Whether Gmail asks its own confirmation of the draft's send, in the stand-in: a subject
+ * holding "asks" (the backend's is the connection's, marked on Gmail's send).
+ */
+const gmailAsks = (draft) => /asks/i.test(draft.subject)
+
+/** Gmail's questions waiting on the person's answer, by draft id: the question's id and words. */
+const asked = new Map()
+let lastAsk = 0
+
+/** The draft `item` sent: gone from the store, and its quiet line. */
+function sentDraft(item) {
+  drafts.splice(drafts.indexOf(item), 1)
+  return `You sent the email to ${item.to}.`
 }
 
 /** The drafts that answer the email `email`, oldest first (in the order they were written). */
@@ -992,7 +1009,7 @@ const APPS = {
     kind: 'mail',
     kinds: ['mail', 'draft'],
     search: true,
-    actions: ['edit', 'delete', 'send'],
+    actions: ['edit', 'delete', 'send', 'send_answer'],
     tabs: MAIL_TABS,
     find: (id) => MAIL.find((email) => email.id === id) ?? drafts.find((draft) => draft.id === id),
     list: (tab, q) => {
@@ -3012,7 +3029,12 @@ const DRAFT_FIELDS = ['to', 'subject', 'body']
  * them (`fields`; others: `changed`), needs Gmail connected (`not_connected`), an address
  * (`to`) and a text (`body`), and deletes the draft; a subject holding "unconfirmed" or
  * "refused" is answered as Gmail's outcome not known (`unconfirmed`) or a refusal
- * (`not_sent`, with what Gmail said, `REFUSED_DETAIL`), the draft kept. An email takes no action (`action`). Refusals of an edit,
+ * (`not_sent`, with what Gmail said, `REFUSED_DETAIL`), the draft kept. A draft whose subject
+ * holds "asks" is one Gmail asks its own confirmation of (`gmailAsks`): its send answers
+ * `{asks}` and waits on `send_answer` (`text` the question's id, `fields.answer` "send" or
+ * "cancel": refused `declined`), the draft held meanwhile (`sending`); one whose subject
+ * holds "strange" too is asked something Splash can't answer (`unanswerable`), and "quiet"
+ * too is sent without the question, with the note the backend gives then. An email takes no action (`action`). Refusals of an edit,
  * in the backend's order: `fields` that are not the three strings (`fields`), a recipient
  * that is not an address (`to`), an empty subject or text (`subject`, `body`), the draft as
  * it reads already (`unchanged`); a subject holding "meanwhile" (Splash rewrites the draft
@@ -3048,7 +3070,19 @@ async function actOnDraft(req, res, id) {
   if (isWaiting(ref)) return json(res, 409, { error: 'waiting' })
   if (item.kind !== 'draft') return json(res, 422, { error: 'action' })
   let line
-  if (body.action === 'delete') {
+  let note
+  const waitingAnswer = asked.get(item.id)
+  if (body.action === 'send_answer') {
+    const answer = fields?.answer
+    if (answer !== 'send' && answer !== 'cancel') return json(res, 422, { error: 'answer' })
+    if (waitingAnswer === undefined || waitingAnswer.id !== body.text) return json(res, 409, { error: 'unanswered' })
+    asked.delete(item.id)
+    if (answer === 'cancel') return json(res, 409, { error: 'declined' })
+    if (item.subject.toLowerCase().includes('refused')) return json(res, 409, { error: 'not_sent', detail: REFUSED_DETAIL })
+    line = sentDraft(item)
+  } else if (waitingAnswer !== undefined) {
+    return json(res, 409, { error: 'sending' })
+  } else if (body.action === 'delete') {
     drafts.splice(drafts.indexOf(item), 1)
     line = `You deleted the draft to ${item.to}.`
   } else if (body.action === 'send') {
@@ -3062,9 +3096,16 @@ async function actOnDraft(req, res, id) {
     if (!item.body.trim()) return json(res, 422, { error: 'body' })
     if (!mailConnected()) return json(res, 409, { error: 'not_connected' })
     if (item.subject.toLowerCase().includes('unconfirmed')) return json(res, 409, { error: 'unconfirmed' })
-    if (item.subject.toLowerCase().includes('refused')) return json(res, 409, { error: 'not_sent', detail: REFUSED_DETAIL })
-    drafts.splice(drafts.indexOf(item), 1)
-    line = `You sent the email to ${item.to}.`
+    const subject = item.subject.toLowerCase()
+    if (gmailAsks(item) && subject.includes('strange')) return json(res, 409, { error: 'unanswerable' })
+    if (gmailAsks(item) && !subject.includes('quiet')) {
+      const question = { id: `ask-${++lastAsk}`, text: `Send this email to ${item.to}?` }
+      asked.set(item.id, question)
+      return json(res, 200, { asks: question })
+    }
+    if (subject.includes('refused')) return json(res, 409, { error: 'not_sent', detail: REFUSED_DETAIL })
+    line = sentDraft(item)
+    if (gmailAsks(item)) note = QUIET_NOTE
   } else {
     const given = fields ?? {}
     const names = Object.keys(given)
@@ -3092,8 +3133,11 @@ async function actOnDraft(req, res, id) {
   }
   const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined
   if (turn) turn.parts.push({ type: 'hand', line, refs: [ref] })
-  return json(res, 200, { changed: [ref], line: turn ? line : null })
+  return json(res, 200, { changed: [ref], line: turn ? line : null, ...(note === undefined ? {} : { note }) })
 }
+
+/** The note of a send Gmail was marked to confirm and did not (the backend's `mail_view.UNASKED_NOTE`). */
+const QUIET_NOTE = "Sent. Gmail didn't ask to confirm this time, so Splash will ask you itself before the next send."
 
 /**
  * A memory corrected or erased by hand (web/API.md): changed at once, and the quiet line
@@ -3662,6 +3706,7 @@ function reset() {
   reminders.splice(0, reminders.length, ...REMINDERS_AT_START.map((reminder) => ({ ...reminder })))
   EVENTS.splice(0, EVENTS.length, ...EVENTS_AT_START.map((event) => ({ ...event })))
   drafts.splice(0, drafts.length, ...DRAFTS_AT_START.map(draftAtStart))
+  asked.clear()
   currentModel = MODELS[0].name
   Object.assign(settings, structuredClone(SETTINGS_AT_START))
   for (const [name, feature] of Object.entries(structuredClone(FEATURES_AT_START))) Object.assign(features[name], feature)

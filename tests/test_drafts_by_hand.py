@@ -151,6 +151,7 @@ def test_a_draft_opens_with_its_fields_and_reads_to_the_model_as_list_drafts_giv
         "body": "Body 0",
         "when": gmail._page_when({"date": "2024-05-10T09:00:00+00:00"}),
         "reply": None,
+        "confirms": False,  # no Gmail here: the page asks its own question
         "text": mail.block(stored(plain)),
     }
     assert opened["text"] == (

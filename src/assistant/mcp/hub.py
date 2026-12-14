@@ -11,19 +11,22 @@ never hangs, and every way it can fail is one plain sentence in a failed result.
 content in place of the text the model reads. `Hub.granted` says what a server's kept
 sign-in permits, so a shaper can refuse a change before it is sent. `Hub.reconnect`
 lets a connection go and makes a new one at once, so a new sign-in (or a sign-out) is
-taken up without a restart.
+taken up without a restart. A question a server asks during a call is declined
+(`_answers`), but for one plain confirmation asked during a call made on the person's
+own press, which is put to the person (`HandCall`).
 """
 
 import asyncio
 import concurrent.futures
+import contextvars
 import hashlib
 import json
 import logging
 import os
 import threading
 import time
-from collections.abc import Callable
-from contextlib import AsyncExitStack
+from collections.abc import Callable, Iterator
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -61,6 +64,7 @@ RETRY_MOST_SECONDS = 60.0  # the wait doubles up to this
 STEADY_SECONDS = 60.0  # a connection ready this long starts the waits over
 PING_SECONDS = 30.0  # how often a ready connection is pinged, where it can be
 HANDOFF_SECONDS = 2.0  # the hub's margin over the toolkit's own deadline for a call
+ANSWER_SECONDS = 120.0  # how long a relayed confirmation waits for the person
 STOP_SECONDS = 5.0  # `Hub.stop` is done within this
 CALLS_AT_ONCE = 4  # per server
 PAGES_MOST = 100  # pages of a tool list read before the list is taken as endless
@@ -196,11 +200,140 @@ def _target(server: Server, stack: AsyncExitStack, log_dir: Path | None) -> Any:
     return stdio_client(params, errlog=errlog)
 
 
-async def _never_answers(context: Any, params: Any) -> ElicitResult:
-    """The app's answer to any question a server asks: declined. It says it can be
-    asked only because a server may give what the user already allowed (with
-    `connections allow`) to no other client: Google holds mail back from one that can
-    not be asked, whatever was allowed. A new question is the user's to answer there."""
+class HandCall:
+    """A call made on the person's own press in the app, not by the model: one call of
+    the entry `entry` on the server `server` (`by_hand`), `about` naming what it is for
+    in the log ("draft 42"). A server may ask the client a question in the middle of a
+    call (an elicitation of the protocol); for this call alone, one plain confirmation
+    (`_confirmation`) is put to the person: its words are put in `question` and the
+    call waits, at most `ANSWER_SECONDS`, for their answer in `answer` (True: yes), set
+    by whoever made the call. Not answered by then, the question is declined and
+    `answer` cancelled. `asked` once a question was put to the person; `unanswerable`
+    when the server asked something other than one plain confirmation, or a second
+    question (each declined).
+
+    A call the model causes never carries one: the model acts on text written by
+    others, so a yes it could reach would let that text answer a server's question in
+    the person's name. Its questions are declined (`_answers`)."""
+
+    def __init__(self, server: str, entry: str, about: str) -> None:
+        self.server = server
+        self.entry = entry
+        self.about = about
+        self.question: concurrent.futures.Future[str] = concurrent.futures.Future()
+        self.answer: concurrent.futures.Future[bool] = concurrent.futures.Future()
+        self.asked = False
+        self.unanswerable = False
+        self.taken = False  # given to a call (`_claim`)
+        self.session: Any = None  # that call's connection, while it runs
+
+
+# The hand call the next call of the caller's thread may take (`by_hand`,
+# `Hub._call_once`).
+_HAND: contextvars.ContextVar[HandCall | None] = contextvars.ContextVar(
+    "hand_call", default=None
+)
+# The hand call running in this task of the hub's thread (`Hub._call`): a question a
+# server asks within the call (the protocol of 2026-07-28 carries it in the call's own
+# answer) is asked in this task or one it started. A question sent as a request of its
+# own (the handshake generation) is not, and is declined.
+_ANSWERING: contextvars.ContextVar[HandCall | None] = contextvars.ContextVar(
+    "answering", default=None
+)
+
+
+@contextmanager
+def by_hand(hand: HandCall) -> Iterator[None]:
+    """For the block, in the caller's thread: the next call of `hand`'s entry on its
+    server is made on the person's own press (`HandCall`). One plain confirmation that
+    server asks during that call is put to the person (`_answers`); nothing else is,
+    and nothing after the call. Only code the person's press runs opens one (today
+    `mail_view._send`), never a tool of the model."""
+    token = _HAND.set(hand)
+    try:
+        yield
+    finally:
+        _HAND.reset(token)
+
+
+def _claim(server: Server, entry: Entry) -> HandCall | None:
+    """The hand call the caller's thread holds for this call of `entry` on `server`,
+    taken so that no other call has it; None when it holds none for it."""
+    hand = _HAND.get()
+    if (
+        hand is None
+        or hand.taken
+        or hand.server != server.name
+        or hand.entry != entry.name
+    ):
+        return None
+    hand.taken = True
+    return hand
+
+
+def _confirmation(params: Any) -> dict | None:
+    """The answer yes to a plain confirmation: a form that asks for nothing (an object
+    with no properties) is answered with nothing, one that asks for one yes or no (a
+    single boolean) with yes. None for any other question."""
+    if getattr(params, "mode", None) != "form":
+        return None
+    schema = params.requested_schema
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return None
+    properties = schema.get("properties") or {}
+    if not isinstance(properties, dict):
+        return None
+    if not set(schema.get("required") or ()) <= set(properties):
+        return None
+    if not properties:
+        return {}
+    if len(properties) != 1:
+        return None
+    [(name, spec)] = properties.items()
+    if not isinstance(spec, dict) or spec.get("type") != "boolean":
+        return None
+    return {name: True}
+
+
+async def _answers(context: Any, params: Any) -> ElicitResult:
+    """The app's answer to a question a server asks: declined, but for one plain
+    confirmation (`_confirmation`) asked on the connection of a call made on the
+    person's press (`HandCall`), while it runs, the first of that call: that one is
+    put to the person (`HandCall.question`) and answered as they answer it, or declined
+    when they do not within `ANSWER_SECONDS`. The app says it can be asked only because
+    a server may give what the user already allowed (with `connections allow`) to no
+    other client: Google holds mail back from one that can not be asked, whatever was
+    allowed. Nothing of a question is logged, and its words go to the person alone."""
+    hand = _ANSWERING.get()
+    if hand is None or hand.session is None or context.session is not hand.session:
+        return ElicitResult(action="decline")
+    content = _confirmation(params)
+    if hand.asked or content is None:
+        hand.unanswerable = True
+        log.info(
+            "%s: a question during the hand call for %s was declined: it is not one "
+            "plain confirmation",
+            hand.server,
+            hand.about,
+        )
+        return ElicitResult(action="decline")
+    hand.asked = True
+    hand.question.set_result(str(params.message))
+    try:
+        yes = await asyncio.wait_for(asyncio.wrap_future(hand.answer), ANSWER_SECONDS)
+    except TimeoutError:
+        # Cancelled here, so an answer that comes later is refused (`answer` is done);
+        # one that came just now is taken.
+        yes = False if hand.answer.cancel() else hand.answer.result()
+    if yes:
+        taken = "accepted by the person"
+    elif hand.answer.cancelled():
+        taken = "not answered in time, and declined"
+    else:
+        taken = "declined by the person"
+    log.info("%s: the confirmation for %s was %s", hand.server, hand.about, taken)
+    if yes:
+        return ElicitResult(action="accept", content=content)
     return ElicitResult(action="decline")
 
 
@@ -368,6 +501,8 @@ class Hub:
         self._closed = False
         self._stopping = asyncio.Event()
         self._supervisors: dict[str, asyncio.Task] = {}
+        # (server, entry) marked to confirm that carried a call out without asking
+        self._unasked: set[tuple[str, str]] = set()
 
     # ---------- from any thread ----------
 
@@ -477,6 +612,27 @@ class Hub:
             return None
         return keychain.granted(keychain.read(server.name))
 
+    def confirms(self, server_name: str, entry: Entry) -> bool:
+        """Whether the server asks its own confirmation of a call of `entry` before it
+        carries it out: the entry is marked so (`Entry.confirms`), and the server has
+        not carried one out without asking since the process started
+        (`stopped_confirming`)."""
+        with self._lock:
+            return entry.confirms and (server_name, entry.name) not in self._unasked
+
+    def stopped_confirming(self, server_name: str, entry: Entry) -> None:
+        """The server carried out a call of `entry` without the confirmation it is
+        marked to ask: from now on, for the life of the process, it is taken not to ask
+        (`confirms`), so the app asks its own question first."""
+        log.warning(
+            "%s carried out %s without asking its confirmation; the app asks its own "
+            "question first from now on",
+            server_name,
+            entry.name,
+        )
+        with self._lock:
+            self._unasked.add((server_name, entry.name))
+
     def _call_once(
         self,
         server_name: str,
@@ -485,7 +641,8 @@ class Hub:
         finish: Callable[[Server, Any], Any],
     ) -> Any:
         """The call `call` and `fetch` make, its result made by `finish` (with the
-        server) on the hub's thread."""
+        server) on the hub's thread; a call made on the person's press (`HandCall`)
+        when the caller's thread holds one for it (`by_hand`)."""
         live = self._live.get(server_name)
         try:
             if live is None:
@@ -497,8 +654,11 @@ class Hub:
                 reason = "it is stopped" if self._closed else "it is not started"
                 return _not_connected(server, entry, reason)
             waiting = 0.0 if live.settled.is_set() else server.connect_seconds
+            hand = _claim(server, entry)
+            if hand is not None:
+                waiting += ANSWER_SECONDS  # the person's answer to a question, at most
             future = asyncio.run_coroutine_threadsafe(
-                self._call(live, entry, arguments, finish), loop
+                self._call(live, entry, arguments, finish, hand), loop
             )
             try:
                 return future.result(
@@ -638,7 +798,7 @@ class Hub:
                 client = await stack.enter_async_context(
                     Client(
                         _target(server, stack, self._log_dir),
-                        elicitation_callback=_never_answers,
+                        elicitation_callback=_answers,
                     )
                 )
                 listed = await _read_tools(client)
@@ -704,6 +864,7 @@ class Hub:
         entry: Entry,
         arguments: dict,
         finish: Callable[[Server, Any], Any],
+        hand: HandCall | None,
     ) -> Any:
         server = live.server
         if not live.settled.is_set():
@@ -723,12 +884,21 @@ class Hub:
                     f"({status.reason}).",
                     failed=True,
                 )
+            answering = _ANSWERING.set(hand)
             try:
+                if hand is not None:
+                    hand.session = client.session
                 result = await client.call_tool(
                     entry.tool, arguments, read_timeout_seconds=server.call_seconds
                 )
             except Exception as exc:  # noqa: BLE001 — told apart (or logged) there
                 return self._outcome(live, entry, exc)
+            finally:
+                # A question that comes after the call, or in a task the call started
+                # that outlives it, is declined.
+                _ANSWERING.reset(answering)
+                if hand is not None:
+                    hand.session = None
         return finish(server, result)
 
     def _outcome(self, live: _Live, entry: Entry, exc: BaseException) -> ToolResult:

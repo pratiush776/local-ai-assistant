@@ -1,7 +1,9 @@
 """The hub (`assistant.mcp.hub`): connections to outside servers on a thread of their
-own, and calls that never raise and never hang. Every test here runs over a real child
-process (tests/mcp_servers/tools_server.py), so the protocol goes over the wire."""
+own, and calls that never raise and never hang. Every test of a call runs over a real
+child process (tests/mcp_servers/tools_server.py), so the protocol goes over the wire;
+the answer to a server's question is also tested alone."""
 
+import asyncio
 import dataclasses
 import json
 import socket
@@ -577,3 +579,161 @@ def test_a_failure_of_what_runs_between_the_connections_does_not_stop_the_new_on
 
     h.reconnect("tools", fails)
     until(lambda: state(h) == "ready" and h.call("tools", PID, {}) != first)
+
+
+# ---------- a question a server asks: put to the person on their own press alone ----------
+
+
+def _form(schema, mode="form"):
+    return SimpleNamespace(mode=mode, requested_schema=schema, message="Send it?")
+
+
+@pytest.mark.parametrize(
+    ("schema", "answer"),
+    [
+        ({"type": "object", "properties": {}}, {}),
+        ({"type": "object"}, {}),
+        (
+            {
+                "type": "object",
+                "properties": {"confirm": {"type": "boolean", "title": "Send"}},
+                "required": ["confirm"],
+            },
+            {"confirm": True},
+        ),
+        ({"type": "object", "properties": {"note": {"type": "string"}}}, None),
+        (
+            {
+                "type": "object",
+                "properties": {
+                    "approval_choice": {
+                        "type": "string",
+                        "enum": ["ALLOW_ONCE", "DENY_ONCE"],
+                    }
+                },
+                "required": ["approval_choice"],
+            },
+            None,
+        ),
+        (
+            {
+                "type": "object",
+                "properties": {"a": {"type": "boolean"}, "b": {"type": "boolean"}},
+            },
+            None,
+        ),
+        ({"type": "object", "properties": {}, "required": ["confirm"]}, None),
+        ({"type": "string"}, None),
+    ],
+)
+def test_only_a_plain_confirmation_has_an_answer(schema, answer):
+    assert hub._confirmation(_form(schema)) == answer
+
+
+def test_a_question_by_address_has_no_answer():
+    asked = SimpleNamespace(mode="url", url="https://example.org", message="Go")
+    assert hub._confirmation(asked) is None
+
+
+def _asked(hand, session, schema=None):
+    """What `_answers` says to a question on `session`, inside a call holding `hand`."""
+    plain = {"type": "object", "properties": {}}
+
+    async def run():
+        hub._ANSWERING.set(hand)
+        return await hub._answers(
+            SimpleNamespace(session=session), _form(schema or plain)
+        )
+
+    return asyncio.run(run()).action
+
+
+def _hand(session):
+    hand = hub.HandCall("gmail", "send_message", "draft 1")
+    hand.session = session
+    return hand
+
+
+def test_a_question_in_no_hand_call_is_declined():
+    assert _asked(None, object()) == "decline"
+
+
+def test_a_question_on_another_connection_or_after_the_call_is_declined():
+    ours, theirs = object(), object()
+    hand = _hand(ours)
+    hand.answer.set_result(True)
+    assert _asked(hand, theirs) == "decline"
+    assert not hand.asked and not hand.question.done()
+    ended = _hand(None)  # the call ended: its connection is let go of
+    ended.answer.set_result(True)
+    assert _asked(ended, ours) == "decline"
+
+
+def test_the_persons_answer_is_given_once_and_a_second_question_is_declined():
+    session = object()
+    hand = _hand(session)
+    hand.answer.set_result(True)
+    assert _asked(hand, session) == "accept"
+    assert hand.question.result() == "Send it?"
+    assert _asked(hand, session) == "decline"
+    assert hand.unanswerable
+
+
+def test_a_question_not_answered_in_time_is_declined_and_a_later_answer_refused(
+    monkeypatch,
+):
+    monkeypatch.setattr(hub, "ANSWER_SECONDS", 0.05)
+    session = object()
+    hand = _hand(session)
+    assert _asked(hand, session) == "decline"
+    assert hand.answer.cancelled()
+
+
+def test_a_question_asking_more_than_a_yes_is_declined_unasked():
+    session = object()
+    hand = _hand(session)
+    hand.answer.set_result(True)
+    text = {"type": "object", "properties": {"note": {"type": "string"}}}
+    assert _asked(hand, session, text) == "decline"
+    assert hand.unanswerable and not hand.question.done()
+
+
+def test_a_hand_call_is_taken_by_one_call_of_its_server_and_entry():
+    hand = hub.HandCall("gmail", "send_message", "draft 1")
+    gmail = SimpleNamespace(name="gmail")
+    send, search = (SimpleNamespace(name=n) for n in ("send_message", "search"))
+    assert hub._claim(gmail, send) is None  # none held
+    with hub.by_hand(hand):
+        assert hub._claim(SimpleNamespace(name="outlook"), send) is None
+        assert hub._claim(gmail, search) is None
+        assert hub._claim(gmail, send) is hand
+        assert hub._claim(gmail, send) is None  # taken
+    assert hub._claim(gmail, send) is None
+
+
+def test_a_server_that_asks_for_a_choice_on_a_hand_call_is_declined_as_today(
+    started, tmp_path
+):
+    """Google's approval question (a choice from a list) is not a plain confirmation:
+    on the person's own call too, it is declined, and the mail is held back."""
+    gmail = _asking_gmail(tmp_path)
+    search = dataclasses.replace(
+        gmail.definition.entries[0], omit=("viewUrl", "nextPageToken")
+    )
+    h = started(gmail)
+    hand = hub.HandCall("gmail", search.name, "test")
+    hand.answer.set_result(True)
+    with hub.by_hand(hand):
+        found = h.call("gmail", search, {"query": "in:inbox", "pageSize": 7})
+    assert found == f'{{"resultCountEstimate":"7"}}\n{gmail.definition.withheld.say}'
+    assert hand.unanswerable and not hand.asked
+
+
+def test_an_entry_marked_to_confirm_is_taken_not_to_once_it_did_not_ask():
+    marked = entry("send", confirms=True)
+    h = Hub([])
+    assert h.confirms("gmail", marked) is True
+    assert h.confirms("gmail", entry("other")) is False
+    h.stopped_confirming("gmail", marked)
+    assert h.confirms("gmail", marked) is False
+    assert h.confirms("outlook", marked) is True

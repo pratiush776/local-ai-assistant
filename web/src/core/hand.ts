@@ -10,26 +10,38 @@
  */
 
 /**
+ * A question the change's source asked before it goes on (Gmail's own confirmation of a
+ * send), which the person answers in the foot: its id, which the answer names, and the
+ * source's words, as plain text. Text from outside: never written into the chat.
+ */
+export interface SourceAsks {
+  id: string
+  text: string
+}
+
+/**
  * How a change or a removal was taken: made, or not, with the line that says why (`null`:
  * none), whether the foot closes, the field of the form the line is about, if one is, and
  * the source's own words for the refusal (`detail`: what Gmail said of a refused send), if
- * it gave any. `detail` is text from outside: shown to the person as plain text, never
- * written into the chat.
+ * it gave any; or waiting on the person's answer to the source's question (`asks`).
+ * `detail` is text from outside: shown to the person as plain text, never written into
+ * the chat.
  */
 export type ChangeOutcome =
   | { done: true }
-  | { done: false; line: string | null; close: boolean; field?: string; detail?: string }
+  | { done: false; line: string | null; close: boolean; field?: string; detail?: string; asks?: SourceAsks }
 
 /**
  * The foot: its actions (with the line of the last change refused, or none, and the
  * source's words for it, if any), the form of a change holding `D` (`draft`), the confirm
- * before a removal, or the confirm before a send. `saving` while the change is sent.
+ * before a removal, or the confirm before a send: the app's own question, or the source's
+ * (`asks`) that the send waits on. `saving` while the change, or the answer, is sent.
  */
 export type Foot<D = string> =
   | { mode: 'actions'; line: string | null; detail?: string }
   | { mode: 'correcting'; draft: D; line: string | null; saving: boolean }
   | { mode: 'erasing'; line: string | null; saving: boolean }
-  | { mode: 'confirming'; line: string | null; saving: boolean }
+  | { mode: 'confirming'; line: string | null; saving: boolean; asks?: SourceAsks }
 
 export const FOOT_AT_START: Foot<never> = { mode: 'actions', line: null }
 
@@ -41,6 +53,8 @@ export type FootEvent<D = string> =
   | { type: 'erase' }
   /** A draft's "Send": the question before it is sent takes the foot's place. */
   | { type: 'confirm' }
+  /** A draft's "Send" where its source asks its own question: it is sent at once. */
+  | { type: 'press' }
   /** "Cancel", "Not yet", or Escape. */
   | { type: 'cancel' }
   /** "Save", or the confirm's "Erase", "Delete" or "Send". */
@@ -58,6 +72,8 @@ export function footAfter<D>(foot: Foot<D>, event: FootEvent<D>): Foot<D> {
       return foot.mode === 'actions' ? { mode: 'erasing', line: null, saving: false } : foot
     case 'confirm':
       return foot.mode === 'actions' ? { mode: 'confirming', line: null, saving: false } : foot
+    case 'press':
+      return foot.mode === 'actions' ? { mode: 'confirming', line: null, saving: true } : foot
     case 'cancel':
       return foot.mode !== 'actions' && foot.saving ? foot : FOOT_AT_START
     case 'send':
@@ -65,6 +81,7 @@ export function footAfter<D>(foot: Foot<D>, event: FootEvent<D>): Foot<D> {
     case 'answer': {
       const { outcome } = event
       if (outcome.done) return FOOT_AT_START
+      if (outcome.asks !== undefined) return { mode: 'confirming', line: null, saving: false, asks: outcome.asks }
       if (outcome.close) {
         return outcome.detail === undefined
           ? { mode: 'actions', line: outcome.line }

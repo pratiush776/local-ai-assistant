@@ -280,6 +280,7 @@ def test_an_opened_conversation_carries_the_drafts_that_answer_it_oldest_first()
         "body": "Count me in.",
         "when": drafts[0]["when"],
         "reply": {"ref": {"kind": "mail", "id": REUNION}, "subject": "Family Reunion"},
+        "confirms": False,  # the demo double asks no confirmation of its own
     }
     # the model's text of the conversation holds no draft
     assert "Count me in." not in opened["text"]

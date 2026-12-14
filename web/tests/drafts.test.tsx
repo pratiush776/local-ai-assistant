@@ -49,6 +49,7 @@ const OPEN: OpenDraft = {
   body: '8:00 works.\n\n<b>Sam</b>',
   when: '9:27 AM',
   reply: { ref: mailRef('m1'), subject: 'Hiking trip Saturday' },
+  confirms: false,
 }
 
 const TABS = [
@@ -165,8 +166,10 @@ describe('a draft open', () => {
     const send = html.indexOf('id="draft-send"')
     expect(send).toBeGreaterThan(-1)
     expect(send).toBeLessThan(html.indexOf('id="draft-edit"'))
-    expect(html).toContain('Send<span class="sr-only"> this email</span></button>')
-    expect(html.match(/bg-ink text-paper/g)).toHaveLength(1)
+    expect(html).toContain('Send<span class="sr-only"> this email</span>')
+    // the question's own Send is laid out with it, so the foot keeps its height, but unseen
+    const seen = html.replace(/<div role="group" aria-labelledby="send-question" class="[^"]*invisible">.*?<\/div>/, '')
+    expect(seen.match(/bg-ink text-paper/g)).toHaveLength(1)
   })
 
   it('does not offer Send while a question waits on the draft, nor while it is being read', () => {

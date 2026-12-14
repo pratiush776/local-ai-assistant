@@ -438,7 +438,9 @@ export interface DraftRow {
 /**
  * A draft open in Mail (`GET /v0/apps/mail/items/draft-{id}`): its recipient, subject and
  * whole text as stored, when it was changed, and, for a reply, the conversation it answers:
- * its ref, and its subject (`null` when the copy of the mailbox does not hold that email).
+ * its ref, and its subject (`null` when the copy of the mailbox does not hold that email);
+ * and whether Gmail asks its own confirmation of its send (`confirms`: the page then asks
+ * none of its own before the press, and puts Gmail's to the person when it comes).
  */
 export interface OpenDraft {
   ref: Ref
@@ -447,6 +449,7 @@ export interface OpenDraft {
   body: string
   when: string
   reply: { ref: Ref; subject: string | null } | null
+  confirms: boolean
 }
 
 /** One reminder of a Reminders list, at its position on the list. */

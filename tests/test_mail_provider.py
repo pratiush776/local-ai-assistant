@@ -72,7 +72,7 @@ def test_mail_is_offered_to_the_page():
         True,
     )
     assert list(PROVIDER.tabs) == ["all", "unread", "starred", "drafts"]
-    assert PROVIDER.actions == ("edit", "delete", "send")
+    assert PROVIDER.actions == ("edit", "delete", "send", "send_answer")
 
 
 def test_a_tab_is_read_from_the_copy_in_batches(synced):
@@ -305,7 +305,14 @@ def test_with_no_mailbox_to_read_it_is_not_connected(box, monkeypatch):
         PROVIDER.list("all", None, None)
     door = box.door
     signed_out = mail_copy.Door(
-        door.mailbox, door.server, door.lists, door.fetch, lambda: None, door.granted
+        door.mailbox,
+        door.server,
+        door.lists,
+        door.fetch,
+        lambda: None,
+        door.granted,
+        door.confirms,
+        door.stopped_confirming,
     )
     monkeypatch.setattr(mail_copy, "door", lambda: signed_out)
     for call in (
