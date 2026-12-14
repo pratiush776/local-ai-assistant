@@ -4,7 +4,7 @@ tools on its menu, each with our own labels.
 
 `start` reads the settings (`servers`), puts every server's entries on the tool list
 and starts one hub for the process; `stop` ends it; `status` says how each server and
-entry is doing. `connected` does the same for a block of code (tests, evals).
+entry is doing; `reconnect` takes up a server's new sign-in. `connected` does the same for a block of code (tests, evals).
 
 Mail is read from the server named `gmail`. Until the settings name one, the Gmail
 double over the demo mailbox stands in for it (`demo.gmail`).
@@ -12,7 +12,7 @@ double over the demo mailbox stands in for it (`demo.gmail`).
 
 import atexit
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -97,6 +97,15 @@ def stop() -> None:
         _started, _problems = False, []
     if hub is not None:
         hub.stop()
+
+
+def reconnect(name: str, then: Callable[[], None] | None = None) -> None:
+    """Connect to the server `name` again at once (`Hub.reconnect`), taking up its
+    sign-in as the Keychain holds it now, `then` run between the two connections;
+    nothing when the hub does not run."""
+    hub = _hub
+    if hub is not None:
+        hub.reconnect(name, then)
 
 
 def status() -> list[ServerStatus]:

@@ -496,3 +496,84 @@ def test_granted_reads_the_scopes_of_the_kept_sign_in(memory_keychain):
 def test_granted_says_when_the_keychain_can_not_be_used():
     with pytest.raises(keychain.KeychainProblem):
         Hub([REMOTE]).granted("mail")  # the suite's Keychain fails every call
+
+
+# ---------- connecting again ----------
+
+
+def test_a_reconnect_lets_the_calls_in_flight_end_then_connects_again(started):
+    h = started(local(SLOW, PID))
+    first = h.call("tools", PID, {})
+    results = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(h.call("tools", SLOW, {"seconds": 0.5}))
+        )
+        for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    time.sleep(0.2)  # the three are in flight
+    # Two at once (a widening, then a sign-out): each waits its turn for the slots.
+    h.reconnect("tools")
+    h.reconnect("tools")
+    for thread in threads:
+        thread.join()
+    assert results == ['{"result":"late"}'] * 3  # none cut short
+    # a new connection: a new child process
+    until(lambda: state(h) == "ready" and h.call("tools", PID, {}) != first)
+    assert h.call("tools", SLOW, {"seconds": 0}) == '{"result":"late"}'
+
+
+def test_a_call_made_during_a_reconnect_waits_for_the_new_connection(started):
+    h = started(local(PID))
+    first = h.call("tools", PID, {})
+    h.reconnect("tools")
+    after = h.call("tools", PID, {})
+    assert not after.failed
+    assert after != first
+
+
+def test_a_reconnect_of_a_hub_that_does_not_run_does_nothing():
+    h = Hub([local(PID)])
+    h.reconnect("tools")  # not started
+    h.reconnect("nobody")
+    assert state(h) == "starting"
+
+
+def test_what_runs_between_the_connections_runs_with_none_open_and_no_call_in_flight(
+    started,
+):
+    h = started(local(SLOW, PID))
+    first = h.call("tools", PID, {})
+    slow = []
+    call = threading.Thread(
+        target=lambda: slow.append(h.call("tools", SLOW, {"seconds": 0.5}))
+    )
+    call.start()
+    time.sleep(0.2)  # in flight
+    seen = []
+
+    def between():
+        seen.append((h._live["tools"].slots._value, h._live["tools"].client, state(h)))
+
+    h.reconnect("tools", between)
+    call.join()
+    until(lambda: state(h) == "ready" and h.call("tools", PID, {}) != first)
+    # every slot held (the call in flight ended on the hub's side, none started), the
+    # old connection let go of, the new one not made yet
+    assert seen == [(0, None, "starting")]
+    assert slow == ['{"result":"late"}']  # not cut short
+
+
+def test_a_failure_of_what_runs_between_the_connections_does_not_stop_the_new_one(
+    started,
+):
+    h = started(local(PID))
+    first = h.call("tools", PID, {})
+
+    def fails():
+        raise RuntimeError("planted")
+
+    h.reconnect("tools", fails)
+    until(lambda: state(h) == "ready" and h.call("tools", PID, {}) != first)

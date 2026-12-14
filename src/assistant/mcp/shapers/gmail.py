@@ -41,7 +41,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
@@ -276,6 +276,43 @@ SEND_SCOPES = frozenset(
         f"{_AUTH}gmail.send",
     }
 )
+# The scopes Google accepts for reading a conversation's messages.
+READ_SCOPES = frozenset(
+    {
+        "https://mail.google.com/",
+        f"{_AUTH}gmail.modify",
+        f"{_AUTH}gmail.readonly",
+    }
+)
+# What a sign-in lets Splash do in Gmail, in the person's words: what it can not do
+# without it ("can't send email yet"), what the button asks for ("Allow sending"), and
+# the scopes that permit it (any one is enough). Settings says which of these the kept
+# sign-in lacks of what this copy's connections settings ask for (`lacking`).
+ABILITIES = (
+    ("send email", "sending", SEND_SCOPES),
+    ("change labels", "changing labels", CHANGE_SCOPES | CREATE_SCOPES),
+    ("read mail", "reading mail", READ_SCOPES),
+)
+# A scope asked for that none of `ABILITIES` names.
+MORE = ("use everything it's set up for", "more access")
+
+
+def lacking(asked: Sequence[str], granted: frozenset[str]) -> list[tuple[str, str]]:
+    """What the sign-in that grants `granted` can not do, of what the scopes `asked`
+    for would permit, as `ABILITIES`' words (in their order), `MORE` last for a scope
+    asked for that none of them names and that is not granted."""
+    wanted = set(asked)
+    found = [
+        (cannot, allow)
+        for cannot, allow, scopes in ABILITIES
+        if wanted & scopes and not granted & scopes
+    ]
+    named = frozenset().union(*(scopes for _, _, scopes in ABILITIES))
+    if wanted - granted - named:
+        found.append(MORE)
+    return found
+
+
 # Gmail's own label names, written without case, spaces or underscores, and with any
 # `category` start: never a label of the user's. A request with one of these is
 # refused, so "label it Trash" can not become a delete.

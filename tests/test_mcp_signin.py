@@ -3,6 +3,7 @@ Keychain item in `assistant.mcp.keychain`, and the hub's use of both). Every tes
 against a fake service and server on 127.0.0.1 (tests/mcp_servers/oauth_server.py), with
 an in-memory Keychain, and a stand-in for the browser."""
 
+import asyncio
 import json
 import logging
 import socket
@@ -414,6 +415,195 @@ def test_a_server_without_sign_in_connects_by_its_address():
         url="http://127.0.0.1:9/mcp",
     )
     assert hub._target(plain, None, None) == "http://127.0.0.1:9/mcp"
+
+
+# ---------- a sign-in from the app ----------
+
+WIDER = (*SCOPES, "mail.send")
+
+
+def wider(service: OAuthServer, name: str = "remote") -> Server:
+    """The server, its settings now asking for more than the kept sign-in grants."""
+    return Server(
+        name=name,
+        definition=Definition(service="Remote", entries=(ECHO,)),
+        url=f"{service.url}/mcp",
+        sign_in_scopes=WIDER,
+    )
+
+
+def round_of(server: Server) -> signin.Round:
+    return signin.Round(server, keychain.read(server.name).client)
+
+
+def test_a_round_keeps_the_earlier_sign_in_until_the_new_one_is_granted(
+    service, browser, memory_keychain
+):
+    signed_in(service, browser)
+    earlier = keychain.read("remote")
+    seen = []
+
+    def meanwhile(location):  # the browser on its way back with the code
+        seen.append(keychain.read("remote"))
+        return location
+
+    browser.back = meanwhile
+    widening = round_of(wider(service))
+    assert widening.run() == signin.Outcome(True, "remote is signed in.")
+    browser.join()
+
+    assert seen == [earlier]  # kept, untouched, while the browser was out
+    kept = keychain.read("remote")
+    assert kept.client == earlier.client
+    assert kept.tokens.refresh_token != earlier.tokens.refresh_token
+    assert keychain.granted(kept) == frozenset(WIDER)
+    assert widening.changed
+    assert service.authorize_queries[-1]["scope"] == "mail.read profile mail.send"
+    assert len(browser.opened) == 2  # a browser round, not the kept tokens reused
+
+
+def test_a_declined_round_leaves_the_earlier_sign_in(service, browser, memory_keychain):
+    signed_in(service, browser)
+    earlier = keychain.read("remote")
+    service.deny = True
+    widening = round_of(wider(service))
+    outcome = widening.run()
+    assert outcome == signin.Outcome(
+        False, "remote is not signed in: the sign-in was declined in the browser."
+    )
+    assert outcome.finished
+    assert keychain.read("remote") == earlier
+    assert not widening.changed
+
+
+def test_a_round_the_browser_never_comes_back_from_is_unfinished(
+    service, browser, memory_keychain, monkeypatch
+):
+    signed_in(service, browser)
+    earlier = keychain.read("remote")
+    monkeypatch.setattr(signin, "CALLBACK_SECONDS", 0.3)
+    browser.away = True
+    outcome = round_of(wider(service)).run()
+    assert outcome.ok is False and outcome.finished is False
+    assert outcome.said == (
+        "remote is not signed in: the browser did not come back within 0.3 s."
+    )
+    assert keychain.read("remote") == earlier
+
+
+def test_a_round_is_opened_again_and_cancelled_and_a_late_browser_is_not_taken(
+    service, browser, memory_keychain
+):
+    signed_in(service, browser)
+    earlier = keychain.read("remote")
+    browser.away = True
+    widening = round_of(wider(service))
+    assert widening.reopen() is False  # not sent to a page yet
+    outcomes = []
+    running = threading.Thread(target=lambda: outcomes.append(widening.run()))
+    running.start()
+    until(lambda: len(browser.opened) == 2)
+
+    assert widening.reopen() is True
+    assert browser.opened[2] == browser.opened[1]  # the same page, the same wait
+
+    began = time.monotonic()
+    widening.cancel()
+    running.join(5)
+    assert time.monotonic() - began < 2
+    [outcome] = outcomes
+    assert outcome == signin.Outcome(
+        False, "remote is not signed in: the sign-in was cancelled."
+    )
+    assert outcome.finished is False
+    assert widening.reopen() is False
+    # the browser coming back now finds nobody listening, and nothing is kept
+    browser.away = False
+    with pytest.raises(httpx.ConnectError):
+        browser._visit(browser.opened[1])
+    assert keychain.read("remote") == earlier
+    assert not widening.changed
+
+
+def test_tokens_given_after_the_cancel_are_not_kept(memory_keychain):
+    stopped = threading.Event()
+    storage = signin._RoundStorage(
+        keychain.OAuthClientInformationFull(client_id="id"), stopped
+    )
+    stopped.set()
+    token = keychain.OAuthToken(access_token="late", token_type="Bearer")
+    with pytest.raises(signin.Unfinished):
+        asyncio.run(storage.set_tokens(token))
+    assert storage.tokens is None
+
+
+@pytest.mark.parametrize("deny", [False, True])
+def test_a_new_mail_sign_in_erases_the_copy_and_a_failed_one_does_not(
+    service, browser, memory_keychain, monkeypatch, deny
+):
+    erased = []
+    monkeypatch.setattr(signin.mail_copy, "erase", lambda: erased.append(True))
+    gmail = Server(
+        name=signin.MAIL,
+        definition=Definition(service="Gmail", entries=(ECHO,)),
+        url=f"{service.url}/mcp",
+        sign_in_scopes=SCOPES,
+    )
+    assert signin.login(gmail, service.client_id, service.client_secret).ok
+    browser.join()
+    erased.clear()
+    service.deny = deny
+    # the new sign-in may be another account's: its copy is not read under it
+    round_of(wider(service, signin.MAIL)).run()
+    assert erased == ([] if deny else [True])
+
+
+def test_the_hub_takes_up_a_wider_sign_in_without_a_restart(
+    service, browser, memory_keychain, started, monkeypatch
+):
+    server = signed_in(service, browser)
+    h = started(server)
+    assert h.call("remote", ECHO, {"text": "before"}) == '{"result":"before"}'
+    earlier = keychain.read("remote").tokens
+    assert h.granted("remote") == frozenset(SCOPES)
+
+    assert round_of(wider(service)).run().ok
+    browser.join()
+    monkeypatch.setattr(signin.webbrowser, "open", refuse)
+    # The earlier sign-in stops working at the service: only the new one can call.
+    service.access_tokens.pop(earlier.access_token)
+    service.refresh_tokens.discard(earlier.refresh_token)
+    assert h.granted("remote") == frozenset(WIDER)
+
+    h.reconnect("remote")
+    assert h.call("remote", ECHO, {"text": "after"}) == '{"result":"after"}'
+    assert h.status()[0].state == "ready"
+
+
+def test_a_reconnect_cuts_short_the_wait_after_a_failed_connect(
+    service, browser, memory_keychain, started, monkeypatch
+):
+    monkeypatch.setattr(hub, "RETRY_FIRST_SECONDS", 60.0)
+    monkeypatch.setattr(hub, "RETRY_MOST_SECONDS", 60.0)
+    h = started(remote(service))
+    until(lambda: h.status()[0].reason == NEEDS)
+    signed_in(service, browser)
+    h.reconnect("remote")
+    until(lambda: h.status()[0].state == "ready")
+    assert h.call("remote", ECHO, {"text": "now"}) == '{"result":"now"}'
+
+
+def test_a_reconnect_after_a_sign_out_is_down_at_once(
+    service, browser, memory_keychain, started
+):
+    server = signed_in(service, browser)
+    h = started(server)
+    assert h.call("remote", ECHO, {"text": "x"}) == '{"result":"x"}'
+    signin.logout(server)
+    h.reconnect("remote")
+    until(lambda: h.status()[0].reason == NEEDS)
+    result = h.call("remote", ECHO, {"text": "x"})
+    assert result == f"remote is not connected right now ({NEEDS}). Nothing was read."
 
 
 # ---------- logout ----------

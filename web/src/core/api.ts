@@ -309,13 +309,24 @@ export function createApi(base: string) {
     connections: async () =>
       (await json<{ connections: Connection[] }>('/v0/connections')).connections,
 
-    /** Starts a connection's sign-in in the browser; the connection as it is now. */
+    /**
+     * Starts a connection's sign-in in the browser (also to widen a connected one, which
+     * stays connected until the new sign-in is granted); the connection as it is now.
+     */
     signIn: (name: string) =>
-      json<Connection>(`/v0/connections/${encodeURIComponent(name)}/signin`, { method: 'POST' }),
+      read<Connection>(`/v0/connections/${encodeURIComponent(name)}/signin`, { method: 'POST' }),
+
+    /** Sends the browser to the sign-in page of the sign-in under way again. */
+    signInAgain: (name: string) =>
+      read<Connection>(`/v0/connections/${encodeURIComponent(name)}/signin/again`, { method: 'POST' }),
+
+    /** Cancels the sign-in under way; the connection as it was before it. */
+    cancelSignIn: (name: string) =>
+      read<Connection>(`/v0/connections/${encodeURIComponent(name)}/signin/cancel`, { method: 'POST' }),
 
     /** Signs a connection out; the connection as it is now. */
     signOut: (name: string) =>
-      json<Connection>(`/v0/connections/${encodeURIComponent(name)}/signout`, { method: 'POST' }),
+      read<Connection>(`/v0/connections/${encodeURIComponent(name)}/signout`, { method: 'POST' }),
 
     /** Where this copy keeps its data. */
     about: () => json<About>('/v0/about'),

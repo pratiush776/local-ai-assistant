@@ -9,7 +9,9 @@ and waits for it with a deadline of its own: from any thread, it never raises an
 never hangs, and every way it can fail is one plain sentence in a failed result.
 `Hub.fetch` does the same and gives a shaper (`mcp.shapers`) the result's structured
 content in place of the text the model reads. `Hub.granted` says what a server's kept
-sign-in permits, so a shaper can refuse a change before it is sent.
+sign-in permits, so a shaper can refuse a change before it is sent. `Hub.reconnect`
+lets a connection go and makes a new one at once, so a new sign-in (or a sign-out) is
+taken up without a restart.
 """
 
 import asyncio
@@ -101,9 +103,13 @@ class _Live:
             for e in server.definition.entries
         }
         self.client: Client | None = None
-        self.settled = asyncio.Event()  # the first connect ended, ready or down
+        self.settled = asyncio.Event()  # the latest connect ended, ready or down
         self.wake = asyncio.Event()  # the held connection is to be let go of
+        self.again = asyncio.Event()  # connect again at once (`Hub.reconnect`)
         self.slots = asyncio.Semaphore(CALLS_AT_ONCE)
+        # One `Hub.reconnect` takes all the slots at a time: two that each held some
+        # would wait for each other.
+        self.draining = asyncio.Lock()
 
 
 def fingerprint(tool: Any) -> str:
@@ -420,6 +426,23 @@ class Hub:
 
         return self._call_once(server_name, entry, arguments, structured)
 
+    def reconnect(
+        self, server_name: str, then: Callable[[], None] | None = None
+    ) -> None:
+        """Let the server's connection go and connect again at once, with its sign-in
+        as the Keychain holds it now: the calls in flight end first, and the calls made
+        meanwhile wait for the new connection, as calls wait for the first one. Also cuts
+        short the wait after a failed connect. `then`, when given, runs (on a thread of
+        its own) once the old connection is let go of and before the new one is made,
+        with no call running on the hub; a caller may not have taken its answer yet.
+        Returns at once; nothing when the hub does not run or has no such server."""
+        live = self._live.get(server_name)
+        with self._lock:
+            loop = None if self._closed else self._loop
+        if live is None or loop is None:
+            return
+        asyncio.run_coroutine_threadsafe(self._again(live, then), loop)
+
     def granted(self, server_name: str) -> frozenset[str] | None:
         """The scopes the kept sign-in of the server grants, as its token names them;
         empty when nothing is kept or the token names none. None for a server that
@@ -428,10 +451,7 @@ class Hub:
         server = self._live[server_name].server
         if not server.sign_in_scopes:
             return None
-        found = keychain.read(server.name)
-        if found is None or found.tokens is None or not found.tokens.scope:
-            return frozenset()
-        return frozenset(found.tokens.scope.split())
+        return keychain.granted(keychain.read(server.name))
 
     def _call_once(
         self,
@@ -509,14 +529,41 @@ class Hub:
         with self._lock:
             live.state, live.reason, live.since = state, reason, datetime.now(UTC)
 
+    async def _again(self, live: _Live, then: Callable[[], None] | None) -> None:
+        """`reconnect` on the hub's thread: new calls wait for the next connect; once
+        every call in flight has ended, the connection is let go of, `then` run, and the
+        supervisor asked to connect again without a wait."""
+        live.settled.clear()
+        live.again.set()
+        async with live.draining:
+            taken = 0
+            try:
+                for _ in range(CALLS_AT_ONCE):
+                    await live.slots.acquire()
+                    taken += 1
+                with self._lock:
+                    live.client = None
+                self._set(live, "starting", None)
+                if then is not None:
+                    try:
+                        await asyncio.to_thread(then)
+                    except Exception:
+                        log.exception("after letting %s go", live.server.name)
+                live.wake.set()
+            finally:
+                for _ in range(taken):
+                    live.slots.release()
+
     async def _supervise(self, live: _Live) -> None:
         """Connect, hold, and after any failure wait and connect again, until the hub
         stops. The wait doubles from `RETRY_FIRST_SECONDS` to `RETRY_MOST_SECONDS`, and
-        starts over after a connection stayed ready for `STEADY_SECONDS`."""
+        starts over after a connection stayed ready for `STEADY_SECONDS`. Asked to
+        connect again (`reconnect`), it does so at once."""
         name = live.server.name
         wait = RETRY_FIRST_SECONDS
         while not self._stopping.is_set():
             self._set(live, "starting", None)
+            live.again.clear()
             try:
                 held = await self._connect_and_hold(live)
                 reason = "the connection was lost"
@@ -528,20 +575,34 @@ class Hub:
                 log.debug("%s: the failure", name, exc_info=_leaf(exc))
             if self._stopping.is_set():
                 return
+            if live.again.is_set():
+                log.info("%s: connecting again, as asked", name)
+                wait = RETRY_FIRST_SECONDS
+                continue
             self._set(live, "down", reason)
             live.settled.set()
             log.info("%s: connecting again in %g s", name, wait)
-            try:
-                await asyncio.wait_for(self._stopping.wait(), wait)
-            except TimeoutError:
-                pass
-            wait = min(wait * 2, RETRY_MOST_SECONDS)
+            waits = [
+                asyncio.ensure_future(self._stopping.wait()),
+                asyncio.ensure_future(live.again.wait()),
+            ]
+            await asyncio.wait(waits, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+            for each in waits:
+                each.cancel()
+            wait = (
+                RETRY_FIRST_SECONDS
+                if live.again.is_set()
+                else min(wait * 2, RETRY_MOST_SECONDS)
+            )
 
     async def _connect_and_hold(self, live: _Live) -> float:
         """Open a new connection, read the whole tool list, check each entry's fit and
         hold the connection until it is lost or the hub stops. Returns how long it was
         ready; a connection that could not be made raises."""
         server = live.server
+        # Asked during this connect to let it go (`reconnect`), it is let go of as soon
+        # as it is held.
+        live.wake.clear()
         # No request goes out for a server nobody has signed in to: the Keychain is
         # read again at each retry, so a `connections login` is picked up.
         if server.sign_in_scopes and not await asyncio.to_thread(
@@ -558,7 +619,6 @@ class Hub:
                 )
                 listed = await _read_tools(client)
             self._check(live, {tool.name: tool for tool in listed})
-            live.wake.clear()
             with self._lock:
                 live.client = client
             self._set(live, "ready", None)

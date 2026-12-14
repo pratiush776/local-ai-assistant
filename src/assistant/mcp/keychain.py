@@ -98,6 +98,14 @@ def signed_in(name: str) -> bool:
     return found is not None and found.tokens is not None
 
 
+def granted(sign_in: SignIn | None) -> frozenset[str]:
+    """The scopes the tokens of `sign_in` grant, as the token names them; empty when
+    nothing is kept or the token names none."""
+    if sign_in is None or sign_in.tokens is None or not sign_in.tokens.scope:
+        return frozenset()
+    return frozenset(sign_in.tokens.scope.split())
+
+
 class Storage:
     """The toolkit's token storage (`TokenStorage`) over the item of one server. The
     Keychain is read and written off the event loop."""

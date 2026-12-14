@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useNavigate } from 'react-router'
 import { ApiError, type ActResult } from '../core/api'
 import { APP_CLOSE_ID, APP_SWITCHER_ID, appName, failureLine, REFUSED_LINE } from '../core/apps'
+import { refusedNotConnected } from '../core/connections'
 import {
   afterErase,
   backName,
@@ -215,11 +216,14 @@ export function ChatApp({
   const [heard, setHeard] = useState('')
   // What the polite line last said of a batch that loaded, for this list.
   const [loaded, setLoaded] = useState<{ id: number; name: string; line: string } | null>(null)
+  // Mail's list refused because Gmail isn't connected: the list says so in its place, with
+  // the way to connect, not as a failure (the Drafts tab is never refused: drafts are local).
+  const notConnected = look.app === 'mail' && ask !== null && refusedNotConnected(items.error)
   const failure =
     (said?.look === look ? said.line : null) ??
     (look.open !== null && openFailed
       ? failureLine('open', look.app, look.open.ref.kind)
-      : ask !== null && items.isError && !items.isPlaceholderData
+      : ask !== null && items.isError && !items.isPlaceholderData && !notConnected
         ? failureLine('list', look.app)
         : null)
 
@@ -704,6 +708,7 @@ export function ChatApp({
       conversation={conversation}
       arriving={look.open !== null && arriving === refKey(look.open.ref)}
       failure={failure}
+      notConnected={notConnected}
       feed={feed}
       wait={wait}
       changing={changing}

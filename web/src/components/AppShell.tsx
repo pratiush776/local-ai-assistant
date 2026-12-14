@@ -27,6 +27,7 @@ import { ClockFace } from './ClockApp'
 import { CollapseIcon } from './Icons'
 import { KnowledgeLead, KnowledgeOpen, KnowledgeRows } from './KnowledgeApp'
 import { MailOpen, MailRows, MailSearch } from './MailApp'
+import { MailConnect } from './MailConnect'
 import { DraftOpen, DraftRows } from './MailDrafts'
 import { ReminderRows } from './RemindersApp'
 
@@ -73,6 +74,8 @@ interface Props {
   arriving: boolean
   /** The line that says the last thing tried failed, or `null`. */
   failure: string | null
+  /** Mail's list was refused as Gmail isn't connected: the way to connect takes its place. */
+  notConnected?: boolean
   /** What the list needs to load more of itself and to say which rows are in sight. */
   feed: ListFeed
   wait: RowWait
@@ -130,6 +133,7 @@ export function AppShell({
   conversation,
   arriving,
   failure,
+  notConnected = false,
   feed,
   wait,
   changing,
@@ -197,6 +201,7 @@ export function AppShell({
           {...list}
           lead={<MailSearch q={'q' in look.list ? look.list.q : null} onSearch={onSearch} />}
           empty={none ? (chosen === DRAFTS_TAB ? NO_DRAFTS : 'No emails here.') : null}
+          notice={notConnected ? <MailConnect /> : undefined}
         >
           {rowsIn &&
             (rows[0]?.ref.kind === 'draft' ? (

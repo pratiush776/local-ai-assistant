@@ -122,8 +122,11 @@
 // features (`/v0/features`), voice is not installed and pictures are installed and switched
 // on; switched off, a "draw …" message ends with the stand-in's sentence (`PICTURES_OFF`)
 // and makes no picture. A switch is refused as busy as a model switch is. Of its
-// connections (`CONNECTIONS`) Gmail is connected, Google Calendar signed out and Google
-// Drive not set up. A sign-in runs for about 3 s, then is connected; a sign-out is at once.
+// connections (`CONNECTIONS`) Gmail is connected, Google Calendar signed out, Google Drive
+// not set up, and Google Contacts connected with less than it asks for (its "Allow"). A
+// sign-in runs for about 3 s, then is connected with all it asks for; it can be opened
+// again or cancelled meanwhile (a cancel gives back the state from before); a sign-out is
+// at once.
 // `POST /__reset` (the browser tests', before each test; not in web/API.md) puts all of it
 // back as it starts.
 
@@ -1558,10 +1561,15 @@ const CONNECTIONS = [
   { name: 'gmail', service: 'Gmail', state: 'connected' },
   { name: 'calendar', service: 'Google Calendar', state: 'signed_out' },
   { name: 'drive', service: 'Google Drive', state: 'needs_setup' },
+  { name: 'contacts', service: 'Google Contacts', state: 'connected', lacks: 'change contacts', allow: 'changing contacts' },
 ]
 const SIGN_IN_MS = 3000
+/** How long a sign-in waits for the browser at most, in seconds (`wait_seconds`). */
+const SIGN_IN_WAIT_SECONDS = 300
 /** The timer of the sign-in under way, if any. */
 let signingIn
+/** The connection under way's state from before it, which a cancel gives back. */
+let signInBefore = null
 
 /** @type {Map<string, Answers>} */
 const answers = new Map()
@@ -3110,8 +3118,10 @@ async function handle(req, res) {
   }
   if (v0 !== 'v0' || rest.length > 0) return json(res, 404, { error: 'not_found' })
   // Only an answer and an attachment name something under a chat's action:
-  // decisions/{request_id}, attachments/{attachment_id}.
-  if (requestId !== undefined && action !== 'decisions' && action !== 'attachments') {
+  // decisions/{request_id}, attachments/{attachment_id}; and a sign-in under way, its
+  // again and cancel.
+  const signInStep = collection === 'connections' && action === 'signin' && ['again', 'cancel'].includes(requestId)
+  if (requestId !== undefined && action !== 'decisions' && action !== 'attachments' && !signInStep) {
     return json(res, 404, { error: 'not_found' })
   }
 
@@ -3186,16 +3196,35 @@ async function handle(req, res) {
   if (collection === 'connections' && id && method === 'POST') {
     const connection = CONNECTIONS.find((c) => c.name === id)
     if (!connection) return json(res, 404, { error: 'not_found' })
+    if (action === 'signin' && (requestId === 'again' || requestId === 'cancel')) {
+      if (connection.state !== 'signing_in') return json(res, 409, { error: 'not_signing_in' })
+      if (requestId === 'cancel') {
+        clearTimeout(signingIn)
+        for (const key of Object.keys(connection)) delete connection[key]
+        Object.assign(connection, signInBefore)
+      }
+      return json(res, 200, connection)
+    }
     if (connection.state === 'signing_in') return json(res, 409, { error: 'signing_in' })
     if (action === 'signin') {
       if (connection.state === 'needs_setup') return json(res, 409, { error: 'needs_setup' })
+      // A connected one widens: it signs in again, and is connected with all it asks for.
+      signInBefore = structuredClone(connection)
+      delete connection.note
+      delete connection.lacks
+      delete connection.allow
       connection.state = 'signing_in'
+      connection.wait_seconds = SIGN_IN_WAIT_SECONDS
       signingIn = setTimeout(() => {
         connection.state = 'connected'
+        delete connection.wait_seconds
       }, SIGN_IN_MS)
       return json(res, 202, connection)
     }
     if (action === 'signout') {
+      delete connection.lacks
+      delete connection.allow
+      delete connection.note
       connection.state = 'signed_out'
       return json(res, 200, connection)
     }
@@ -3426,7 +3455,11 @@ function reset() {
   currentModel = MODELS[0].name
   Object.assign(settings, structuredClone(SETTINGS_AT_START))
   for (const [name, feature] of Object.entries(structuredClone(FEATURES_AT_START))) Object.assign(features[name], feature)
-  CONNECTIONS.forEach((connection, index) => Object.assign(connection, CONNECTIONS_AT_START[index]))
+  signInBefore = null
+  CONNECTIONS.forEach((connection, index) => {
+    for (const key of Object.keys(connection)) delete connection[key]
+    Object.assign(connection, structuredClone(CONNECTIONS_AT_START[index]))
+  })
   seed()
 }
 

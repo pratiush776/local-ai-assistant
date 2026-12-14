@@ -1,21 +1,24 @@
 """Signing in to a remote server that needs OAuth: `login` and `logout` for the
-`connections` command, and the transport a connection signs its requests with
-(`transport`, over `provider`).
+`connections` command, a sign-in started from the app with the client already kept
+(`Round`), and the transport a connection signs its requests with (`transport`, over
+`provider`).
 
 The OAuth client is registered by hand with the service (Google offers no dynamic
 registration): `login` keeps its id and secret in the Keychain (`keychain`), with the
-tokens the sign-in gives, and the provider never registers a client of its own. The
-running app never opens a browser: when the kept sign-in is missing, or can not be
-renewed without the person, a connection fails with `NeedsSignIn`.
+tokens the sign-in gives, and the provider never registers a client of its own. A
+connection never opens a browser: when the kept sign-in is missing, or can not be
+renewed without the person, it fails with `NeedsSignIn`. Only `login` and a `Round`
+the person started in Settings send the browser to the sign-in page.
 """
 
 import asyncio
 import html
 import re
 import socket
+import threading
 import webbrowser
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -35,7 +38,9 @@ from mcp.shared.auth import (
     AuthorizationCodeResult,
     OAuthClientInformationFull,
     OAuthClientMetadata,
+    OAuthToken,
 )
+from mcp.shared.auth_utils import calculate_token_expiry
 
 from assistant import mail_copy
 from assistant.mcp import keychain
@@ -59,12 +64,21 @@ class SignInFailed(Exception):
     """A browser sign-in did not complete. Its message is the reason, in plain words."""
 
 
+class Unfinished(SignInFailed):
+    """The browser did not come back: the wait ran out, or the sign-in was cancelled."""
+
+
+CANCELLED = "the sign-in was cancelled"
+
+
 @dataclass(frozen=True)
 class Outcome:
-    """What `login` or `logout` did, as the sentence the command prints."""
+    """What `login`, `logout` or a `Round` did, as the sentence the command prints;
+    `finished` is False for a sign-in the browser did not come back from (`Unfinished`)."""
 
     ok: bool
     said: str
+    finished: bool = field(default=True, compare=False)
 
 
 class _Provider(OAuthClientProvider):
@@ -79,8 +93,13 @@ class _Provider(OAuthClientProvider):
     The toolkit also replaces the scope it asks for with the one the server advertises
     when it answers 401 (or with none); the settings' scopes are what is asked for."""
 
-    def __init__(self, server: Server, callback: "_Callback | None") -> None:
-        self.storage = keychain.Storage(server.name)
+    def __init__(
+        self,
+        server: Server,
+        callback: "_Callback | None",
+        storage: "keychain.Storage | _RoundStorage | None" = None,
+    ) -> None:
+        self.storage = keychain.Storage(server.name) if storage is None else storage
         self.callback = callback
         self.scope = " ".join(server.sign_in_scopes)
         if callback is None:
@@ -188,15 +207,30 @@ class _Callback:
         self._socket.bind(("127.0.0.1", 0))
         self._socket.listen()
         self.uri = f"http://127.0.0.1:{self._socket.getsockname()[1]}/callback"
+        self.address: str | None = None  # the sign-in page, once sent there
         self._state: str | None = None
+        self._guard = threading.Lock()
+        self._cancelled = False
+        self._waiting: tuple[asyncio.AbstractEventLoop, asyncio.Future] | None = None
 
     def close(self) -> None:
         self._socket.close()
+
+    def cancel(self) -> None:
+        """End the wait for the browser at once, from any thread: `wait` raises
+        `Unfinished`, and a callback that comes after is not taken."""
+        with self._guard:
+            self._cancelled = True
+            waiting = self._waiting
+        if waiting is not None:
+            loop, back = waiting
+            loop.call_soon_threadsafe(_fail, back, Unfinished(CANCELLED))
 
     async def open(self, url: str) -> None:
         """Send the person's browser to the sign-in page `url` (and print it, for when
         no browser opens)."""
         self._state = _first(parse_qs(urlsplit(url).query), "state")
+        self.address = url
         print("Sign in in the browser. If it did not open, visit this address:")
         print(url)
         webbrowser.open(url)
@@ -204,7 +238,12 @@ class _Callback:
     async def wait(self) -> AuthorizationCodeResult:
         """The code the browser comes back with, at most `CALLBACK_SECONDS` from now.
         Only `/callback` is answered; the listener closes after the one callback."""
-        back = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        back = loop.create_future()
+        with self._guard:
+            if self._cancelled:
+                raise Unfinished(CANCELLED)
+            self._waiting = (loop, back)
 
         async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
             try:
@@ -217,7 +256,7 @@ class _Callback:
             async with asyncio.timeout(CALLBACK_SECONDS):
                 return await back
         except TimeoutError:
-            raise SignInFailed(
+            raise Unfinished(
                 f"the browser did not come back within {CALLBACK_SECONDS:g} s"
             ) from None
         finally:
@@ -277,6 +316,11 @@ class _Callback:
         )
 
 
+def _fail(back: asyncio.Future, exc: BaseException) -> None:
+    if not back.done():
+        back.set_exception(exc)
+
+
 def _first(query: dict[str, list[str]], name: str) -> str | None:
     values = query.get(name)
     return values[0] if values else None
@@ -324,7 +368,11 @@ def _login(server: Server, client_id: str, client_secret: str) -> Outcome:
     )
     try:
         keychain.write(server.name, keychain.SignIn(client))
-        asyncio.run(_sign_in(server))
+        auth = provider(server, interactive=True)
+        try:
+            asyncio.run(_sign_in(server, auth))
+        finally:
+            auth.callback.close()
         signed = keychain.signed_in(server.name)
     except Exception as exc:  # noqa: BLE001 — said in plain words below
         why = _why(exc)
@@ -338,23 +386,25 @@ def _login(server: Server, client_id: str, client_secret: str) -> Outcome:
     return Outcome(True, f"{server.name} is signed in.")
 
 
-async def _sign_in(server: Server) -> None:
-    auth = provider(server, interactive=True)
-    try:
-        async with AsyncExitStack() as stack:
-            client = await stack.enter_async_context(
-                Client(transport(server, auth, stack))
-            )
-            await client.list_tools()
-    finally:
-        auth.callback.close()
+async def _sign_in(server: Server, auth: _Provider) -> None:
+    """Connect to `server` signed by `auth` and list its tools: the interactive
+    provider signs in in the browser first."""
+    async with AsyncExitStack() as stack:
+        client = await stack.enter_async_context(Client(transport(server, auth, stack)))
+        await client.list_tools()
+
+
+def _leaf(exc: BaseException) -> BaseException:
+    """The one exception inside groups of one."""
+    while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
+        exc = exc.exceptions[0]
+    return exc
 
 
 def _why(exc: BaseException) -> str:
     """Why a sign-in failed, in plain words. The toolkit's own messages are not
     shown: they can hold the service's answers."""
-    while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
-        exc = exc.exceptions[0]
+    exc = _leaf(exc)
     if isinstance(exc, SignInFailed | KeychainProblem):
         return str(exc)
     if isinstance(exc, OAuthTokenError):
@@ -362,6 +412,113 @@ def _why(exc: BaseException) -> str:
     if isinstance(exc, OAuthFlowError):
         return "the service's sign-in did not go as OAuth expects"
     return f"the sign-in failed ({type(exc).__name__})"
+
+
+# ---------- a sign-in from the app ----------
+
+
+class _RoundStorage:
+    """The toolkit's token storage of a `Round`: the kept client, no tokens to begin
+    with (so the request goes out unsigned and the browser round starts, as in
+    `login`), and the tokens the service grants, held here until the round keeps them.
+    Nothing of it reaches the Keychain."""
+
+    def __init__(self, client: OAuthClientInformationFull, stopped: threading.Event):
+        self._client = client
+        self._stopped = stopped
+        self.tokens: OAuthToken | None = None
+        self.expires: float | None = None
+
+    async def get_tokens(self) -> OAuthToken | None:
+        return self.tokens
+
+    async def get_client_info(self) -> OAuthClientInformationFull | None:
+        return self._client
+
+    async def expires_at(self) -> float | None:
+        return self.expires
+
+    async def set_tokens(self, tokens: OAuthToken) -> None:
+        if self._stopped.is_set():
+            raise Unfinished(CANCELLED)
+        self.tokens = tokens
+        self.expires = calculate_token_expiry(tokens.expires_in)
+
+    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        self._client = client_info
+
+
+class Round:
+    """One browser sign-in of `server` started from the app, with the `client` kept
+    for it. The sign-in kept before stays kept, and in use, until the service grants
+    the new one, which then takes its place in the Keychain (`run`); a round that ends
+    any other way leaves the Keychain as it was. While it waits for the browser, the
+    sign-in page can be opened again (`reopen`: the same page, the same wait) and the
+    round cancelled (`cancel`); a browser that comes back after the cancel is not
+    taken. The new sign-in may be another account's: the copy of the mailbox is erased
+    whenever the round replaced the kept sign-in (`changed`)."""
+
+    def __init__(self, server: Server, client: OAuthClientInformationFull) -> None:
+        self.server = server
+        self.client = client
+        self.changed = False  # the Keychain's item of the server was written
+        self._lock = threading.Lock()  # the cancel, and the round's keeping its tokens
+        self._stopped = threading.Event()
+        self._callback = _Callback()
+        self._storage = _RoundStorage(client, self._stopped)
+
+    @property
+    def cancelled(self) -> bool:
+        return self._stopped.is_set()
+
+    def run(self) -> Outcome:
+        """Sign in in the browser and keep the sign-in granted; returns when it is kept,
+        failed, timed out, or cancelled."""
+        try:
+            return self._run()
+        finally:
+            self._callback.close()
+            if self.changed:
+                _erase_copy(self.server)
+
+    def _run(self) -> Outcome:
+        name = self.server.name
+        auth = _Provider(self.server, self._callback, self._storage)
+        try:
+            asyncio.run(_sign_in(self.server, auth))
+        except Exception as exc:  # noqa: BLE001 — said in plain words below
+            finished = not isinstance(_leaf(exc), Unfinished)
+            return Outcome(False, f"{name} is not signed in: {_why(exc)}.", finished)
+        with self._lock:
+            if self.cancelled:
+                return Outcome(False, f"{name} is not signed in: {CANCELLED}.", False)
+            tokens = self._storage.tokens
+            if tokens is None:
+                return Outcome(False, f"{name} is not signed in: no token was kept.")
+            kept = keychain.SignIn(self.client, tokens, self._storage.expires)
+            try:
+                keychain.write(name, kept)
+            except KeychainProblem as problem:
+                self.changed = True  # what the Keychain holds now is not known
+                return Outcome(False, f"{name} is not signed in: {problem}.")
+            self.changed = True
+        return Outcome(True, f"{name} is signed in.")
+
+    def reopen(self) -> bool:
+        """Send the browser to the sign-in page again; False when the round is not
+        waiting on one (not sent there yet, or cancelled)."""
+        address = self._callback.address
+        if address is None or self.cancelled:
+            return False
+        webbrowser.open(address)
+        return True
+
+    def cancel(self) -> None:
+        """End the round at once, from any thread: nothing more is kept. A round that
+        has kept its sign-in already is done, and stays so."""
+        with self._lock:
+            self._stopped.set()
+        self._callback.cancel()
 
 
 def logout(server: Server) -> Outcome:

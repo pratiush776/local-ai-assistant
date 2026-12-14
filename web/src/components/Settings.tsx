@@ -5,7 +5,9 @@ import { Menu } from '@base-ui/react/menu'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { VoiceAbility } from '../core/api'
+import { ApiError, type VoiceAbility } from '../core/api'
+import { REFUSED_LINE } from '../core/apps'
+import { allowLabel, connectionLine, SAME_ACCOUNT } from '../core/connections'
 import { SPOKEN_REPLIES } from '../core/replies'
 import type {
   Connection,
@@ -20,6 +22,7 @@ import type {
 } from '../core/types'
 import { permission } from '../core/voice'
 import {
+  connectionsQuery,
   featuresQuery,
   gmailSignedOut,
   settingsQuery,
@@ -35,6 +38,7 @@ import { rem } from '../theme/rem'
 import { chooseTheme, chosenTheme, subscribeTheme, type ThemeChoice } from '../theme/theme'
 import { MENU_ITEM } from './ChatMenu'
 import { ChevronIcon, CloseIcon, SettingsIcon, TickIcon } from './Icons'
+import { openSettings, SETTINGS_DOOR } from './settingsDoor'
 import { SwitchRow } from './SwitchRow'
 
 /** The sections, in the order the dialog lists them. */
@@ -67,10 +71,9 @@ const SECTIONS = [
   { id: 'about', title: 'About', description: 'This copy of Splash.' },
 ] as const
 
-type SectionId = (typeof SECTIONS)[number]['id']
+export type SectionId = (typeof SECTIONS)[number]['id']
 
 const MODELS_KEY = ['models']
-const CONNECTIONS_KEY = ['connections']
 /** How often a read is made again while something loads or signs in, in ms. */
 const POLL_MS = 1000
 
@@ -90,6 +93,40 @@ export function SettingsButton() {
       >
         <SettingsIcon />
       </Dialog.Trigger>
+      <SettingsPopup first="appearance" />
+    </Dialog.Root>
+  )
+}
+
+/**
+ * The dialog `openSettings` opens: the same as the Settings button's, on the section asked
+ * for. The shell holds it, where the page always is.
+ */
+export function SettingsDoor() {
+  return (
+    <Dialog.Root handle={SETTINGS_DOOR}>
+      {({ payload }) => <SettingsPopup first={payload ?? 'appearance'} />}
+    </Dialog.Root>
+  )
+}
+
+/** A link in a line that opens Settings on Connections (underlined ink, as a link is). */
+export function ConnectionsLink({ children }: { children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={() => openSettings('connections')}
+      className="cursor-pointer text-ink underline underline-offset-2"
+    >
+      {children}
+    </button>
+  )
+}
+
+/** The Settings dialog, open on the section `first`. */
+function SettingsPopup({ first }: { first: SectionId }) {
+  return (
+    <>
       <Dialog.Portal>
         {/* Opened from the chats sheet the dialog is nested, and a nested backdrop is only
             drawn when forced. */}
@@ -111,20 +148,24 @@ export function SettingsButton() {
               <CloseIcon />
             </Dialog.Close>
           </div>
-          <SettingsBody />
+          <SettingsBody first={first} />
         </Dialog.Popup>
       </Dialog.Portal>
-    </Dialog.Root>
+    </>
   )
 }
 
 /**
  * The section list and the sections: beside each other from a window 40em wide (in `em`, so
- * zoom moves it too), one page of all six under it.
+ * zoom moves it too), one page of all six under it. It opens on `first`: shown beside the
+ * list, or scrolled to on the one page.
  */
-function SettingsBody() {
-  const [shown, setShown] = useState<SectionId>('appearance')
+function SettingsBody({ first }: { first: SectionId }) {
+  const [shown, setShown] = useState<SectionId>(first)
   const content = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (first !== SECTIONS[0].id) document.getElementById(`settings-${first}`)?.scrollIntoView({ block: 'start' })
+  }, [first])
   const sections: Record<SectionId, ReactNode> = {
     appearance: <AppearanceSection />,
     model: <ModelSection />,
@@ -708,18 +749,11 @@ function PicturesSection() {
 
 // ---------- Connections ----------
 
-const CONNECTION_WORDS: Record<Exclude<Connection['state'], 'problem'>, string> = {
-  connected: 'Connected',
-  signed_out: 'Signed out',
-  needs_setup: 'Not set up',
-  signing_in: 'Signing in… finish in the browser window that opened',
-}
-
-/** The Terminal command that gives a server its first sign-in, run in Splash's folder. */
+/** The Terminal command that gives a server its first sign-in, run once in Splash's folder. */
 function Terminal({ name }: { name: string }) {
   return (
     <p className="text-meta text-ink-muted">
-      The first sign-in is done in Terminal:{' '}
+      One-time setup in Terminal:{' '}
       <code className="rounded-tail border border-rule px-1.5 wrap-anywhere text-ink">
         uv run connections login {name}
       </code>
@@ -728,41 +762,32 @@ function Terminal({ name }: { name: string }) {
 }
 
 /**
- * Each connection of this copy, its state and its one action. While a sign-in runs the
- * list is read about once a second. What was signed in or out here takes effect when
- * Splash is restarted.
+ * Each connection of this copy, its state and its actions. While a sign-in runs the list is
+ * read about once a second (`connectionsQuery`). Splash takes up at once what is signed in,
+ * widened or signed out here.
  */
 function ConnectionsSection() {
   const { api, live, looks } = useServices()
   const queryClient = useQueryClient()
-  const { data: connections, isError } = useQuery({
-    queryKey: CONNECTIONS_KEY,
-    queryFn: api.connections,
-    refetchInterval: (query) =>
-      query.state.data?.some((connection) => connection.state === 'signing_in') ? POLL_MS : false,
-  })
-  // What was signed in (once connected) or out from here.
-  const [started, setStarted] = useState<ReadonlySet<string>>(new Set())
-  const [signedOut, setSignedOut] = useState<ReadonlySet<string>>(new Set())
-  const [failed, setFailed] = useState(false)
+  const connectionsRead = connectionsQuery(api)
+  const { data: connections, isError } = useQuery(connectionsRead)
+  const [failed, setFailed] = useState<string | null>(null)
 
   function put(connection: Connection) {
-    queryClient.setQueryData<Connection[]>(CONNECTIONS_KEY, (list) =>
+    queryClient.setQueryData<Connection[]>(connectionsRead.queryKey, (list) =>
       list?.map((c) => (c.name === connection.name ? connection : c)),
     )
   }
 
-  async function act(name: string, signIn: boolean) {
-    setFailed(false)
+  async function act(name: string, call: (name: string) => Promise<Connection>) {
+    setFailed(null)
     try {
-      put(await (signIn ? api.signIn(name) : api.signOut(name)))
-      if (signIn) setStarted((names) => new Set(names).add(name))
-      else setSignedOut((names) => new Set(names).add(name))
+      put(await call(name))
       // Signed out of Gmail: nothing the page kept of the mailbox stays on it.
-      if (!signIn && name === 'gmail') void gmailSignedOut(queryClient, looks, live)
-    } catch {
-      setFailed(true)
-      void queryClient.invalidateQueries({ queryKey: CONNECTIONS_KEY })
+      if (call === api.signOut && name === 'gmail') void gmailSignedOut(queryClient, looks, live)
+    } catch (error) {
+      setFailed(error instanceof ApiError && error.error === 'busy' ? REFUSED_LINE.busy : "That didn't work. Try again.")
+      void queryClient.invalidateQueries({ queryKey: connectionsRead.queryKey })
     }
   }
 
@@ -782,45 +807,71 @@ function ConnectionsSection() {
         <ConnectionRow
           key={connection.name}
           connection={connection}
-          changed={
-            signedOut.has(connection.name) ||
-            (started.has(connection.name) && connection.state === 'connected')
-          }
-          onSignIn={() => void act(connection.name, true)}
-          onSignOut={() => act(connection.name, false)}
+          onSignIn={() => void act(connection.name, api.signIn)}
+          onAgain={() => void act(connection.name, api.signInAgain)}
+          onCancel={() => void act(connection.name, api.cancelSignIn)}
+          onSignOut={() => act(connection.name, api.signOut)}
         />
       ))}
-      {failed && <Problem>That didn't work. Try again.</Problem>}
+      {failed && <Problem>{failed}</Problem>}
     </div>
   )
 }
 
-function ConnectionRow({
+/**
+ * One connection: its service, where it stands (`connectionLine`), and its actions. Signed
+ * out: "Sign in". Connected with less than this copy asks for: "Allow sending" (or what it
+ * lacks), which signs in again in the browser while the earlier sign-in stays in use, and a
+ * line to choose the same account. While it signs in: open the sign-in page again, or
+ * cancel. Connected: "Sign out". Not set up: the Terminal command, done once.
+ */
+export function ConnectionRow({
   connection,
-  changed,
   onSignIn,
+  onAgain,
+  onCancel,
   onSignOut,
 }: {
   connection: Connection
-  /** Signed in or out from here: Splash takes it up when it is restarted. */
-  changed: boolean
   onSignIn: () => void
+  onAgain: () => void
+  onCancel: () => void
   onSignOut: () => Promise<void>
 }) {
   const { name, service, state } = connection
-  const words = state === 'problem' ? (connection.detail ?? '') : CONNECTION_WORDS[state]
+  const allow = allowLabel(connection)
   return (
     <div role="group" aria-label={service} className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
         <span className="text-row font-medium">{service}</span>
-        <span className="text-meta text-ink-muted">{words}</span>
-        {changed && <span className="text-meta text-ink-muted">Restart Splash to use this.</span>}
+        <span className="text-meta text-ink-muted">{connectionLine(connection)}</span>
+        {allow && <span className="text-meta text-ink-muted">{SAME_ACCOUNT}</span>}
+        {connection.note && (
+          <span role="status" className="text-meta text-ink-muted">
+            {connection.note}
+          </span>
+        )}
         {state === 'needs_setup' && <Terminal name={name} />}
       </div>
       {state === 'signed_out' && (
         <button type="button" onClick={onSignIn} className={`${button} bg-tint text-ink`}>
           Sign in
         </button>
+      )}
+      {allow && (
+        <button type="button" onClick={onSignIn} className={`${button} bg-tint text-ink`}>
+          {allow}
+        </button>
+      )}
+      {state === 'signing_in' && (
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={onAgain} className={`${button} bg-tint text-ink`}>
+            Open the sign-in page again
+          </button>
+          <button type="button" onClick={onCancel} className={`${button} text-ink`}>
+            Cancel
+          </button>
+        </div>
       )}
       {state === 'connected' && <SignOut service={service} onSignOut={onSignOut} />}
     </div>

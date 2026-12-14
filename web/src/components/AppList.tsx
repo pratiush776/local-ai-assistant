@@ -79,6 +79,8 @@ interface Props {
   lead?: ReactNode
   /** The line that says the list is empty, in place of the rows; `null` while it has rows. */
   empty: string | null
+  /** What stands in place of a list that can't be read as things are (Mail with Gmail not connected). */
+  notice?: ReactNode
   /** The rows, each marked with its position (`data-row`) when it can be in sight. */
   children: ReactNode
 }
@@ -108,6 +110,7 @@ export function AppList({
   onTab,
   lead,
   empty,
+  notice,
   children,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
@@ -170,7 +173,9 @@ export function AppList({
           inert={asking !== null}
           className={`transition-opacity duration-(--motion-base) ease-out ${asking !== null ? 'opacity-45' : ''}`}
         >
-          {empty !== null ? (
+          {notice !== undefined ? (
+            notice
+          ) : empty !== null ? (
             <p className="border-t border-rule px-5 py-4 text-message text-ink-muted @max-[32rem]:px-3.5">
               {empty}
             </p>

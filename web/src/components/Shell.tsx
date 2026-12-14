@@ -19,6 +19,7 @@ import {
 import { afterTransitions, slideFrom } from '../theme/motion'
 import { currentPanel, subscribePanel } from '../theme/panel'
 import { ChatsPanel } from './ChatsPanel'
+import { SettingsDoor } from './Settings'
 import { TopBar } from './TopBar'
 
 const SAVE_FAILED_MS = 6000
@@ -172,6 +173,8 @@ export function Shell() {
       {apps?.map((info) => (
         <KeptList key={info.app} info={info} />
       ))}
+      {/* Settings opened from elsewhere on the page (`openSettings`). */}
+      <SettingsDoor />
     </div>
   )
 }

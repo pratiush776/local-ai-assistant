@@ -28,7 +28,7 @@ import pytest
 from fake_model_server import FakeModelServer, Stalled, final, piece, reply, tool_call
 from fastapi.testclient import TestClient
 
-from assistant import machine, mcp, voice
+from assistant import machine, mail_copy, mcp, voice
 from assistant.agent import engine, security, snapshot
 from assistant.api import app as api
 from assistant.api import labels, runs, speech
@@ -3942,45 +3942,84 @@ KEPT_CLIENT = keychain.OAuthClientInformationFull(
     token_endpoint_auth_method="client_secret_post",
 )
 TOKENS = keychain.OAuthToken(
-    access_token=SECRETS[2], token_type="Bearer", refresh_token=SECRETS[3]
+    access_token=SECRETS[2],
+    token_type="Bearer",
+    refresh_token=SECRETS[3],
+    scope="mail.read",
 )
+_GMAIL = "https://www.googleapis.com/auth/gmail."
+READONLY, SEND = f"{_GMAIL}readonly", f"{_GMAIL}send"
 
 
-def remote(service):
+def remote(service, scopes=("mail.read",)):
     """A server that signs in, as a connections file defines it."""
     return {
         "url": "http://127.0.0.1:9/mcp",
-        "sign_in": {"scopes": ["mail.read"]},
+        "sign_in": {"scopes": list(scopes)},
         "definition": {"service": service, "entries": []},
     }
 
 
 @pytest.fixture
 def signing(monkeypatch):
-    """The sign-in and sign-out, faked: no browser, no service, no real Keychain. A
-    sign-in waits for `go_on`, then keeps tokens (when `outcome` is ok) and returns
-    `outcome`; a sign-out forgets the server's item, as the real one does."""
+    """The sign-in from the app and the sign-out, faked: no browser, no service, no
+    real Keychain. A sign-in (`signin.Round`) waits for `go_on` or its cancel, then
+    keeps `granted` (when `outcome` is ok) and returns `outcome`; a sign-out forgets
+    the server's item, as the real one does. Each server the door was asked to take
+    up is in `taken_up`, with what was to run between its two connections in
+    `between`."""
     seen = SimpleNamespace(
         logins=[],
         logouts=[],
+        reopened=[],
+        taken_up=[],
+        between={},
         go_on=threading.Event(),
         outcome=signin.Outcome(True, "signed in"),
+        granted=TOKENS,
     )
 
-    def login(server, client_id, client_secret):
-        seen.logins.append((server.name, client_id, client_secret))
-        assert seen.go_on.wait(5)
-        if seen.outcome.ok:
-            keychain.write(server.name, keychain.SignIn(KEPT_CLIENT, TOKENS))
-        return seen.outcome
+    class Round:
+        def __init__(self, server, client):
+            self.server, self.client = server, client
+            self.changed = False
+            self.cancelled = False
+            self._stop = threading.Event()
+            seen.logins.append((server.name, client.client_id, client.client_secret))
+
+        def run(self):
+            while not (seen.go_on.is_set() or self._stop.is_set()):
+                time.sleep(0.01)
+            if self.cancelled:
+                return signin.Outcome(False, "cancelled", finished=False)
+            if seen.outcome.ok:
+                keychain.write(
+                    self.server.name, keychain.SignIn(self.client, seen.granted)
+                )
+                self.changed = True
+            return seen.outcome
+
+        def reopen(self):
+            seen.reopened.append(self.server.name)
+            return True
+
+        def cancel(self):
+            self.cancelled = True
+            self._stop.set()
 
     def logout(server):
         seen.logouts.append(server.name)
         keychain.delete(server.name)
         return signin.Outcome(True, f"{server.name} is signed out.")
 
-    monkeypatch.setattr(signin, "login", login)
+    monkeypatch.setattr(signin, "Round", Round)
     monkeypatch.setattr(signin, "logout", logout)
+
+    def reconnect(name, then=None):
+        seen.between[name] = then
+        seen.taken_up.append(name)
+
+    monkeypatch.setattr(mcp, "reconnect", reconnect)
     return seen
 
 
@@ -3988,27 +4027,31 @@ def signing(monkeypatch):
 def connector(
     db, start, ran, model_server, memory_keychain, signing, tmp_path, monkeypatch
 ):
-    """The app with four servers defined in this copy (`gmail` signed in, `calendar`
-    with a client kept and no sign-in, `drive` with nothing kept, `notes` a local
-    server), and one more item in the Keychain for a server defined nowhere here. The
-    door is not opened: nothing is connected to. Every answer's text is kept
-    (`client.bodies`), and none may hold a secret."""
+    """The app with five servers defined in this copy (`gmail` signed in with all it
+    asks for, `calendar` with a client kept and no sign-in, `drive` with nothing kept,
+    `notes` a local server, `photos` signed in with less than it asks for), and one
+    more item in the Keychain for a server defined nowhere here. The door is not
+    opened: nothing is connected to. Every answer's text is kept (`client.bodies`), and
+    none may hold a secret or a scope's name."""
     path = tmp_path / "connections.json"
     servers = {
         "gmail": remote("Gmail"),
         "calendar": remote("Google Calendar"),
         "drive": remote("Google Drive"),
         "notes": {"command": "x", "definition": {"service": "Notes", "entries": []}},
+        "photos": remote("Photos", ("mail.read", "photos.write")),
     }
     path.write_text(json.dumps({"servers": servers}))
     keychain.write("gmail", keychain.SignIn(KEPT_CLIENT, TOKENS))
     keychain.write("calendar", keychain.SignIn(KEPT_CLIENT))
+    keychain.write("photos", keychain.SignIn(KEPT_CLIENT, TOKENS))
     keychain.write("stranger", keychain.SignIn(KEPT_CLIENT, TOKENS))
     monkeypatch.setattr(connection_settings, "CONNECTIONS_PATH", path)
     monkeypatch.setattr(api, "_open_door", lambda: None)
     bodies: list[str] = []
     with serving(db) as client:
         client.bodies = bodies
+        client.path = path
         yield client
         signing.go_on.set()
         for thread in threading.enumerate():
@@ -4016,8 +4059,8 @@ def connector(
                 thread.join(5)
     assert bodies
     for body in bodies:
-        for secret in SECRETS:
-            assert secret not in body, "a secret reached the page"
+        for secret in [*SECRETS, "photos.write", _GMAIL]:
+            assert secret not in body, "a secret or a scope reached the page"
 
 
 def connections_of(client):
@@ -4032,6 +4075,13 @@ def post(client, path):
     return done
 
 
+def ask_gmail_for(client, scopes):
+    """The connections file of `client`, its Gmail asking for `scopes`."""
+    servers = json.loads(client.path.read_text())["servers"]
+    servers["gmail"] = remote("Gmail", scopes)
+    client.path.write_text(json.dumps({"servers": servers}))
+
+
 def test_each_connection_of_this_copy_and_its_state(connector, monkeypatch):
     assert connections_of(connector) == {
         "gmail": {"name": "gmail", "service": "Gmail", "state": "connected"},
@@ -4042,6 +4092,13 @@ def test_each_connection_of_this_copy_and_its_state(connector, monkeypatch):
         },
         "drive": {"name": "drive", "service": "Google Drive", "state": "needs_setup"},
         "notes": {"name": "notes", "service": "Notes", "state": "connected"},
+        "photos": {
+            "name": "photos",
+            "service": "Photos",
+            "state": "connected",
+            "lacks": "use everything it's set up for",
+            "allow": "more access",
+        },
     }
 
     def locked(name):
@@ -4056,12 +4113,51 @@ def test_each_connection_of_this_copy_and_its_state(connector, monkeypatch):
     }
 
 
+@pytest.mark.parametrize(
+    ("granted", "lacks", "allow"),
+    [
+        ((READONLY,), "send email", "sending"),
+        ((SEND,), "read mail", "reading mail"),
+        ((), "send email or read mail", "more access"),
+        ((READONLY, SEND), None, None),
+        # gmail.modify permits sending and reading: nothing is lacking
+        ((f"{_GMAIL}modify",), None, None),
+    ],
+)
+def test_a_gmail_sign_in_says_what_it_can_not_do_yet_in_words(
+    connector, granted, lacks, allow
+):
+    ask_gmail_for(connector, (READONLY, SEND))
+    tokens = TOKENS.model_copy(update={"scope": " ".join(granted) or None})
+    keychain.write("gmail", keychain.SignIn(KEPT_CLIENT, tokens))
+    gmail = connections_of(connector)["gmail"]
+    assert gmail["state"] == "connected"
+    assert gmail.get("lacks") == lacks
+    assert gmail.get("allow") == allow
+
+
+def test_a_scope_gmail_has_no_words_for_is_more_access(connector):
+    ask_gmail_for(connector, (READONLY, SEND, "https://example.org/other"))
+    tokens = TOKENS.model_copy(update={"scope": f"{READONLY} {SEND}"})
+    keychain.write("gmail", keychain.SignIn(KEPT_CLIENT, tokens))
+    gmail = connections_of(connector)["gmail"]
+    assert (gmail["lacks"], gmail["allow"]) == (
+        "use everything it's set up for",
+        "more access",
+    )
+
+
 def test_a_sign_in_uses_the_kept_client_and_reads_signing_in_until_it_ends(
     connector, signing
 ):
     started = post(connector, "/v0/connections/calendar/signin")
     assert started.status_code == 202
-    assert started.json()["state"] == "signing_in"
+    assert started.json() == {
+        "name": "calendar",
+        "service": "Google Calendar",
+        "state": "signing_in",
+        "wait_seconds": round(signin.CALLBACK_SECONDS),
+    }
     assert connections_of(connector)["calendar"]["state"] == "signing_in"
     again = post(connector, "/v0/connections/calendar/signin")
     assert again.status_code == 409 and again.json() == {"error": "signing_in"}
@@ -4074,11 +4170,69 @@ def test_a_sign_in_uses_the_kept_client_and_reads_signing_in_until_it_ends(
         "the sign-in",
     )
     assert signing.logins == [("calendar", SECRETS[0], SECRETS[1])]
+    until(lambda: signing.taken_up == ["calendar"], "the door to take it up")
+    assert signing.between["calendar"] is None  # no copy of the calendar is kept
+
+
+def test_widening_a_sign_in_keeps_the_earlier_one_until_the_new_one_is_granted(
+    connector, signing
+):
+    ask_gmail_for(connector, (READONLY, SEND))
+    narrow = TOKENS.model_copy(update={"scope": READONLY})
+    keychain.write("gmail", keychain.SignIn(KEPT_CLIENT, narrow))
+    assert connections_of(connector)["gmail"]["allow"] == "sending"
+
+    started = post(connector, "/v0/connections/gmail/signin")
+    assert started.status_code == 202
+    assert started.json()["state"] == "signing_in"
+    assert keychain.read("gmail").tokens == narrow  # nothing signed out first
+    assert signing.logouts == []
+
+    signing.granted = TOKENS.model_copy(update={"scope": f"{READONLY} {SEND}"})
+    signing.go_on.set()
+    until(
+        lambda: (
+            connections_of(connector)["gmail"]
+            == {"name": "gmail", "service": "Gmail", "state": "connected"}
+        ),
+        "the wider sign-in",
+    )
+    until(lambda: signing.taken_up == ["gmail"], "the door to take it up")
+    # the copy is erased once more once the connection of the earlier sign-in is let
+    # go of: what was read through it meanwhile was kept under the new sign-in
+    assert signing.between["gmail"] is mail_copy.erase
+
+
+def test_a_widening_that_does_not_go_through_keeps_the_earlier_sign_in(
+    connector, signing
+):
+    ask_gmail_for(connector, (READONLY, SEND))
+    narrow = TOKENS.model_copy(update={"scope": READONLY})
+    keychain.write("gmail", keychain.SignIn(KEPT_CLIENT, narrow))
+    signing.outcome = signin.Outcome(
+        False, "gmail is not signed in: the sign-in was declined in the browser."
+    )
+    signing.go_on.set()
+    assert post(connector, "/v0/connections/gmail/signin").status_code == 202
+    until(
+        lambda: connections_of(connector)["gmail"]["state"] == "connected",
+        "the failed sign-in",
+    )
+    assert connections_of(connector)["gmail"] == {
+        "name": "gmail",
+        "service": "Gmail",
+        "state": "connected",
+        "lacks": "send email",
+        "allow": "sending",
+        "note": "The sign-in didn't go through, so the earlier one is kept.",
+    }
+    assert keychain.read("gmail").tokens == narrow
+    assert signing.taken_up == []
 
 
 def test_a_failed_sign_in_is_a_problem_in_its_own_words(connector, signing):
     signing.outcome = signin.Outcome(
-        False, "calendar is not signed in: the browser did not come back."
+        False, "calendar is not signed in: the sign-in was declined in the browser."
     )
     signing.go_on.set()
     assert post(connector, "/v0/connections/calendar/signin").status_code == 202
@@ -4087,8 +4241,72 @@ def test_a_failed_sign_in_is_a_problem_in_its_own_words(connector, signing):
         "the failed sign-in",
     )
     assert connections_of(connector)["calendar"]["detail"] == (
-        "calendar is not signed in: the browser did not come back."
+        "calendar is not signed in: the sign-in was declined in the browser."
     )
+
+
+@pytest.mark.parametrize("name", ["calendar", "gmail"])
+def test_a_sign_in_the_browser_did_not_finish_goes_back_and_says_so(
+    connector, signing, name
+):
+    before = connections_of(connector)[name]
+    signing.outcome = signin.Outcome(
+        False, "not signed in: the browser did not come back", finished=False
+    )
+    signing.go_on.set()
+    assert post(connector, f"/v0/connections/{name}/signin").status_code == 202
+    until(
+        lambda: connections_of(connector)[name]["state"] == before["state"],
+        "the sign-in to end",
+    )
+    assert connections_of(connector)[name] == {
+        **before,
+        "note": "The sign-in wasn't finished.",
+    }
+    # the next sign-in starts without it
+    signing.go_on.clear()
+    started = post(connector, f"/v0/connections/{name}/signin").json()
+    assert started["state"] == "signing_in" and "note" not in started
+
+
+@pytest.mark.parametrize("name", ["calendar", "gmail"])
+def test_a_cancelled_sign_in_gives_back_the_state_before_and_writes_nothing(
+    connector, signing, memory_keychain, name
+):
+    before = connections_of(connector)[name]
+    items = dict(memory_keychain.items)
+    assert post(connector, f"/v0/connections/{name}/signin").status_code == 202
+    cancelled = post(connector, f"/v0/connections/{name}/signin/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json() == before
+    signing.go_on.set()  # the browser comes back after the cancel
+    for thread in threading.enumerate():
+        if thread.name.startswith("signin-"):
+            thread.join(5)
+    assert connections_of(connector)[name] == before
+    assert memory_keychain.items == items
+    assert signing.taken_up == []
+    # a new sign-in can start at once
+    assert post(connector, f"/v0/connections/{name}/signin").status_code == 202
+
+
+def test_the_sign_in_page_can_be_opened_again_while_it_waits(connector, signing):
+    nothing = post(connector, "/v0/connections/calendar/signin/again")
+    assert nothing.status_code == 409 and nothing.json() == {"error": "not_signing_in"}
+    none = post(connector, "/v0/connections/calendar/signin/cancel")
+    assert none.status_code == 409 and none.json() == {"error": "not_signing_in"}
+
+    assert post(connector, "/v0/connections/calendar/signin").status_code == 202
+    again = post(connector, "/v0/connections/calendar/signin/again")
+    assert again.status_code == 200 and again.json()["state"] == "signing_in"
+    assert signing.reopened == ["calendar"]
+    for name, code, error in [
+        ("notes", 422, "no_sign_in"),
+        ("stranger", 404, "not_found"),
+    ]:
+        for action in ("again", "cancel"):
+            refused = post(connector, f"/v0/connections/{name}/signin/{action}")
+            assert refused.status_code == code and refused.json() == {"error": error}
 
 
 @pytest.mark.parametrize(
@@ -4112,13 +4330,56 @@ def test_a_sign_in_only_for_a_server_of_this_copy_with_a_kept_client(
     assert "stranger" not in connections_of(connector)
 
 
+def test_a_sign_in_or_out_waits_while_a_turn_runs(connector, signing, monkeypatch):
+    monkeypatch.setattr(runs.Runs, "when_idle", lambda self, work: False)
+    for action in ("signin", "signout"):
+        refused = post(connector, f"/v0/connections/gmail/{action}")
+        assert refused.status_code == 409 and refused.json() == {"error": "busy"}
+    assert signing.logins == [] and signing.logouts == []
+
+
+def test_a_new_sign_in_is_taken_up_once_no_turn_runs(connector, signing, monkeypatch):
+    idle = threading.Event()
+    real = runs.Runs.when_idle
+    monkeypatch.setattr(api, "TAKE_UP_SECONDS", 0.02)
+    monkeypatch.setattr(
+        runs.Runs,
+        "when_idle",
+        lambda self, work: real(self, work) if idle.is_set() else False,
+    )
+    idle.set()
+    assert post(connector, "/v0/connections/calendar/signin").status_code == 202
+    idle.clear()  # a turn starts while the browser is open
+    signing.go_on.set()
+    until(
+        lambda: connections_of(connector)["calendar"]["state"] == "connected",
+        "the sign-in",
+    )
+    time.sleep(0.1)
+    assert signing.taken_up == []  # not under the turn
+    idle.set()
+    until(lambda: signing.taken_up == ["calendar"], "the door to take it up")
+
+
 def test_a_sign_out_forgets_the_sign_in(connector, signing):
     out = post(connector, "/v0/connections/gmail/signout")
     assert out.status_code == 200
     # the real sign-out forgets the kept client too: the next sign-in is in Terminal
     assert out.json() == {"name": "gmail", "service": "Gmail", "state": "needs_setup"}
     assert signing.logouts == ["gmail"]
+    assert signing.taken_up == ["gmail"]
     assert connections_of(connector)["gmail"]["state"] == "needs_setup"
+
+
+def test_mail_says_it_is_not_connected_and_its_drafts_are_still_read(
+    client, monkeypatch
+):
+    monkeypatch.setattr(mail_copy, "door", lambda: None)
+    refused = client.get("/v0/apps/mail/items", params={"tab": "all"})
+    assert refused.status_code == 409
+    assert refused.json() == {"error": "not_connected"}
+    drafts = client.get("/v0/apps/mail/items", params={"tab": "drafts"})
+    assert drafts.status_code == 200
 
 
 # ---------- pictures ----------

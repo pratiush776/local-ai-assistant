@@ -153,6 +153,16 @@ export interface Connection {
   state: ConnectionState
   /** The problem, in a plain sentence; only with `problem`. */
   detail?: string
+  /** While it signs in: how long the sign-in waits for the browser at most, in seconds. */
+  wait_seconds?: number
+  /**
+   * Connected with a sign-in that lacks some of what this copy asks for: what it can't do
+   * yet ("send email"), and what a new sign-in asks for ("sending"). Both or neither.
+   */
+  lacks?: string
+  allow?: string
+  /** One line about the last sign-in, when it ended unfinished or didn't go through. */
+  note?: string
 }
 
 export interface About {

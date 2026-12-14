@@ -25,6 +25,7 @@ import { withoutMail } from './core/turn'
 import type {
   AppId,
   AppInfo,
+  Connection,
   FeatureName,
   Features,
   Items,
@@ -119,6 +120,26 @@ export const FEATURES_POLL_MS = 1000
 /** How soon the features are read again: about once a second while voice loads, else not. */
 export const featuresPoll = (features: Features | undefined): number | false =>
   features?.voice.state === 'loading' ? FEATURES_POLL_MS : false
+
+/** How often the connections are read again while one signs in, in ms. */
+export const CONNECTIONS_POLL_MS = 1000
+
+/** While a connection signs in, the connections are read again about once a second. */
+export const connectionsPoll = (connections: Connection[] | undefined): number | false =>
+  connections?.some((connection) => connection.state === 'signing_in') ? CONNECTIONS_POLL_MS : false
+
+/** The connections, as Settings lists them and Mail tells Gmail's from (`connectionsPoll`). */
+export const connectionsQuery = (api: Api) =>
+  queryOptions({
+    queryKey: ['connections'],
+    queryFn: api.connections,
+    refetchInterval: (query) => connectionsPoll(query.state.data),
+  })
+
+/** Gmail is connected again: Mail's lists and emails the page asked for are read again. */
+export function gmailConnected(queryClient: QueryClient): Promise<void> {
+  return queryClient.invalidateQueries({ predicate: (query) => appOf(query.queryKey) === 'mail' })
+}
 
 /** Voice and pictures, as Settings switches them; read again about once a second while voice loads. */
 export const featuresQuery = (api: Api) =>

@@ -795,6 +795,36 @@ try {
     assert.equal((await get(`/v0/apps/mail/items/${drafts.body.rows[0].ref.id}`)).status, 200, 'a draft still opens')
   })
 
+  await check('Connections: a narrower sign-in widens; a sign-in opens again and cancels', async () => {
+    const listed = async (name) =>
+      (await get('/v0/connections')).body.connections.find((connection) => connection.name === name)
+    assert.deepEqual(await listed('contacts'), {
+      name: 'contacts',
+      service: 'Google Contacts',
+      state: 'connected',
+      lacks: 'change contacts',
+      allow: 'changing contacts',
+    })
+    await refused(post('/v0/connections/calendar/signin/again'), 409, 'not_signing_in', 'nothing under way')
+    await refused(post('/v0/connections/calendar/signin/cancel'), 409, 'not_signing_in', 'nothing to cancel')
+    await refused(post('/v0/connections/nobody/signin/cancel'), 404, 'not_found', 'no such connection')
+
+    const widening = await post('/v0/connections/contacts/signin')
+    assert.equal(widening.status, 202)
+    assert.deepEqual(widening.body, {
+      name: 'contacts',
+      service: 'Google Contacts',
+      state: 'signing_in',
+      wait_seconds: 300,
+    })
+    assert.equal((await post('/v0/connections/contacts/signin/again')).status, 200, 'opened again')
+    const cancelled = await post('/v0/connections/contacts/signin/cancel')
+    assert.equal(cancelled.status, 200)
+    assert.equal(cancelled.body.state, 'connected', 'back to the state before')
+    assert.equal(cancelled.body.allow, 'changing contacts', 'with what it lacked')
+    assert.deepEqual(await listed('contacts'), cancelled.body)
+  })
+
   await check('Knowledge: newest first, files being read with their progress, by cursor to its end', async () => {
     const first = (await get('/v0/apps/knowledge/items')).body
     assert.equal(first.rows.length, 25)

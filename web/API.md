@@ -599,7 +599,13 @@ call, nothing by meaning). `what` is the tab's label in lower case (`"all"`,
 | `q` to an app with no search, `q` empty after trimming, or both `tab` and `q` | `422` `{"error": "query"}` |
 | `cursor` this backend did not make for this `tab` / `q` | `422` `{"error": "cursor"}` |
 | Gmail not reached (a search, or past the copy's end) | `502` `{"error": "unreachable"}` |
-| Mail with neither Gmail nor the demo mailbox connected | `409` `{"error": "not_connected"}` |
+| Mail with neither Gmail nor the demo mailbox connected, Gmail signed out, or its sign-in not readable (never the Drafts tab) | `409` `{"error": "not_connected"}` |
+
+A Mail list refused `not_connected` is not an empty mailbox: the page says why in the list's
+place, by Gmail's entry in `GET /v0/connections` ("Gmail isn't connected." with
+**Connect Gmail**, "You're signed out of Gmail." with **Sign in**, or "Finishing the Gmail
+sign-in…" while one runs), each button opening Settings on Connections. The tabs stay, and
+the Drafts tab is read as ever. The demo mailbox counts as connected.
 
 ### `GET /v0/apps/{app}/items/{id}`
 
@@ -1141,6 +1147,11 @@ sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 | `POST /v0/voice/preview` | Speaks one fixed line ("Hi, I'm Splash. This is how I sound, and this is how fast I talk.") in the saved voice. No body. | A speech stream (below). `404` when this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded (`state` is not `"ready"`) |
 | `GET /v0/threads/{id}/speech?client_id={c}` | The answer of the turn that the spoken message `client_id` started, read aloud. | A speech stream. `404` when that turn is not known or was not spoken; `409` `{"error": "taken"}` when it has a reader already |
 | `POST /v0/voice/timings` | The page's stopwatch of a spoken turn, kept beside the database. | `204`; `422` for a field it does not know or a value of the wrong kind |
+| `GET /v0/connections` | The outside services this copy's connections settings define, and where each stands (see "Connections"). | `{"connections": [{"name", "service", "state", "detail"?, "wait_seconds"?, "lacks"?, "allow"?, "note"?}]}` |
+| `POST /v0/connections/{name}/signin` | Starts a sign-in in the browser with the client kept for it: for one signed out, or to widen one connected (it stays connected, and in use, until the new sign-in is granted). | `202` and the connection (`"signing_in"`). `404` `{"error": "not_found"}` for a name this copy does not define; `422` `{"error": "no_sign_in"}` for one that needs none; `409` `{"error": "signing_in"}` while one runs, `{"error": "needs_setup"}` with no client kept (the first sign-in is in Terminal), `{"error": "keychain"}` when the Keychain can not be read, `{"error": "busy"}` while a turn runs or a chat is being saved or deleted |
+| `POST /v0/connections/{name}/signin/again` | Sends the browser to the sign-in page of the sign-in under way again (the same page, the same wait). | `200` and the connection. `409` `{"error": "not_signing_in"}` when none waits on the browser; `404`, `422` as for a sign-in |
+| `POST /v0/connections/{name}/signin/cancel` | Ends the sign-in under way at once; nothing it was given is kept. | `200` and the connection as it was before the sign-in. `409` `{"error": "not_signing_in"}` when none is under way; `404`, `422` as for a sign-in |
+| `POST /v0/connections/{name}/signout` | Signs out: revokes the sign-in at the service as far as it can, and forgets it with its client (the next sign-in is in Terminal); for Gmail, the copy of the mailbox is erased. | `200` and the connection. `404`, `422` and `409` `{"error": "busy"}` as for a sign-in, and `409` `{"error": "signing_in"}` while one runs |
 
 - **A model** is known by its `name`, the model server's own: the key of
   `PUT /v0/models/current` and of `current`. It is shown by its `label`, a readable name
@@ -1168,6 +1179,32 @@ sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
   turn applies from the next one.
 - **One preview at a time**: a new preview ends the one before it (its stream ends with
   `end`). A preview does not touch a turn's speech.
+
+### Connections
+
+- **`state`**: `"connected"`, `"signed_out"` (a client kept, no sign-in), `"needs_setup"`
+  (nothing kept: the first sign-in is one-time setup in Terminal,
+  `uv run connections login {name}`), `"signing_in"`, or `"problem"` with its sentence in
+  `detail`. A service that needs no sign-in is `"connected"`, or `"problem"` while it can
+  not be reached.
+- **`wait_seconds`**, while it signs in: how long the sign-in waits for the browser at
+  most (300). When the wait ends the connection goes back to where it was, with `note`
+  "The sign-in wasn't finished."
+- **`lacks`** and **`allow`**, both or neither, on a connection whose sign-in grants less
+  than this copy's settings ask for: what it can't do yet, in the person's words
+  ("send email", "change labels", "read mail"; joined with "or"), and what a new sign-in
+  asks for ("sending"; "more access" for several, or for a permission with no words). The
+  page reads "Connected · can't send email yet" and offers **Allow sending**, which is
+  `signin`. No scope's name reaches the page.
+- **`note`**: one line about the last sign-in, when it ended unfinished or did not go
+  through while an earlier sign-in stays kept ("The sign-in didn't go through, so the
+  earlier one is kept."). Gone at the next sign-in or sign-out.
+- **Taken up at once.** What a sign-in, a widening or a sign-out changes, the running app
+  uses without a restart: it connects to the service again at the first moment no turn
+  runs and no chat is held. A new Gmail sign-in, which may be another account's, erases
+  the copy of the mailbox, which is read again under it.
+- **A cancel** gives back the state from before at once; a browser that comes back after
+  it is not taken.
 
 ### Switching voice and pictures
 

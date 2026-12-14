@@ -210,6 +210,9 @@ export function refusedDraft(action: 'edit' | 'delete', word: string | null): Ch
  */
 export type Leaving = (go: () => void) => boolean
 
+/** The line said when Gmail's sign-in doesn't permit sending; it ends with the way to allow it. */
+export const SEND_SIGN_IN_LINE = "Gmail's sign-in doesn't allow sending, so nothing was sent."
+
 /** The line said when a send's outcome is not known: it may have gone. */
 export const UNCONFIRMED_LINE = "Couldn't confirm it was sent. Check Gmail before sending again."
 
@@ -236,7 +239,7 @@ export function refusedSend(word: string | null): ChangeOutcome {
     case 'not_connected':
       return line("Gmail isn't connected, so nothing was sent.")
     case 'sign_in':
-      return line("Gmail's sign-in doesn't allow sending, so nothing was sent.")
+      return line(SEND_SIGN_IN_LINE)
     case 'reply':
       return line('The email this answers is no longer in Gmail, so nothing was sent.')
     case 'unreachable':

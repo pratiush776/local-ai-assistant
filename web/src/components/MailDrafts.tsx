@@ -11,6 +11,7 @@ import {
   MAIL_BACK_ID,
   mailRowId,
   NEW_SUBJECT_LINE,
+  SEND_SIGN_IN_LINE,
   SENDING,
   sendQuestion,
   startsNewEmail,
@@ -25,6 +26,7 @@ import type { RowWait } from './AppShell'
 import { BackIcon, EraseIcon, PencilIcon, SendIcon } from './Icons'
 import { IslandScroll } from './Island'
 import { QuietConfirm } from './RowControls'
+import { ConnectionsLink } from './Settings'
 
 /*
  * Mail's Drafts tab (AppShell.tsx draws the rest): the rows of the person's drafts, and a
@@ -500,11 +502,7 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
           Delete
         </button>
       </div>
-      {foot.mode === 'actions' && foot.line !== null && (
-        <p role="status" className="pt-2 text-meta text-ink-muted">
-          {foot.line}
-        </p>
-      )}
+      {foot.mode === 'actions' && foot.line !== null && <ActionsLine line={foot.line} />}
     </>
   )
 
@@ -574,5 +572,23 @@ function InConversation({ id, when, children }: { id: string; when: string; chil
       </p>
       {children}
     </section>
+  )
+}
+
+/**
+ * The line under a draft's actions after a send or a change was refused; a send refused for
+ * Gmail's sign-in ends with the way to allow sending, in Settings.
+ */
+export function ActionsLine({ line }: { line: string }) {
+  return (
+    <p role="status" className="pt-2 text-meta text-ink-muted">
+      {line}
+      {line === SEND_SIGN_IN_LINE && (
+        <>
+          {' '}
+          <ConnectionsLink>Allow sending in Settings</ConnectionsLink>
+        </>
+      )}
+    </p>
   )
 }

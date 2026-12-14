@@ -321,29 +321,50 @@ def _signs_in(server: Server) -> bool:
     return server.url is not None and bool(server.sign_in_scopes)
 
 
+# The note of a sign-in the browser did not come back from (the wait ran out), and of
+# one that did not go through while an earlier sign-in stays kept.
+UNFINISHED = "The sign-in wasn't finished."
+NOT_THROUGH = "The sign-in didn't go through, so the earlier one is kept."
+TAKE_UP_SECONDS = 1.0  # how often a sign-in to take up looks for a moment no turn runs
+
+
 class Connections:
     """The servers this copy's connections settings define (`mcp.settings.load`, read
     again at each call), as Settings lists them, and their sign-in from the page. Only
     a server the settings define is ever named: a name from a request alone reaches
-    nothing, not even the Keychain. No client id, secret or token leaves this class.
+    nothing, not even the Keychain. No client id, secret, token or scope name leaves
+    this class.
 
-    Each entry is `{"name", "service", "state"}`, and `"detail"` (a plain sentence)
+    Each entry is `{"name", "service", "state"}`, with `"detail"` (a plain sentence)
     when the state is "problem". The states: "connected", "signed_out" (a client is
     kept, no sign-in), "needs_setup" (no client kept: the first sign-in is done in
     Terminal, where the client is given), "signing_in", "problem". A server that
-    needs no sign-in is "connected", or "problem" while the door finds it down.
+    needs no sign-in is "connected", or "problem" while the door finds it down. While
+    it signs in, `"wait_seconds"` says how long the sign-in waits for the browser at
+    most. Connected with a sign-in that lacks some of what the settings ask for, the
+    entry says what it can not do yet (`"lacks"`, "send email") and what a new sign-in
+    asks for (`"allow"`, "sending"), in the person's words (`_lacking`). `"note"` is
+    one line about the last sign-in, when it ended unfinished or did not go through
+    and the state stayed what it was.
 
-    A sign-in runs `signin.login` with the kept client on a thread of its own (it
-    opens the browser and waits for the service's answer); a sign-out runs
-    `signin.logout`. What a failed one said is the server's problem until the next
-    sign-in or sign-out, or until it is signed in. The door (`mcp`) reads the Keychain
-    at each of its connects, and connects again on its own after a wait of at most a
-    minute: nothing here tells it."""
+    A sign-in runs a `signin.Round` with the kept client on a thread of its own (it
+    opens the browser and waits for the service's answer): any sign-in kept before
+    stays kept, and in use, until the new one is granted. While it waits, the page can
+    be opened again in the browser (`reopen`) and the sign-in cancelled (`cancel`),
+    which gives back the state from before at once. A sign-out runs `signin.logout`.
+    What a failed sign-in said is the server's problem until the next sign-in or
+    sign-out, or until it is signed in. A sign-in or a sign-out that changed what the
+    Keychain holds is taken up by the door at once (`mcp.reconnect`), at a moment when
+    no turn runs and no chat is held (`runs.Runs.when_idle`), so a turn never sees the
+    account change under it; and either is refused while a turn runs or a chat is held
+    (409 ``busy``), as a model switch is."""
 
-    def __init__(self) -> None:
+    def __init__(self, turns: runs.Runs) -> None:
         self._lock = threading.Lock()
-        self._signing: set[str] = set()
+        self._rounds: dict[str, signin.Round] = {}
         self._problems: dict[str, str] = {}
+        self._notes: dict[str, str] = {}
+        self._turns = turns
 
     def listed(self) -> list[dict]:
         return [self._entry(server) for server in connection_settings.load()[0]]
@@ -353,36 +374,48 @@ class Connections:
         return next((server for server in found if server.name == name), None)
 
     def _entry(self, server: Server) -> dict:
-        state, detail = self._state(server)
-        entry = {
+        state, detail, kept = self._state(server)
+        entry: dict = {
             "name": server.name,
             "service": server.definition.service,
             "state": state,
         }
         if detail is not None:
             entry["detail"] = detail
+        if state == "signing_in":
+            entry["wait_seconds"] = round(signin.CALLBACK_SECONDS)
+        if state == "connected" and kept is not None:
+            lacks = _lacking(server, keychain.granted(kept))
+            if lacks:
+                entry["lacks"] = " or ".join(cannot for cannot, _ in lacks)
+                entry["allow"] = lacks[0][1] if len(lacks) == 1 else _more()[1]
+        with self._lock:
+            note = self._notes.get(server.name)
+        if note is not None and state in ("connected", "signed_out"):
+            entry["note"] = note
         return entry
 
-    def _state(self, server: Server) -> tuple[str, str | None]:
+    def _state(self, server: Server) -> tuple[str, str | None, keychain.SignIn | None]:
+        """The server's state, the problem's sentence, and the sign-in kept for it."""
         name, service = server.name, server.definition.service
         if not _signs_in(server):
             down = any(s.name == name and s.state == "down" for s in mcp.status())
             if down:
-                return "problem", f"{service} can't be reached just now."
-            return "connected", None
+                return "problem", f"{service} can't be reached just now.", None
+            return "connected", None, None
         with self._lock:
-            if name in self._signing:
-                return "signing_in", None
+            if name in self._rounds:
+                return "signing_in", None, None
             problem = self._problems.get(name)
         try:
             kept = keychain.read(name)
         except KeychainProblem as exc:
-            return "problem", f"The sign-in can't be read: {exc}."
+            return "problem", f"The sign-in can't be read: {exc}.", None
         if kept is not None and kept.tokens is not None:
-            return "connected", None
+            return "connected", None, kept
         if problem is not None:
-            return "problem", problem
-        return ("needs_setup" if kept is None else "signed_out"), None
+            return "problem", problem, kept
+        return ("needs_setup" if kept is None else "signed_out"), None, kept
 
     def _signing_in(self, name: str) -> tuple[Server | None, tuple[int, dict] | None]:
         """The server `name` that signs in; else None and the refusal."""
@@ -393,16 +426,22 @@ class Connections:
             return None, (422, {"error": "no_sign_in"})
         return server, None
 
+    def _idle(self) -> bool:
+        """No turn runs and no chat is held, now."""
+        return self._turns.when_idle(lambda: None)
+
     def sign_in(self, name: str) -> tuple[int, dict]:
         """Start the sign-in of the server `name` with its kept client: 202 and its
         entry. Refused: no such server here (404), one that has no sign-in (422), one
         signing in already, with no client kept, or with a Keychain that can not be
-        read (409)."""
+        read (409), and while a turn runs or a chat is held (409 ``busy``)."""
         server, refused = self._signing_in(name)
         if server is None:
             return refused
+        if not self._idle():
+            return 409, {"error": "busy"}
         with self._lock:
-            if name in self._signing:
+            if name in self._rounds:
                 return 409, {"error": "signing_in"}
             try:
                 kept = keychain.read(name)
@@ -410,27 +449,63 @@ class Connections:
                 return 409, {"error": "keychain"}
             if kept is None:
                 return 409, {"error": "needs_setup"}
-            self._signing.add(name)
+            started = signin.Round(server, kept.client)
+            self._rounds[name] = started
             self._problems.pop(name, None)
-        client = kept.client
+            self._notes.pop(name, None)
         threading.Thread(
-            target=self._sign_in,
-            args=(server, client.client_id, client.client_secret or ""),
-            name=f"signin-{name}",
-            daemon=True,
+            target=self._sign_in, args=(started,), name=f"signin-{name}", daemon=True
         ).start()
         return 202, self._entry(server)
 
-    def _sign_in(self, server: Server, client_id: str, client_secret: str) -> None:
+    def _sign_in(self, started: signin.Round) -> None:
+        name = started.server.name
         try:
-            outcome = signin.login(server, client_id, client_secret)
+            outcome = started.run()
         except Exception:
-            log.exception("the sign-in of %s failed", server.name)
-            outcome = signin.Outcome(False, f"{server.name} is not signed in.")
+            log.exception("the sign-in of %s failed", name)
+            outcome = signin.Outcome(False, f"{name} is not signed in.")
+        still = not outcome.ok and _signed_in(name)
         with self._lock:
-            self._signing.discard(server.name)
-            if not outcome.ok:
-                self._problems[server.name] = outcome.said
+            if self._rounds.get(name) is started:
+                del self._rounds[name]
+            if started.cancelled:
+                pass  # the person cancelled it: the state from before, nothing said
+            elif not outcome.finished:
+                self._notes[name] = UNFINISHED
+            elif not outcome.ok and still:
+                self._notes[name] = NOT_THROUGH
+            elif not outcome.ok:
+                self._problems[name] = outcome.said
+        if started.changed:
+            self._take_up(name)
+
+    def reopen(self, name: str) -> tuple[int, dict]:
+        """Send the browser to the sign-in page of the sign-in under way again: 200
+        and the entry. Refused as a sign-in is, and when none waits on the browser
+        (409 ``not_signing_in``)."""
+        server, refused = self._signing_in(name)
+        if server is None:
+            return refused
+        with self._lock:
+            started = self._rounds.get(name)
+        if started is None or not started.reopen():
+            return 409, {"error": "not_signing_in"}
+        return 200, self._entry(server)
+
+    def cancel(self, name: str) -> tuple[int, dict]:
+        """Cancel the sign-in under way: 200 and the entry, in the state from before
+        it (nothing in the Keychain changed). Refused as a sign-in is, and when none
+        is under way (409 ``not_signing_in``)."""
+        server, refused = self._signing_in(name)
+        if server is None:
+            return refused
+        with self._lock:
+            started = self._rounds.pop(name, None)
+        if started is None:
+            return 409, {"error": "not_signing_in"}
+        started.cancel()
+        return 200, self._entry(server)
 
     def sign_out(self, name: str) -> tuple[int, dict]:
         """Sign the server `name` out (`signin.logout`): 200 and its entry. Refused as
@@ -438,15 +513,71 @@ class Connections:
         server, refused = self._signing_in(name)
         if server is None:
             return refused
+        if not self._idle():
+            return 409, {"error": "busy"}
         with self._lock:
-            if name in self._signing:
+            if name in self._rounds:
                 return 409, {"error": "signing_in"}
         outcome = signin.logout(server)
         with self._lock:
             self._problems.pop(name, None)
+            self._notes.pop(name, None)
             if not outcome.ok:
                 self._problems[name] = outcome.said
+        self._take_up(name)
         return 200, self._entry(server)
+
+    def _take_up(self, name: str) -> None:
+        """Have the door connect to the server again with what the Keychain holds now
+        (`mcp.reconnect`), at the first moment no turn runs and no chat is held: at
+        once when this is one, else from a thread of its own that looks again every
+        `TAKE_UP_SECONDS`. For the mail server the copy of the mailbox is erased once
+        more between the two connections: until the old one is let go of, a read made
+        through it is kept under the sign-in the Keychain holds now. This narrows that
+        window but does not close it: a read whose answer came before the erase may
+        still be kept after it, since the copy's mark follows the Keychain, not the
+        connection."""
+        then = mail_copy.erase if name == signin.MAIL else None
+
+        def again() -> None:
+            mcp.reconnect(name, then)
+
+        if self._turns.when_idle(again):
+            return
+
+        def later() -> None:
+            while not self._turns.when_idle(again):
+                time.sleep(TAKE_UP_SECONDS)
+
+        threading.Thread(target=later, name=f"take-up-{name}", daemon=True).start()
+
+
+def _signed_in(name: str) -> bool:
+    """Whether a sign-in of the server `name` is kept; False when the Keychain can not
+    be read."""
+    try:
+        return keychain.signed_in(name)
+    except KeychainProblem:
+        return False
+
+
+def _more() -> tuple[str, str]:
+    """The words of an ability no service names: "more access"."""
+    from assistant.mcp.shapers import gmail  # it reads the mail app: not at import
+
+    return gmail.MORE
+
+
+def _lacking(server: Server, granted: frozenset[str]) -> list[tuple[str, str]]:
+    """What the kept sign-in of `server`, which grants `granted`, can not do of what
+    the settings ask for, in the person's words: for the mail server, each of Gmail's
+    abilities (`gmail.lacking`); for another, "more access" when anything asked for is
+    not granted."""
+    from assistant.mcp.shapers import gmail  # it reads the mail app: not at import
+
+    if server.name == signin.MAIL:
+        return gmail.lacking(server.sign_in_scopes, granted)
+    return [gmail.MORE] if set(server.sign_in_scopes) - granted else []
 
 
 def _offered(key: str, value: object, offered: dict) -> bool:
@@ -981,7 +1112,7 @@ def create_app(
         away=away,
         on_change=lambda: _behind(lambda: _sync_mail(keeper)),
     )
-    connections = Connections()
+    connections = Connections(live)
     if distill is None:
 
         def distill(
@@ -1433,6 +1564,16 @@ def create_app(
     @app.post(f"{API}/connections/{{name}}/signin")
     def sign_in(name: str):
         code, body = connections.sign_in(name)
+        return JSONResponse(body, status_code=code)
+
+    @app.post(f"{API}/connections/{{name}}/signin/again")
+    def sign_in_again(name: str):
+        code, body = connections.reopen(name)
+        return JSONResponse(body, status_code=code)
+
+    @app.post(f"{API}/connections/{{name}}/signin/cancel")
+    def cancel_sign_in(name: str):
+        code, body = connections.cancel(name)
         return JSONResponse(body, status_code=code)
 
     @app.post(f"{API}/connections/{{name}}/signout")

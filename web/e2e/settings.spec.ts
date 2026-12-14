@@ -5,7 +5,8 @@ import { expect, SETTINGS_AT_START, test, VOICE_ON, VOICE_READY, voiceOn } from 
 // The Settings dialog and its six sections against the stand-in backend (mock/server.mjs:
 // three models, one that can not use tools, a switch busy while a turn runs; spoken replies
 // and the voice kept, a sample line spoken; voice not installed, pictures installed and on;
-// Gmail connected, Google Calendar signed out, Google Drive not set up). The stand-in keeps
+// Gmail connected, Google Calendar signed out, Google Drive not set up, Google Contacts
+// connected with less than it asks for). The stand-in keeps
 // what is chosen across tests, so none assumes which model answers, and each test that
 // changes a setting, a switch or a connection puts it back.
 
@@ -757,12 +758,16 @@ test.describe('at 1440 wide', () => {
     await expect(calendar.getByRole('button')).toHaveText(['Sign in'])
     await expect(drive).toContainText('Not set up')
     await expect(drive.getByRole('button')).toHaveCount(0)
-    await expect(drive).toContainText(
-      'The first sign-in is done in Terminal: uv run connections login drive',
-    )
+    await expect(drive).toContainText('One-time setup in Terminal: uv run connections login drive')
+    const contacts = section(page, 'Connections').getByRole('group', {
+      name: 'Google Contacts',
+    })
+    await expect(contacts).toContainText("Connected · can't change contacts yet")
+    await expect(contacts).toContainText('Choose the same account in the browser.')
+    await expect(contacts.getByRole('button')).toHaveText(['Allow changing contacts', 'Sign out'])
   })
 
-  test('Sign in shows Signing in… then Connected', async ({ page }) => {
+  test('Sign in waits for the browser, can be cancelled, then is Connected', async ({ page }) => {
     await page.goto('/')
     await open(page, 'Connections')
     const calendar = section(page, 'Connections').getByRole('group', {
@@ -770,10 +775,12 @@ test.describe('at 1440 wide', () => {
     })
     try {
       await calendar.getByRole('button', { name: 'Sign in' }).click()
-      await expect(calendar).toContainText('Signing in… finish in the browser window that opened')
-      await expect(calendar.getByRole('button')).toHaveCount(0)
+      await expect(calendar).toContainText('Waiting for the browser… up to 5 minutes.')
+      await expect(calendar.getByRole('button')).toHaveText(['Open the sign-in page again', 'Cancel'])
+      await calendar.getByRole('button', { name: 'Cancel' }).click()
+      await expect(calendar).toContainText('Signed out')
+      await calendar.getByRole('button', { name: 'Sign in' }).click()
       await expect(calendar).toContainText('Connected', { timeout: 10_000 })
-      await expect(calendar).toContainText('Restart Splash to use this.')
       await expect(calendar.getByRole('button')).toHaveText(['Sign out'])
     } finally {
       await expect
@@ -811,7 +818,6 @@ test.describe('at 1440 wide', () => {
       await ask.getByRole('button', { name: 'Sign out' }).click()
       await expect(ask).toHaveCount(0)
       await expect(gmail).toContainText('Signed out')
-      await expect(gmail).toContainText('Restart Splash to use this.')
       expect(signOuts).toHaveLength(1)
     } finally {
       await page.request.post('/v0/connections/gmail/signin')
@@ -1135,7 +1141,7 @@ test('every section fits a narrow, a half-screen and a wide window in both theme
           .scrollIntoViewIfNeeded()
         if (name === 'Model') await expect(section(page, name).getByRole('radio')).toHaveCount(3)
         if (name === 'Connections')
-          await expect(section(page, name).getByRole('group')).toHaveCount(3)
+          await expect(section(page, name).getByRole('group')).toHaveCount(4)
         if (name === 'Pictures') await expect(switchOf(page, 'Pictures')).toBeVisible()
         if (name === 'About')
           await expect(section(page, name).locator('dd').nth(4)).not.toHaveText('…')
