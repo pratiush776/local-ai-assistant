@@ -71,9 +71,9 @@ to the backend (the page still calls its own origin).
   picture of each of its jobs that is done; the picture jobs made in it, oldest first
   (`jobs`, always there, `[]` when there are none; see "Making a picture"); its steps, in
   the order they ended (`steps`, always there, `[]` when there are none): each a **Step**
-  `{"name", "line", "ok"}`, the same as its stream's `tool_result` said it; what its
-  answer used (`sources`, `[]` when it used nothing; a turn recorded without the list is
-  read as having none), the same as its stream's `sources` said it. The change a
+  `{"name", "line", "ok"}`, the same as its stream's `tool_result` said it; what it read
+  for its answer, the cited first (`sources`, `[]` when it read nothing; a turn recorded
+  without the list is read as having none), the same as its stream's `sources` said it. The change a
   question asked about is never a step (its receipt says what became of it), nor is a
   request the chat moved on from before it ran. How it ended (`stopped`):
   `null` for a normal answer, or a code from the table below; and `ending`, always there:
@@ -169,26 +169,32 @@ kind) and `data` (JSON):
 | `show` | A tool made a list, opened an item, or closed the island, for the person. Right after its `tool_result`, before the reply. | a Show, or `{"app": null, "open": null}` for the island closed (see "The island's apps") |
 | `changed` | After any change the assistant made: after the `outcome` of a yes, or after a tool that changes without asking (a draft). | `{"refs": [Ref]}` |
 | `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}` |
-| `sources` | What the answer used: once, right before `done`, when its text marks any. | `{"sources": [Source]}`, in the order the text first marks them (see below) |
+| `sources` | What the turn read for its answer: once, right before `done`, on every ending of a turn that read anything. | `{"sources": [Source]}`: everything it read, once each, the ones the text cites first (see below) |
 | `done` | The turn ended. Always last; the stream then closes. | `{"stopped": null \| "<code>"}` |
 
 A comment line (`: waiting`) is sent after every 10 seconds of silence.
 
-**Sources.** The answer's text marks a sentence it took from something it read with that
-passage's source tag, the model's own number after an S: `[Sn]`, `[Sn, Sm]` or
-`[Sn][Sm]` (`[Sn, m]` is read as `[Sn, Sm]`). A bare number in brackets (`[2]`) is no
-marker: it is the answer's own text. A **Source** is `{"n", "kind", "name",
-"detail", "text", "ref", "url"}`: `n` the model's number (any, 7 or 12); `kind` one of
-`"mail"`, `"file"`, `"memory"`, `"person"`, `"chat"`, `"web"`; `name` the source in words
-("Mark's email", "Lease 2026.pdf"); `detail` a line more about it, or `null`; `text` the
-passage read (someone else's words: plain text, never HTML); `ref` the item it is
-(`{"kind", "id"}`, as the apps name items) or `null`; `url` a web page's address or
-`null`. Only the sources the text marks are sent. The page numbers them 1, 2, … in their
-order: a marker of one of them is drawn as that number, any other marker is not drawn, and while the answer is still being written none is. The text is recorded as
-the model wrote it, markers included; Copy copies it without them. A source with `ref`
-opens that item in the chat's island (an email in Mail, a memory, a person or a file in
-Knowledge); one with an `http` or `https` `url` opens that page in a new tab; any other is
-only named.
+**Sources.** Everything the turn read for its answer is sent, cited or not. The model reads
+each passage after its source tag, its own number after an S, and the answer's text marks
+a sentence it took from a passage with that tag: `[Sn]`, `[Sn, Sm]` or `[Sn][Sm]`
+(`[Sn, m]` is read as `[Sn, Sm]`). A bare number in brackets (`[2]`) is no marker: it is
+the answer's own text. A **Source** is `{"n", "kind", "name", "detail", "text", "ref",
+"url", "cited"}`: `n` the model's number (any, 7 or 12); `kind` one of `"mail"`, `"file"`,
+`"memory"`, `"person"`, `"chat"`, `"web"`; `name` the source in words ("Mark's email",
+"Lease 2026.pdf"); `detail` a line more about it, or `null`; `text` the passage read
+(someone else's words: plain text, never HTML); `ref` the item it is (`{"kind", "id"}`,
+as the apps name items) or `null`; `url` a web page's address or `null`; `cited` whether
+the text marks it. Each source is sent once. The cited ones come first, in the order the
+text first marks them, then the rest in the order the turn read them. A tag whose number
+the turn did not read names nothing: no source is made of it. A turn that read nothing
+sends no `sources` (its `Turn` has `[]`); a turn waiting on a question has none until the
+stream of its answer ends, with what all its parts read, and one the chat moved on from
+has none. The page numbers the cited sources 1, 2, … in their
+order: a marker of one of them is drawn as that number, any other marker is not drawn,
+and while the answer is still being written none is. The text is recorded as the model
+wrote it, markers included; Copy copies it without them. A source with `ref` opens that
+item in the chat's island (an email in Mail, a memory, a person or a file in Knowledge);
+one with an `http` or `https` `url` opens that page in a new tab; any other is only named.
 
 A failure inside a turn is never an HTTP error: the stream ends with `done` and a code.
 

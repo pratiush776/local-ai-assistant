@@ -474,17 +474,24 @@ and always under the last answer; where it can not, always. Never while the answ
 still being written.
 
 ### Sources
-What an answer used, numbered 1, 2, … in the order its text first marks them. In the
-text, a marker is its number in a small paper pill with a hairline, `meta` size, muted
-ink, raised a little after the words it follows, adding no height to the line. Under the
-finished answer, one tag per source, all of one shape: a paper pill with a hairline edge,
-2.75rem tall, holding the number (muted), the kind's line icon (muted) and the source's
-name in `label`, its detail as its title. The tags wrap, and stack at a narrow width; a
-long name is cut with an ellipsis. A marker and its tag do the same: an item opens in the
-chat's island, the focus coming back to it when the island closes; a web page opens in a
-new tab, its address as the title; a source with neither (a past chat, an item gone) is
-plain text. While the answer is written no marker shows and there are no tags; an answer
-that used nothing has none, and no heading or empty row. The passage read is not drawn.
+Everything the turn read for an answer: what the answer cites is numbered 1, 2, … in the order its text first cites it; what it read and
+did not cite follows, unnumbered. In the text, a cited source's marker is its number in a
+small paper pill with a hairline, `meta` size, muted ink, raised a little after the words
+it follows, adding no height to the line; a marker that names nothing cited is not drawn.
+Under the finished answer, one row: a muted label in `meta` in front, "Sources" when the
+answer cites anything, "Read" when it cites nothing, then one tag per source, all of one
+shape: a paper pill with a hairline edge, 2.75rem tall, holding the number (muted, cited
+ones only), the kind's line icon (muted) and the source's name in `label`, its detail as
+its title. A tag read and not cited has no number and its name in muted ink: the same
+pill, quieter. At most four tags show; the rest fold behind a last tag of the same quiet
+shape, "+N more", a button (`aria-expanded`) that opens them in place and becomes
+"Fewer". The cited come first, so they are never folded away before the rest. The tags
+wrap, and stack at a narrow width; a long name is cut with an ellipsis. A marker and its
+tag do the same: an item opens in the chat's island, the focus coming back to it when the
+island closes; a web page opens in a new tab, its address as the title; a source with
+neither (a past chat, an item gone) is plain text. While the answer is written no marker
+shows and there are no tags; a turn that read nothing has none, and no label or empty
+row. The passage read is not drawn.
 
 ### The working line
 The amber dot and one plain sentence in `status`, muted ink, where the answer will appear.

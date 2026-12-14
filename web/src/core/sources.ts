@@ -70,9 +70,31 @@ export function withoutMarkers(text: string): string {
     .join('\n')
 }
 
-/** The number the page shows for each of the model's numbers: the source's place in the list, from 1. */
+/** The sources the answer cites, in the order it first cites them: the first ones of its list. */
+export const citedOf = (sources: readonly Source[]): Source[] => sources.filter((source) => source.cited)
+
+/**
+ * The number the page shows for each of the model's numbers the answer cites: the source's
+ * place among the cited ones, from 1. A source read and not cited has none.
+ */
 export const displayNumbers = (sources: readonly Source[]): Map<number, number> =>
-  new Map(sources.map((source, index) => [source.n, index + 1]))
+  new Map(citedOf(sources).map((source, index) => [source.n, index + 1]))
+
+/** The most tags shown under an answer before the rest fold behind "+N more". */
+export const TAGS_SHOWN = 4
+
+/** How many of an answer's tags fold behind "+N more": those after the first `TAGS_SHOWN`. */
+export const tagsFolded = (sources: readonly Source[]): number => Math.max(0, sources.length - TAGS_SHOWN)
+
+/**
+ * The tags drawn under an answer: all of them when the folded ones are `open`, else the
+ * first `TAGS_SHOWN`. The cited ones come first, so they are the last to fold.
+ */
+export const tagsShown = (sources: readonly Source[], open: boolean): readonly Source[] =>
+  open ? sources : sources.slice(0, TAGS_SHOWN)
+
+/** The label in front of the tags: "Sources" when the answer cites any of them, else "Read". */
+export const tagsLabel = (sources: readonly Source[]): string => (sources.some((source) => source.cited) ? 'Sources' : 'Read')
 
 /** Where a press on a source goes: an item in the chat's island, a web page in a new tab, or nowhere. */
 export type SourceTarget = { look: Look } | { url: string } | null

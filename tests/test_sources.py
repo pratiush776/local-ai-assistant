@@ -244,10 +244,22 @@ def numbered(*ns: int) -> list[dict]:
 def test_an_answer_cites_the_pieces_it_marks_in_the_order_it_first_marks_them(
     text, cited
 ):
-    found = sources.cited(numbered(1, 2, 3), text)
-    assert [s["n"] for s in found] == cited
+    found = sources.of_answer(numbered(1, 2, 3), text)
+    # every piece read, once: the cited ones first, in the order first marked, then
+    # the rest in the order read
+    rest = [n for n in (1, 2, 3) if n not in cited]
+    assert [s["n"] for s in found] == cited + rest
+    assert [s["cited"] for s in found] == [True] * len(cited) + [False] * len(rest)
     for each in found:
-        assert set(each) == KEYS - {"id"}
+        assert set(each) == KEYS - {"id"} | {"cited"}
+
+
+def test_the_sources_of_an_answer_are_each_piece_once_by_its_number():
+    one, two, three = numbered(1, 2, 3)
+    found = sources.of_answer([three, one, two, {**one, "text": "again"}], "[S2].")
+    assert [(s["n"], s["cited"]) for s in found] == [(2, True), (3, False), (1, False)]
+    assert found[2]["text"] == "fact 1"
+    assert sources.of_answer([], "Nothing read [S1].") == []
 
 
 def test_a_source_is_a_piece_without_its_evidence_id():

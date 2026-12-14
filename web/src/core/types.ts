@@ -370,10 +370,12 @@ export interface Step {
 export type SourceKind = 'mail' | 'file' | 'memory' | 'person' | 'chat' | 'web'
 
 /**
- * Something the answer used, as the model marked it in its text (`[Sn]`): `n` is the
- * model's own number, and the page numbers the sources 1, 2, … in their order. `ref` opens
- * it in the island, `url` (a web page) in a new tab; neither, and it is only named.
- * `text` is the passage read: someone else's words, never drawn as HTML.
+ * Something the turn read for its answer: `n` is the model's own number for it, which the
+ * answer cites it by (`[Sn]`), and `cited` whether it does. The cited ones come first, in
+ * the order the answer first cites them, and the page numbers them 1, 2, …; the rest follow
+ * in the order they were read, with no number. `ref` opens it in the island, `url` (a web
+ * page) in a new tab; neither, and it is only named. `text` is the passage read: someone
+ * else's words, never drawn as HTML.
  */
 export interface Source {
   n: number
@@ -383,6 +385,7 @@ export interface Source {
   text: string
   ref: Ref | null
   url: string | null
+  cited: boolean
 }
 
 export interface Turn {
@@ -397,7 +400,7 @@ export interface Turn {
   jobs: Job[]
   /** Its steps, in the order they ended. */
   steps: Step[]
-  /** What its answer used, in the order its text first marks them. */
+  /** What it read for its answer: the ones its text cites first, in the order it first cites them. */
   sources: Source[]
   stopped: StopCode | null
   /** The sentence the turn ended with, when the backend keeps one (an `unsupported` turn's). */

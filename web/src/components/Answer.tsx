@@ -28,7 +28,10 @@ interface Props {
   jobsArrivedFrom?: number
   /** The steps the turn took, as they ended: its line, above the answer. */
   steps: Step[]
-  /** What the answer used: its markers' numbers, and its tags once it is finished. None while it is written. */
+  /**
+   * What the turn read for the answer, the cited ones first: its markers' numbers, and its
+   * tags once it is finished. None while it is written: its markers are hidden till then.
+   */
   sources: readonly Source[]
   /** The turn is still running: its text is a polite live region and ends in a caret. */
   live?: boolean
@@ -75,7 +78,7 @@ export function HandLine({ line }: { line: string }) {
  * name), its questions as cards or receipts, the quiet line of a change made by hand, and
  * each picture or video set to be made (its line, what it made under it, then what Splash
  * said once it ended) in the place of the card it was started from, in the order they came;
- * once finished, the tags of the sources its text used.
+ * once finished, the tags of what its turn read, the ones its text cites numbered.
  */
 export function Answer({
   threadId,
@@ -109,11 +112,9 @@ export function Answer({
   const own = ownAttachments(attachments, madeJobs)
   // Once its jobs have ended, the words that held the turn until then are gone.
   const said = settledParts(parts, made)
-  // Copy takes the text without its markers.
-  // Markers are read only in an answer that has sources: bracketed numbers in any other
-  // answer are its own text (a list it numbered, a page's reference), drawn as written.
-  const cited = sources.length > 0 ? sources : undefined
-  const copy = cited ? withoutMarkers(copyText(said)) : copyText(said)
+  // Copy takes the text without its markers ([S2]); a bare number in brackets is the
+  // answer's own text (a list it numbered, a page's reference), kept as written.
+  const copy = withoutMarkers(copyText(said))
   // A job's line comes with the reply: not while the working line still stands where it will be.
   const tiled = working === undefined
   // Each job at the place of its card among the parts, or after them (-1).
@@ -157,7 +158,7 @@ export function Answer({
               <Markdown
                 text={part.text}
                 live={caret && index === said.length - 1}
-                sources={cited}
+                sources={sources}
                 onOpen={onOpen}
               />
             </div>

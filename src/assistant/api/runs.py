@@ -110,8 +110,8 @@ def _messages(
     request id, from its ``tool_call`` on. A list or an item a tool showed is its
     ``show`` (`snapshot.show`), items a tool changed its ``changed`` (``{"refs"}``). A
     background job a tool started (a picture) is its ``job``, whose data is the job.
-    The sources the answer cites, from the turn's ``citations``, are its ``sources``
-    (none when it cites none).
+    The answer's sources, from the turn's ``citations``, are its ``sources``: everything
+    the turn read, each with whether the answer cites it (none when it read nothing).
     The sentence a turn ends with is
     left out (the screen says how a turn ended in its own words), except one written at
     the turn, which names what only the backend knows (``"written"``: a model that can
@@ -163,8 +163,7 @@ def _messages(
     if event.kind == "job":
         return [("job", event.data["job"])]
     if event.kind == "citations":
-        cited = event.data["sources"]
-        return [("sources", {"sources": cited})] if cited else []
+        return [("sources", {"sources": event.data["sources"]})]
     if event.kind == "done":
         done = {"stopped": event.data.get("stopped")}
         if "spoken" in event.data:  # for a voice: the fact lines of the changes made

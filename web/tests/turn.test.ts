@@ -29,7 +29,7 @@ describe('the live turn', () => {
     expect(momentOf(turn)).toEqual({ kind: 'waiting' })
   })
 
-  it('keeps the sources the answer cites, as their event sends them', () => {
+  it('keeps what the answer read, the cited first, as their event sends them', () => {
     const sources: Source[] = [
       {
         n: 1,
@@ -39,6 +39,7 @@ describe('the live turn', () => {
         text: 'I need written notice by December 31.',
         ref: { kind: 'mail', id: '18c24a9b7e01d55' },
         url: null,
+        cited: true,
       },
       {
         n: 2,
@@ -48,16 +49,17 @@ describe('the live turn', () => {
         text: "At least 30 days' written notice.",
         ref: { kind: 'file', id: 'file-lease' },
         url: null,
+        cited: false,
       },
     ]
     const turn = run([
       turnEvent,
-      { id: 2, event: 'delta', data: { text: 'Notice by December 31 [1], 30 days ahead [2].' } },
+      { id: 2, event: 'delta', data: { text: 'Notice by December 31 [S1], 30 days ahead.' } },
       { id: 3, event: 'sources', data: { sources } },
       { id: 4, event: 'done', data: { stopped: null } },
     ])
     expect(turn.sources).toEqual(sources)
-    expect(turn.parts).toEqual([{ type: 'text', text: 'Notice by December 31 [1], 30 days ahead [2].' }])
+    expect(turn.parts).toEqual([{ type: 'text', text: 'Notice by December 31 [S1], 30 days ahead.' }])
     expect(turn.ended).toBe(true)
   })
 

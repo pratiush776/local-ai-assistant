@@ -37,9 +37,12 @@
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
 //   "tides"        two steps, a web search done and a page that could not be read, then
 //                  the answer: the turn's trail holds both, the second with its cross
-//   "hike"         two look-ups, then an answer that marks what it used ([S7], [S12],
-//                  the model's tags) and its `sources` before `done`: Mark's email (Mail)
-//                  and Garden plan.md (Knowledge)
+//   "hike"         three look-ups, then an answer that cites two of what it read ([S7],
+//                  [S12], the model's tags) and its `sources` before `done`: Mark's email
+//                  (Mail) and Garden plan.md (Knowledge), cited, then trails.example.org,
+//                  read and not cited
+//   "ferry"        a web search, then an answer that cites nothing, and its `sources`
+//                  before `done`: the two pages it read, neither cited
 //   "what's on"    shows today's events, or tomorrow's when the message says "tomorrow",
 //                  or the next 30 days' (a long list, no tab) when it says "month", then
 //                  one line
@@ -207,7 +210,10 @@ const TIDES_ANSWER = 'High tide is at 4:12 PM. The tide table page could not be 
 const HIKE_ANSWER =
   'Mark suggests meeting at 8:00 on Saturday at the island trailhead [S7]. Back by lunch leaves the afternoon for the roses, which go in the sunny bed by the fence [S12].'
 
-/** What the hike answer used, in the order it first marks them: Mark's email, then the garden plan. */
+/**
+ * What the hike turn read: the ones its answer cites first, in the order it first marks
+ * them (Mark's email, then the garden plan), then a web page it read and did not cite.
+ */
 function hikeSources() {
   const email = MAIL[0]
   return [
@@ -219,6 +225,7 @@ function hikeSources() {
       text: email.messages[0].text,
       ref: { kind: 'mail', id: email.id },
       url: null,
+      cited: true,
     },
     {
       n: 12,
@@ -228,9 +235,47 @@ function hikeSources() {
       text: 'The climbing roses go in the sunny bed by the fence.',
       ref: { kind: 'file', id: 'file-garden' },
       url: null,
+      cited: true,
+    },
+    {
+      n: 13,
+      kind: 'web',
+      name: 'trails.example.org',
+      detail: 'Island trail conditions',
+      text: 'Island trail conditions — The island trail is open from the trailhead to the lookout.',
+      ref: null,
+      url: 'https://trails.example.org/island',
+      cited: false,
     },
   ]
 }
+
+/** An answer that cites none of what its turn read. */
+const FERRY_ANSWER = 'The first ferry to the island leaves at 6:40 AM, and the last one back is at 9:15 PM.'
+
+/** What the ferry turn read: two web pages, neither cited. */
+const ferrySources = () => [
+  {
+    n: 1,
+    kind: 'web',
+    name: 'ferries.example.com',
+    detail: 'Island ferry timetable',
+    text: 'Island ferry timetable — First sailing 6:40 AM, last return 9:15 PM.',
+    ref: null,
+    url: 'https://ferries.example.com/island',
+    cited: false,
+  },
+  {
+    n: 2,
+    kind: 'web',
+    name: 'harbor.example.org',
+    detail: 'Harbor news',
+    text: 'Harbor news — Winter sailings run daily.',
+    ref: null,
+    url: 'https://harbor.example.org/news',
+    cited: false,
+  },
+]
 /** Said after the latest emails were shown, in the line's place: it says more than the line. */
 const INBOX_SUMMARY =
   'Two of the five are from Maya about Saturday, and the one from the bank asks you to confirm a payment by Friday.'
@@ -1234,11 +1279,11 @@ const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state ==
 /** @typedef {{ id: string, kind: 'image' | 'audio' | 'video', media_type: string }} Attachment */
 /** A step of a turn as it ended (web/API.md, the event stream's `tool_result`). */
 /** @typedef {{ name: string, line: string, ok: boolean }} Step */
-/** Something the answer used (web/API.md, the event stream's `sources`). */
+/** Something the turn read for its answer, cited or not (web/API.md, the event stream's `sources`). */
 /**
  * @typedef {{
  *   n: number, kind: string, name: string, detail: string | null, text: string,
- *   ref: Ref | null, url: string | null
+ *   ref: Ref | null, url: string | null, cited: boolean
  * }} Source
  */
 /**
@@ -2209,9 +2254,20 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     call('search_files', 'Searching your files: garden…')
     at += LOOKUP_MS
     result('search_files', 'Searched your files: garden')
+    call('web_search', 'Searching the web: island trail…')
+    at += LOOKUP_MS
+    result('web_search', 'Searched the web: island trail')
     at += 300
     say(HIKE_ANSWER)
     steps.push({ at, event: 'sources', data: { sources: hikeSources() } })
+    done(null)
+  } else if (text.includes('ferry')) {
+    call('web_search', 'Searching the web: island ferry…')
+    at += LOOKUP_MS
+    result('web_search', 'Searched the web: island ferry')
+    at += 300
+    say(FERRY_ANSWER)
+    steps.push({ at, event: 'sources', data: { sources: ferrySources() } })
     done(null)
   } else if (text.includes('five')) {
     const corrects = waiting?.decision.kind === 'reminder' ? waiting.decision.request_id : null

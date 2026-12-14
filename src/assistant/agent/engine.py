@@ -1243,9 +1243,9 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     carry, in order; how it stopped (`_stopped`), None when it ended naturally or has
     not ended; and the sentence written at the turn that it ended with (`_written`), None
     when the record keeps none (the sentences of `ENDINGS` are the screen's own); and
-    the sources its answer cites, in the order it first cites them (`_cited`), ``[]``
-    when it cites none. Files are as the record holds them (``{"id", "kind",
-    "media_type"}``), ``[]`` when there are none. `history` is the same conversation as
+    its answer's sources (`_answer_sources`): everything it read, the ones the answer
+    cites first, ``[]`` when it read nothing. Files are as the record holds them
+    (``{"id", "kind", "media_type"}``), ``[]`` when there are none. `history` is the same conversation as
     text, with that sentence in place, in messages."""
     entries = record.entries(thread_id, db_path=db_path)
     asked = {
@@ -1279,7 +1279,7 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
             ],
             "stopped": _stopped(own),
             "ending": _written(own),
-            "sources": _cited(own),
+            "sources": _answer_sources(own),
         }
         for turn_id, own in by_turn.items()
     ]
@@ -2890,7 +2890,7 @@ def _record_sources(turn: _Turn) -> None:
 def _citations(own: list[record.Entry]) -> Event | None:
     """The ``citations`` event of the turn whose entries are `own`, or None when it
     read no evidence: the ids and passages of every piece it read (``ids``,
-    ``texts``), and the sources its answer cites (``sources``, `_cited`)."""
+    ``texts``), and its answer's sources (``sources``, `_answer_sources`)."""
     pieces = _kept_pieces(own)
     if not pieces:
         return None
@@ -2900,17 +2900,27 @@ def _citations(own: list[record.Entry]) -> Event | None:
         data={
             "ids": [piece["id"] for piece in pieces],
             "texts": [piece["text"] for piece in pieces],
-            "sources": _cited(own),
+            "sources": _answer_sources(own),
         },
     )
 
 
-def _cited(own: list[record.Entry]) -> list[dict]:
-    """The sources the turn whose entries are `own` cites: the pieces it read that what
-    it showed marks by their tags, in the order it first marks them (`sources.cited`).
-    The same live, at its ``citations`` event, and read back (`turns`)."""
+def _answer_sources(own: list[record.Entry]) -> list[dict]:
+    """The sources of the answer of the turn whose entries are `own`: every piece its
+    ``sources`` note keeps, each with whether what it showed cites it by its tag, the
+    cited ones first (`sources.of_answer`). The same live, at its ``citations`` event,
+    and read back (`turns`). A turn that has not ended (it waits on a question, or the
+    chat moved on from one) has no note, and none: its stream sent none."""
+    kept = next(
+        (
+            e.payload["data"]["sources"]
+            for e in own
+            if e.kind == "note" and e.payload["what"] == SOURCES
+        ),
+        [],
+    )
     shown = SHOWN_SEPARATOR.join(_shown_parts(own))
-    return sources.cited(_kept_pieces(own), shown)
+    return sources.of_answer(kept, shown)
 
 
 def _kept_pieces(own: list[record.Entry]) -> list[dict]:

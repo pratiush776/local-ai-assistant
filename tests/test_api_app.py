@@ -322,7 +322,8 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
     assert client.get("/v0/threads").json()["threads"] == []
     model_server.script(reply("Hi."), reply("Hello there."))
     whole_turn(client, second, "Hi")
-    whole_turn(client, first, "Say hello to me")
+    said = whole_turn(client, first, "Say hello to me")
+    assert "sources" not in [m["event"] for m in said]  # it read nothing
 
     listed = client.get("/v0/threads").json()["threads"]
     assert [t["thread_id"] for t in listed] == [first, second]
@@ -488,7 +489,7 @@ def test_a_tool_that_fails_is_not_ok(client, model_server, ran):
     }
 
 
-def test_the_sources_an_answer_cites_are_streamed_before_done_and_read_back(
+def test_what_an_answer_read_is_streamed_before_done_the_cited_first_and_read_back(
     client, model_server, ran
 ):
     url = "https://tides.example/today"
@@ -509,7 +510,7 @@ def test_the_sources_an_answer_cites_are_streamed_before_done_and_read_back(
     )
     model_server.script(
         final(tool_calls=[tool_call("web_search", {"query": "tides"})]),
-        reply("High tide is at 6:10 [S1], and you surf at dawn [S2] [S7]."),
+        reply("High tide is at 6:10, and you surf at dawn [S2] [S7]."),
     )
     thread_id = new_thread(client)
 
@@ -517,17 +518,10 @@ def test_the_sources_an_answer_cites_are_streamed_before_done_and_read_back(
 
     assert [m["event"] for m in messages][-2:] == ["sources", "done"]
     [sent] = [m["data"] for m in messages if m["event"] == "sources"]
+    # the one the answer cites first, then the one it read and did not cite; 7 names
+    # nothing
     assert sent == {
         "sources": [
-            {
-                "n": 1,
-                "kind": "web",
-                "name": "tides.example",
-                "detail": "Tide times",
-                "text": "Tide times — High tide 6:10",
-                "ref": None,
-                "url": url,
-            },
             {
                 "n": 2,
                 "kind": "memory",
@@ -536,6 +530,17 @@ def test_the_sources_an_answer_cites_are_streamed_before_done_and_read_back(
                 "text": "You surf at dawn.",
                 "ref": {"kind": "memory", "id": "memory-3"},
                 "url": None,
+                "cited": True,
+            },
+            {
+                "n": 1,
+                "kind": "web",
+                "name": "tides.example",
+                "detail": "Tide times",
+                "text": "Tide times — High tide 6:10",
+                "ref": None,
+                "url": url,
+                "cited": False,
             },
         ]
     }
@@ -545,22 +550,32 @@ def test_the_sources_an_answer_cites_are_streamed_before_done_and_read_back(
     assert text_of(only) == glued(messages)
 
 
-def test_an_answer_that_cites_nothing_streams_no_sources(client, model_server, ran):
+def test_an_answer_that_cites_nothing_streams_what_it_read_uncited(
+    client, model_server, ran
+):
+    read = [
+        Evidence(id="memory:3", text="You surf at dawn.", score=1.0),
+        Evidence(id="memory:4", text="The board is in the shed.", score=1.0),
+    ]
     ran.results["search_knowledge"] = ToolResult(
-        "[memory:3] You surf at dawn.",
-        {"evidence": [Evidence(id="memory:3", text="You surf at dawn.", score=1.0)]},
+        "[S1] You surf at dawn.\n\n[S2] The board is in the shed.", {"evidence": read}
     )
     model_server.script(
         final(tool_calls=[tool_call("search_knowledge", {"query": "surf"})]),
-        reply("You surf at dawn."),
+        reply("You surf at dawn [1]."),
     )
     thread_id = new_thread(client)
 
     messages = whole_turn(client, thread_id, "when do I surf?")
 
-    assert "sources" not in [m["event"] for m in messages]
+    assert [m["event"] for m in messages][-2:] == ["sources", "done"]
+    [sent] = [m["data"] for m in messages if m["event"] == "sources"]
+    assert [(s["n"], s["text"], s["cited"]) for s in sent["sources"]] == [
+        (1, "You surf at dawn.", False),
+        (2, "The board is in the shed.", False),
+    ]
     [only] = read_thread(client, thread_id)["turns"]
-    assert only["sources"] == []
+    assert only["sources"] == sent["sources"]
 
 
 def lines(messages):

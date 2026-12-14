@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import ReactMarkdown, { type Components, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { displayNumbers, splitMarkers, withoutBegunMarker } from '../core/sources'
+import { citedOf, displayNumbers, splitMarkers, withoutBegunMarker } from '../core/sources'
 import type { Source } from '../core/types'
 import { SourceMark } from './Sources'
 import { type OpenLook, SourcesContext } from './sourcesContext'
@@ -15,7 +15,7 @@ interface TreeNode {
 }
 
 /**
- * Each marker in the words of the text (`[n]`, `[n, m]`, with the spaces before it) becomes
+ * Each marker in the words of the text (`[Sn]`, `[Sn, Sm]`, with the spaces before it) becomes
  * one `<sup data-source={n}>` per number, which `SourceMark` draws or leaves out. Code (a
  * word or a block) is no words of the text, and a link's text is left as it is.
  */
@@ -42,7 +42,7 @@ const sourceMarks = () => marked
  * plain text), and a link opens in a new tab and shows its real target as its title.
  * react-markdown's default URL filter also drops `javascript:` and similar targets.
  * remark-gfm adds what chat models write beyond plain Markdown: tables, struck-out text,
- * bare links. An answer with sources has its markers found too.
+ * bare links. An answer (drawn with what its turn read) has its markers found too.
  */
 const plugins: Options['remarkPlugins'] = [remarkGfm]
 const pluginsWithMarks: Options['remarkPlugins'] = [remarkGfm, sourceMarks]
@@ -76,9 +76,9 @@ interface Props {
   /** Still being written: shows the caret after the last words. */
   live?: boolean
   /**
-   * The answer's sources, for the markers in its text: a marker of one of them is its
-   * number, small and raised, any other is left out (all of them while there are none
-   * yet). Without it, the text is drawn as it is written.
+   * What the turn read for the answer, for the markers in its text: a marker of a source it
+   * cites is that source's number, small and raised, any other is left out (all of them
+   * while there are none yet). Without it, the text is drawn as it is written.
    */
   sources?: readonly Source[]
   /** Opens a source's item in the chat's island. */
@@ -87,7 +87,7 @@ interface Props {
 
 export function Markdown({ text, live = false, sources, onOpen }: Props) {
   const marks = useMemo(
-    () => (sources === undefined ? null : { display: displayNumbers(sources), sources, onOpen }),
+    () => (sources === undefined ? null : { display: displayNumbers(sources), cited: citedOf(sources), onOpen }),
     [sources, onOpen],
   )
   // A marker still being written at the end is not shown as text for a moment.

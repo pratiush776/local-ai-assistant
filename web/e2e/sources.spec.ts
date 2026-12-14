@@ -3,7 +3,8 @@ import { expect, test } from './fixtures'
 
 // The sources of an answer, against the stand-in backend (mock/server.mjs): its "hike"
 // answer marks Mark's email and Garden plan.md with the model's tags [S7] and [S12], which the
-// page shows as 1 and 2, in the text and on the tags under the answer.
+// page shows as 1 and 2, in the text and on the tags under the answer, after a web page it
+// read and did not cite; its "ferry" answer cites none of the two pages it read.
 
 async function startChat(page: Page, message: string) {
   await page.goto('/')
@@ -40,12 +41,26 @@ test('an answer with sources: markers hidden while it is written, then numbered,
     await expect(answer).not.toContainText('[')
     await expect(answer.locator('.source-mark')).toHaveText(['1', '2'])
     const tags = main(page).getByRole('list', { name: 'Sources' })
-    await expect(tags.getByRole('listitem')).toHaveText(["1Mark's email", '2Garden plan.md'])
+    // the cited ones numbered, then the page it read and did not cite, with no number
+    await expect(tags.getByRole('listitem')).toHaveText(["1Mark's email", '2Garden plan.md', 'trails.example.org'])
+    await expect(tags.getByRole('link', { name: 'Read: trails.example.org' })).toHaveAttribute('href', 'https://trails.example.org/island')
     // Each tag is a whole 2.75rem target, at the page's own size of a rem.
     const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
-    for (const tag of await tags.getByRole('button').all()) {
+    for (const tag of [...(await tags.getByRole('button').all()), ...(await tags.getByRole('link').all())]) {
       expect((await tag.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(2.75 * rem - 0.5)
     }
+  }
+})
+
+test('an answer that cites none of what it read: its tags under a "Read" label, unnumbered, no marks', async ({ page }) => {
+  await startChat(page, `When is the first ferry to the island? ${Date.now()}`)
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+  for (const reloaded of [false, true]) {
+    if (reloaded) await page.reload()
+    await expect(main(page).locator('.answer .source-mark')).toHaveCount(0)
+    const tags = main(page).getByRole('list', { name: 'Read' })
+    await expect(tags.getByRole('listitem')).toHaveText(['ferries.example.com', 'harbor.example.org'])
+    await expect(main(page).getByRole('list', { name: 'Sources' })).toHaveCount(0)
   }
 })
 

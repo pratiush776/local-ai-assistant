@@ -2,9 +2,9 @@ import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Markdown } from '../src/components/Markdown'
-import { SourceTags } from '../src/components/Sources'
+import { SourceTagRow, SourceTags } from '../src/components/Sources'
 import { createApi } from '../src/core/api'
-import { sourceTarget, splitMarkers, withoutMarkers } from '../src/core/sources'
+import { displayNumbers, sourceTarget, splitMarkers, tagsFolded, tagsShown, withoutMarkers } from '../src/core/sources'
 import { applyEvent, startTurn } from '../src/core/turn'
 import type { Source, TurnEvent } from '../src/core/types'
 
@@ -17,6 +17,7 @@ const email: Source = {
   text: 'Yes! How about 8:00 at the island trailhead?',
   ref: { kind: 'mail', id: '18c204a9b7e01d55' },
   url: null,
+  cited: true,
 }
 
 /** The garden plan, which the model numbered 12. */
@@ -28,6 +29,7 @@ const file: Source = {
   text: 'The roses go in the sunny bed by the fence.',
   ref: { kind: 'file', id: 'file-garden' },
   url: null,
+  cited: true,
 }
 
 const page: Source = {
@@ -38,6 +40,7 @@ const page: Source = {
   text: 'High tide at 6:12.',
   ref: null,
   url: 'https://tides.example.com/bay',
+  cited: true,
 }
 
 const chat: Source = {
@@ -48,9 +51,22 @@ const chat: Source = {
   text: 'You: the hike is on Saturday',
   ref: null,
   url: null,
+  cited: true,
 }
 
-const draw = (text: string, sources?: Source[], live = false) =>
+/** A page the turn read and the answer does not cite, which the model numbered 5. */
+const read: Source = {
+  n: 5,
+  kind: 'web',
+  name: 'trails.example.org',
+  detail: 'Island trail conditions',
+  text: 'The island trail is open.',
+  ref: null,
+  url: 'https://trails.example.org/island',
+  cited: false,
+}
+
+const draw =(text: string, sources?: Source[], live = false) =>
   renderToStaticMarkup(<Markdown text={text} sources={sources} live={live} />)
 
 /** The marks drawn in `html`: each one's number as shown. */
@@ -83,6 +99,21 @@ describe('the markers in an answer', () => {
     expect(marks(html)).toEqual(['2', '1'])
     expect(html).toContain('<p>Meet at 8:00. Then the roses<sup')
     expect(html).not.toContain('9')
+  })
+
+  it('leaves out the marker of a source read and not cited: only cited ones are numbered', () => {
+    const html = draw('Meet at 8:00 [S7]. The trail is open [S5]. The roses [S12].', [email, file, read])
+    expect(marks(html)).toEqual(['1', '2'])
+    expect(html).toContain('<p>Meet at 8:00<sup class="source-mark">')
+    expect(html).toContain('The trail is open. The roses<sup')
+    expect(html).not.toContain('S5')
+    expect(draw('The trail is open [S5].', [read])).toBe('<div class="answer"><p>The trail is open.</p></div>')
+    expect(displayNumbers([email, read, file])).toEqual(
+      new Map([
+        [7, 1],
+        [12, 2],
+      ]),
+    )
   })
 
   it('hides every marker while there are no sources yet, and one still being written at the end', () => {
@@ -193,7 +224,7 @@ describe('the source tags under an answer', () => {
 
   it('numbers the tags 1, 2, … and names each, its detail as its title', () => {
     const html = renderToStaticMarkup(<SourceTags sources={[email, file, page, chat]} />)
-    expect(html).toMatch(/^<ul aria-label="Sources"/)
+    expect(html).toContain('<span aria-hidden="true" class="flex min-h-11 shrink-0 items-center text-meta text-ink-muted">Sources</span><ul aria-label="Sources"')
     expect(html.match(/<li /g)).toHaveLength(4)
     expect(html).toContain('<button type="button" title="Re: Hiking trip Saturday" aria-label="Source 1: Mark&#x27;s email" class="source-tag cursor-pointer">')
     // No detail: no title.
@@ -206,9 +237,60 @@ describe('the source tags under an answer', () => {
     expect(html.match(/<button/g)).toHaveLength(2)
   })
 
+  it('draws a source read and not cited after the cited ones, quieter and with no number', () => {
+    const html = renderToStaticMarkup(<SourceTags sources={[email, read]} />)
+    expect(html).toContain('>Sources</span><ul aria-label="Sources"')
+    expect(html).toContain(
+      '<a href="https://trails.example.org/island" title="https://trails.example.org/island" target="_blank" rel="noopener noreferrer" aria-label="Read: trails.example.org" class="source-tag source-tag-read"><span class="flex shrink-0 text-ink-muted">',
+    )
+    expect(html.match(/tabular-nums">(\d+)</g)).toEqual(['tabular-nums">1<'])
+  })
+
+  it('labels the row "Read" when the answer cites none of what it read', () => {
+    const html = renderToStaticMarkup(<SourceTags sources={[read, { ...file, cited: false }]} />)
+    expect(html).toContain('>Read</span><ul aria-label="Read"')
+    expect(html).not.toContain('tabular-nums')
+    expect(html).toContain('aria-label="Read: Garden plan.md" class="source-tag source-tag-read cursor-pointer"')
+  })
+
+  it('shows at most four tags, the rest behind "+N more", which opens them in place and folds them again', () => {
+    const many = [email, file, { ...read, n: 20 }, { ...read, n: 21 }, { ...read, n: 22 }, { ...read, n: 23 }]
+    expect(tagsFolded(many)).toBe(2)
+    expect(tagsShown(many, false).map((s) => s.n)).toEqual([7, 12, 20, 21])
+    expect(tagsShown(many, true)).toEqual(many)
+    expect(tagsFolded([email, file, read, chat])).toBe(0)
+
+    const closed = renderToStaticMarkup(<SourceTagRow sources={many} open={false} />)
+    expect(closed.match(/<li /g)).toHaveLength(5)
+    expect(closed).toContain('<button type="button" aria-expanded="false" class="source-tag source-tag-read cursor-pointer">+2 more</button>')
+    const opened = renderToStaticMarkup(<SourceTagRow sources={many} open />)
+    expect(opened.match(/<li /g)).toHaveLength(7)
+    expect(opened).toContain('<button type="button" aria-expanded="true" class="source-tag source-tag-read cursor-pointer">Fewer</button>')
+    // four or fewer: no fold
+    expect(renderToStaticMarkup(<SourceTags sources={[email, file, read, chat]} />)).not.toContain('aria-expanded')
+    // the tags start folded
+    expect(renderToStaticMarkup(<SourceTags sources={many} />)).toContain('+2 more')
+
+    const onMore = vi.fn()
+    const [more] = all(expand(<SourceTagRow sources={many} open={false} onMore={onMore} />), 'button').slice(-1)
+    ;(more.props.onClick as () => void)()
+    expect(onMore).toHaveBeenCalledOnce()
+  })
+
+  it('never folds a cited tag away before one read and not cited', () => {
+    const cited = [7, 8, 9].map((n) => ({ ...email, n }))
+    const shown = tagsShown([...cited, { ...read, n: 30 }, { ...read, n: 31 }], false)
+    expect(shown.map((s) => [s.n, s.cited])).toEqual([
+      [7, true],
+      [8, true],
+      [9, true],
+      [30, false],
+    ])
+  })
+
   it("opens a tag's item in the island, handing over the tag pressed", () => {
     const onOpen = vi.fn()
-    const tree = expand(<SourceTags sources={[email, file]} onOpen={onOpen} />)
+    const tree = expand(<SourceTagRow sources={[email, file]} open={false} onOpen={onOpen} />)
     const [first, second] = all(tree, 'button')
     const tag = {} as HTMLElement
     ;(first.props.onClick as (event: { currentTarget: HTMLElement }) => void)({ currentTarget: tag })
@@ -225,11 +307,11 @@ describe("a turn's sources", () => {
     let turn = startTurn('Plans?')
     turn = applyEvent(turn, { id: 1, event: 'delta', data: { text: 'Meet at 8:00 [S7].' } })
     expect(turn.sources).toEqual([])
-    const event: TurnEvent = { id: 2, event: 'sources', data: { sources: [email, file] } }
+    const event: TurnEvent = { id: 2, event: 'sources', data: { sources: [email, read] } }
     turn = applyEvent(turn, event)
-    expect(turn.sources).toEqual([email, file])
+    expect(turn.sources).toEqual([email, read])
     turn = applyEvent(turn, { id: 3, event: 'done', data: { stopped: null } })
-    expect(turn.sources).toEqual([email, file])
+    expect(turn.sources).toEqual([email, read])
     expect(turn.parts).toEqual([{ type: 'text', text: 'Meet at 8:00 [S7].' }])
   })
 

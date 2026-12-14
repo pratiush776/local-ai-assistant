@@ -22,7 +22,7 @@ export interface LiveTurn {
   stopped: string | null
   /** The sentence the backend ended it with, if it sent one (an `unsupported` turn's). */
   ending: string | null
-  /** The sources its answer cites, in the order it first cites them, once they are sent. */
+  /** What it read for its answer, the cited ones first, once they are sent. */
   sources: Source[]
   /**
    * Code's line for a step that only changed the screen (`early`), while the turn decides

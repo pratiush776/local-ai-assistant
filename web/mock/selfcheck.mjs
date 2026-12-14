@@ -397,7 +397,7 @@ try {
     const [turn] = (await get(`/v0/threads/${id}`)).body.turns
     keys(turn, ['turn_id', 'user', 'user_attachments', 'parts', 'reply_attachments', 'jobs', 'steps', 'sources', 'stopped', 'ending'], 'turn')
     assert.deepEqual(turn.steps, ended, 'read back as the stream gave them')
-    assert.deepEqual(turn.sources, [], 'an answer that marks nothing has no sources')
+    assert.deepEqual(turn.sources, [], 'a turn whose stream sent no sources has none')
     const plain = await chat('hello there')
     assert.deepEqual((await get(`/v0/threads/${plain}`)).body.turns[0].steps, [], 'a turn with no step has none')
     // after a yes the change is its receipt's, never a step
@@ -411,7 +411,7 @@ try {
     ])
   })
 
-  await check("an answer's sources: one `sources` event before `done`, kept on the turn, each ref an item that opens", async () => {
+  await check("an answer's sources: one `sources` event before `done` with all it read, the cited first, kept on the turn, each ref an item that opens", async () => {
     const id = await chat(null)
     const sent = await events(`/v0/threads/${id}/messages`, { text: "what's the plan for the hike and the garden", client_id: 'hike' })
     const kinds = sent.map((e) => e.event)
@@ -419,8 +419,15 @@ try {
     assert.equal(kinds.at(-2), 'sources', 'right before done')
     const { sources } = sent.find((e) => e.event === 'sources').data
     keys(sent.find((e) => e.event === 'sources').data, ['sources'], 'sources')
-    for (const source of sources) keys(source, ['n', 'kind', 'name', 'detail', 'text', 'ref', 'url'], 'source')
-    assert.deepEqual(sources.map((s) => [s.n, s.kind]), [[7, 'mail'], [12, 'file']])
+    for (const source of sources) keys(source, ['n', 'kind', 'name', 'detail', 'text', 'ref', 'url', 'cited'], 'source')
+    assert.deepEqual(
+      sources.map((s) => [s.n, s.kind, s.cited]),
+      [
+        [7, 'mail', true],
+        [12, 'file', true],
+        [13, 'web', false],
+      ],
+    )
     const said = sent.filter((e) => e.event === 'delta').map((e) => e.data.text).join('')
     assert.ok(said.includes('[S7]') && said.includes('[S12]'), 'the text marks both')
     const [turn] = (await get(`/v0/threads/${id}`)).body.turns
@@ -428,6 +435,21 @@ try {
     const [mail, file] = sources
     assert.equal((await get(`/v0/apps/mail/items/${mail.ref.id}`)).status, 200, "the email's ref opens")
     assert.equal((await get(`/v0/apps/knowledge/items/${file.ref.id}`)).status, 200, "the file's ref opens")
+
+    // an answer that cites none of what it read still sends all of it, none cited
+    const ferry = await chat(null)
+    const read = await events(`/v0/threads/${ferry}/messages`, { text: 'when is the first ferry to the island?', client_id: 'ferry' })
+    assert.equal(read.map((e) => e.event).at(-2), 'sources', 'right before done')
+    const uncited = read.find((e) => e.event === 'sources').data.sources
+    assert.deepEqual(
+      uncited.map((s) => [s.n, s.kind, s.cited]),
+      [
+        [1, 'web', false],
+        [2, 'web', false],
+      ],
+    )
+    assert.ok(!read.some((e) => e.event === 'delta' && e.data.text.includes('[S')), 'the text marks none')
+    assert.deepEqual((await get(`/v0/threads/${ferry}`)).body.turns[0].sources, uncited, 'read back as the stream gave them')
   })
 
   await check("a step's early line: right after its show; then the same line as text, words in its place, or the next step", async () => {

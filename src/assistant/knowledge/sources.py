@@ -8,7 +8,8 @@ page's apps when there is one.
 Each piece of evidence a turn gathers is numbered by the engine, chat-wide, and
 resolved here into a piece (`piece`): ``{"n", "id", "kind", "name", "detail", "text",
 "ref", "url"}``, where `id` is the evidence id (kept so a repeat keeps its number) and
-the rest is the Source the page reads (`source`):
+the rest is the source (`source`), which the page reads with whether the answer cites
+it (`of_answer`):
 
 * `kind`: one of `KINDS`.
 * `name`: "Mark's email" when the sender is in People, else "Email from <sender>"; a
@@ -26,7 +27,8 @@ The model reads each passage after its source tag, ``[S<n>]`` (`tools.tool.tag`)
 the answer cites a piece by that tag (``[S2]``, ``[S1, S3]``, ``[S1][S3]``; ``[S1, 3]``
 is read as ``[S1, S3]``). A bare number in brackets is the answer's own text. Code only
 resolves those markers against the pieces the turn read: an unknown number names
-nothing, and a piece the answer does not mark is not cited (`cited`).
+nothing, and a piece the answer does not mark is not cited. The answer's sources are
+every piece the turn read, each with whether the answer cites it (`of_answer`).
 """
 
 import re
@@ -102,24 +104,27 @@ def unresolved(evidence, n: int) -> dict:
 
 
 def source(numbered: dict) -> dict:
-    """A piece as the page reads it: ``{"n", "kind", "name", "detail", "text", "ref",
-    "url"}``."""
+    """A piece without its evidence id: ``{"n", "kind", "name", "detail", "text", "ref",
+    "url"}``, which the page reads with ``cited`` (`of_answer`)."""
     return {key: value for key, value in numbered.items() if key != "id"}
 
 
-def cited(pieces: list[dict], text: str) -> list[dict]:
-    """The sources among `pieces` that `text` cites by their tags, in the order the text
-    first cites them (`source`). A number no piece has names nothing."""
-    by_number = {p["n"]: p for p in pieces}
-    out: list[dict] = []
-    seen: set[int] = set()
+def of_answer(pieces: list[dict], text: str) -> list[dict]:
+    """Every piece of `pieces` as a source of the answer `text` (`source`), once per
+    number, with ``cited``: whether the text cites it by its tag. The cited ones come
+    first, in the order the text first cites them; then the rest, in the order they were
+    read. A number no piece has names nothing."""
+    by_number: dict[int, dict] = {}
+    for piece in pieces:
+        by_number.setdefault(piece["n"], piece)
+    cited: list[int] = []
     for marker in _MARKER.finditer(text):
         for number in marker[1].split(","):
             n = int(number.strip().lstrip("S"))
-            if n in by_number and n not in seen:
-                seen.add(n)
-                out.append(source(by_number[n]))
-    return out
+            if n in by_number and n not in cited:
+                cited.append(n)
+    rest = [n for n in by_number if n not in cited]
+    return [{**source(by_number[n]), "cited": n in cited} for n in [*cited, *rest]]
 
 
 # ---------- one source by its kind ----------

@@ -35,17 +35,18 @@ def test_tool_grader_counts_only_real_tools_that_ran_and_did_it():
 
 def test_citation_grader_requires_the_answer_to_mark_the_page():
     # A page present only in retrieved evidence is not an inline citation — the answer
-    # must mark it (the event's sources are the ones the answer marks).
+    # must mark it (the event's sources are all the turn read, each cited or not).
     url = "https://example.com/guide"
 
-    def citations(*cited):
+    def citations(*read):
         return [
-            Event("citations", data={"ids": [url], "texts": ["t"], "sources": cited})
+            Event("citations", data={"ids": [url], "texts": ["t"], "sources": read})
         ]
 
-    page = {"n": 1, "kind": "web", "url": url}
-    memory = {"n": 2, "kind": "memory", "url": None}
+    page = {"n": 1, "kind": "web", "url": url, "cited": True}
+    memory = {"n": 2, "kind": "memory", "url": None, "cited": True}
     assert _cited_page(citations(page)) is True
+    assert _cited_page(citations({**page, "cited": False})) is False
+    assert _cited_page(citations({**page, "cited": False}, memory)) is False
     assert _cited_page(citations()) is False
-    assert _cited_page(citations(memory)) is False
     assert _cited_page([]) is False

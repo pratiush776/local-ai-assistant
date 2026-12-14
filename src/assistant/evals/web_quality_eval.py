@@ -48,15 +48,16 @@ def load_tasks() -> list[dict]:
 
 def _cited_page(events: list) -> bool:
     """Did the ANSWER inline-cite a web page? True only if a web page the turn read is
-    among the sources its answer cites: the ones it marks with their tags, as the
-    citations event's ``sources`` hold them. Checking merely that the turn read a page
-    (the event's ``ids``) credited answers that cited nothing — the page was gathered by
-    the web tool, not cited by the model (the audit's finding). The link between claim
-    and source is what we grade, so the mark must be in the answer the user reads."""
-    cited = next(
+    among the sources its answer cites: the ones it marks with their tags, ``cited`` in
+    the citations event's ``sources``. Checking merely that the turn read a page (the
+    event's ``ids``, or a source not ``cited``) credited answers that cited nothing — the
+    page was gathered by the web tool, not cited by the model (the audit's finding). The
+    link between claim and source is what we grade, so the mark must be in the answer
+    the user reads."""
+    read = next(
         (e.data.get("sources", []) for e in events if e.kind == "citations"), []
     )
-    return any(source["kind"] == "web" for source in cited)
+    return any(source["kind"] == "web" and source["cited"] for source in read)
 
 
 def run_task(task: dict) -> dict:

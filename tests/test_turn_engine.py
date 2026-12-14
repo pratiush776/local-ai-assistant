@@ -5305,9 +5305,16 @@ def kept_sources(db):
     ]
 
 
-def cited(events):
+def answer_sources(events):
+    """The answer's sources its ``citations`` event sends: (n, cited) for each."""
     [event] = [e for e in events if e.kind == "citations"]
-    return [(s["n"], s["name"]) for s in event.data["sources"]]
+    return [(s["n"], s["cited"]) for s in event.data["sources"]]
+
+
+def cited(events):
+    """The sources the answer cites, as (n, name), in the order sent."""
+    [event] = [e for e in events if e.kind == "citations"]
+    return [(s["n"], s["name"]) for s in event.data["sources"] if s["cited"]]
 
 
 def test_pieces_are_numbered_chat_wide_and_the_answer_cites_only_what_it_marks(
@@ -5325,8 +5332,9 @@ def test_pieces_are_numbered_chat_wide_and_the_answer_cites_only_what_it_marks(
     [(first_turn, pieces)] = kept_sources(db)
     assert pieces == [(1, "memory:4"), (2, "memory:5"), (3, "memory:6")]
     # in the order first marked; 9 names nothing; 2, read and marked only by a bare
-    # number (the answer's own text), is not cited
+    # number (the answer's own text), is not cited: it is sent after the cited ones
     assert cited(first) == [(3, "Saved memory"), (1, "Saved memory")]
+    assert answer_sources(first) == [(3, True), (1, True), (2, False)]
     [event] = [e for e in first if e.kind == "citations"]
     assert event.data["ids"] == ["memory:4", "memory:5", "memory:6"]
     assert event.data["texts"] == ["fact 4", "fact 5", "fact 6"]
@@ -5345,7 +5353,8 @@ def test_pieces_are_numbered_chat_wide_and_the_answer_cites_only_what_it_marks(
     second = turn(db, "and now?")
 
     assert kept_sources(db)[1][1] == [(4, "memory:7"), (1, "memory:4")]
-    assert cited(second) == [(4, "Saved memory"), (1, "Saved memory")]
+    # 2, which this turn did not read, is no source of it
+    assert answer_sources(second) == [(4, True), (1, True)]
     # read back the same as sent live
     back = engine.turns(THREAD, db_path=db)
     assert back[0]["turn_id"] == first_turn
@@ -5360,6 +5369,7 @@ def test_pieces_are_numbered_chat_wide_and_the_answer_cites_only_what_it_marks(
         "text": "fact 6",
         "ref": {"kind": "memory", "id": "memory-6"},
         "url": None,
+        "cited": True,
     }
 
 
@@ -5403,13 +5413,28 @@ def test_the_model_reads_each_passage_after_the_number_it_is_kept_with(
         [(1, "memory:4"), (2, "memory:5")],
         [(2, "memory:5"), (3, "memory:6")],
     ]
-    assert [n for n, _ in cited(second)] == [3, 2]
+    assert answer_sources(second) == [(3, True), (2, True)]
 
 
-def test_an_answer_with_no_marker_cites_nothing_and_its_pieces_are_kept(
+def test_an_answer_that_cites_one_of_two_pieces_sends_both_the_cited_first(
     model_server, db, ran
 ):
-    ran.results["search_knowledge"] = facts(1)
+    ran.results["search_knowledge"] = facts(1, 2)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
+        reply("Your copay is $20 [S2]."),
+    )
+    events = turn(db, "copay?")
+
+    assert answer_sources(events) == [(2, True), (1, False)]
+    [event] = [e for e in events if e.kind == "citations"]
+    assert engine.turns(THREAD, db_path=db)[0]["sources"] == event.data["sources"]
+
+
+def test_an_answer_with_no_marker_sends_every_piece_uncited_in_the_order_read(
+    model_server, db, ran
+):
+    ran.results["search_knowledge"] = facts(1, 2)
     model_server.script(
         final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
         reply("Your copay is $20."),
@@ -5417,8 +5442,25 @@ def test_an_answer_with_no_marker_cites_nothing_and_its_pieces_are_kept(
     events = turn(db, "copay?")
 
     assert cited(events) == []
-    assert [pieces for _, pieces in kept_sources(db)] == [[(1, "memory:1")]]
-    assert engine.turns(THREAD, db_path=db)[0]["sources"] == []
+    assert answer_sources(events) == [(1, False), (2, False)]
+    assert kinds(events)[-2:] == ["citations", "done"]
+    assert [pieces for _, pieces in kept_sources(db)] == [
+        [(1, "memory:1"), (2, "memory:2")]
+    ]
+    [event] = [e for e in events if e.kind == "citations"]
+    assert engine.turns(THREAD, db_path=db)[0]["sources"] == event.data["sources"]
+
+
+def test_a_tag_no_piece_has_cites_nothing_and_adds_no_source(model_server, db, ran):
+    ran.results["search_knowledge"] = facts(1)
+    model_server.script(
+        final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
+        reply("It is so [S9], and [2]."),
+    )
+    events = turn(db, "what?")
+
+    assert answer_sources(events) == [(1, False)]
+    assert [s["n"] for s in engine.turns(THREAD, db_path=db)[0]["sources"]] == [1]
 
 
 def test_a_turn_that_read_nothing_has_no_sources(model_server, db, ran):
@@ -5442,7 +5484,7 @@ def test_a_turn_cut_off_still_sends_and_keeps_its_sources_before_done(
 
     assert done(events).data["stopped"] == "cut_off"
     assert kinds(events)[-2:] == ["citations", "done"]
-    assert cited(events) == [(1, "Saved memory")]
+    assert answer_sources(events) == [(1, True)]
     assert [pieces for _, pieces in kept_sources(db)] == [[(1, "memory:1")]]
 
 
@@ -5466,7 +5508,8 @@ def test_a_turn_that_pauses_for_a_yes_keeps_one_set_of_sources_across_its_parts(
     assert kinds(resumed)[-2:] == ["citations", "done"]
     [(_, pieces)] = kept_sources(db)
     assert pieces == [(1, "memory:1"), (2, "memory:2"), (3, "memory:3")]
-    assert cited(resumed) == [(3, "Saved memory"), (1, "Saved memory")]
+    # what both parts read: the cited first, then 2, read in the first part
+    assert answer_sources(resumed) == [(3, True), (1, True), (2, False)]
     [event] = [e for e in resumed if e.kind == "citations"]
     assert event.data["ids"] == ["memory:1", "memory:2", "memory:3"]
     assert engine.turns(THREAD, db_path=db)[0]["sources"] == event.data["sources"]
@@ -5488,10 +5531,12 @@ def test_a_paused_turn_the_chat_moved_on_from_keeps_its_numbers(model_server, db
     # the question's turn wrote no note; its part kept what it read
     [(_, pieces)] = kept_sources(db)
     assert pieces == [(2, "memory:2"), (3, "memory:3")]
-    assert cited(events) == [(2, "Saved memory"), (3, "Saved memory")]
+    assert answer_sources(events) == [(2, True), (3, True)]
+    # read back as the streams sent them: the question's turn ended on its question,
+    # with no sources
     back = engine.turns(THREAD, db_path=db)
-    assert [s["n"] for s in back[0]["sources"]] == []
-    assert [s["n"] for s in back[1]["sources"]] == [2, 3]
+    assert back[0]["sources"] == []
+    assert [(s["n"], s["cited"]) for s in back[1]["sources"]] == [(2, True), (3, True)]
 
 
 def test_a_turn_the_surface_drops_keeps_its_sources(model_server, db, ran):

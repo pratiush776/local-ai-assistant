@@ -346,8 +346,8 @@
     text-decoration: none;
   }
 
-  /* A source's tag under the answer: one paper pill for every kind, its number, its kind's
-     icon and its name, a whole 2.75rem target. */
+  /* A source's tag under the answer: one paper pill for every kind, its number when the
+     answer cites it, its kind's icon and its name, a whole 2.75rem target. */
   .source-tag {
     display: inline-flex;
     align-items: center;
@@ -363,6 +363,10 @@
     font-size: var(--text-label);
     font-weight: var(--text-label--font-weight);
     text-align: left;
+  }
+  /* A source read and not cited, and the tag that folds the rest: the same pill, quieter. */
+  .source-tag-read {
+    color: var(--color-ink-muted);
   }
   @media (hover: hover) {
     .source-tag:is(a, button):hover {
