@@ -273,6 +273,7 @@ def test_knowledge_has_words_like_the_other_apps():
     assert (words.title, words.noun, words.nouns) == ("Knowledge", "item", "items")
     assert words.tabs == {
         "all": "All",
+        "spaces": "Spaces",
         "memories": "Memories",
         "people": "People",
         "files": "Files",
