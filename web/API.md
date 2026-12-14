@@ -237,7 +237,7 @@ the chat, the assistant can say which step a picture is on, how long its finishe
 took and how long the current one has been running. The turn does not wait for it. Its
 stream is `tool_call` and `tool_result` as for any tool, then one `job` event with the
 Job, then `done`: the backend writes no words for it, so the turn's words are whatever
-the assistant wrote itself, and the Job says whether it is under way or waits behind
+the assistant wrote itself (or the sentence before its card, below), and the Job says whether it is under way or waits behind
 others. While pictures are
 switched off (see "Switching voice and pictures"), the same request starts no job: the
 reply is `"Pictures are off. You can turn them on in Settings, under Pictures."` One
@@ -245,7 +245,12 @@ picture is drawn at a time; the others wait in the order they were asked for. Wh
 written by someone else earlier in the turn (an email, a web page, a file), it asks
 first, with the usual `decision` (`kind` `"picture"`, "Make this picture?", the
 description, the size and the quality, and no `note`); the `job` event then follows the yes, and a no starts
-nothing. The page follows the job with
+nothing. When the assistant asks for a picture or a video with no words of its own, in a
+turn that has shown none, the backend says one sentence before the card, as `delta`
+text and as that reply's text (read back as a `text` part before the `decision`, and
+read by the model on later turns): `"I wrote a prompt for your picture. Have a look
+before I draw it."`, or for a video `"I wrote a prompt for your video. Have a look before
+I make it."` Words the assistant wrote itself take its place. The page follows the job with
 `GET /v0/jobs/{job_id}` (or by reading the chat again); once it is `done`, its picture
 is in `attachment`, read like any picture of the chat
 (`GET /v0/threads/{id}/attachments/{attachment_id}`), and also in its turn's

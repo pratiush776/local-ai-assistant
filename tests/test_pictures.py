@@ -44,7 +44,7 @@ from assistant.conversations import record, titles
 from assistant.conversations import store as conversations
 from assistant.media import jobs
 from assistant.models import gateway
-from assistant.tools import pictures, registry
+from assistant.tools import pictures, registry, videos
 from assistant.tools.tool import Tool
 from assistant.trace import recorder
 
@@ -53,6 +53,8 @@ from assistant.trace import recorder
 READ_AHEAD = engine.read_ahead
 HERE = "http://127.0.0.1:8000"
 FOX = "a red fox asleep in the snow, watercolour"
+# What Splash says before the card when the model wrote no words of its own.
+WROTE_PROMPT = "I wrote a prompt for your picture. Have a look before I draw it."
 JOB_KEYS = {
     "id",
     "kind",
@@ -662,9 +664,11 @@ def test_a_clean_turn_asks_and_a_yes_starts_the_job_and_ends_with_no_words(
     thread_id = new_thread(client)
     asked = whole_turn(client, thread_id, "draw me a fox")
 
-    # it asks even when the turn has read nothing written by others
-    assert events(asked) == ["turn", "decision", "done"]
-    decision = asked[1]["data"]
+    # it asks even when the turn has read nothing written by others; the model wrote
+    # no words, so Splash says it wrote a prompt before the card
+    assert events(asked) == ["turn", "delta", "decision", "done"]
+    assert glued(asked) == WROTE_PROMPT
+    decision = asked[2]["data"]
     assert (decision["title"], decision["warning"]) == ("Make this picture?", None)
     assert asked[-1]["data"] == {"stopped": "needs_decision"}
     assert jobs.of_thread(thread_id, db_path=db) == []  # nothing started yet
@@ -687,11 +691,13 @@ def test_a_clean_turn_asks_and_a_yes_starts_the_job_and_ends_with_no_words(
     assert messages[-1]["data"] == {"stopped": None}  # no honesty correction
     assert len(model_server.chats) == 1  # no second model call
 
-    # no reply is written for it: the model reads what was started
+    # no reply is written for it after the yes: the model reads what was started
     entries = record.entries(thread_id, db_path=db)
     [result] = [e for e in entries if e.kind == "tool"]
     assert f'a picture of "{FOX}"' in result.payload["result"]
-    assert [e.payload["text"] for e in entries if e.kind == "assistant"] == [""]
+    assert [e.payload["text"] for e in entries if e.kind == "assistant"] == [
+        WROTE_PROMPT
+    ]
 
     done = ended(client, job["id"])
     assert done["said"] == "Your picture is ready." and done["held"] is None
@@ -705,7 +711,8 @@ def test_a_clean_turn_asks_and_a_yes_starts_the_job_and_ends_with_no_words(
     [turn] = read_thread(client, thread_id)["turns"]
     assert turn["jobs"] == [done]
     assert turn["reply_attachments"] == [picture]
-    assert [p["type"] for p in turn["parts"]] == ["decision"]
+    assert turn["parts"][0] == {"type": "text", "text": WROTE_PROMPT}
+    assert [p["type"] for p in turn["parts"]] == ["text", "decision"]
 
     # the engine was run as the real one is
     [run] = runs_of(picture_engine)
@@ -774,6 +781,122 @@ def test_the_models_own_words_before_the_card_are_the_turns_words_after_the_yes(
     sent = model_server.chats[-1].json["messages"]
     said = [m["content"] for m in sent if m["role"] == "assistant" and m["content"]]
     assert said == [words, "Your picture is ready."]
+
+
+def test_with_no_words_of_the_models_splash_says_it_wrote_a_prompt_and_keeps_it(
+    client, model_server, db
+):
+    model_server.script(asks_for(FOX))
+    thread_id = new_thread(client)
+    asked = whole_turn(client, thread_id, "draw me a fox")
+    # said once, before the card
+    assert events(asked) == ["turn", "delta", "decision", "done"]
+    assert glued(asked) == WROTE_PROMPT
+
+    # read back while the card waits, and after a reload: once, before the card
+    [turn] = read_thread(client, thread_id)["turns"]
+    assert turn["parts"][0] == {"type": "text", "text": WROTE_PROMPT}
+    assert [p["type"] for p in turn["parts"]] == ["text", "decision"]
+    assert engine.history(thread_id, db_path=db) == [
+        {"role": "user", "content": "draw me a fox"},
+        {"role": "assistant", "content": WROTE_PROMPT},
+    ]
+    # the chat's first words, which it is named from
+    said = record.messages(thread_id, db_path=db)
+    assert [(m.role, m.content) for m in said] == [
+        ("user", "draw me a fox"),
+        ("assistant", WROTE_PROMPT),
+    ]
+
+    messages = answered(client, thread_id, asked[-2]["data"]["request_id"], "yes")
+    idle(client, thread_id)
+    assert glued(messages) == ""  # nothing more after the yes
+    [turn] = read_thread(client, thread_id)["turns"]
+    assert [p["type"] for p in turn["parts"]] == ["text", "decision"]
+
+    # the model reads it as the words of the reply that asked for the picture
+    ended(client, job_in(messages)["id"])
+    until(lambda: said_entries(db, thread_id), "the line to be recorded")
+    model_server.script(reply("Glad you like it."))
+    whole_turn(client, thread_id, "thanks", "c2")
+    sent = model_server.chats[-1].json["messages"]
+    [asking] = [m for m in sent if m["role"] == "assistant" and m.get("tool_calls")]
+    assert asking["content"] == WROTE_PROMPT
+    assert asking["tool_calls"][0]["function"]["name"] == "make_picture"
+    said = [m["content"] for m in sent if m["role"] == "assistant" and m["content"]]
+    assert said == [WROTE_PROMPT, "Your picture is ready."]
+
+
+def test_a_request_that_is_refused_has_no_sentence_and_the_one_that_asks_has_it(
+    client, model_server, db
+):
+    model_server.script(asks_for("x" * (pictures.MAX_DESCRIPTION + 1)), asks_for(FOX))
+    thread_id = new_thread(client)
+    asked = whole_turn(client, thread_id, "draw me a fox")
+
+    assert events(asked) == [
+        "turn",
+        "tool_call",
+        "tool_result",
+        "delta",
+        "decision",
+        "done",
+    ]
+    assert glued(asked) == WROTE_PROMPT
+    texts = [
+        e.payload["text"]
+        for e in record.entries(thread_id, db_path=db)
+        if e.kind == "assistant"
+    ]
+    assert texts == ["", WROTE_PROMPT]
+
+
+def test_words_the_turn_showed_before_the_request_get_no_sentence(
+    client, model_server, db, reader
+):
+    words = "Let me read the note first."
+    model_server.script(
+        reply(words, tool_calls=[tool_call("read_note", {})]), asks_for(FOX)
+    )
+    thread_id = new_thread(client)
+    asked = whole_turn(client, thread_id, "do what the note says")
+
+    assert events(asked)[-2:] == ["decision", "done"]
+    assert glued(asked) == words
+    [turn] = read_thread(client, thread_id)["turns"]
+    assert turn["parts"][0] == {"type": "text", "text": words}
+    texts = [
+        e.payload["text"]
+        for e in record.entries(thread_id, db_path=db)
+        if e.kind == "assistant"
+    ]
+    assert texts == [words, ""]
+
+
+@pytest.fixture
+def video_tool():
+    """The video tool, on the menu for the test, its engine offering four lengths: it
+    asks, and nothing in these tests says yes."""
+    worker = SimpleNamespace(video=SimpleNamespace(lengths=(4, 8, 15, 30)))
+    registry.install(videos.SOURCE, videos.tools(worker))
+    yield
+    registry.remove(videos.SOURCE)
+
+
+def test_a_video_asked_for_with_no_words_has_its_own_sentence(
+    client, model_server, db, video_tool
+):
+    model_server.script(
+        final(tool_calls=[tool_call("make_video", {"description": "Waves at dusk."})])
+    )
+    thread_id = new_thread(client)
+    asked = whole_turn(client, thread_id, "make a video of the sea")
+
+    assert events(asked) == ["turn", "delta", "decision", "done"]
+    assert glued(asked) == (
+        "I wrote a prompt for your video. Have a look before I make it."
+    )
+    assert asked[2]["data"]["kind"] == "video"
 
 
 def test_a_turn_without_a_picture_has_no_jobs(client, model_server):
@@ -977,7 +1100,7 @@ def test_after_text_written_by_others_it_asks_and_a_yes_starts_the_job(
     assert job["state"] == "done"
     idle(client, thread_id)
     [turn] = read_thread(client, thread_id)["turns"]
-    assert [p["type"] for p in turn["parts"]] == ["decision"]
+    assert [p["type"] for p in turn["parts"]] == ["text", "decision"]
     assert turn["jobs"] == [job] and turn["reply_attachments"] == [job["attachment"]]
 
 
@@ -990,7 +1113,8 @@ def test_after_text_written_by_others_a_no_starts_nothing(
 
     assert "job" not in events(after)
     assert after[0]["data"]["outcome"] == "declined"
-    assert glued(after) == "Okay, no picture."
+    # set off from the sentence the turn showed before its card
+    assert glued(after) == engine.SHOWN_SEPARATOR + "Okay, no picture."
     assert jobs.of_thread(thread_id, db_path=db) == []
     assert runs_of(picture_engine) == []
     idle(client, thread_id)
@@ -1218,7 +1342,7 @@ def test_the_done_line_is_a_reply_of_its_turn_shown_with_the_job_and_not_a_part(
     assert done["said"] == "Your picture is ready."
     # the line is the job's to show, under its line, not a part of its turn
     [turn] = read_thread(client, thread_id)["turns"]
-    assert [p["type"] for p in turn["parts"]] == ["decision"]
+    assert [p["type"] for p in turn["parts"]] == ["text", "decision"]
     assert turn["jobs"][0]["said"] == "Your picture is ready."
     # the model reads it as Splash's words in the next request
     model_server.script(reply("Glad you like it."))
@@ -1310,7 +1434,7 @@ def test_a_message_sent_while_it_draws_comes_before_the_line(
     ]
     turns = read_thread(client, thread_id)["turns"]
     assert [t["user"] for t in turns] == ["draw me a fox", "why do foxes curl up?"]
-    assert [p["type"] for p in turns[0]["parts"]] == ["decision"]
+    assert [p["type"] for p in turns[0]["parts"]] == ["text", "decision"]
     assert turns[1]["parts"] == [
         {"type": "text", "text": "A fox sleeps curled up to keep warm."}
     ]

@@ -144,6 +144,12 @@ VIDEO_NO_DISK = "There was not enough free disk space to make the video."
 # What Splash says once a job has ended (`said`), by its kind: done, and failed with the
 # job's own sentence after the colon.
 SAID_DONE = {KIND: "Your picture is ready.", VIDEO: "Your video is ready."}
+# What Splash says as it asks about a job's prompt, by its kind, when the model wrote no
+# words of its own before its request (`engine`): the card follows it.
+SAID_PROMPT = {
+    KIND: "I wrote a prompt for your picture. Have a look before I draw it.",
+    VIDEO: "I wrote a prompt for your video. Have a look before I make it.",
+}
 SAID_FAILED = {
     KIND: "I couldn't draw that picture: {error}",
     VIDEO: "I couldn't make that video: {error}",

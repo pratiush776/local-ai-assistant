@@ -58,12 +58,16 @@
 //                  picture, which the turn's `reply_attachments` then hold. "hold" in
 //                  the message stops it once 4 of its 9 steps are finished (drawing step
 //                  5) until it is cancelled; "fail" makes it fail as its third step
-//                  ends. Each chat
+//                  ends. "paint …" is the same with no words of the model's: Splash
+//                  says it wrote a prompt ("I wrote a prompt for your picture. Have a
+//                  look before I draw it.") before the card, as the backend does. Each chat
 //                  has its own line of jobs (so a job held in one test never holds up
 //                  another's): a second picture asked for in a chat waits behind the first,
 //                  its `ahead` saying how many. `GET /v0/jobs/{id}` reads a job and
 //                  `POST /v0/jobs/{id}/cancel` cancels it; an unknown id is a 404.
-//   "video …"      (a message that starts with "video") asks first: a card of kind
+//   "video …"      (a message that starts with "video") has Splash say it wrote a
+//                  prompt ("I wrote a prompt for your video. Have a look before I make
+//                  it."), the model writing no words, then asks: a card of kind
 //                  "video" with the prompt (the message, built out long) and its length
 //                  ("8 seconds" in the message, at the nearest of 4, 8, 15 and 30; else
 //                  15). A yes sets the video to be made and says nothing: the `job` event,
@@ -131,7 +135,7 @@
 // silence for each message's words, `VOICE_READY_MS` after them, or `VOICE_LATE_MS` for a
 // message that says "late voice"). Of the
 // features (`/v0/features`), voice is not installed and pictures are installed and switched
-// on; switched off, a "draw …" message ends with the stand-in's sentence (`PICTURES_OFF`)
+// on; switched off, a "draw …" or "paint …" message ends with the stand-in's sentence (`PICTURES_OFF`)
 // and makes no picture. A switch is refused as busy as a model switch is. Of its
 // connections (`CONNECTIONS`) Gmail is connected, Google Calendar signed out, Google Drive
 // not set up, and Google Contacts connected with less than it asks for (its "Allow"). A
@@ -208,6 +212,10 @@ const JOB_FAIL_STEP = 3
 const JOB_ERROR = 'The picture engine stopped before the picture was finished.'
 /** What the model says as it asks for a picture, before its card. */
 const PICTURE_SAID = "Sure, I'll draw that for you."
+/** What Splash says before the card of a picture the model asked for with no words. */
+const PICTURE_PROMPT_SAID = 'I wrote a prompt for your picture. Have a look before I draw it.'
+/** What Splash says before the card of a video the model asked for with no words. */
+const VIDEO_PROMPT_SAID = 'I wrote a prompt for your video. Have a look before I make it.'
 /** What a turn that asks for a picture says while pictures are switched off. */
 const PICTURES_OFF = 'Pictures are off. You can turn them on in Settings, under Pictures.'
 /** The side of the pictures the stand-in makes, in pixels: they are square. */
@@ -1831,13 +1839,13 @@ function doneRowQuestion(ref) {
 }
 
 /**
- * The question before a picture ("draw …", a message that starts with "draw"), as the
+ * The question before a picture ("draw …" or "paint …", a message that starts with either), as the
  * backend asks it: its prompt is the rest of the message, at the stand-in's one size and
  * quality. A yes sets the picture to be made and says nothing.
  */
 function pictureQuestion(message) {
   const words = message
-    .replace(/^draw\b/i, '')
+    .replace(/^(draw|paint)\b/i, '')
     .replace(/\b(hold|fail)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -2065,7 +2073,7 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     return row ?? null
   }
 
-  if (/^draw\b/.test(text) && !features.pictures.on) {
+  if (/^(draw|paint)\b/.test(text) && !features.pictures.on) {
     // The stand-in while pictures are off starts nothing: it is said as any work.
     call('make_picture', 'Working…')
     at += 300
@@ -2073,13 +2081,16 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     at += 300
     say(PICTURES_OFF)
     done(null)
-  } else if (/^draw\b/.test(text)) {
-    // The model's own words, then the question: a picture always asks first, and its
-    // step is the yes's (`answerScript`).
-    say(PICTURE_SAID)
+  } else if (/^(draw|paint)\b/.test(text)) {
+    // The model's own words ("draw"), or with none ("paint") Splash's sentence that it
+    // wrote a prompt, then the question: a picture always asks first, and its step is
+    // the yes's (`answerScript`).
+    say(/^paint\b/.test(text) ? PICTURE_PROMPT_SAID : PICTURE_SAID)
     decide(pictureQuestion(message))
   } else if (/^video\b/.test(text)) {
-    // A video always asks first: its step is the yes's (`answerScript`).
+    // The model writes no words: Splash's sentence, then the question. A video always
+    // asks first: its step is the yes's (`answerScript`).
+    say(VIDEO_PROMPT_SAID)
     decide(videoQuestion(message))
   } else if (/\bgo back\b|\bclose it\b|\bgo to \w+/.test(text)) {
     // The `screen` tool, on the app the message's screen has open: back, close, or a tab.

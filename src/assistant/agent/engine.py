@@ -90,12 +90,14 @@ from assistant.context import builder
 from assistant.conversations import attachments as files
 from assistant.conversations import record
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE, Event
+from assistant.media import jobs
 from assistant.models import gateway
 from assistant.models.local import sampling_for
 from assistant.storage import APP_DB_PATH
 from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
 from assistant.tools import screen as screen_tool
+from assistant.tools import videos as video_tools
 from assistant.tools.tool import ToolResult, in_turn
 
 log = logging.getLogger(__name__)
@@ -1892,7 +1894,11 @@ def _stream(
     recorded as any reply, and the hold is released (`_release`) before any of its
     events. Any other held reply reached nobody: it is not recorded, its
     call is counted with the turn's calls that left no reply, and it comes back marked
-    ``held``."""
+    ``held``.
+
+    A reply with no words that asks for a picture or a video is recorded, and handed
+    out, with code's sentence that a prompt was written as its text (`_prompt_line`),
+    before its card is asked."""
     hold = turn.held is not None
     settings = turn.settings
     budget = settings.thinking_budget if think else 0
@@ -2029,6 +2035,9 @@ def _stream(
         )
         yield Event("model_call", data=call)
         return _Reply(text, [], result.stop_reason, cut_by, held=True)
+    prompt_line = _prompt_line(turn, text, cut_by, asked_for)
+    if prompt_line:
+        text = prompt_line
     # Recorded before the `model_call` event (and before a held reply's text is handed
     # out), so a surface that closes the generator there leaves no reply that reached
     # it unrecorded; and a held reply that is shown releases the hold at once, so such a
@@ -2047,12 +2056,49 @@ def _stream(
     turn.answer.append(text)
     if hold:
         _release(turn)
-    if hold and text:
+    if (hold and text) or prompt_line:
         if separate:
             yield Event("delta", text=SHOWN_SEPARATOR)
         yield Event("delta", text=text)
     yield Event("model_call", data=call)
     return _Reply(text, entry.payload["requests"], result.stop_reason, cut_by)
+
+
+# The kind of job each tool that makes one starts (`_prompt_line`).
+_MAKES = {picture_tools.NAME: jobs.KIND, video_tools.NAME: jobs.VIDEO}
+
+
+def _prompt_line(
+    turn: _Turn, text: str, cut_by: str | None, asked_for: list[dict]
+) -> str:
+    """The sentence code writes as the text of a reply that asks for a picture or a
+    video and has no words (`jobs.SAID_PROMPT`), so the card does not come in silence:
+    the prompt the card shows took the model a while to write. Only for a reply that
+    was not cut, in a turn that has shown no words and is not wrapping up, whose one
+    request is for such a tool and goes on to its card as `_resolve` takes it: on the
+    menu, not a repeat, its tool asks (`registry.asks`), its arguments fit
+    (`registry.check`) and no guard refuses it.
+    Else empty: the model's own words, or the error the request comes back with, are
+    what the person reads."""
+    if text.strip() or cut_by or len(asked_for) != 1 or turn.wrap_reason is not None:
+        return ""
+    [request] = asked_for
+    name, args = request["name"], request["arguments"]
+    kind = _MAKES.get(name)
+    if kind is None or _shown_parts(turn.own_entries()):
+        return ""
+    menu = {schema["function"]["name"] for schema in turn.schemas()}
+    tool = registry.get(name)
+    if name not in menu or tool is None or _repeated(turn, request):
+        return ""
+    # the stand-in while pictures are switched off has the same name and no card
+    if not registry.asks(name, args) or registry.check(name, args) is not None:
+        return ""
+    tainted = bool(_read_by(turn.own_entries()))
+    eligible = turn.trust_eligible()
+    if security.check_call(tool, args, tainted=tainted, eligible=eligible) is not None:
+        return ""
+    return jobs.SAID_PROMPT[kind]
 
 
 def _shown_after_step(

@@ -6,7 +6,8 @@ It always asks first: while a video is made, Splash puts the answering model and
 away (`media.keeper`), so nothing else runs. The card shows the whole description and the
 length. The length is one the engine offers (`machine.Video.lengths`): one given is taken
 to the nearest offered (`length`), and with none given it is `DEFAULT_SECONDS`, or the
-offered length nearest it.
+offered length nearest it. When the model wrote no words before its request, the turn
+loop says before the card that it wrote a prompt (`jobs.SAID_PROMPT`).
 
 On a yes a job is made and the turn ends with no words (the result's ``reply`` is empty):
 the job tile the page is handed (the result's ``job``) is the answer. The model reads

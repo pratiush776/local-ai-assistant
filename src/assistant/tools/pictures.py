@@ -14,7 +14,9 @@ can build on it. No time is foretold: how long a picture takes is not known in a
 
 It always asks first (its card, `_card`): a picture takes the machine for a while, and
 a planted instruction, or a picture the model was shown, could have asked for it. It
-runs only inside a turn of a chat (`tool.turn`): the job belongs to that turn.
+runs only inside a turn of a chat (`tool.turn`): the job belongs to that turn. When the
+model wrote no words before its request, the turn loop says before the card that it
+wrote a prompt (`jobs.SAID_PROMPT`).
 
 In each later request, the recorded result of a request that started a picture is
 shown as its job is at that moment (`result_lines`): waiting, the step being drawn

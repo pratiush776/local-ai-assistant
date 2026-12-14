@@ -637,6 +637,27 @@ try {
     await post(`/v0/jobs/${job.id}/cancel`)
   })
 
+  await check('asked with no words of the model, Splash says it wrote a prompt before the card', async () => {
+    const cases = [
+      ['paint a fox', 'I wrote a prompt for your picture. Have a look before I draw it.'],
+      ['video of the sea', 'I wrote a prompt for your video. Have a look before I make it.'],
+    ]
+    for (const [text, sentence] of cases) {
+      const id = await chat(null)
+      const asked = await events(`/v0/threads/${id}/messages`, { text, client_id: 'w1' })
+      const said = asked.filter((e) => e.event === 'delta').map((e) => e.data.text).join('')
+      assert.equal(said, sentence, text)
+      const names = asked.map((e) => e.event).filter((name) => name !== 'turn' && name !== 'delta')
+      assert.deepEqual(names, ['decision', 'done'], `${text}: the card after the sentence`)
+      // read back: once, before the card
+      const [turn] = (await get(`/v0/threads/${id}`)).body.turns
+      assert.deepEqual(turn.parts.map((part) => part.type), ['text', 'decision'], `${text}: read back`)
+      assert.equal(turn.parts[0].text, sentence, `${text}: read back`)
+      const { request_id: requestId } = asked.find((e) => e.event === 'decision').data
+      await events(`/v0/threads/${id}/decisions/${requestId}`, { answer: 'no' })
+    }
+  })
+
   await check('a picture job: its keys, and what Splash says once it failed', async () => {
     const id = await chat(null)
     const asked = await events(`/v0/threads/${id}/messages`, { text: 'draw a fox fail', client_id: 'p1' })

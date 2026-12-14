@@ -100,8 +100,8 @@ def name(thread_id: str, *, db_path: Path = APP_DB_PATH) -> str | None:
     answered = next((m.content for m in said if m.role == "assistant"), None)
     if asked is None:
         return None
-    # a first turn can end with no words of the assistant's (a picture drawn after a
-    # yes): the chat is then named from the user's message alone
+    # a first turn can end with no words of the assistant's (one stopped before any):
+    # the chat is then named from the user's message alone
     transcript = f"user: {asked}"
     if answered is not None:
         transcript += f"\nassistant: {answered[:REPLY_CHARS]}"
