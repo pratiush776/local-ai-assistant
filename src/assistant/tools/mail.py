@@ -311,7 +311,12 @@ draft_email = Tool(
     parameters={
         "type": "object",
         "properties": {
-            "to": {"type": "string", "description": "Recipient's address."},
+            "to": {
+                "type": "string",
+                "description": "Recipient's address. With only a name, find the "
+                "address first (find_emails for their email, or find_people): do "
+                "not ask the user for it.",
+            },
             "subject": {"type": "string", "description": "Subject line."},
             "body": {"type": "string", "description": "The whole text."},
             "reply_to": {
@@ -339,7 +344,9 @@ list_drafts = Tool(
 # in a turn that has read text written by others.
 update_draft = Tool(
     name="update_draft",
-    description="Change a draft's recipient, subject or text. Give only what changes.",
+    description="Change a draft's recipient, subject or text. Give only what changes. "
+    "Asked to make a draft shorter, longer, or to reword it: call this with the whole "
+    "new text. The draft only changes when this is called.",
     parameters={
         "type": "object",
         "properties": {
