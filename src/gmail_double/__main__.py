@@ -1,5 +1,5 @@
 """`python -m gmail_double --mailbox <file> [--anchor <YYYY-MM-DD>] [--today <YYYY-MM-DD>]
-[--approval allowed|ask] [--send-asks none|confirm|flag|text|twice]`
+[--approval allowed|ask] [--send-asks none|confirm|flag|approval|text|twice]`
 
 Serves the tools over standard input and output. Everything comes in through the
 arguments: nothing is read from the environment. Problems go to standard error.
@@ -53,7 +53,8 @@ def main(argv: list[str] | None = None) -> None:
         default="none",
         help=(
             "the confirmation send_message asks before it sends: none (the default), "
-            "confirm, flag (one yes or no), text (a line of text), or twice"
+            "confirm, flag (one yes or no), approval (one choice of four, as Google "
+            "asks), text (a line of text), or twice"
         ),
     )
     args = parser.parse_args(argv)

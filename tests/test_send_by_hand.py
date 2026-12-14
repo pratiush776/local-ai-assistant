@@ -555,8 +555,72 @@ def test_gmails_question_is_put_to_the_person_and_their_send_answers_it(
     assert sent == [Ref("draft", f"draft-{did}")]
     assert stored(did) is None
     assert len(sent_with("Sunday")) == 1
-    assert f"the confirmation for draft {did} was accepted by the person" in caplog.text
+    assert f"the question for draft {did} was accepted by the person" in caplog.text
     assert QUESTION not in caplog.text  # nothing of the question is logged
+    let_go(did)
+
+
+CHOICES = [
+    "Allow once",
+    "Always allow this tool",
+    "Don't allow",
+    "Never allow this tool",
+]
+
+
+def test_gmails_choice_is_put_to_the_person_with_its_own_options(asking, caplog):
+    """Google asks a send as one choice among four (seen on a real mailbox 2026-12-14):
+    the person is shown its options and their pick is what Gmail is answered with."""
+    asking("approval")
+    did = seed()
+
+    with caplog.at_level("INFO", logger="assistant.mcp.hub"):
+        asks = press(did)
+        assert isinstance(asks, app_view.Asks)
+        assert (asks.text, list(asks.choices)) == (QUESTION, CHOICES)
+        assert asks.page()["choices"] == [{"label": label} for label in CHOICES]
+        assert stored(did) is not None and sent_with("Sunday") == []
+        for not_an_option in ("send", "4", "-1", "one"):
+            with pytest.raises(app_view.BadRequest, match="answer"):
+                answer(did, asks, not_an_option)  # the question still waits
+        sent = answer(did, asks, "0")
+
+    assert sent == [Ref("draft", f"draft-{did}")]
+    assert stored(did) is None
+    assert len(sent_with("Sunday")) == 1
+    assert (
+        f"the question for draft {did} was answered by the person (option 1 of 4)"
+        in (caplog.text)
+    )
+    assert all(label not in caplog.text for label in CHOICES)  # none of Gmail's words
+    let_go(did)
+
+
+@pytest.mark.parametrize("pick", ["2", "3"])
+def test_an_option_that_does_not_allow_the_send_sends_nothing(asking, pick):
+    asking("approval")
+    did = seed()
+
+    asks = press(did)
+    with pytest.raises(app_view.Conflict, match="not_sent") as refused:
+        answer(did, asks, pick)
+
+    assert "declined" in refused.value.detail  # Gmail's own words for it
+    assert stored(did) is not None
+    assert sent_with("Sunday") == []
+    let_go(did)
+
+
+def test_cancel_declines_gmails_choice_and_nothing_is_sent(asking):
+    asking("approval")
+    did = seed()
+
+    asks = press(did)
+    with pytest.raises(app_view.Conflict, match="declined"):
+        answer(did, asks, "cancel")
+
+    assert stored(did) is not None
+    assert sent_with("Sunday") == []
     let_go(did)
 
 

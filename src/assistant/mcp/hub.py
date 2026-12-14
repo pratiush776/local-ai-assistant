@@ -211,13 +211,16 @@ class HandCall:
     """A call made on the person's own press in the app, not by the model: one call of
     the entry `entry` on the server `server` (`by_hand`), `about` naming what it is for
     in the log ("draft 42"). A server may ask the client a question in the middle of a
-    call (an elicitation of the protocol); for this call alone, one plain confirmation
-    (`_confirmation`) is put to the person: its words are put in `question` and the
-    call waits, at most `ANSWER_SECONDS`, for their answer in `answer` (True: yes), set
-    by whoever made the call. Not answered by then, the question is declined and
-    `answer` cancelled. `asked` once a question was put to the person; `unanswerable`
-    when the server asked something other than one plain confirmation, or a second
-    question (each declined).
+    call (an elicitation of the protocol); for this call alone, one plain question is
+    put to the person: a confirmation (`_confirmation`), or one choice among a few the
+    server names (`_choice`; Gmail asks its send this way). Its words are put in
+    `question`, the labels of a choice's options in `choices` first (None for a
+    confirmation), and the call waits, at most `ANSWER_SECONDS`, for their answer in
+    `answer`, set by whoever made the call: True for yes, the position of the option
+    picked for a choice, False for no. Not answered by then, the question is declined
+    and `answer` cancelled. `asked` once a question was put to the person;
+    `unanswerable` when the server asked something else, or a second question (each
+    declined).
 
     A call the model causes never carries one: the model acts on text written by
     others, so a yes it could reach would let that text answer a server's question in
@@ -228,7 +231,8 @@ class HandCall:
         self.entry = entry
         self.about = about
         self.question: concurrent.futures.Future[str] = concurrent.futures.Future()
-        self.answer: concurrent.futures.Future[bool] = concurrent.futures.Future()
+        self.choices: list[str] | None = None
+        self.answer: concurrent.futures.Future[bool | int] = concurrent.futures.Future()
         self.asked = False
         self.unanswerable = False
         self.taken = False  # given to a call (`_claim`)
@@ -279,10 +283,13 @@ def _claim(server: Server, entry: Entry) -> HandCall | None:
     return hand
 
 
-def _confirmation(params: Any) -> dict | None:
-    """The answer yes to a plain confirmation: a form that asks for nothing (an object
-    with no properties) is answered with nothing, one that asks for one yes or no (a
-    single boolean) with yes. None for any other question."""
+CHOICES_MOST = 6  # options of a choice put to the person; more is not a plain question
+LABEL_MOST = 80  # characters of an option's label
+
+
+def _properties(params: Any) -> dict | None:
+    """What a question's form asks for, by name; None when it is not a form of the
+    protocol's plain shape."""
     if getattr(params, "mode", None) != "form":
         return None
     schema = params.requested_schema
@@ -292,6 +299,57 @@ def _confirmation(params: Any) -> dict | None:
     if not isinstance(properties, dict):
         return None
     if not set(schema.get("required") or ()) <= set(properties):
+        return None
+    return properties
+
+
+def _options(spec: dict) -> list[tuple[Any, str]] | None:
+    """The options of a form's answer that is picked from a list, each as the value
+    the server takes and the label it gives it: an `enum` (labelled by `enumNames`
+    when it has one name per value), or a `oneOf` / `anyOf` of constants with titles.
+    None when it is no such list."""
+    values = spec.get("enum")
+    if isinstance(values, list):
+        names = spec.get("enumNames")
+        if not isinstance(names, list) or len(names) != len(values):
+            names = values
+        pairs = list(zip(values, names, strict=True))
+    else:
+        listed = spec.get("oneOf") or spec.get("anyOf")
+        if not isinstance(listed, list) or not all(
+            isinstance(option, dict) and "const" in option for option in listed
+        ):
+            return None
+        pairs = [
+            (option["const"], option.get("title", option["const"])) for option in listed
+        ]
+    if not all(type(value) in (str, int, float) for value, _ in pairs):
+        return None
+    return [(value, " ".join(str(name).split())[:LABEL_MOST]) for value, name in pairs]
+
+
+def _choice(params: Any) -> tuple[str, list[tuple[Any, str]]] | None:
+    """One choice among a few: a form whose single answer is picked from two to
+    `CHOICES_MOST` options the server names (`_options`), as the answer's name and its
+    options. None for any other question."""
+    properties = _properties(params)
+    if properties is None or len(properties) != 1:
+        return None
+    [(name, spec)] = properties.items()
+    if not isinstance(spec, dict):
+        return None
+    options = _options(spec)
+    if options is None or not 2 <= len(options) <= CHOICES_MOST:
+        return None
+    return name, options
+
+
+def _confirmation(params: Any) -> dict | None:
+    """The answer yes to a plain confirmation: a form that asks for nothing (an object
+    with no properties) is answered with nothing, one that asks for one yes or no (a
+    single boolean) with yes. None for any other question."""
+    properties = _properties(params)
+    if properties is None:
         return None
     if not properties:
         return {}
@@ -369,11 +427,12 @@ async def _answers(live: _Live, context: Any, params: Any) -> ElicitResult:
         )
         return ElicitResult(action="decline")
     content = _confirmation(params)
-    if hand.asked or content is None:
+    choice = _choice(params) if content is None else None
+    if hand.asked or (content is None and choice is None):
         hand.unanswerable = True
         log.warning(
             "%s: a question during the hand call for %s was declined: it is not one "
-            "plain confirmation (%s%s)",
+            "plain confirmation or choice (%s%s)",
             hand.server,
             hand.about,
             _shape(params),
@@ -381,23 +440,36 @@ async def _answers(live: _Live, context: Any, params: Any) -> ElicitResult:
         )
         return ElicitResult(action="decline")
     hand.asked = True
+    if choice is not None:
+        hand.choices = [label for _, label in choice[1]]
     hand.question.set_result(str(params.message))
     try:
-        yes = await asyncio.wait_for(asyncio.wrap_future(hand.answer), ANSWER_SECONDS)
+        said = await asyncio.wait_for(asyncio.wrap_future(hand.answer), ANSWER_SECONDS)
     except TimeoutError:
         # Cancelled here, so an answer that comes later is refused (`answer` is done);
         # one that came just now is taken.
-        yes = False if hand.answer.cancel() else hand.answer.result()
-    if yes:
+        said = False if hand.answer.cancel() else hand.answer.result()
+    if choice is None:
+        answer = content if said is True else None
         taken = "accepted by the person"
-    elif hand.answer.cancelled():
-        taken = "not answered in time, and declined"
     else:
-        taken = "declined by the person"
-    log.info("%s: the confirmation for %s was %s", hand.server, hand.about, taken)
-    if yes:
-        return ElicitResult(action="accept", content=content)
-    return ElicitResult(action="decline")
+        name, options = choice
+        picked = type(said) is int and 0 <= said < len(options)
+        answer = {name: options[said][0]} if picked else None
+        taken = (
+            f"answered by the person (option {said + 1} of {len(options)})"
+            if picked
+            else ""
+        )
+    if answer is None:
+        late = hand.answer.cancelled()
+        taken = (
+            "not answered in time, and declined" if late else "declined by the person"
+        )
+    log.info("%s: the question for %s was %s", hand.server, hand.about, taken)
+    if answer is None:
+        return ElicitResult(action="decline")
+    return ElicitResult(action="accept", content=answer)
 
 
 def _leaf(exc: BaseException) -> BaseException:
@@ -949,6 +1021,7 @@ class Hub:
                     failed=True,
                 )
             answering = _ANSWERING.set(hand)
+            started = time.monotonic()
             live.running += 1
             if hand is not None:
                 hand.session = client.session
@@ -959,6 +1032,18 @@ class Hub:
                     entry.tool, arguments, read_timeout_seconds=server.call_seconds
                 )
             except Exception as exc:  # noqa: BLE001 — told apart (or logged) there
+                if hand is not None:
+                    # Its kind alone: an error's message may carry the server's words.
+                    leaf = _leaf(exc)
+                    log.warning(
+                        "%s: the call made on the person's press for %s raised %s%s "
+                        "after %.1f s",
+                        server.name,
+                        hand.about,
+                        type(leaf).__name__,
+                        f" (code {leaf.code})" if isinstance(leaf, MCPError) else "",
+                        time.monotonic() - started,
+                    )
                 return self._outcome(live, entry, exc)
             finally:
                 # A question that comes after the call, or in a task the call started

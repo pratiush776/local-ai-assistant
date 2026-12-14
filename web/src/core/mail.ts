@@ -234,7 +234,7 @@ export type Leaving = (go: () => void) => boolean
  */
 export type DraftAnswer = (
   draft: OpenDraft,
-  answer: { id: string; accept: boolean; keepalive?: boolean },
+  answer: { id: string; accept: boolean; choice?: number; keepalive?: boolean },
 ) => Promise<ChangeOutcome>
 
 /**

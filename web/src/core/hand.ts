@@ -17,6 +17,12 @@
 export interface SourceAsks {
   id: string
   text: string
+  /**
+   * The labels of the options, in the source's own words, when it asks a choice among a few
+   * (Gmail's approval of a send: "Allow once", …); `null` for a plain yes or no. The answer
+   * names an option by its position.
+   */
+  choices: string[] | null
 }
 
 /**

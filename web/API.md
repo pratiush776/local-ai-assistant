@@ -915,21 +915,29 @@ the person before a delete.
   in the draft's foot, unless the draft's `confirms` is true.
 - When Gmail asks its own confirmation of the send (`confirms`), the call waits on the
   person's answer: it answers `200` `{"asks": {"id": "Xq3…", "text": "Send this email to
-  mara.quinn@example.com?"}}` and nothing is written into the chat. `text` is Gmail's
+  mara.quinn@example.com?", "choices": null}}` and nothing is written into the chat. `text` is Gmail's
   question as one line, at most 300 characters, text from outside for the person alone:
   the page shows it in the draft's foot as "Gmail asks: <text>", under "Send to <to>"
   and the subject, with Cancel and Send. It is not written into the chat, and the model
-  never reads it. The draft is held meanwhile: another `send`, an `edit` or a `delete` is
+  never reads it. Google asks a send as an approval, one choice among a few options (seen
+  on a real mailbox, 14 December 2026): `choices` is then the options in Gmail's order,
+  each `{"label": "<Gmail's own words, at most 80 characters>"}` (two to six of them;
+  `null` for a plain yes or no), and the page shows one button per option, all of one
+  weight, with Cancel, and no Send of its own: Splash does not know which option sends. The draft is held meanwhile: another `send`, an `edit` or a `delete` is
   `409` `{"error": "sending"}`.
 - `{"action": "send_answer", "text": "<the question's id>", "fields": {"answer": "send"}}`
-  (or `"cancel"`) answers it. Send goes on with the send, and its answer is the send's
+  (or `"cancel"`) answers it; a choice is answered with the position of the option
+  picked, in figures (`{"answer": "0"}` for the first), or `"cancel"`. Gmail is answered
+  with that option, and what it then does is its own (an option that does not allow the
+  send ends as `not_sent`, with Gmail's words). Send goes on with the send, and its answer is the send's
   (the line is the send's, `changed`, or a refusal of the table below); Cancel is `409`
   `{"error": "declined"}`, nothing sent, and the page closes the question saying nothing.
   A Send answered after the draft changed or went is a Cancel to Gmail, and answers
   `changed`. The question is declined, nothing sent, when it is not answered within 120
   seconds (the page sends Cancel then, and as the person leaves the draft, closes the
   island or the page goes away). Only a question Gmail asks during the person's own send
-  is ever put to them; one Splash can't answer here (not a plain yes or no) is declined.
+  is ever put to them; one Splash can't answer here (not a plain yes or no, nor one choice
+  among two to six options; or a second question in the same send) is declined.
 - A draft sent when Gmail was marked to ask and did not answers its `200` with a `note`
   for the person, shown once in the island's line: "Sent. Gmail didn't ask to confirm
   this time, so Splash will ask you itself before the next send." From then on, until
@@ -960,7 +968,7 @@ Besides the refusals above:
 | `send` that Gmail refused or failed | `409` `{"error": "not_sent"}`, with `"detail"` when Gmail said why |
 | `send` whose outcome is not known (Gmail did not answer in time, its answer was lost, gave no reason, or could not be read) | `409` `{"error": "unconfirmed"}` |
 | `edit` or `delete` while Gmail's question about the draft's send waits | `409` `{"error": "sending"}` |
-| `send_answer` with `fields` other than `{"answer": "send"}` or `{"answer": "cancel"}` | `422` `{"error": "answer"}` |
+| `send_answer` with `fields` other than `{"answer": "send"}` or `{"answer": "cancel"}` (for a choice: other than the position of one of its options, or `"cancel"`) | `422` `{"error": "answer"}` |
 | `send_answer` with no question waiting on the draft, or another question's id | `409` `{"error": "unanswered"}` |
 | `send_answer` of Cancel | `409` `{"error": "declined"}` |
 | `send` (or its `send_answer`) whose question was not answered in time | `409` `{"error": "unanswered"}` |

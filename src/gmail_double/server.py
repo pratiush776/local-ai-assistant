@@ -12,7 +12,8 @@ nothing is held back.
 
 With `send_asks` other than "none", `send_message` asks for a confirmation before it
 sends, the same way (`CONFIRMATIONS`): "confirm" asks for nothing but the answer,
-"flag" for one yes or no, "text" for a line of text, "twice" asks two "confirm"
+"flag" for one yes or no, "approval" for one choice among four as Google asks a send
+(`SEND_CHOICES`), "text" for a line of text, "twice" asks two "confirm"
 questions at once.
 Unless every question is accepted with what it asks for (yes, for "flag"), nothing is
 sent and the call's answer is an error result, `CANCELED`; also for a client that can
@@ -55,8 +56,27 @@ _TEXT = {
     "properties": {"note": {"type": "string", "title": "Add a note"}},
     "required": ["note"],
 }
+# The approval Google asks for a send (seen 2026-12-14 on a real mailbox as "a form,
+# one answer: a string of 4 choices"; its words were not recorded). The first three
+# options are the ones Google asks for held mail (`CHOICES`); the fourth is the
+# double's own stand-in for the one not known.
+SEND_CHOICES = {**CHOICES, "DENY_TOOL_ALWAYS": "Never allow this tool"}
+SENDS = ("ALLOW_ONCE", "ALLOW_TOOL_ALWAYS")  # the answers that let the send go
+_APPROVAL = {
+    "type": "object",
+    "properties": {
+        CHOICE: {
+            "enum": list(SEND_CHOICES),
+            "enumNames": list(SEND_CHOICES.values()),
+            "title": "Allow mcp to use send_message?",
+            "type": "string",
+        }
+    },
+    "required": [CHOICE],
+}
 CONFIRMATIONS = {
     "none": {},
+    "approval": {"confirm": _APPROVAL},
     "confirm": {"confirm": _NOTHING},
     "flag": {"confirm": _FLAG},
     "text": {"confirm": _TEXT},
@@ -181,6 +201,8 @@ def _confirmed(params: types.CallToolRequestParams, asked: dict[str, dict]) -> b
             if spec["type"] == "boolean" and value is not True:
                 return False
             if spec["type"] == "string" and not isinstance(value, str):
+                return False
+            if "enum" in spec and value not in SENDS:
                 return False
     return True
 

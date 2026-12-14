@@ -524,7 +524,9 @@ def _send(
         with _SENDING_LOCK:
             if not outcome.done():
                 asks = app_view.Asks(
-                    secrets.token_urlsafe(12), _one_line(hand.question.result())
+                    secrets.token_urlsafe(12),
+                    _one_line(hand.question.result()),
+                    None if hand.choices is None else tuple(hand.choices),
                 )
                 _ASKED[did] = (asks, hand, outcome, row)
                 return asks
@@ -599,33 +601,46 @@ def _sent(
 
 
 def _answer_send(did: int, asked: str | None, fields: dict | None) -> list:
-    """The person's answer to Gmail's own confirmation of the send of the draft `did`
+    """The person's answer to Gmail's own question about the send of the draft `did`
     (`app_view.Asks`, by its id `asked`): `fields` ``{"answer": "send"}`` or
-    ``{"answer": "cancel"}``. It is passed to Gmail, and the send ends as `_send`'s does
-    (a no: `Conflict` "declined"). A yes to a draft that changed or went while the
-    question waited is a no (`Conflict` "changed"): Gmail would send the text the
-    person no longer sees. Refused: no such question waits, or it was answered already
-    (`Conflict` "unanswered"; one not answered in time was declined); fields that are
-    not one of those two (`BadRequest` "answer")."""
+    ``{"answer": "cancel"}``; where Gmail asked a choice among a few options
+    (`Asks.choices`), the position of the one picked, in figures (``{"answer": "2"}``;
+    a field's value is text), or ``"cancel"``. It is passed to Gmail, and the send ends as `_send`'s does (a no:
+    `Conflict` "declined"). An answer other than cancel to a draft that changed or went
+    while the question waited is a no (`Conflict` "changed"): Gmail would send the text
+    the person no longer sees. Refused: no such question waits, or it was answered
+    already (`Conflict` "unanswered"; one not answered in time was declined); an answer
+    the question does not take (`BadRequest` "answer")."""
     answer = (fields or {}).get("answer")
-    if set(fields or {}) != {"answer"} or answer not in ("send", "cancel"):
+    if set(fields or {}) != {"answer"}:
         raise app_view.BadRequest("answer")
     with _SENDING_LOCK:
         waiting = _ASKED.get(did)
         if waiting is None or waiting[0].id != asked:
             raise app_view.Conflict("unanswered")
+        choices = waiting[0].choices
+        if choices is None:
+            taken = answer in ("send", "cancel")
+        else:
+            picked = isinstance(answer, str) and answer.isdecimal()
+            taken = (picked and int(answer) < len(choices)) or answer == "cancel"
+        if not taken:
+            raise app_view.BadRequest("answer")  # the question still waits
         del _ASKED[did]  # answered once
     _, hand, outcome, row = waiting
     now = _stored([mail.draft_ref(did).id]).get(mail.draft_ref(did).id)
     changed = now is None or now["changed"] != row["changed"]
+    said: bool | int = False
+    if answer != "cancel" and not changed:
+        said = True if choices is None else int(answer)
     try:
-        hand.answer.set_result(answer == "send" and not changed)
+        hand.answer.set_result(said)
     except concurrent.futures.InvalidStateError:
         pass  # not answered in time: declined, as the outcome says
     try:
         return outcome.result()
     except app_view.Conflict as refused:
-        if answer == "send" and changed and refused.args[0] == "declined":
+        if answer != "cancel" and changed and refused.args[0] == "declined":
             raise app_view.Conflict("changed") from None
         raise
 
