@@ -916,7 +916,7 @@ def test_a_declined_question_is_logged_by_its_shape_alone(
         "one plain confirmation (form, 1 property: string)"
     )
     # the model's call, with no hand call on its connection: at debug level only
-    assert said == [(logging.DEBUG, unfound), (logging.INFO, unanswerable)]
+    assert said == [(logging.DEBUG, unfound), (logging.WARNING, unanswerable)]
     assert "Send it?" not in caplog.text and "note" not in caplog.text
 
 

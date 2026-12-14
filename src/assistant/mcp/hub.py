@@ -320,9 +320,23 @@ def _shape(params: Any) -> str:
         spec.get("type") if isinstance(spec, dict) else None
         for spec in properties.values()
     ]
-    said = ", ".join(t if t in _TYPES else "other" for t in types)
+    said = ", ".join(
+        (t if t in _TYPES else "other") + _choices(spec)
+        for t, spec in zip(types, properties.values(), strict=True)
+    )
     count = f"{len(types)} propert{'y' if len(types) == 1 else 'ies'}"
     return f"{mode}, {count}" + (f": {said}" if said else "")
+
+
+def _choices(spec: Any) -> str:
+    """How many values a form's answer is picked from, for the log (" of 2 choices"):
+    their count alone, none of their words; nothing when it is not a choice."""
+    if not isinstance(spec, dict):
+        return ""
+    for key in ("enum", "oneOf", "anyOf"):
+        if isinstance(spec.get(key), list):
+            return f" of {len(spec[key])} choices"
+    return ""
 
 
 async def _answers(live: _Live, context: Any, params: Any) -> ElicitResult:
@@ -357,7 +371,7 @@ async def _answers(live: _Live, context: Any, params: Any) -> ElicitResult:
     content = _confirmation(params)
     if hand.asked or content is None:
         hand.unanswerable = True
-        log.info(
+        log.warning(
             "%s: a question during the hand call for %s was declined: it is not one "
             "plain confirmation (%s%s)",
             hand.server,
