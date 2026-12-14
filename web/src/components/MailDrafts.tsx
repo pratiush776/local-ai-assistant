@@ -534,7 +534,7 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
           {erasing.line ?? ''}
         </p>
       ) : (
-        foot.mode === 'actions' && foot.line !== null && <ActionsLine line={foot.line} />
+        foot.mode === 'actions' && foot.line !== null && <ActionsLine line={foot.line} detail={foot.detail} />
       )}
     </div>
   )
@@ -610,18 +610,25 @@ function InConversation({ id, when, children }: { id: string; when: string; chil
 
 /**
  * The line under a draft's actions after a send or a change was refused; a send refused for
- * Gmail's sign-in ends with the way to allow sending, in Settings.
+ * Gmail's sign-in ends with the way to allow sending, in Settings. What Gmail said of a
+ * refused send (`detail`) is a second, quieter line under it: Gmail's words as plain text,
+ * set off by a hairline as quoted, wrapping.
  */
-export function ActionsLine({ line }: { line: string }) {
+export function ActionsLine({ line, detail }: { line: string; detail?: string }) {
   return (
-    <p role="status" className="pt-2 text-meta text-ink-muted">
-      {line}
-      {line === SEND_SIGN_IN_LINE && (
-        <>
-          {' '}
-          <ConnectionsLink>Allow sending in Settings</ConnectionsLink>
-        </>
+    <div role="status" className="pt-2 text-meta text-ink-muted">
+      <p>
+        {line}
+        {line === SEND_SIGN_IN_LINE && (
+          <>
+            {' '}
+            <ConnectionsLink>Allow sending in Settings</ConnectionsLink>
+          </>
+        )}
+      </p>
+      {detail !== undefined && (
+        <p className="mt-1 border-s border-rule ps-2 wrap-break-word">Gmail said: {detail}</p>
       )}
-    </p>
+    </div>
   )
 }

@@ -2875,13 +2875,17 @@ const DRAFT_FIELDS = ['to', 'subject', 'body']
  * them (`fields`; others: `changed`), needs Gmail connected (`not_connected`), an address
  * (`to`) and a text (`body`), and deletes the draft; a subject holding "unconfirmed" or
  * "refused" is answered as Gmail's outcome not known (`unconfirmed`) or a refusal
- * (`not_sent`), the draft kept. An email takes no action (`action`). Refusals of an edit,
+ * (`not_sent`, with what Gmail said, `REFUSED_DETAIL`), the draft kept. An email takes no action (`action`). Refusals of an edit,
  * in the backend's order: `fields` that are not the three strings (`fields`), a recipient
  * that is not an address (`to`), an empty subject or text (`subject`, `body`), the draft as
  * it reads already (`unchanged`); a subject holding "meanwhile" (Splash rewrites the draft
  * first: `changed`). An edit keeps the conversation a reply answers, unless it gives another
  * subject than the conversation's: the draft is then a new email.
  */
+/** What Gmail says of a send it refuses, in the mock: a sample of its words (`detail`). */
+const REFUSED_DETAIL =
+  "Message rejected. The recipient's address was not accepted (550 5.1.1 The email account that you tried to reach does not exist)."
+
 async function actOnDraft(req, res, id) {
   const body = await readJson(req)
   if (!APPS.mail.actions.includes(body.action)) return json(res, 422, { error: 'action' })
@@ -2921,7 +2925,7 @@ async function actOnDraft(req, res, id) {
     if (!item.body.trim()) return json(res, 422, { error: 'body' })
     if (!mailConnected()) return json(res, 409, { error: 'not_connected' })
     if (item.subject.toLowerCase().includes('unconfirmed')) return json(res, 409, { error: 'unconfirmed' })
-    if (item.subject.toLowerCase().includes('refused')) return json(res, 409, { error: 'not_sent' })
+    if (item.subject.toLowerCase().includes('refused')) return json(res, 409, { error: 'not_sent', detail: REFUSED_DETAIL })
     drafts.splice(drafts.indexOf(item), 1)
     line = `You sent the email to ${item.to}.`
   } else {

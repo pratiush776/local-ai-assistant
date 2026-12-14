@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ListFeed } from '../src/components/AppList'
 import { AppShell, type RowWait } from '../src/components/AppShell'
 import { MailOpen, MailRows } from '../src/components/MailApp'
-import { DraftOpen, DraftRows, NewSubjectLine } from '../src/components/MailDrafts'
-import { createApi } from '../src/core/api'
+import { ActionsLine, DraftOpen, DraftRows, NewSubjectLine } from '../src/components/MailDrafts'
+import { ApiError, createApi } from '../src/core/api'
 import { REFUSED_LINE } from '../src/core/apps'
 import { FOOT_AT_START, footAfter, type Foot } from '../src/core/hand'
 import { listName, type Look } from '../src/core/looks'
@@ -493,6 +493,37 @@ describe("a draft's change, sent", () => {
     expect(JSON.parse(sent[1]!.body as string)).toEqual({ action: 'delete' })
     await api.act('mail', 'draft-3', 'send', 't1', undefined, fields)
     expect(JSON.parse(sent[2]!.body as string)).toEqual({ action: 'send', thread_id: 't1', fields })
+  })
+
+  it('a refused send carries what Gmail said to the line under the actions, as plain text', async () => {
+    const said = 'Invalid To header <a href="x">here</a>'
+    vi.stubGlobal('fetch', async () => Response.json({ error: 'not_sent', detail: said }, { status: 409 }))
+    const api = createApi('http://backend')
+    const thrown = await api.act('mail', 'draft-3', 'send', 't1').catch((error: unknown) => error)
+    expect(thrown).toBeInstanceOf(ApiError)
+    expect([(thrown as ApiError).error, (thrown as ApiError).detail]).toEqual(['not_sent', said])
+
+    const outcome = refusedSend('not_sent', said)
+    const sending: Foot = { mode: 'confirming', line: null, saving: true }
+    const foot = footAfter(sending, { type: 'answer', outcome })
+    expect(foot).toEqual({ mode: 'actions', line: "Gmail didn't send it. The draft is kept.", detail: said })
+    const html = renderToStaticMarkup(<ActionsLine line={foot.line ?? ''} detail={foot.mode === 'actions' ? foot.detail : undefined} />)
+    // a second line, Gmail's words as text: no link is drawn from them
+    expect(html).toContain('Gmail said: Invalid To header &lt;a href=&quot;x&quot;&gt;here&lt;/a&gt;')
+    expect(html).not.toContain('<a ')
+    expect(html.match(/<p/g)).toHaveLength(2)
+  })
+
+  it('a refusal with no words of Gmail keeps its line alone', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ error: 'unconfirmed' }, { status: 409 }))
+    const thrown = (await createApi('http://backend')
+      .act('mail', 'draft-3', 'send', 't1')
+      .catch((error: unknown) => error)) as ApiError
+    expect(thrown.detail).toBeNull()
+    expect(refusedSend('unconfirmed', thrown.detail)).toEqual({ done: false, line: UNCONFIRMED_LINE, close: true })
+    const html = renderToStaticMarkup(<ActionsLine line={UNCONFIRMED_LINE} />)
+    expect(html).not.toContain('Gmail said')
+    expect(html.match(/<p/g)).toHaveLength(1)
   })
 
   it('a draft deleted leaves the lists the page keeps of Mail, and its open item is dropped', () => {

@@ -703,6 +703,16 @@ try {
     assert.deepEqual(sentTurn.parts.at(-1), { type: 'hand', line: sent.body.line, refs: [{ kind: 'draft', id: 'draft-3' }] })
     await refused(get('/v0/apps/mail/items/draft-3'), 404, 'not_found', 'sent: gone from the drafts')
 
+    await act('draft-2', { action: 'edit', fields: { ...fields, subject: 'Refused, at last' } })
+    const before = JSON.stringify((await get(`/v0/threads/${id}`)).body)
+    const notSent = await act('draft-2', { action: 'send', fields: await shown('draft-2'), thread_id: id })
+    assert.equal(notSent.status, 409, 'Gmail refused it: status')
+    assert.equal(notSent.body.error, 'not_sent', 'Gmail refused it: word')
+    assert.ok(typeof notSent.body.detail === 'string' && notSent.body.detail.length <= 300, 'what Gmail said, one line')
+    assert.ok([...notSent.body.detail].every((c) => c.charCodeAt(0) >= 32), 'what Gmail said: no control characters')
+    assert.equal(JSON.stringify((await get(`/v0/threads/${id}`)).body), before, 'what Gmail said is not written into the chat')
+    assert.equal((await get('/v0/apps/mail/items/draft-2')).status, 200, 'refused: the draft kept')
+
     const deleted = await act('draft-1', { action: 'delete', thread_id: id })
     assert.deepEqual(deleted.body, { changed: [{ kind: 'draft', id: 'draft-1' }], line: 'You deleted the draft to landlord@example.com.' })
     await refused(get('/v0/apps/mail/items/draft-1'), 404, 'not_found', 'deleted')

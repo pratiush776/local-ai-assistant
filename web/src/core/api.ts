@@ -71,11 +71,23 @@ const NO_VOICE: VoiceAbility = {
   paces: [],
 }
 
+/**
+ * A refusal's body (`{"error": "<word>", "detail": "<text>"}`): its word, or `null` when it
+ * names none, and the source's own words for it (`detail`, Gmail's), or `null`.
+ */
+async function refusal(res: Response): Promise<{ word: string | null; detail: string | null }> {
+  const body = (await res.json().catch(() => null)) as { error?: unknown; detail?: unknown } | null
+  const word = body?.error
+  const detail = body?.detail
+  return {
+    word: typeof word === 'string' ? word : null,
+    detail: typeof detail === 'string' && detail.trim() !== '' ? detail : null,
+  }
+}
+
 /** The word of a refusal's body (`{"error": "<word>"}`), or `null` when it names none. */
 async function refusalWord(res: Response): Promise<string | null> {
-  const body: unknown = await res.json().catch(() => null)
-  const word = (body as { error?: unknown } | null)?.error
-  return typeof word === 'string' ? word : null
+  return (await refusal(res)).word
 }
 
 /** The backend refused a voice call because voice is not switched on and ready (409 `voice_off`). */
@@ -189,12 +201,15 @@ export class ApiError extends Error {
   readonly status: number
   /** The word of a refusal's body (`{"error": "not_connected"}`), when it names one. */
   readonly error: string | null
+  /** The source's own words for a refusal (a refused send: what Gmail said), when it gave any. */
+  readonly detail: string | null
 
-  constructor(status: number, message: string, error: string | null = null) {
+  constructor(status: number, message: string, error: string | null = null, detail: string | null = null) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.error = error
+    this.detail = detail
   }
 }
 
@@ -466,7 +481,8 @@ export function createApi(base: string) {
      * deleted), with the chat in
      * view (`threadId`) for its quiet line, and the person's new words for an action that
      * takes them: a memory's (`text`), or each field of an edit (`fields`). A refusal named
-     * in `ActResult` is an answer; any other throws, carrying its word (`unchanged`, `exists`, …).
+     * in `ActResult` is an answer; any other throws, carrying its word (`unchanged`, `exists`, …)
+     * and, for a refused send, what Gmail said (`detail`), when it said anything.
      */
     act: async (
       name: AppId,
@@ -491,11 +507,11 @@ export function createApi(base: string) {
         const body = (await res.json()) as { changed?: Ref[]; line?: string | null }
         return { kind: 'done', changed: body.changed ?? [], line: body.line ?? null }
       }
-      const word = await refusalWord(res)
+      const { word, detail } = await refusal(res)
       if (res.status === 409 && (word === 'waiting' || word === 'busy' || word === 'away')) {
         return { kind: 'refused', reason: word }
       }
-      throw new ApiError(res.status, `POST ${path} answered ${res.status}`, word)
+      throw new ApiError(res.status, `POST ${path} answered ${res.status}`, word, detail)
     },
 
     /**

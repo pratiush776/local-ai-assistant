@@ -499,7 +499,8 @@ export function ChatApp({
     action: 'edit' | 'delete' | 'send',
     fields?: DraftFields,
   ): Promise<ChangeOutcome> {
-    const refused = (word: string | null) => (action === 'send' ? refusedSend(word) : refusedDraft(action, word))
+    const refused = (word: string | null, detail: string | null = null) =>
+      action === 'send' ? refusedSend(word, detail) : refusedDraft(action, word)
     const on = look
     const ref = draft.ref
     // The conversation it answers, read again with it: a send adds the reply to it.
@@ -512,7 +513,7 @@ export function ChatApp({
       if (word === 'changed' || word === 'not_found') {
         void invalidateRefs(queryClient, apps, [ref, ...around])
       }
-      return refused(word)
+      return refused(word, error instanceof ApiError ? error.detail : null)
     }
     if (result.kind === 'refused') {
       if (result.reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })

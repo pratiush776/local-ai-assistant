@@ -101,11 +101,22 @@ class BadRequest(Exception):
 
 class Conflict(Exception):
     """A change the item's state refuses: 409, its ``args[0]`` the error word
-    ("changed", "exists", "away")."""
+    ("changed", "exists", "away"). `detail`, when the source refused it in words of its
+    own (Gmail's error), is those words as one line, for the person alone: the answer
+    carries them, and nothing the model reads does."""
+
+    def __init__(self, *args: object, detail: str | None = None) -> None:
+        super().__init__(*args)
+        self.detail = detail
 
 
 class Unreachable(Exception):
-    """The app's source could not be reached (Gmail): 502 ``unreachable``."""
+    """The app's source could not be reached (Gmail): 502 ``unreachable``, with
+    `detail` as `Conflict` has it."""
+
+    def __init__(self, *args: object, detail: str | None = None) -> None:
+        super().__init__(*args)
+        self.detail = detail
 
 
 class NotConnected(Exception):

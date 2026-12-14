@@ -11,17 +11,22 @@
 
 /**
  * How a change or a removal was taken: made, or not, with the line that says why (`null`:
- * none), whether the foot closes, and the field of the form the line is about, if one is.
+ * none), whether the foot closes, the field of the form the line is about, if one is, and
+ * the source's own words for the refusal (`detail`: what Gmail said of a refused send), if
+ * it gave any. `detail` is text from outside: shown to the person as plain text, never
+ * written into the chat.
  */
-export type ChangeOutcome = { done: true } | { done: false; line: string | null; close: boolean; field?: string }
+export type ChangeOutcome =
+  | { done: true }
+  | { done: false; line: string | null; close: boolean; field?: string; detail?: string }
 
 /**
- * The foot: its actions (with the line of the last change refused, or none), the form of
- * a change holding `D` (`draft`), the confirm before a removal, or the confirm before a
- * send. `saving` while the change is sent.
+ * The foot: its actions (with the line of the last change refused, or none, and the
+ * source's words for it, if any), the form of a change holding `D` (`draft`), the confirm
+ * before a removal, or the confirm before a send. `saving` while the change is sent.
  */
 export type Foot<D = string> =
-  | { mode: 'actions'; line: string | null }
+  | { mode: 'actions'; line: string | null; detail?: string }
   | { mode: 'correcting'; draft: D; line: string | null; saving: boolean }
   | { mode: 'erasing'; line: string | null; saving: boolean }
   | { mode: 'confirming'; line: string | null; saving: boolean }
@@ -59,7 +64,12 @@ export function footAfter<D>(foot: Foot<D>, event: FootEvent<D>): Foot<D> {
       return foot.mode !== 'actions' && !foot.saving ? { ...foot, line: null, saving: true } : foot
     case 'answer': {
       const { outcome } = event
-      if (outcome.done || outcome.close) return { mode: 'actions', line: outcome.done ? null : outcome.line }
+      if (outcome.done) return FOOT_AT_START
+      if (outcome.close) {
+        return outcome.detail === undefined
+          ? { mode: 'actions', line: outcome.line }
+          : { mode: 'actions', line: outcome.line, detail: outcome.detail }
+      }
       return foot.mode === 'actions' ? foot : { ...foot, line: outcome.line, saving: false }
     }
   }

@@ -18,6 +18,7 @@ Google's answers).
 """
 
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -29,6 +30,8 @@ from assistant.agent import security
 from assistant.context import builder
 from assistant.tools import mail, store
 from assistant.tools.tool import Failure, ToolResult
+
+log = logging.getLogger(__name__)
 
 LIST_TOOL = "find_emails"
 OPEN_TOOL = "read_email"
@@ -428,7 +431,8 @@ def _send(id: str, did: int, row: sqlite3.Row, fields: dict | None) -> list:
     (`Conflict` "reply"), or could not be looked up (`Unreachable`); Gmail refused
     (`Conflict` "not_sent"). Gmail's outcome not known (no answer, an answer with no
     reason, or one that could not be read): `Conflict` "unconfirmed", the draft
-    kept."""
+    kept. A refusal that carries Gmail's own words has them as its `detail`
+    (`_gmail_said`), for the person alone."""
     from assistant.mcp import hub  # the door's own hub and shaper: not at import
     from assistant.mcp.keychain import KeychainProblem
     from assistant.mcp.shapers import gmail
@@ -464,17 +468,21 @@ def _send(id: str, did: int, row: sqlite3.Row, fields: dict | None) -> list:
         if row["reply_to"]:
             thread = mail_copy.fetched(door, str(row["reply_to"]))
             if isinstance(thread, ToolResult):
+                detail = _gmail_said(did, door.server, thread)
                 if mail_copy.NOT_FOUND in thread:
-                    raise app_view.Conflict("reply")
-                raise app_view.Unreachable(str(thread))
+                    raise app_view.Conflict("reply", detail=detail)
+                raise app_view.Unreachable(str(thread), detail=detail)
             arguments["replyThreadId"] = str(row["reply_to"])
         sent = door.call(SEND_CALL, arguments)
         if isinstance(sent, ToolResult):
+            # The words of a send whose outcome is not known are the hub's, never Gmail's.
             if hub.may_have_run(door.server, sent):
                 raise app_view.Conflict("unconfirmed")
             if hub.NOT_CONNECTED in str(sent):
                 raise app_view.NotConnected(APP.name)
-            raise app_view.Conflict("not_sent")
+            raise app_view.Conflict(
+                "not_sent", detail=_gmail_said(did, door.server, sent)
+            )
         with store.connect() as conn:
             conn.execute(
                 "DELETE FROM drafts WHERE id=? AND changed IS ?",
@@ -484,6 +492,29 @@ def _send(id: str, did: int, row: sqlite3.Row, fields: dict | None) -> list:
         with _SENDING_LOCK:
             _SENDING.discard(did)
     return [mail.draft_ref(did)]
+
+
+DETAIL_MOST = 300  # characters of Gmail's words a refused send shows the person
+
+
+def _gmail_said(did: int, server: str, failed: ToolResult) -> str | None:
+    """Gmail's own words in the `failed` answer to a call a send of the draft `did`
+    made (`hub.server_said`), as one line for the person: spaces squeezed, control
+    characters taken out, at most `DETAIL_MOST` characters. Logged with the draft's id.
+    None when the words are not Gmail's, or none are left. They are text from outside:
+    they go to the page alone, never into the chat or to the model."""
+    from assistant.mcp import hub  # the door's own hub: not at import
+
+    said = hub.server_said(server, failed)
+    if said is None:
+        return None
+    line = " ".join(said.split())
+    line = "".join(c for c in line if not (ord(c) < 32 or 127 <= ord(c) < 160))
+    line = line.strip()[:DETAIL_MOST]
+    if not line:
+        return None
+    log.warning("draft %s was not sent; Gmail said: %s", did, line)
+    return line
 
 
 def _draft_id(id: str) -> int | None:

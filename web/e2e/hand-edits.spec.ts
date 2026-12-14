@@ -146,6 +146,42 @@ test('a draft edited by hand: the fields in place, saved; its quiet line in the 
   await expect(rows(page).nth(0)).toContainText('Garden plan, at last')
 })
 
+test('a send Gmail refused says so under the actions, and what Gmail said as a second line, plain and wrapping; the chat is not told', async ({ page }) => {
+  await openChat(page)
+  await openDrafts(page)
+  await rows(page).nth(1).click()
+  await button(page, 'Edit').click()
+  // The stand-in refuses a send whose subject holds "refused", with a sample of Gmail's words.
+  await field(page, 'Subject').fill('Refused plan')
+  await button(page, 'Save').click()
+  await expect(heading(page)).toHaveText('Refused plan')
+  const said = island(page).getByText(/^Gmail said: Message rejected\./)
+
+  for (const width of CONFIRM_WIDTHS) {
+    await page.setViewportSize({ width, height: HEIGHT })
+    await button(page, 'Send this email').click()
+    await button(page, 'Send').click()
+    await expect(island(page).getByText("Gmail didn't send it. The draft is kept.")).toBeVisible()
+    await expect(said).toBeVisible()
+    await expect(said).toContainText('550 5.1.1 The email account that you tried to reach does not exist')
+    await expect(said.locator('a')).toHaveCount(0)
+    // It wraps inside the island: nothing runs past its edge.
+    const fits = await said.evaluate((line) => {
+      const box = line.getBoundingClientRect()
+      const holder = line.closest('.island')!.getBoundingClientRect()
+      return box.right <= holder.right + 0.5 && line.scrollWidth <= line.clientWidth
+    })
+    expect(fits, `at ${width}`).toBe(true)
+    await expect(heading(page)).toHaveText('Refused plan')
+    await still(page)
+    await said.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(screens(), `send-refused-${width}-light.png`) })
+  }
+  // Gmail's words are for the person: on the page only in the island's line, no line of them in the chat.
+  await expect(page.getByText(/Message rejected/)).toHaveCount(1)
+  await expect(page.getByText(/Message rejected/)).toHaveText(/^Gmail said: /)
+})
+
 test('a refused edit says why under the form and puts the focus in the field it is about; Escape and Cancel drop the changes and keep the island open', async ({ page }) => {
   await openChat(page)
   await openDrafts(page)

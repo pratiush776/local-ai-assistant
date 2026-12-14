@@ -256,6 +256,9 @@ MAY_HAVE_RUN = "It may or may not have been carried out."
 NOT_ACCEPTED = "did not accept the call just now"
 BREAKS = "returned a result that does not match its own description."
 FAILED = "failed: "
+ANSWERED_WITH_AN_ERROR = "answered with an error: "
+SWITCHED_OFF = "is switched off until it is reviewed"
+ASKED = "asked for something this assistant does not provide."
 
 
 def may_have_run(server_name: str, result: ToolResult) -> bool:
@@ -267,6 +270,27 @@ def may_have_run(server_name: str, result: ToolResult) -> bool:
     text = str(result)
     ours = (f"{server_name} {NOT_ACCEPTED}", f"{server_name} {FAILED}")
     return MAY_HAVE_RUN in text or text.endswith(BREAKS) or text.startswith(ours)
+
+
+def server_said(server_name: str, result: ToolResult) -> str | None:
+    """The server's own words in the failed call `result` answers: the message of its
+    error (`_refused`), or the text of the error result it gave. None when the words are
+    the hub's: the server was not connected, the call may have run (`may_have_run`), the
+    entry is switched off, or the server asked for something."""
+    text = str(result)
+    error = f"{server_name} {ANSWERED_WITH_AN_ERROR}"
+    if text.startswith(error):
+        return text.removeprefix(error)
+    ours = (
+        NOT_CONNECTED in text
+        or may_have_run(server_name, result)
+        or (
+            text.startswith(f"This tool changed on {server_name} ")
+            and SWITCHED_OFF in text
+        )
+        or text == f"{server_name} {ASKED}"
+    )
+    return None if ours else text
 
 
 def _changes_something(entry: Entry) -> bool:
@@ -327,7 +351,7 @@ def _refused(server: Server, exc: MCPError) -> ToolResult:
             "happens again, tell the user.",
             failed=True,
         )
-    return ToolResult(f"{server.name} answered with an error: {message}", failed=True)
+    return ToolResult(f"{server.name} {ANSWERED_WITH_AN_ERROR}{message}", failed=True)
 
 
 class Hub:
@@ -695,8 +719,8 @@ class Hub:
                 return _not_connected(server, entry, reason or "still connecting")
             if not status.on:
                 return ToolResult(
-                    f"This tool changed on {server.name} and is switched off until "
-                    f"it is reviewed ({status.reason}).",
+                    f"This tool changed on {server.name} and {SWITCHED_OFF} "
+                    f"({status.reason}).",
                     failed=True,
                 )
             try:
@@ -721,10 +745,7 @@ class Hub:
             isinstance(exc, MCPError) and exc.code == INVALID_REQUEST
         )
         if asked:
-            return ToolResult(
-                f"{server.name} asked for something this assistant does not provide.",
-                failed=True,
-            )
+            return ToolResult(f"{server.name} {ASKED}", failed=True)
         if isinstance(exc, MCPError):
             return _refused(server, exc)
         if isinstance(exc, TimeoutError):

@@ -852,9 +852,9 @@ Besides the refusals above:
 | `send` of a draft sent or changed since the call read it | `409` `{"error": "changed"}` (`404` when it is gone) |
 | `send` with neither the person's Gmail nor the demo mailbox, Gmail not connected, or its sign-in not readable | `409` `{"error": "not_connected"}` |
 | `send` while Gmail's sign-in does not permit sending | `409` `{"error": "sign_in"}` |
-| `send` of a reply whose conversation Gmail no longer holds | `409` `{"error": "reply"}` |
-| `send` of a reply whose conversation could not be looked up | `502` `{"error": "unreachable"}` |
-| `send` that Gmail refused or failed | `409` `{"error": "not_sent"}` |
+| `send` of a reply whose conversation Gmail no longer holds | `409` `{"error": "reply"}`, with `"detail"` when Gmail said why |
+| `send` of a reply whose conversation could not be looked up | `502` `{"error": "unreachable"}`, with `"detail"` when Gmail said why |
+| `send` that Gmail refused or failed | `409` `{"error": "not_sent"}`, with `"detail"` when Gmail said why |
 | `send` whose outcome is not known (Gmail did not answer in time, its answer was lost, gave no reason, or could not be read) | `409` `{"error": "unconfirmed"}` |
 
 The page says a refusal under the draft's form, the field it is about taking the focus:
@@ -869,6 +869,14 @@ being sent." (`sending`), "Gmail isn't connected, so nothing was sent." (`not_co
 reach Gmail. Nothing was sent." (`unreachable`), "Gmail didn't send it. The draft is
 kept." (`not_sent`), and, for `unconfirmed` and anything else (the backend not reached
 too), "Couldn't confirm it was sent. Check Gmail before sending again."
+
+`detail` is what Gmail itself said of the refusal (`"Invalid To header"`): its words as
+one line, spaces squeezed, control characters taken out, at most 300 characters. It is
+there only when Gmail gave words of its own; a send whose outcome is not known
+(`unconfirmed`) never has it, since those words are Splash's. It is text from outside, for
+the person alone: the page shows it under the refusal's line as a second, quieter line,
+"Gmail said: <detail>", as plain text (no links), wrapping. It is not written into the
+chat, and the model never reads it; the backend logs it with the draft's id.
 
 Reminders, besides a tick, edits a reminder or deletes it, with the same checks Splash's
 own `update_reminder` makes. The call does not ask: the page asks the person before a

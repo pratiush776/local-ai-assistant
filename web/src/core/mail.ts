@@ -221,10 +221,12 @@ export const UNCONFIRMED_LINE = "Couldn't confirm it was sent. Check Gmail befor
  * (web/API.md; `null` when the backend was not reached). Every refusal closes the
  * question, so a send is asked again from the start. A draft changed meanwhile or gone is
  * read again. An outcome not known, and anything else, says to look in Gmail first: the
- * email may have gone.
+ * email may have gone. What Gmail said of it (`detail`, the refusal's own), when it said
+ * anything, goes with the line, to be shown under it.
  */
-export function refusedSend(word: string | null): ChangeOutcome {
-  const line = (said: string): ChangeOutcome => ({ done: false, line: said, close: true })
+export function refusedSend(word: string | null, detail: string | null = null): ChangeOutcome {
+  const line = (said: string): ChangeOutcome =>
+    detail === null ? { done: false, line: said, close: true } : { done: false, line: said, close: true, detail }
   switch (word) {
     case 'changed':
       return line('This draft just changed. Look at it again.')

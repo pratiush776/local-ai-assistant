@@ -978,14 +978,21 @@ _REFUSED: dict[type, tuple[int, str]] = {
 
 
 def _refused(exc: Exception) -> JSONResponse:
-    """How the call answers a provider's refusal (`app_view.NotFound`, ...)."""
+    """How the call answers a provider's refusal (`app_view.NotFound`, ...): its word,
+    and the source's own words (`detail`) when a `Conflict` or an `Unreachable` has
+    them."""
     if isinstance(exc, app_view.BadRequest):
         word = exc.args[0] if exc.args else "request"
         return JSONResponse({"error": word}, status_code=422)
     if isinstance(exc, app_view.Conflict):
-        return JSONResponse({"error": exc.args[0]}, status_code=409)
-    status, word = _REFUSED[type(exc)]
-    return JSONResponse({"error": word}, status_code=status)
+        status, word = 409, exc.args[0]
+    else:
+        status, word = _REFUSED[type(exc)]
+    body = {"error": word}
+    detail = getattr(exc, "detail", None)
+    if detail:
+        body["detail"] = detail
+    return JSONResponse(body, status_code=status)
 
 
 _PROVIDER_ERRORS = (
