@@ -40,6 +40,23 @@
  {
   "type": "function",
   "function": {
+   "name": "open_space",
+   "description": "Open one of the user's spaces and read what is in it. A space keeps the memories, people and files of one area of the user's life together, such as Health or Work. With no name, show the list of their spaces.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The space's name, such as Health. Leave it out to list the spaces."
+     }
+    },
+    "required": []
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
    "name": "list_events",
    "description": "List the user's calendar events (appointments, meetings) on a day, or on each day from date to until.",
    "parameters": {

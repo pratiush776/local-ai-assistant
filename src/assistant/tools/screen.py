@@ -174,7 +174,7 @@ def _back(seen: snapshot.Snapshot) -> ToolResult:
     return ToolResult(said, data={"shown": shown, "answer": answer})
 
 
-def _shown(app: str, tab: str | None, answer: str) -> ToolResult:
+def show_list(app: str, tab: str | None, answer: str) -> ToolResult:
     """The first batch of the list of the tab `tab` of `app` (None: the one list of an
     app with no tabs), nothing open, `answer` the turn's answer; the model is told how
     many rows it shows, as by a list tool (`App.shown`), in the tab's own words
@@ -215,7 +215,7 @@ def _switch(seen: snapshot.Snapshot, tab: object) -> ToolResult:
             failed=True,
         )
     [named] = chosen
-    return _shown(seen.app, named, SWITCHED.format(tab=moves[named]))
+    return show_list(seen.app, named, SWITCHED.format(tab=moves[named]))
 
 
 def _open(app: object) -> ToolResult:
@@ -230,7 +230,7 @@ def _open(app: object) -> ToolResult:
         return ToolResult(UNKNOWN_APP.format(app=said, apps=_apps()), failed=True)
     [named] = chosen
     first = next(iter(_moves(named)), None)
-    return _shown(named, first, OPENED.format(title=apps.APPS[named].title))
+    return show_list(named, first, OPENED.format(title=apps.APPS[named].title))
 
 
 def _number(number: object) -> int | None:

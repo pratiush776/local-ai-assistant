@@ -16,6 +16,7 @@ from contextlib import closing
 import pytest
 import test_api_app
 import test_knowledge_view
+from fake_model_server import final, reply, tool_call
 from test_knowledge_view import (
     a_chat_with_a_turn,
     act,
@@ -24,6 +25,7 @@ from test_knowledge_view import (
     memory,
     person,
 )
+from test_snapshot import turn
 
 from assistant import app_view, ingest, knowledge_view
 from assistant.agent import snapshot
@@ -34,7 +36,8 @@ from assistant.media.keeper import Keeper
 from assistant.memory import store as memory_store
 from assistant.people import store as people
 from assistant.spaces import store as spaces
-from assistant.tools import screen
+from assistant.tools import registry, screen
+from assistant.tools import spaces as space_tool
 
 db = test_api_app.db
 start = test_api_app.start
@@ -868,3 +871,130 @@ def test_a_screen_naming_a_space_is_taken(client, db, knowledge):
     assert got is not None
     assert got.what == app_view.What("spaces", None, "spaces")
     assert got.open == Ref("space", health)
+
+
+# ---------- open_space: a space opened by its name, when the person asks ----------
+
+
+def asked_to_open(**args):
+    return final(tool_calls=[tool_call("open_space", args)])
+
+
+@pytest.mark.parametrize(
+    "said", ["Health", "health", "my health space", " the HEALTH "]
+)
+def test_open_space_opens_the_space_a_person_names(client, db, knowledge, said):
+    made(client, "Moving house")
+    health = made(client, "Health", "Doctor visits and running")
+
+    opened = space_tool.open_named(said)
+
+    assert opened == "The space Health is open on the screen."
+    assert not opened.failed
+    shown = opened.data["shown"]
+    assert shown["app"] == "knowledge"
+    assert shown["what"] == app_view.What("spaces", None, "spaces")
+    assert shown["open"] == Ref("space", health)
+    # beside the list of the spaces, in its order: the most recently changed first
+    first, pos = shown["rows"][0]
+    assert (first.id, pos) == (health, 1)
+    assert len(shown["rows"]) == 2
+    assert "answer" not in opened.data  # the model answers from the space's text
+
+
+def test_open_space_with_no_name_shows_the_list_of_the_spaces(client, db, knowledge):
+    health = made(client, "Health")
+
+    for name in (None, "", "  "):
+        listed = space_tool.open_named(name)
+        assert listed == (
+            "Knowledge is now open on the screen, showing 1 space (spaces). The user "
+            "can see them. Do not read them out."
+        )
+        assert listed.data["shown"]["rows"] == [(Ref("space", health), 1)]
+        assert listed.data["shown"]["open"] is None
+
+
+def test_open_space_names_the_spaces_when_the_name_fits_none(client, db, knowledge):
+    none = space_tool.open_named("Health")
+    assert none.failed
+    assert none == (
+        "The user has no spaces yet. They make one in Knowledge, on its Spaces tab."
+    )
+    assert none.data is None
+
+    made(client, "Health")
+    made(client, "Moving house")
+    unknown = space_tool.open_named("money")
+
+    assert unknown.failed
+    assert unknown == (
+        'The user has no space called "money". Their spaces: Moving house, Health.'
+    )
+
+
+def test_open_space_takes_a_word_of_the_name_and_asks_when_two_fit(
+    client, db, knowledge
+):
+    made(client, "Work projects")
+    house = made(client, "Moving house")
+    made(client, "Side projects")
+
+    assert space_tool.open_named("house").data["shown"]["open"] == Ref("space", house)
+    several = space_tool.open_named("my projects")
+    assert several.failed
+    assert several == (
+        '"my projects" fits more than one space: Side projects, Work projects. '
+        "Ask which one."
+    )
+
+
+def test_open_space_opens_an_archived_space_only_when_no_active_one_fits(
+    client, db, knowledge
+):
+    old = made(client, "Health 2025")
+    assert act(client, old, action="archive").status_code == 200
+
+    assert space_tool.open_named("health").data["shown"]["open"] == Ref("space", old)
+
+    health = made(client, "Health")
+    assert space_tool.open_named("health").data["shown"]["open"] == Ref("space", health)
+
+
+def test_asked_what_is_in_a_space_the_model_reads_it_and_the_page_shows_it(
+    db, knowledge, model_server
+):
+    # the stores straight, with no app: its tests' set-up runs no real tool
+    kept = spaces.make("Health", "Doctor visits and running", path=db)
+    health = f"space-{kept.id}"
+    mid = memory(db, "The user's knee hurts after 3 km")
+    spaces.file(kept.id, "memory", str(mid), by="person", path=db)
+    model_server.script(
+        asked_to_open(name="health"),
+        reply("It holds one memory: your knee hurts after 3 km."),
+    )
+
+    events = turn(db, "what's in my health space?")
+
+    [show] = [e.data for e in events if e.kind == "show"]
+    assert show["app"] == "knowledge"
+    # the page is sent the space opened, as a click on its row opens it
+    assert show["open"]["ref"] == {"kind": "space", "id": health}
+    assert show["open"]["title"] == "Health"
+    assert show["what"] == {"tab": "spaces", "q": None, "label": "spaces"}
+    # the model's own answer ends the turn: code writes no line over it
+    answer = "".join(e.text for e in events if e.kind == "delta")
+    assert answer == "It holds one memory: your knee hurts after 3 km."
+    # its second request holds the space as the screen shows it
+    read = json.dumps(model_server.chats[1].json["messages"])
+    assert "The space Health is open on the screen." in read
+    assert "space | Health" in read
+    assert "The user's knee hurts after 3 km" in read
+
+
+def test_open_space_never_asks_and_is_on_the_menu_beside_the_searches():
+    tool = registry.get("open_space")
+    assert tool is space_tool.open_space
+    assert tool.asks is False and tool.outside_text is False
+    names = [entry["function"]["name"] for entry in registry.menu()]
+    assert names[:3] == ["search_knowledge", "deep_search", "open_space"]
