@@ -2215,7 +2215,7 @@ def create_app(
         ``voice_off`` while voice is not switched on or its engines are not loaded;
         ``busy`` while a turn runs in its chat or its chat's answer is still being
         spoken; ``spoken`` once it was read aloud."""
-        job = media_jobs.get(job_id, db_path=db_path)
+        job = await asyncio.to_thread(media_jobs.get, job_id, db_path=db_path)
         line = None if job is None else media_jobs.said(job)
         if line is None or not speaking:
             return _not_found()

@@ -28,7 +28,6 @@ unknown number names nothing, and a piece the answer does not mark is not cited
 (`cited`).
 """
 
-import logging
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -39,8 +38,6 @@ from assistant.ingest import documents
 from assistant.knowledge import rag
 from assistant.storage import APP_DB_PATH
 from assistant.tools import when
-
-log = logging.getLogger(__name__)
 
 KINDS = ("mail", "file", "memory", "person", "chat", "web")
 TEXT_CHARS = 1_500  # the most of a passage a source keeps
