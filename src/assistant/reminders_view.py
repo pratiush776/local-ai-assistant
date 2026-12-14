@@ -15,7 +15,6 @@ text, never by an id the model could take for a row's number, and brings its fac
 which the model reads as the turn's reply once the user said yes to it (`said`).
 """
 
-import json
 import re
 import sqlite3
 from collections.abc import Sequence
@@ -199,27 +198,6 @@ def _what(asked: _Asked, tab: str | None) -> str:
     return days or "not done"
 
 
-def _cursor(row: sqlite3.Row, following: int) -> str:
-    """The cursor of the batch after `row`, which starts at position `following`."""
-    return json.dumps([*_place(row), following])
-
-
-def _after(cursor: str | None) -> tuple[tuple[str, str, int] | None, int]:
-    """The place a cursor of `_cursor` holds (None for no cursor) and the position
-    its batch starts at. Any other is a `BadRequest` ("cursor")."""
-    if cursor is None:
-        return None, 1
-    try:
-        day, at, rid, first = json.loads(cursor)
-    except (ValueError, TypeError):
-        raise BadRequest("cursor") from None
-    if not (isinstance(day, str) and isinstance(at, str) and type(rid) is int):
-        raise BadRequest("cursor")
-    if type(first) is not int or first < 1:
-        raise BadRequest("cursor")
-    return (day, at, rid), first
-
-
 def reminder_id(id: str) -> int | None:
     """A reminder's id as stored, from its ref's id ("42"); None when it is none."""
     return int(id) if re.fullmatch(r"[0-9]+", id) else None
@@ -261,7 +239,7 @@ class Reminders:
         tab = next(iter(TABS)) if tab is None else tab
         if tab not in TABS:
             raise BadRequest("tab")
-        after, first = _after(cursor)
+        after, first = app_view.place(cursor, (str, str, int))
         found = _found(_tab_asked(tab), tab)
         if after is not None:
             found = [row for row in found if _place(row) > after]
@@ -269,7 +247,7 @@ class Reminders:
         more = len(found) > BATCH
         return Listed(
             tuple(_item(row) for row in batch),
-            _cursor(batch[-1], first + len(batch)) if more else None,
+            app_view.cursor(_place(batch[-1]), first + len(batch)) if more else None,
             LABELS[tab],
             first=first,
         )

@@ -18,7 +18,6 @@ Google's answers).
 """
 
 import concurrent.futures
-import json
 import logging
 import re
 import secrets
@@ -200,8 +199,8 @@ class Provider:
         batch = found[:BATCH]
         following: str | None = None
         if len(found) > BATCH:
-            place = [*mail_copy.place(batch[-1]), first + len(batch)]
-            following = COPIED + json.dumps(place)
+            place = mail_copy.place(batch[-1])
+            following = COPIED + app_view.cursor(place, first + len(batch))
         elif kept >= mail_copy.WINDOW:  # Gmail's list goes on past a full window
             following = f"{PAST}{first + len(batch)}"
         return app_view.Listed(_items(batch), following, what, first=first)
@@ -708,8 +707,8 @@ def _draft_item(row) -> app_view.Item:
 
 def _drafts(cursor: str | None) -> app_view.Listed:
     """One batch of the Drafts tab: the drafts, newest change first (a tie: the newest
-    id first), from the cursor's place on (`_after`), `BATCH` at a time."""
-    after, first = _after(cursor)
+    id first), from the cursor's place on, `BATCH` at a time."""
+    after, first = app_view.place(cursor, (str, int))
     store.ensure_ready()
     found = mail.drafts()
     if after is not None:
@@ -718,7 +717,8 @@ def _drafts(cursor: str | None) -> app_view.Listed:
     following = None
     if len(found) > BATCH:
         last = batch[-1]
-        following = json.dumps([str(last["changed"]), last["id"], first + len(batch)])
+        place = (str(last["changed"]), last["id"])
+        following = app_view.cursor(place, first + len(batch))
     return app_view.Listed(
         tuple(_draft_item(row) for row in batch), following, DRAFTS_LABEL, first=first
     )
@@ -772,22 +772,6 @@ def opened_draft(said: str, draft_id: int) -> ToolResult:
         "open": mail.draft_ref(draft_id),
     }
     return ToolResult(f"{said}\n\n{OPENED_DRAFT}", data={"shown": shown})
-
-
-def _after(cursor: str | None) -> tuple[tuple[str, int] | None, int]:
-    """The place a Drafts cursor holds (None for no cursor) and the position its batch
-    starts at. Any other is a `BadRequest` ("cursor")."""
-    if cursor is None:
-        return None, 1
-    try:
-        changed, did, first = json.loads(cursor)
-    except (ValueError, TypeError):
-        raise app_view.BadRequest("cursor") from None
-    if not (isinstance(changed, str) and type(did) is int and type(first) is int):
-        raise app_view.BadRequest("cursor")
-    if first < 1:
-        raise app_view.BadRequest("cursor")
-    return (changed, did), first
 
 
 def _opened_draft(id: str) -> dict:
@@ -918,15 +902,7 @@ def _copied(cursor: str | None) -> tuple[tuple[int, str] | None, int]:
     batch starts at. Any other is a `BadRequest` ("cursor")."""
     if cursor is None:
         return None, 1
-    try:
-        newest, id, first = json.loads(cursor[len(COPIED) :])
-    except (ValueError, TypeError):
-        raise app_view.BadRequest("cursor") from None
-    if not (type(newest) is int and isinstance(id, str) and type(first) is int):
-        raise app_view.BadRequest("cursor")
-    if first < 1:
-        raise app_view.BadRequest("cursor")
-    return (newest, id), first
+    return app_view.place(cursor[len(COPIED) :], (int, str))
 
 
 def _past(cursor: str) -> int:

@@ -19,7 +19,6 @@ its fact line, which the model reads as the turn's reply once the user said yes 
 """
 
 import datetime as dt
-import json
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -221,29 +220,6 @@ def _one_day(what: What | None) -> bool:
     return what.q is None and what.label.startswith("on ")
 
 
-def _cursor(row: sqlite3.Row, following: int) -> str:
-    """The cursor of the batch after `row`, which starts at position `following`."""
-    return json.dumps([*_place(row), following])
-
-
-def _after(cursor: str | None) -> tuple[tuple[str, int, str] | None, int]:
-    """The place a cursor of `_cursor` holds (None for no cursor) and the position
-    its batch starts at. Any other is a `BadRequest` ("cursor")."""
-    if cursor is None:
-        return None, 1
-    try:
-        start, number, event_id, first = json.loads(cursor)
-    except (ValueError, TypeError):
-        raise BadRequest("cursor") from None
-    if not (
-        isinstance(start, str) and type(number) is int and isinstance(event_id, str)
-    ):
-        raise BadRequest("cursor")
-    if type(first) is not int or first < 1:
-        raise BadRequest("cursor")
-    return (start, number, event_id), first
-
-
 class Calendar:
     """Calendar's provider (`app_view.Provider`)."""
 
@@ -264,7 +240,7 @@ class Calendar:
         tab = next(iter(TABS)) if tab is None else tab
         if tab not in TABS:
             raise BadRequest("tab")
-        after, first = _after(cursor)
+        after, first = app_view.place(cursor, (str, int, str))
         asked = _tab_asked(tab)
         found = _found(asked)
         if after is not None:
@@ -274,7 +250,7 @@ class Calendar:
         one_day = asked.first == asked.last
         return Listed(
             tuple(_item(row, one_day) for row in batch),
-            _cursor(batch[-1], first + len(batch)) if more else None,
+            app_view.cursor(_place(batch[-1]), first + len(batch)) if more else None,
             LABELS[tab],
             first=first,
         )

@@ -35,7 +35,7 @@ from pathlib import Path
 
 import httpx
 
-from assistant import ingest
+from assistant import app_view, ingest
 from assistant.app_view import (
     App,
     BadRequest,
@@ -427,28 +427,6 @@ def _entries(read: _Read) -> list[_Entry]:
     return found
 
 
-def _cursor(place: tuple[str, str, str], following: int) -> str:
-    """The cursor of the batch after the row at `place`, which starts at position
-    `following`."""
-    return json.dumps([*place, following])
-
-
-def _after(cursor: str | None) -> tuple[tuple[str, str, str] | None, int]:
-    """The place a cursor of `_cursor` holds (None for no cursor) and the position
-    its batch starts at. Any other is a `BadRequest` ("cursor")."""
-    if cursor is None:
-        return None, 1
-    try:
-        date, kind, key, first = json.loads(cursor)
-    except (ValueError, TypeError):
-        raise BadRequest("cursor") from None
-    if not all(isinstance(part, str) for part in (date, kind, key)):
-        raise BadRequest("cursor")
-    if type(first) is not int or first < 1:
-        raise BadRequest("cursor")
-    return (date, kind, key), first
-
-
 # ---------- an item opened ----------
 
 
@@ -703,7 +681,7 @@ class Knowledge:
             kinds = TAB_KINDS[tab]
         else:
             what = SEARCHED.format(q=plain(q))
-        after, first = _after(cursor)
+        after, first = app_view.place(cursor, (str, str, str))
         found = [
             entry for entry in _entries(_Read(self.db_path)) if entry.place[1] in kinds
         ]
@@ -721,7 +699,7 @@ class Knowledge:
         more = len(found) > BATCH
         return Listed(
             tuple(entry.row() for entry in batch),
-            _cursor(batch[-1].place, first + len(batch)) if more else None,
+            app_view.cursor(batch[-1].place, first + len(batch)) if more else None,
             what,
             first=first,
         )

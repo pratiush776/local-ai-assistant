@@ -15,6 +15,7 @@ Imports nothing of the package, so the app modules, the conversation
 (`agent.snapshot`) and the web calls can all use it.
 """
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -196,6 +197,32 @@ class Provider(Protocol):
         `fields` the new values of an item's fields for an edit (a draft's, a
         reminder's); an action that takes neither leaves them unread."""
         ...
+
+
+def cursor(place: Sequence, following: int) -> str:
+    """The cursor of a list's next batch (`Listed.next`) as an app keeps it in its
+    own order: the place of the last item given (`place`, the values the list is
+    ordered by) and the position the next batch starts at (`following`), as JSON."""
+    return json.dumps([*place, following])
+
+
+def place(cursor: str | None, shape: tuple[type, ...]) -> tuple[tuple | None, int]:
+    """The place a cursor made by `cursor` holds, its values of the types `shape`
+    names, in order (None for no cursor), and the position its batch starts at (1 for
+    no cursor). Any other is a `BadRequest` ("cursor")."""
+    if cursor is None:
+        return None, 1
+    try:
+        *at, first = json.loads(cursor)
+    except (ValueError, TypeError):
+        raise BadRequest("cursor") from None
+    if len(at) != len(shape) or any(
+        type(value) is not kind for value, kind in zip(at, shape, strict=True)
+    ):
+        raise BadRequest("cursor")
+    if type(first) is not int or first < 1:
+        raise BadRequest("cursor")
+    return tuple(at), first
 
 
 def plain(text: str) -> str:
