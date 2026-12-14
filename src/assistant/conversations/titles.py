@@ -89,17 +89,22 @@ def in_the_users_script(title: str, asked: str) -> bool:
 
 
 def name(thread_id: str, *, db_path: Path = APP_DB_PATH) -> str | None:
-    """A written name for the chat, from its first user message and its first reply;
-    None when the chat has no reply with text yet, or the model's name is not usable
+    """A written name for the chat, from its first user message and its first reply
+    (the message alone when no reply has text); None when the chat has no user message
+    yet, or the model's name is not usable
     (not the JSON asked for, not kept by `clean`, or written in a script the person's
     message does not use). A failed call to the model raises (the gateway's errors), and
     so does one that gave the model to a person's call (`gateway.Preempted`)."""
     said = record.messages(thread_id, db_path=db_path)
     asked = next((m.content for m in said if m.role == "user"), None)
     answered = next((m.content for m in said if m.role == "assistant"), None)
-    if asked is None or answered is None:
+    if asked is None:
         return None
-    transcript = f"user: {asked}\nassistant: {answered[:REPLY_CHARS]}"
+    # a first turn can end with no words of the assistant's (a picture drawn after a
+    # yes): the chat is then named from the user's message alone
+    transcript = f"user: {asked}"
+    if answered is not None:
+        transcript += f"\nassistant: {answered[:REPLY_CHARS]}"
     reply = gateway.chat(
         [
             {"role": "system", "content": INSTRUCTIONS},

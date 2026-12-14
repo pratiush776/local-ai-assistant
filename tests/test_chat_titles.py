@@ -125,9 +125,19 @@ def test_it_names_from_the_first_message_and_the_first_reply_with_text(
     assert "second" not in content
 
 
-def test_no_reply_with_text_yet_is_no_name_and_no_call(db, model_server):
-    tid = chat(db, "hello?")
-    assert titles.name(tid, db_path=db) is None
+def test_no_reply_with_text_is_named_from_the_message_alone(db, model_server):
+    # a first turn can end with no words of the assistant's (a picture after a yes)
+    tid = chat(db, "draw a fox in the snow")
+    model_server.script(named("Fox in the snow"))
+
+    assert titles.name(tid, db_path=db) == "Fox in the snow"
+
+    content = model_server.chats[0].json["messages"][1]["content"]
+    assert "user: draw a fox in the snow" in content
+    assert "assistant:" not in content
+
+
+def test_no_such_chat_is_no_name_and_no_call(db, model_server):
     assert titles.name("no-such-thread", db_path=db) is None
     assert model_server.chats == []
 
