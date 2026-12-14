@@ -1,27 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import { ChatApp } from '../components/ChatApp'
 import { Composer, MESSAGE_FIELD_ID, type MessageOptions } from '../components/Composer'
-import { DayView } from '../components/DayView'
 import { Island } from '../components/Island'
 import { Splash } from '../components/Splash'
 import { appName, fitsContent } from '../core/apps'
-import { dayLook, dayPart, hasDay, TODAY, waitingPath, type Day } from '../core/day'
 import { NEW_CHAT } from '../core/looks'
 import { greeting } from '../core/time'
-import type { CalendarRow, ReminderRow, Screen } from '../core/types'
+import type { Screen } from '../core/types'
 import {
   AWAY_PLACEHOLDER,
   createChat,
-  itemsQuery,
   refusedAsAway,
-  rowsOf,
   useLook,
   useMessagesWait,
   threadsQuery,
   useReplyVoice,
-  waitingQuery,
   useServices,
 } from '../services'
 import { useIsland } from '../theme/island'
@@ -35,8 +30,8 @@ const SUGGESTIONS = [
 ]
 
 /**
- * `/`: the greeting with Splash beside it, the person's day under it while there is one
- * (DayView), the composer and three suggestions, centred together. The greeting, the composer's outer edge and the first suggestion share one left
+ * `/`: the greeting with Splash beside it, the composer and three suggestions, centred
+ * together. The greeting, the composer's outer edge and the first suggestion share one left
  * edge. An app opened here opens in the screen's own island, with no chat made (Shell), and
  * the screen takes a chat's layout while it is open: the composer sits at the bottom where a chat has it, with
  * Splash at home on it, and Splash island grows from that home and comes back to it. The
@@ -66,23 +61,7 @@ export function NewChat() {
   const words = useRef<HTMLHeadingElement>(null)
   const greeterPlace = useRef<HTMLSpanElement>(null)
   const suggestions = useRef<HTMLDivElement>(null)
-  const dayPlace = useRef<HTMLDivElement>(null)
-  const [opened] = useState(() => new Date())
-  const hello = greeting(opened) // by the hour the screen opened
-
-  // The day under the greeting, from the lists the island shows (the same kept lists) and
-  // the questions waiting. A part not read, or whose read failed, is left out, unsaid.
-  const events = useInfiniteQuery(itemsQuery(api, 'calendar', TODAY))
-  const due = useInfiniteQuery(itemsQuery(api, 'reminders', TODAY))
-  const asked = useQuery(waitingQuery(api))
-  const day: Day = {
-    events: dayPart(events.isError ? null : rowsOf<CalendarRow>(events.data), events.hasNextPage),
-    reminders: dayPart(due.isError ? null : rowsOf<ReminderRow>(due.data), due.hasNextPage),
-    waiting: dayPart(asked.isError ? null : (asked.data ?? null)),
-  }
-  const hasDayRows = hasDay(day)
-  // The day is the one of the lists' last read, so a screen left open overnight names the new one.
-  const readAt = new Date(Math.max(opened.getTime(), events.dataUpdatedAt, due.dataUpdatedAt, asked.dataUpdatedAt))
+  const [hello] = useState(() => greeting(new Date())) // by the hour the screen opened
 
   // The screen's app, in the island, drawn as a chat's is (Conversation): open exactly
   // while the screen has a look; as it was when you arrived it is drawn without the morph.
@@ -98,7 +77,7 @@ export function NewChat() {
   const parts = (): Parts | null => {
     const steps = [words.current, greeterPlace.current, suggestions.current]
     if (!box.current || !steps.every((step) => step !== null)) return null
-    return { box: box.current, steps: dayPlace.current ? [...steps, dayPlace.current] : steps }
+    return { box: box.current, steps }
   }
 
   // Into a chat's layout the parts move before the island measures Splash at home, so it
@@ -221,7 +200,7 @@ export function NewChat() {
   return (
     <>
       {/* In a chat's layout the composer sits on the bottom edge as a chat's does (its
-          margins), and nothing here scrolls. Centred, a day taller than the window starts
+          margins), and nothing here scrolls. Centred, a screen taller than the window starts
           at the top and scrolls (`safe`), never cut off above. */}
       <div
         ref={scroller}
@@ -247,23 +226,6 @@ export function NewChat() {
               />
             </span>
           </div>
-
-          {/* The day, between the greeting and the message box while there is one. In a
-              chat's layout it steps out of the way with the greeting, out of the flow. */}
-          {hasDayRows && (
-            <div
-              ref={dayPlace}
-              inert={chat}
-              className={chat ? 'absolute inset-x-0 bottom-full opacity-0' : undefined}
-            >
-              <DayView
-                day={day}
-                now={readAt}
-                onOpen={(app) => looks.set(NEW_CHAT, dayLook(app))}
-                onChat={(question) => void navigate(waitingPath(question))}
-              />
-            </div>
-          )}
 
           {/* The message box, one element in both layouts. `relative`: Splash's home is
               placed against it, drawn while the island is out or on its way home. */}

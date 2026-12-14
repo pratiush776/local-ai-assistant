@@ -15,8 +15,6 @@ export type Layout = 'welcome' | 'chat'
 const DRIFT_REM = 1.25
 /** Between the greeting, Splash beside it and the suggestions, each in turn. */
 const STAGGER_MS = 40
-/** The turn of the last of those three: the day, after them, leaves and comes back with the suggestions. */
-const LAST_TURN = 2
 /** The part of Splash island's opening over which they leave. */
 const LEAVE_SHARE = 0.4
 /** The part of its closing over which they come back. */
@@ -34,7 +32,7 @@ export interface Parts {
   box: HTMLElement
   /**
    * What steps out of the way in a chat's layout, in the order it leaves and comes back:
-   * the greeting, Splash beside it, the suggestions, and the day while it is drawn.
+   * the greeting, Splash beside it, the suggestions.
    */
   steps: HTMLElement[]
 }
@@ -69,8 +67,7 @@ export function relayout(into: Layout, { box, steps }: Parts, start: Before, scr
     const fade = { duration: motionMs('--motion-fast'), easing: 'linear' }
     moves.push(box.animate([{ opacity: 0 }, { opacity: 1 }], fade))
     steps.forEach((step, index) => {
-      const from = start.steps[index] ?? seen(step)
-      moves.push(step.animate([{ opacity: from.opacity }, { opacity: into === 'chat' ? 0 : 1 }], fade))
+      moves.push(step.animate([{ opacity: start.steps[index].opacity }, { opacity: into === 'chat' ? 0 : 1 }], fade))
     })
   } else {
     const duration = motionMs(into === 'chat' ? '--motion-island-open' : '--motion-island-close')
@@ -84,17 +81,15 @@ export function relayout(into: Layout, { box, steps }: Parts, start: Before, scr
     const drift = DRIFT_REM * parseFloat(root.fontSize) * (into === 'chat' ? 1 : -1)
     const easing = root.getPropertyValue('--ease-out')
     steps.forEach((step, index) => {
-      // The day, drawn between the measure and this move, moves on from where it is.
-      const from = start.steps[index] ?? seen(step)
+      const from = start.steps[index]
       const there = shift(step, from)
-      const turn = Math.min(index, LAST_TURN)
       if (into === 'chat') {
         const keyframes = [
           { transform: `translateY(${there}px)`, opacity: from.opacity },
           { transform: `translateY(${there + drift}px)`, opacity: 0 },
         ]
         moves.push(
-          step.animate(keyframes, { duration: duration * LEAVE_SHARE, delay: turn * STAGGER_MS, easing, fill: 'backwards' }),
+          step.animate(keyframes, { duration: duration * LEAVE_SHARE, delay: index * STAGGER_MS, easing, fill: 'backwards' }),
         )
         return
       }
@@ -104,7 +99,7 @@ export function relayout(into: Layout, { box, steps }: Parts, start: Before, scr
         { transform: `translateY(${inSight ? there : -drift}px)`, opacity: from.opacity },
         { transform: 'none', opacity: 1 },
       ]
-      const delay = inSight ? 0 : duration - length - (LAST_TURN - turn) * STAGGER_MS
+      const delay = inSight ? 0 : duration - length - (steps.length - 1 - index) * STAGGER_MS
       moves.push(step.animate(keyframes, { duration: length, delay, easing, fill: 'backwards' }))
     })
   }
