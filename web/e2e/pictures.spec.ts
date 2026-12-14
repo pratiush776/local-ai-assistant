@@ -2,15 +2,34 @@ import { crc32, deflateSync } from 'node:zlib'
 import type { Page, Request } from '@playwright/test'
 import { expect, test } from './fixtures'
 
-// Pictures in the chat, against the stand-in backend (mock/server.mjs): attached with the
-// button, pasted or dropped onto the message box, sent with a message or alone, shown in
+// Pictures in the chat, against the stand-in backend (mock/server.mjs): pasted or dropped
+// onto the message box (it has no picture button), sent with a message or alone, shown in
 // the chat and opened larger; and whatever is attached to Splash's answer, shown.
 
 const WIDTHS = [320, 390, 720, 864, 1024, 1440, 1920]
 
 const main = (page: Page) => page.getByRole('main')
 const tray = (page: Page) => page.getByRole('list', { name: 'Attached pictures' })
-const chooser = (page: Page) => page.locator('input[type="file"]')
+
+/** A file as the tests hand it to the page. */
+interface FileGiven {
+  name: string
+  mimeType: string
+  buffer: Buffer
+}
+
+/** Drops `files` onto the message box, as a person drags them from the desktop. */
+async function drop(page: Page, files: FileGiven[]) {
+  const box = page.locator('form').filter({ has: page.getByLabel('Message Splash') })
+  await box.evaluate(
+    (element, given) => {
+      const data = new DataTransfer()
+      for (const { name, type, bytes } of given) data.items.add(new File([new Uint8Array(bytes)], name, { type }))
+      element.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }))
+    },
+    files.map(({ name, mimeType, buffer }) => ({ name, type: mimeType, bytes: [...buffer] })),
+  )
+}
 
 const isMessage = (request: Request) =>
   request.method() === 'POST' && /\/v0\/threads\/[^/]+\/messages$/.test(request.url())
@@ -53,7 +72,7 @@ const PALETTES = [
   [[150, 150, 150], [60, 60, 60]],
 ]
 
-/** The `n` pictures of the tests, as the file chooser takes them. */
+/** The `n` pictures of the tests. */
 function pictures(n: number, size: [number, number] = [320, 240]) {
   return PALETTES.slice(0, n).map(([from, to], index) => ({
     name: `picture-${index + 1}.png`,
@@ -62,9 +81,9 @@ function pictures(n: number, size: [number, number] = [320, 240]) {
   }))
 }
 
-/** Attaches `files` with the button's file chooser and waits until each is uploaded. */
+/** Attaches `files` with a drop and waits until each is uploaded. */
 async function attach(page: Page, files: ReturnType<typeof pictures>) {
-  await chooser(page).setInputFiles(files)
+  await drop(page, files)
   await expect(tray(page).getByRole('listitem')).toHaveCount(files.length)
   await expect(tray(page).locator('[aria-busy="true"]')).toHaveCount(0)
 }
@@ -83,7 +102,8 @@ test('pictures attached on the new-chat screen go into one chat, and send with n
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/v0/threads') created.push(request.url())
   })
   await page.goto('/')
-  await expect(page.getByRole('button', { name: 'Attach a picture' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Attach a picture' })).toHaveCount(0)
+  await expect(page.locator('input[type="file"]')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
 
   await attach(page, pictures(2))
@@ -132,7 +152,7 @@ test('a picture longer than 1568 is drawn at 1568 and uploaded as JPEG', async (
   const upload = page.waitForRequest(
     (request) => request.method() === 'POST' && /\/v0\/threads\/[^/]+\/attachments$/.test(request.url()),
   )
-  await chooser(page).setInputFiles([{ name: 'wide.png', mimeType: 'image/png', buffer: png(2000, 1000, [214, 134, 26], [30, 50, 90]) }])
+  await drop(page, [{ name: 'wide.png', mimeType: 'image/png', buffer: png(2000, 1000, [214, 134, 26], [30, 50, 90]) }])
   expect((await upload).headers()['content-type']).toBe('image/jpeg')
   await expect(tray(page).locator('[aria-busy="true"]')).toHaveCount(0)
   await page.getByRole('button', { name: 'Send' }).click()
@@ -255,13 +275,13 @@ test('pictures dropped onto the message box are attached; a drag of no files is 
 test('four pictures at most, of the three types: the rest are not attached, and the line says why', async ({ page }) => {
   await page.goto('/')
   await attach(page, pictures(3))
-  await chooser(page).setInputFiles([...pictures(2), { name: 'notes.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a') }])
+  await drop(page, [...pictures(2), { name: 'notes.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a') }])
   await expect(page.getByText('A message can carry 4 pictures at most.')).toBeVisible()
   await expect(tray(page).getByRole('listitem')).toHaveCount(4)
 
   await tray(page).getByRole('button', { name: 'Remove picture 2' }).click()
   await expect(tray(page).getByRole('listitem')).toHaveCount(3)
-  await chooser(page).setInputFiles([{ name: 'notes.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a') }])
+  await drop(page, [{ name: 'notes.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a') }])
   await expect(page.getByText('Only JPEG, PNG and WebP pictures can be attached.')).toBeVisible()
   await expect(tray(page).getByRole('listitem')).toHaveCount(3)
 })
@@ -276,7 +296,7 @@ test('an upload that fails says so on its picture, holds the message, and can be
     return route.continue()
   })
   await page.goto('/')
-  await chooser(page).setInputFiles(pictures(1))
+  await drop(page, pictures(1))
   const retry = tray(page).getByRole('button', { name: 'Try picture 1 again' })
   await expect(retry).toBeVisible()
   await expect(page.getByText("A picture didn't upload. Try it again, or remove it.")).toBeVisible()

@@ -13,13 +13,13 @@ import {
   type Ref,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { PICTURE_TYPES, preparePicture } from '../core/pictures'
+import { preparePicture } from '../core/pictures'
 import { timingsLine } from '../core/stopwatch'
 import { freeLine, handsFree, type FreeLine } from '../core/handsfree'
 import { Tray } from '../core/tray'
 import type { Attachment } from '../core/types'
 import { useServices, useVoice, voiceQuery } from '../services'
-import { Glyph, MicIcon, PictureIcon, SendIcon, StopIcon } from './Icons'
+import { Glyph, MicIcon, SendIcon, StopIcon } from './Icons'
 import { PictureTray } from './PictureTray'
 
 const NOTICE_MS = 4000
@@ -94,9 +94,10 @@ const FREE_LINE: Record<FreeLine, string> = {
  * runs, the circle is Stop, for the speech. Under the field, on the development server, the
  * stopwatch of the last spoken turn of the chat on screen (`Voice`).
  *
- * Pictures are attached with the button beside the field, pasted into it, or dropped on
- * the box; they wait in a tray above the field, uploading, and go with the next typed
- * message (one may be pictures alone) once all are up. A spoken message leaves them there.
+ * Pictures are attached by pasting them into the field or dropping them on the box (it has
+ * no picture button); they wait in a tray above the field, uploading, and go with the next
+ * typed message (one may be pictures alone) once all are up. A spoken message leaves them
+ * there.
  */
 export function Composer({
   running,
@@ -117,7 +118,6 @@ export function Composer({
   const fresh = useSyncExternalStore(handsFree.subscribe, handsFree.fresh)
   const [sending, setSending] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
-  const chooser = useRef<HTMLInputElement>(null)
   const held = useRef(false)
   // The turn as it is now, for a spoken message waiting for the turn it stopped to end.
   const runningNow = useRef(running)
@@ -437,27 +437,6 @@ export function Composer({
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
-          />
-          {/* Opens the file chooser for pictures; several can be chosen at once. */}
-          <button
-            type="button"
-            aria-label="Attach a picture"
-            disabled={saving}
-            onClick={() => chooser.current?.click()}
-            className="grid size-11.5 shrink-0 cursor-pointer place-items-center rounded-full text-ink disabled:cursor-default disabled:text-ink-muted"
-          >
-            <PictureIcon />
-          </button>
-          <input
-            ref={chooser}
-            type="file"
-            accept={PICTURE_TYPES.join(',')}
-            multiple
-            hidden
-            onChange={(event) => {
-              attach([...(event.target.files ?? [])])
-              event.target.value = ''
-            }}
           />
           {/* Held to talk. A pointer over it, or the keyboard's focus on it, opens the
               microphone ahead of the press, so the first words are not lost to its opening. */}

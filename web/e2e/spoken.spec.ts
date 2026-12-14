@@ -142,7 +142,15 @@ test('a spoken message never carries the pictures in the tray: they stay for the
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
     'base64',
   )
-  await page.locator('input[type="file"]').setInputFiles({ name: 'pixel.png', mimeType: 'image/png', buffer: pixel })
+  // Dropped onto the message box.
+  await page
+    .locator('form')
+    .filter({ has: page.getByLabel('Message Splash') })
+    .evaluate((element, bytes) => {
+      const data = new DataTransfer()
+      data.items.add(new File([new Uint8Array(bytes)], 'pixel.png', { type: 'image/png' }))
+      element.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }))
+    }, [...pixel])
   const tray = page.getByRole('list', { name: 'Attached pictures' })
   await expect(tray.getByRole('listitem')).toHaveCount(1)
   await expect(tray.locator('[aria-busy="true"]')).toHaveCount(0)
