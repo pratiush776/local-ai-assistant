@@ -28,6 +28,7 @@ READS = frozenset(
         "find_emails",
         "read_email",
         "screen",
+        "open_space",
         "list_drafts",
         "find_people",
         "recent_people_notes",
