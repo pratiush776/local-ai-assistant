@@ -984,7 +984,7 @@ wrote it:
 - `{"action": "delete"}` deletes the space and its links; what was filed in it stays in
   Knowledge: `"line": "You deleted the space Health."`. Its name and what it was for are
   overwritten in the database file (and its write-ahead log), as a memory's erase
-  overwrites. The page asks first: "Delete this space? What's filed in it stays in
+  overwrites. The page asks first: "Delete Health? Its 5 things stay in
   Knowledge."
 
 A memory, a person or a file, by its ref, with the space's id as `text`
@@ -1268,9 +1268,10 @@ not be read." (nothing for another state).
 
 ### `POST /v0/apps/knowledge/spaces`
 
-A space made by hand, from the Spaces tab's "New space" (or "New space…" on a thing
-opened, which then files the thing into it with `act`). The body: `name`, what it is for
-(`description`, optional; none is `""`), and the optional `thread_id` naming the chat on
+A space made by hand, from the Spaces tab's "New space" or the New space screen ("New
+space…" on a thing's Spaces screen, which ticks it there; the thing is filed only by that
+screen's Save). The body: `name`, what it is for (`description`, optional; none is
+`""`), and the optional `thread_id` naming the chat on
 the screen, where the quiet line is written, as `act` writes one:
 
 ```json

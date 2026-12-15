@@ -7,14 +7,11 @@ import type { OpenKnowledge, Ref } from './types'
  * Knowledge's spaces (web/API.md, "Spaces"): an area of the person's life, its name and
  * what it is for, that memories, people and files are filed into by hand. The words of its
  * tab, of a space opened and of filing, and the lines of a refusal. Drawn by
- * components/SpacesApp.tsx and components/KnowledgeApp.tsx.
+ * components/KnowledgePage.tsx, components/KnowledgeScreens.tsx and components/KnowledgeApp.tsx.
  */
 
 /** Knowledge's tab of spaces, the one tab whose search reads its own items alone. */
 export const SPACES_TAB = 'spaces'
-
-/** The way back from a space opened from the Spaces tab, or from a search of it. */
-export const SPACES_LABEL = 'Spaces'
 
 /** Whether `look` is on Knowledge's Spaces tab, or a search made from it. */
 export function onSpacesTab(look: Look): boolean {
@@ -26,12 +23,14 @@ export function onSpacesTab(look: Look): boolean {
 /** The search box's name and placeholder on the Spaces tab. */
 export const SEARCH_SPACES = 'Search spaces'
 
-/** The control that makes a space, on the search box's row of the Spaces tab, and its form. */
+/** The control that makes a space, on the search box's row of the Spaces tab; the screen and the form that make one. */
 export const NEW_SPACE = 'New space'
-/** At the end of a thing's list of spaces: makes a space and files the thing into it. */
+/** At the end of a thing's screen of spaces: the screen that makes a space. */
 export const NEW_SPACE_MORE = 'New space…'
-/** On a memory, a person or a file opened: opens its list of spaces. */
-export const ADD_TO_SPACE = 'Add to a space'
+
+/** The section of what is filed in a space opened, and of the spaces a thing is in (web/API.md). */
+export const IN_SPACE = 'In this space'
+export const SPACES_HEADING = 'Spaces'
 
 /** The fields of a space's form, as the backend names them. */
 export interface SpaceFields {
@@ -47,18 +46,23 @@ export const ABOUT_LABEL = "What it's for"
 export const MOST_NAME_CHARS = 60
 export const MOST_ABOUT_CHARS = 500
 
-/** The confirm before a space is deleted, in its foot. */
-export const DELETE_QUESTION = "Delete this space? What's filed in it stays in Knowledge."
+/**
+ * The confirm before the space `name` holding `n` things is deleted, in its foot: the
+ * question, and what stays (none for an empty space).
+ */
+export function deleteQuestion(name: string, n: number): { question: string; line: string | null } {
+  const line = n === 0 ? null : n === 1 ? 'Its 1 thing stays in Knowledge.' : `Its ${n} things stay in Knowledge.`
+  return { question: `Delete ${name}?`, line }
+}
 
-/** The headings of the groups of what is filed in a space opened, by the kind of their things. */
-export const GROUP_HEADING: Record<string, string> = { person: 'People', memory: 'Memories', file: 'Files' }
+/** A thing in the words of its controls: a memory by what it is, its words may be long. */
+export const thingName = (item: { kind: string; title: string }): string =>
+  item.kind === 'memory' ? 'this memory' : item.title
 
-/** The ids the focus is handed to: the New space control, a thing's Add to a space, a space's Edit. */
+/** The id the focus is handed to: the New space control of the Spaces tab. */
 export const NEW_SPACE_ID = 'new-space'
-export const ADD_TO_SPACE_ID = 'add-to-space'
-export const SPACE_EDIT_ID = 'space-edit'
 
-/** The fields' ids of the one space form open: the Spaces tab's, a thing's list's, or a space's edit. */
+/** The fields' ids of the one space form open: the Spaces tab's, the New space screen's, or the Edit screen's. */
 export const spaceFieldId = (form: string) => (name: string) => `${form}-${name}`
 
 /** Characters as the backend counts them: by code point. */
@@ -123,13 +127,16 @@ export function refusedSpace(
 }
 
 /**
- * Why a thing was not filed into a space or taken out, by the refusal's word: the space
- * changed meanwhile (archived, gone, or it holds the thing already, or no longer), the
- * thing gone, the three refusals of any hand change, and anything else.
+ * Why a thing was not filed into a space or taken out, or things not added to a space, or
+ * a thing's spaces not set, by the refusal's word: the space changed meanwhile (archived,
+ * gone, or it holds the thing already, or no longer), nothing to change (the screen closes,
+ * saying nothing), the thing gone, the three refusals of any hand change, and anything else.
  */
 export function refusedFiling(word: string | null): ChangeOutcome {
   const line = (said: string): ChangeOutcome => ({ done: false, line: said, close: false })
   switch (word) {
+    case 'unchanged':
+      return { done: false, line: null, close: true }
     case 'changed':
       return line('This space just changed. Look at it again.')
     case 'not_found':

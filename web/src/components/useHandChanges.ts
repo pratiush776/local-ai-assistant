@@ -46,8 +46,9 @@ const BUSY = { kind: 'refused', reason: 'busy' } as const
 /**
  * The changes made by hand in a place's island (ChatApp): a reminder ticked, a reminder or an
  * event edited or deleted, a memory corrected or erased, a draft edited, deleted or sent, a
- * file added to Knowledge, a space made, edited, archived, brought back or deleted, and a
- * memory, a person or a file filed into a space or taken out. Each is sent with the chat on the screen (`threadId`) and answered
+ * file added to Knowledge, a space made, edited, archived, brought back or deleted, a
+ * memory, a person or a file filed into a space or taken out, several things added to a
+ * space at once, and a thing's spaces set at once. Each is sent with the chat on the screen (`threadId`) and answered
  * with how it was taken; its quiet line is drawn in that chat at once, the lists it touched
  * are read again and the focus is handed on. A refusal or a failure the island says is set
  * with `setSaid`, for the look it was made on.
@@ -311,13 +312,37 @@ export function useHandChanges({
   }
 
   /**
-   * Makes a space of the person's fields, and files `thing` into it at once when given
-   * (a thing's "New space…"); how it was taken. Made, its quiet line is drawn in the chat on
-   * the screen and Knowledge's lists are read again; made from the Spaces tab, the focus goes
-   * to its row, at the top (from a search of it, where the row may not be, to New space). A
-   * filing refused after the space was made is said by the island.
+   * Adds the things `things` (memories, people, files) to the space `space` at once
+   * ("Add knowledge"), or sets the spaces the thing `thing` is in to `spaces` at once (its
+   * "Spaces"); how it was taken. Made, its one quiet line is drawn in the chat on the
+   * screen, and Knowledge's lists and items are read again.
    */
-  async function makeSpace(fields: SpaceFields, thing?: Ref): Promise<ChangeOutcome> {
+  async function fileMany(on: Ref, action: 'add' | 'spaces', items: Ref[]): Promise<ChangeOutcome> {
+    const ids = items.map((each) => each.id)
+    let result: ActResult
+    try {
+      result = await held(() => api.act('knowledge', on.id, action, threadId, undefined, undefined, ids), BUSY)
+    } catch (error) {
+      const word = error instanceof ApiError ? error.error : null
+      if (word === 'changed' || word === 'not_found') void knowledgeChanged(queryClient, apps, [on, ...items], false)
+      return refusedFiling(word)
+    }
+    if (result.kind === 'refused') {
+      lockIfWaiting(result.reason)
+      return refusedFiling(result.reason)
+    }
+    drawHandLine(result)
+    await knowledgeChanged(queryClient, apps, [on, ...items, ...result.changed], false)
+    return { done: true }
+  }
+
+  /**
+   * Makes a space of the person's fields; how it was taken, with the new space's ref
+   * (`made`). Made, its quiet line is drawn in the chat on the screen and Knowledge's lists
+   * are read again; made from the Spaces tab, the focus goes to its row, at the top (from a
+   * search of it, where the row may not be, to New space).
+   */
+  async function makeSpace(fields: SpaceFields): Promise<ChangeOutcome & { made?: Ref }> {
     const on = look
     let result: ActResult
     try {
@@ -328,17 +353,12 @@ export function useHandChanges({
     if (result.kind === 'refused') return refusedSpace('make', result.reason, fields)
     drawHandLine(result)
     const [made] = result.changed
-    if (thing !== undefined && made !== undefined) {
-      const filed = await fileInSpace(thing, made, 'file')
-      if (!filed.done && filed.line !== null) setSaid({ look: on, line: filed.line })
-      return { done: true }
-    }
     await knowledgeChanged(queryClient, apps, result.changed, false)
     const now = looks.get(place)
     if (now === on && on.open === null && onSpacesTab(on)) {
       handFocusTo('q' in on.list ? NEW_SPACE_ID : knowledgeRowId(1))
     }
-    return { done: true }
+    return made === undefined ? { done: true } : { done: true, made }
   }
 
   /**
@@ -473,6 +493,12 @@ export function useHandChanges({
     change,
     changeDraft,
     addFile,
-    spaces: { change: changeSpace, file: fileInSpace, make: makeSpace },
+    spaces: {
+      change: changeSpace,
+      file: fileInSpace,
+      add: (space: Ref, things: Ref[]) => fileMany(space, 'add', things),
+      place: (thing: Ref, spaces: Ref[]) => fileMany(thing, 'spaces', spaces),
+      make: makeSpace,
+    },
   }
 }

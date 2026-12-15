@@ -673,7 +673,8 @@ question ("Delete this reminder?") for a screen reader.
   target, named "Delete") and, where the bin was, a quiet round cross on `tint` ("Keep
   it"). The controls' column keeps one width in every row and every state (5.5rem, the two
   icons' own), so no row, column or text moves.
-- **A foot** (a draft's Delete, a memory's Erase, a row's form's Delete): the button itself
+- **A foot** (a draft's Delete, a row's form's Delete; Knowledge's pages ask in words, see
+  "Knowledge's pages"): the button itself
   turns into the `danger` pill with the same word; its neighbour becomes a quiet **Cancel**
   in its own width (the two words share one cell); the foot's other buttons are off. A
   draft's Send still asks its question, naming the recipient.
@@ -690,7 +691,36 @@ asking about this one", then, when the question waits in another chat, **Go to t
 tabs, the search and the app switcher stay as they are: only that row waits. No second
 amber dot: the working dot stays the only amber.
 
-### Knowledge: Spaces
+### Knowledge's pages
+Every Knowledge item opened (a space, a memory, a person, a file) is one page shape, in
+four parts:
+
+1. **Trail**: the way you came, `Knowledge › <the tab> › <each item come through> ›
+   <here>`; each step goes back (Knowledge is the All tab; a search's step is its words).
+   One line: when it does not fit, the middle folds into "…". Where the island is narrow
+   it is "‹ <parent>" alone. A `nav` with an ordered list, `aria-current` on the last.
+2. **Header**: the name, in the display font, and one quiet line only when no card says it.
+3. **Cards**: the thing itself, then what it connects to, then its spaces. A card's
+   heading may carry " · n" and holds its one action (a space's **Add**; a thing's
+   Spaces: **Change**, or **Add** while it is in none; a file's **Read all**). Rows open
+   what they name, with a chevron; past five, **Show all n**. A file opens with "In the
+   file", its first lines.
+4. **Foot**: actions on the whole item, Delete (or Erase) apart at the end. It asks
+   before Delete or Erase in its own place: the question in words, **Cancel**, and the
+   button filled in `danger`; a second, separate press removes. Narrow: icons alone, named.
+
+Four rules:
+
+- An action sits next to what it changes.
+- Three text sizes: name, card heading, row.
+- The bin is only for deleting.
+- Choosing happens on its own screen (Add knowledge, Spaces, New space, Edit, Text): the
+  screen takes the page's place, its name ends the trail, Escape or Cancel goes back one
+  step, and nothing changes until its main button.
+
+In Knowledge the island may grow to 80% of the window (`min(80dvh, 100dvh - 9rem)`); the
+trail and the foot stay, the rest scrolls.
+
 A space is an area of the person's life ("Health", "Moving house"): a name, what it is
 for, and what they filed into it by hand (memories, people, files). It holds links only:
 what is filed stays where it is kept, and is drawn as Knowledge draws it everywhere else.
@@ -707,22 +737,16 @@ what is filed stays where it is kept, and is drawn as Knowledge draws it everywh
   refusal is said under the buttons, the field it is about taking the focus ("There's
   already a space with that name.", "A space needs a name."). Made, the form closes, the
   new space is the first row and takes the focus, and the chat gets its quiet line.
-- **A space opened** is drawn as an item opened: the way back ("Spaces" from the tab),
-  "Space" with its icon at the right, the name as the title, `Archived` under it while it
-  is. Then "What it's for" (the person's words, lines kept) and "In this space": People,
-  then Memories, then Files, each group under a small `meta` label, each thing a link
-  that opens it, with a bin at its end ("Take Dr. Okoye out of Health"; a memory is "this
-  memory") that takes it out at once. Nothing filed: "Nothing is filed here yet.". The
-  foot: **Edit** (the title turns into the form, with Save and Cancel), **Archive** (or
-  **Bring back**), **Delete**, which asks in place as a foot's Delete does (Edit turns
-  Cancel), the group named "Delete this space? What's filed in it stays in Knowledge.".
-- **A thing opened** (a memory, a person, a file) lists the spaces it is in as its last
-  section, "Spaces", each a link. Its foot gains **Add to a space**, which opens, in place
-  above the foot's buttons, every active space as a toggle (its name, and a round mark,
-  filled ink with a tick while the thing is in it): a press files it or takes it out at
-  once. Last, **New space…** opens the form there, and Save makes the space and files the
-  thing into it. Escape closes the list, the focus back on Add to a space. The list
-  scrolls inside its own box past 18rem, so the island keeps to its cap.
+- **A space's page**: "What it's for", then "In this space · n", one list (people, then
+  memories, then files), each row with **Remove** at its end ("Remove this memory from
+  Health"); it leaves "Removed from Health" and **Undo** in its place. The foot: **Edit**,
+  **Archive** (or **Bring back**), **Delete** ("Delete Health? Its 5 things stay in
+  Knowledge."). **Add** opens Add knowledge: a search, the chips All, Memories, People,
+  Files, rows with a round tick (what is in it already ticked, dimmed, "In this space"),
+  **Add n**.
+- **A thing's Spaces screen**: every active space as a tick row, then **New space…**,
+  which opens New space over it; made, it is ticked there, nothing yet saved. **Save**
+  is off until something differs.
 - Every change writes its quiet line into the chat ("You added a memory to Health.",
   "You took Dr. Amara Okoye out of Health."); a memory is never named by its words.
 - Where the island is narrowest (a 320px phone) the tabs sit closer (no gap, 0.625rem

@@ -4,7 +4,7 @@ import { expect, test } from './fixtures'
 
 // Knowledge in the island: everything Splash keeps about the person (people, memories,
 // files), all on one tab and each kind on its own, an item opened, a memory corrected or erased, a file added. Against the
-// stand-in (mock/server.mjs), which starts each test afresh: 39 memories (one from a chat
+// stand-in (mock/server.mjs), which starts each test afresh: 40 memories (one from a chat
 // that was deleted), 5 people, 5 files (two being read), and three spaces (their tab:
 // e2e/spaces.spec.ts). Opening, searching, following a link and going back send
 // nothing; a correction, an erase and a file added are the changes, sent by hand.
@@ -35,7 +35,10 @@ async function say(page: Page, text: string, answer: string | RegExp) {
 
 const app = (page: Page) => page.getByRole('region', { name: 'Knowledge' })
 const box = (page: Page) => app(page).getByLabel('Search people, memories and files')
-const back = (page: Page) => page.locator('#knowledge-back')
+/** The trail over an item opened, its steps that go back (in sight), and the last of them: one step back. */
+const trail = (page: Page) => app(page).getByRole('navigation', { name: 'Where you are' })
+const steps = (page: Page) => trail(page).getByRole('button')
+const up = (page: Page) => steps(page).last()
 const heading = (page: Page) => page.locator('#item-heading')
 const scroller = (page: Page) => page.locator('.island-scroll').first()
 const rows = (page: Page) => page.locator('.island-scroll [data-row]')
@@ -158,15 +161,15 @@ test('on the new-chat screen Knowledge opens from Apps on All; a search answers 
   await expect(rows(page)).toHaveCount(25)
   await expect(box(page)).toBeFocused()
 
-  // The list goes on as it scrolls, to its 49 items.
+  // The list goes on as it scrolls, to its 50 items.
   await scroller(page).evaluate((list) => list.scrollTo({ top: list.scrollHeight }))
-  await expect(rows(page)).toHaveCount(49)
+  await expect(rows(page)).toHaveCount(50)
 
   await expect(page).toHaveURL(/\/$/)
   expect(sent).toEqual([])
 })
 
-test('a person opened, a link followed to a memory, and back twice: each way back named after where it goes, the focus where the person was, the list where it was scrolled', async ({ page }) => {
+test('a person opened, a link followed to a memory, and back twice by the trail: each step named after where it goes, the focus where the person was, the list where it was scrolled', async ({ page }) => {
   await openNewChat(page)
   const sent = writesSent(page)
   await openKnowledge(page)
@@ -179,22 +182,24 @@ test('a person opened, a link followed to a memory, and back twice: each way bac
   await page.keyboard.press('Enter')
   await expect(heading(page)).toHaveText('Mark Ostrow')
   await expect(heading(page)).toBeFocused()
-  await expect(back(page)).toHaveText('Back to Knowledge')
-  await expect(app(page).getByText('Person', { exact: true })).toBeVisible()
+  // On All, the trail is Knowledge and where the person is.
+  await expect(steps(page)).toHaveText(['Knowledge'])
+  await expect(trail(page).locator('[aria-current="page"]')).toHaveText('Mark Ostrow')
+  await expect(app(page).getByRole('heading', { name: 'How to reach them' })).toBeVisible()
   await expect(app(page).getByText('mark@ostrowproperties.example')).toBeVisible()
   await expect(app(page).getByText('Waiting for your yes')).toBeVisible()
 
   await app(page).getByRole('button', { name: DEPOSIT }).click()
   await expect(heading(page)).toHaveText(DEPOSIT)
   await expect(heading(page)).toBeFocused()
-  await expect(back(page)).toHaveText('Back to Mark Ostrow')
+  await expect(steps(page)).toHaveText(['Knowledge', 'Mark Ostrow'])
   await expect(app(page).getByText('From a chat that was deleted')).toBeVisible()
-  await expect(app(page).getByRole('button', { name: 'Open chat' })).toHaveCount(0)
+  await expect(app(page).getByRole('button', { name: /^Open the chat/ })).toHaveCount(0)
 
-  await back(page).click()
+  await up(page).click()
   await expect(heading(page)).toHaveText('Mark Ostrow')
   await expect(page.locator('#knowledge-link-memory-memory-6')).toBeFocused()
-  await back(page).click()
+  await up(page).click()
   await expect(chosenTab(page)).toHaveText('All')
   await expect(row(page, 'Mark Ostrow')).toBeFocused()
   expect(await scroller(page).evaluate((list) => list.scrollTop)).toBe(top)
@@ -228,7 +233,7 @@ test('each tab holds its own kind, newest first, by batches; a search is of ever
   await expect(rows(page)).toHaveCount(25)
   expect(new Set(await kinds())).toEqual(new Set(['Memory: ']))
   await scroller(page).evaluate((list) => list.scrollTo({ top: list.scrollHeight }))
-  await expect(rows(page)).toHaveCount(39)
+  await expect(rows(page)).toHaveCount(40)
   expect(new Set(await kinds())).toEqual(new Set(['Memory: ']))
 
   // From People, a search reads every kind, with no tab chosen; emptied, People is back.
@@ -254,19 +259,20 @@ test('each tab holds its own kind, newest first, by batches; a search is of ever
   expect(sent).toEqual([])
 })
 
-test('an item opened from a tab, a link followed, and back twice: the list is that tab again, the focus on the row', async ({ page }) => {
+test('an item opened from a tab, a link followed, and back twice: the trail names the tab, the list is that tab again, the focus on the row', async ({ page }) => {
   await openNewChat(page)
   await openKnowledge(page)
   await tab(page, 'People').click()
   await expect(rows(page)).toHaveCount(5)
   await row(page, 'Mark Ostrow').click()
   await expect(heading(page)).toHaveText('Mark Ostrow')
-  await expect(back(page)).toHaveText('Back to Knowledge')
+  await expect(steps(page)).toHaveText(['Knowledge', 'People'])
   await app(page).getByRole('button', { name: DEPOSIT }).click()
   await expect(heading(page)).toHaveText(DEPOSIT)
-  await back(page).click()
+  await expect(steps(page)).toHaveText(['Knowledge', 'People', 'Mark Ostrow'])
+  await up(page).click()
   await expect(heading(page)).toHaveText('Mark Ostrow')
-  await back(page).click()
+  await up(page).click()
   await expect(chosenTab(page)).toHaveText('People')
   await expect(rows(page)).toHaveCount(5)
   await expect(row(page, 'Mark Ostrow')).toBeFocused()
@@ -274,9 +280,55 @@ test('an item opened from a tab, a link followed, and back twice: the list is th
   await tab(page, 'Files').click()
   await row(page, 'Lease 2026.pdf').click()
   await expect(heading(page)).toHaveText('Lease 2026.pdf')
-  await back(page).click()
+  await up(page).click()
   await expect(chosenTab(page)).toHaveText('Files')
   await expect(row(page, 'Lease 2026.pdf')).toBeFocused()
+
+  // Knowledge, the first step, is the All tab, from any depth.
+  await row(page, 'Lease 2026.pdf').click()
+  await app(page).getByRole('button', { name: /^The lease asks/ }).click()
+  await expect(steps(page)).toHaveText(['Knowledge', 'Files', 'Lease 2026.pdf'])
+  await steps(page).first().click()
+  await expect(chosenTab(page)).toHaveText('All')
+  await expect(rows(page)).toHaveCount(25)
+})
+
+test('a file opens with its first lines; "Read all" is its whole text on a screen of its own, and its original is saved as it was added', async ({ page }) => {
+  await openNewChat(page)
+  const sent = writesSent(page)
+  await openKnowledge(page)
+  await tab(page, 'Files').click()
+  await row(page, 'Lease 2026.pdf').click()
+  await expect(heading(page)).toHaveText('Lease 2026.pdf')
+  const start = app(page).getByRole('heading', { name: 'In the file' })
+  await expect(start).toBeVisible()
+  await expect(app(page).getByText('Lease summary: 18 Alder Street, second floor')).toBeVisible()
+  // The first lines alone: the last part of the lease is not in them.
+  await expect(app(page).getByText(/Either side may end the lease/)).toHaveCount(0)
+
+  const download = app(page).getByRole('link', { name: 'Download original' })
+  await expect(download).toHaveAttribute('href', /\/v0\/apps\/knowledge\/items\/file-lease\/original$/)
+  const [saved] = await Promise.all([page.waitForEvent('download'), download.click()])
+  expect(saved.suggestedFilename()).toBe('Lease 2026.pdf')
+
+  const readAll = app(page).getByRole('button', { name: 'Read all of Lease 2026.pdf' })
+  await readAll.click()
+  await expect(page.locator('#screen-heading')).toHaveText('Lease 2026.pdf')
+  await expect(page.locator('#screen-heading')).toBeFocused()
+  await expect(steps(page)).toHaveText(['Knowledge', 'Files', 'Lease 2026.pdf'])
+  await expect(trail(page).locator('[aria-current="page"]')).toHaveText('Text')
+  await expect(app(page).getByText(/Either side may end the lease/)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(heading(page)).toHaveText('Lease 2026.pdf')
+  await expect(readAll).toBeFocused()
+
+  // A file still being read says so in its card, with no "Read all".
+  await up(page).click()
+  await row(page, 'Bayline Movers quote.pdf').click()
+  await expect(heading(page)).toHaveText('Bayline Movers quote.pdf')
+  await expect(app(page).getByText('Being read', { exact: true })).toBeVisible()
+  await expect(app(page).getByRole('button', { name: /^Read all/ })).toHaveCount(0)
+  expect(sent).toEqual([])
 })
 
 test("a memory's chat opens from it; a file shows the memories from it", async ({ page }) => {
@@ -285,16 +337,18 @@ test("a memory's chat opens from it; a file shows the memories from it", async (
   await search(page, 'lease 2026')
   await row(page, 'Lease 2026.pdf').click()
   await expect(heading(page)).toHaveText('Lease 2026.pdf')
-  await expect(app(page).getByText(/^Added .* · Ready$/)).toBeVisible()
+  await expect(app(page).getByText(/^Added [^·]*$/)).toBeVisible()
   await app(page).getByRole('button', { name: /^The lease asks/ }).click()
-  await expect(back(page)).toHaveText('Back to Lease 2026.pdf')
-  await back(page).click()
-  await back(page).click()
+  // Opened from a search: the trail's list step is the words searched.
+  await expect(steps(page)).toHaveText(['Knowledge', 'lease 2026', 'Lease 2026.pdf'])
+  await up(page).click()
+  await up(page).click()
 
   await search(page, 'dentist is')
   await row(page, DENTIST).click()
   await expect(app(page).getByText(/^A chat on /)).toBeVisible()
-  await app(page).getByRole('button', { name: 'Open chat' }).click()
+  // The whole row goes to the chat, named by its title.
+  await app(page).getByRole('button', { name: 'Open the chat Dentist appointment' }).click()
   await expect(page).toHaveURL(/\/c\/[^/]+$/)
   await expect(page.locator('main').getByText('Dentist appointment').first()).toBeVisible()
 })
@@ -348,11 +402,11 @@ test('a memory corrected: each refusal says why under the field; made, its words
   await save.click()
   await expect(heading(page)).toHaveText('Your dentist is Dr. Okoye, at Harbor Dental on Pier Road.')
   await expect(page.locator('main').getByText('You corrected a memory.', { exact: true })).toBeVisible()
-  await back(page).click()
+  await up(page).click()
   await expect(row(page, 'Your dentist is Dr. Okoye, at Harbor Dental on Pier Road.')).toBeVisible()
 })
 
-test('a memory erased: the confirm in place, Escape and Cancel keep it; Erase takes it out of the list, the chat says so, and after a reload it is still gone', async ({ page }) => {
+test('a memory erased: the confirm in the foot, Escape and Cancel keep it; Erase takes it out of the list, the chat says so, and after a reload it is still gone', async ({ page }) => {
   await openNewChat(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await openKnowledge(page)
@@ -360,31 +414,18 @@ test('a memory erased: the confirm in place, Escape and Cancel keep it; Erase ta
   await row(page, DENTIST).click()
 
   const erase = app(page).getByRole('button', { name: 'Erase', exact: true })
-  const correct = app(page).getByRole('button', { name: 'Correct', exact: true })
-  await expect(correct).toBeVisible()
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter((each) => each.effect?.getComputedTiming().iterations !== Infinity)
-        .map((each) => each.finished.catch(() => {})),
-    ),
-  )
-  const before = await Promise.all([erase.boundingBox(), correct.boundingBox(), heading(page).boundingBox()])
   await erase.click()
-  // In place: Erase itself, filled, takes the focus; Cancel where Correct was; nothing moves
-  // and no words are added in sight. The group holds the question, the memory and what
-  // erasing does, for a screen reader.
+  // In the foot: the question, Cancel, and Erase filled in the danger colour, which takes
+  // the focus. The group holds the memory and what erasing does, for a screen reader.
   const confirm = app(page).getByRole('group', { name: 'Erase this memory?' })
   await expect(confirm).toBeVisible()
+  await expect(confirm.getByRole('status')).toHaveText('Erase this memory?')
   await expect(confirm).toContainText(DENTIST)
   await expect(confirm).toContainText(
     'Splash will stop using it and will not learn it again from that chat. The chat itself stays.',
   )
   await expect(erase).toBeFocused()
   const cancel = confirm.getByRole('button', { name: 'Cancel', exact: true })
-  expect(await Promise.all([erase.boundingBox(), cancel.boundingBox(), heading(page).boundingBox()])).toEqual(before)
-  await expect(app(page).locator('p[aria-live="polite"].sr-only')).toHaveText('Erase this memory?')
 
   // Escape keeps it, and the island stays open.
   await page.keyboard.press('Escape')
@@ -399,7 +440,7 @@ test('a memory erased: the confirm in place, Escape and Cancel keep it; Erase ta
   await erase.click()
   await confirm.getByRole('button', { name: 'Erase', exact: true }).click()
   await expect(heading(page)).toHaveCount(0)
-  await expect(back(page)).toHaveCount(0)
+  await expect(trail(page)).toHaveCount(0)
   await expect(app(page).getByText('Nothing matches.')).toBeVisible()
   await expect(page.locator('main').getByText('You erased a memory.', { exact: true })).toBeVisible()
 
@@ -420,9 +461,9 @@ test('a memory erased after a link was followed goes back to the item it was ope
   await app(page).getByRole('group', { name: 'Erase this memory?' }).getByRole('button', { name: 'Erase', exact: true }).click()
   await expect(heading(page)).toHaveText('Mark Ostrow')
   await expect(heading(page)).toBeFocused()
-  await expect(back(page)).toHaveText('Back to Knowledge')
+  await expect(steps(page)).toHaveText(['Knowledge'])
   await expect(app(page).getByText('Memories that mention them')).toHaveCount(0)
-  await back(page).click()
+  await up(page).click()
   await expect(row(page, DEPOSIT)).toHaveCount(0)
 })
 
@@ -473,7 +514,7 @@ test('a file added: busy while it is sent, its row at the top read in stages to 
   expect(chosen).toBe(0)
 
   await row(page, 'Boiler notes.md').click()
-  await expect(app(page).getByText(/^Added .* · Ready$/)).toBeVisible()
+  await expect(app(page).getByText(/^Added [^·]*$/)).toBeVisible()
 })
 
 test('a file added from a search shows All, where it is at the top; a file that can not be read is said so', async ({ page }) => {
@@ -586,7 +627,7 @@ test('Knowledge fits every width in both themes, the list, a person, a memory an
         [
           'mark',
           async () => {
-            await back(page).click()
+            await up(page).click()
             await search(page, 'Mark Ostrow')
             await row(page, 'Mark Ostrow').click()
             await expect(heading(page)).toHaveText('Mark Ostrow')

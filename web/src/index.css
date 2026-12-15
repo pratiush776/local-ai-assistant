@@ -685,13 +685,17 @@
    * Its size is one rule for every app: as wide as the screen allows up to 50rem; as high
    * as its content, never under the floor (a head, its controls and about three rows; an
    * app that is no list, the Clock, has none: `data-fits`) and never over the cap (62% of
-   * the window, and never so high that the newest reply and the message box go under it). Where the two meet on a short window, the cap wins. The
-   * section is always laid out at the cap and the clip shows its top `--island-h`, so a
-   * change of height is a transition of the clip (`island-fit`, once the island has grown,
-   * `data-grown`): it eases and turns back from where it is, and nothing under the shown
-   * edge takes a press. Past the cap the app's own scrolling part scrolls inside.
+   * the window, and never so high that the newest reply and the message box go under it). Where the two meet on a short window, the cap wins.
+   * While a Knowledge item or a screen of it is open (`data-island-tall` inside), the cap
+   * is the taller `--island-tall` (80% of the window, and never past 9rem from its foot). The
+   * section is always laid out at the taller cap and the clip shows its top `--island-h`, so
+   * a change of height, the cap's too, is a transition of the clip (`island-fit`, once the
+   * island has grown, `data-grown`): it eases and turns back from where it is, and nothing
+   * under the shown edge takes a press. Past the cap the app's own scrolling part scrolls
+   * inside.
    */
   .island-wrap {
+    --island-tall: min(80dvh, 100dvh - 9rem);
     --island-cap: min(62dvh, 100dvh - 14rem);
     --island-floor: 20rem;
     /* Splash's own colours, the page's (taken here, outside the island's set). */
@@ -714,6 +718,9 @@
   .island-wrap[data-fits] {
     --island-floor: 0rem;
   }
+  .island-wrap:has([data-island-tall]) {
+    --island-cap: var(--island-tall);
+  }
   @media (width < 32.5rem) {
     .island-wrap {
       top: 0.5rem;
@@ -726,7 +733,7 @@
     flex-direction: column;
     width: 100%;
     max-width: 50rem;
-    height: var(--island-cap);
+    height: max(var(--island-cap), var(--island-tall));
     background: var(--home-rule);
     color: var(--color-ink);
     transform-origin: 50% 1.05rem;
@@ -762,12 +769,12 @@
       clip-path var(--motion-island-close) var(--ease-in-out-expo),
       background-color var(--island-home-colour);
   }
-  /* The app, at its own height between the floor and the face's (the cap). */
+  /* The app, at its own height between the floor and the cap. */
   .island-content {
     display: flex;
     flex-direction: column;
-    min-height: min(var(--island-floor), 100%);
-    max-height: 100%;
+    min-height: min(var(--island-floor), var(--island-cap));
+    max-height: min(100%, var(--island-cap));
     padding-bottom: 0.75rem;
     opacity: 0;
     transition: opacity var(--motion-fast) var(--ease-out);

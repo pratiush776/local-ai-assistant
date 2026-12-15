@@ -1,24 +1,26 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { KnowledgeLead, KnowledgeOpen } from '../src/components/KnowledgeApp'
-import { SpaceOpen, type SpaceChanges } from '../src/components/SpacesApp'
+import { KnowledgeLead } from '../src/components/KnowledgeApp'
+import type { SpaceChanges } from '../src/components/SpacesApp'
 import { ApiError, createApi } from '../src/core/api'
 import { REFUSED_LINE } from '../src/core/apps'
 import { emptyLine } from '../src/core/knowledge'
 import { listName, listQuery, type Look } from '../src/core/looks'
 import {
+  deleteQuestion,
   fieldsOf,
   onSpacesTab,
   refusedFiling,
   refusedSpace,
   SEARCH_SPACES,
   spacesHolding,
+  thingName,
 } from '../src/core/spaces'
 import type { AppInfo, OpenKnowledge } from '../src/core/types'
 
 const noop = () => {}
 const done = async () => ({ done: true }) as const
-const spaces: SpaceChanges = { change: done, file: done, make: done }
+const spaces: SpaceChanges = { change: done, file: done, add: done, place: done, make: done }
 
 /** Knowledge as `/v0/apps` lists it. */
 const KNOWLEDGE: AppInfo = {
@@ -136,87 +138,46 @@ describe('the Spaces tab', () => {
 })
 
 describe('a space opened', () => {
-  it('draws what it is for, then what is filed in it by group, each with a way out of the space; its foot', () => {
-    const html = renderToStaticMarkup(
-      <SpaceOpen back="Spaces" open={HEALTH} failure={null} arriving={false} onBack={noop} onFollow={noop} spaces={spaces} />,
-    )
-    const said = words(html)
-    expect(said.indexOf("What it's for")).toBeLessThan(said.indexOf('In this space'))
-    expect(said.filter((each) => ['People', 'Memories', 'Files'].includes(each))).toEqual(['People', 'Memories', 'Files'])
-    expect(html).toContain('aria-label="Take Dr. Amara Okoye out of Health"')
-    // A memory is named by what it is: its words may be long.
-    expect(html).toContain('aria-label="Take this memory out of Health"')
-    expect(html).toContain('aria-label="Take 10K plan.pdf out of Health"')
-    expect(said).toEqual(expect.arrayContaining(['Edit', 'Archive', 'Delete']))
-    expect(said).not.toContain('Bring back')
-  })
-
-  it('says "Archived" under its name and is brought back, not archived, while it is', () => {
-    const archived = { ...HEALTH, subtitle: 'Archived', actions: ['edit', 'restore', 'delete'] }
-    const said = words(
-      renderToStaticMarkup(
-        <SpaceOpen back="Spaces" open={archived} failure={null} arriving={false} onBack={noop} onFollow={noop} spaces={spaces} />,
-      ),
-    )
-    expect(said).toContain('Archived')
-    expect(said).toContain('Bring back')
-    expect(said).not.toContain('Archive')
-  })
-
   it("starts its form from its name and what it's for", () => {
     expect(fieldsOf(HEALTH)).toEqual({ name: 'Health', description: 'Check-ups and the 10K' })
     expect(fieldsOf({ ...HEALTH, sections: [] })).toEqual({ name: 'Health', description: '' })
   })
+
+  it('asks before it is deleted, saying what stays in Knowledge', () => {
+    expect(deleteQuestion('Health', 5)).toEqual({ question: 'Delete Health?', line: 'Its 5 things stay in Knowledge.' })
+    expect(deleteQuestion('Health', 1)).toEqual({ question: 'Delete Health?', line: 'Its 1 thing stays in Knowledge.' })
+    expect(deleteQuestion('Garden', 0)).toEqual({ question: 'Delete Garden?', line: null })
+  })
 })
 
 describe('a thing filed into spaces', () => {
-  it('has "Add to a space" in its foot, beside its own actions; the spaces it is in are its Spaces section', () => {
-    const html = renderToStaticMarkup(
-      <KnowledgeOpen
-        back="Knowledge"
-        open={DENTIST}
-        failure={null}
-        arriving={false}
-        onBack={noop}
-        onFollow={noop}
-        onOpenChat={noop}
-        onChange={async () => ({ done: true })}
-        spaces={spaces}
-      />,
-    )
-    expect(words(html)).toEqual(expect.arrayContaining(['Correct', 'Erase', 'Add to a space', 'Spaces', 'Health']))
+  it('knows the spaces it is in from its Spaces section; a memory is named by what it is', () => {
     expect(spacesHolding(DENTIST)).toEqual([HEALTH.ref])
-    // A person or a file has the one action: its foot is there for it.
-    const person = { ...DENTIST, kind: 'person' as const, ref: { kind: 'person', id: 'person-4' }, actions: ['file', 'unfile'] }
-    const alone = renderToStaticMarkup(
-      <KnowledgeOpen
-        back="Knowledge"
-        open={person}
-        failure={null}
-        arriving={false}
-        onBack={noop}
-        onFollow={noop}
-        onOpenChat={noop}
-        onChange={async () => ({ done: true })}
-        spaces={spaces}
-      />,
-    )
-    expect(words(alone)).toContain('Add to a space')
-    expect(words(alone)).not.toContain('Correct')
-    // Not offered without the hand changes of spaces.
-    const without = renderToStaticMarkup(
-      <KnowledgeOpen
-        back="Knowledge"
-        open={person}
-        failure={null}
-        arriving={false}
-        onBack={noop}
-        onFollow={noop}
-        onOpenChat={noop}
-        onChange={async () => ({ done: true })}
-      />,
-    )
-    expect(words(without)).not.toContain('Add to a space')
+    expect(spacesHolding({ ...DENTIST, sections: [{ heading: 'Spaces', count: 0, blocks: [] }] })).toEqual([])
+    expect(thingName(DENTIST)).toBe('this memory')
+    expect(thingName({ kind: 'file', title: '10K plan.pdf' })).toBe('10K plan.pdf')
+  })
+
+  it('sends several things to a space, or a thing\'s spaces, as one change with their ids', async () => {
+    const sent: { url: string; init?: RequestInit }[] = []
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      sent.push({ url, init })
+      return Response.json({ changed: [HEALTH.ref], line: 'You added 2 things to Health.' })
+    })
+    const api = createApi('http://backend')
+    expect(await api.act('knowledge', 'space-1', 'add', 't1', undefined, undefined, ['memory-1', 'file-10k'])).toEqual({
+      kind: 'done',
+      changed: [HEALTH.ref],
+      line: 'You added 2 things to Health.',
+    })
+    expect(sent[0]!.url).toBe('http://backend/v0/apps/knowledge/items/space-1/act')
+    expect(JSON.parse(sent[0]!.init!.body as string)).toEqual({ action: 'add', thread_id: 't1', items: ['memory-1', 'file-10k'] })
+    await api.act('knowledge', 'memory-1', 'spaces', null, undefined, undefined, [])
+    expect(JSON.parse(sent[1]!.init!.body as string)).toEqual({ action: 'spaces', items: [] })
+  })
+
+  it("closes the screen saying nothing when there was nothing to change", () => {
+    expect(refusedFiling('unchanged')).toEqual({ done: false, line: null, close: true })
   })
 })
 

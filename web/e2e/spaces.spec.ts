@@ -2,23 +2,33 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
-// Knowledge's spaces in the island: the Spaces tab, a space made in place, opened, a memory
-// filed into it from its own page and taken out again from the space's, the space archived,
-// brought back and deleted, what was filed in it staying in Knowledge. Against the stand-in
-// (mock/server.mjs), which starts each test with three spaces: Health (Dr. Okoye, two
-// memories and 10K plan.pdf), Moving house (one memory) and Old flat (archived). Then the
-// screenshots for the PM, under test-results/shots/.
+// Knowledge's spaces in the island: the Spaces tab, a space made in place, opened as a page
+// (its trail, its cards, its foot), things added to it on a screen of their own, one taken
+// out and put back with Undo, a memory's spaces set on its screen with a space made there,
+// the space edited, archived, brought back and deleted, what was filed in it staying in
+// Knowledge. Against the stand-in (mock/server.mjs), which starts each test with three
+// spaces: Health (Dr. Okoye, three memories and 10K plan.pdf, five things, as the board has
+// it), Moving house (Lease 2026.pdf and one memory) and Old flat (archived). Then the
+// screenshots of the boards of Knowledge's pages for the lead, under test-results/shots/.
 
 const HEIGHT = 900
 const DENTIST = 'Your dentist is Dr. Okoye at Harbor Dental.'
 
 const app = (page: Page) => page.getByRole('region', { name: 'Knowledge' })
 const heading = (page: Page) => page.locator('#item-heading')
+const screenName = (page: Page) => page.locator('#screen-heading')
 const rows = (page: Page) => page.locator('.island-scroll [data-row]')
 const tab = (page: Page, name: string) =>
   app(page).getByRole('group', { name: 'Lists' }).getByRole('button', { name, exact: true })
 const row = (page: Page, title: string) => app(page).locator('[data-row] > button').filter({ hasText: title })
 const button = (page: Page, name: string) => app(page).getByRole('button', { name, exact: true })
+/** The trail, its steps that go back (in sight), one of them by its name, and where it ends. */
+const trail = (page: Page) => app(page).getByRole('navigation', { name: 'Where you are' })
+const steps = (page: Page) => trail(page).getByRole('button')
+const step = (page: Page, name: string) => trail(page).getByRole('button', { name, exact: true })
+const here = (page: Page) => trail(page).locator('[aria-current="page"]')
+/** A row with a round tick, on a screen of a choice, by its title. */
+const tick = (page: Page, title: string) => app(page).locator('li > button[aria-pressed]').filter({ hasText: title })
 /** The quiet lines written into the chat on the screen. */
 const quiet = (page: Page, line: string) => page.locator('main').getByText(line, { exact: true })
 
@@ -71,14 +81,14 @@ async function openSpaces(page: Page) {
   await expect(rows(page)).toHaveCount(3)
 }
 
-test('a space made, opened, a memory filed into it and taken out, archived, brought back and deleted', async ({ page }) => {
+test('a space made and opened as a page; things added on their own screen, one taken out and put back', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: HEIGHT })
   await openChat(page)
   await openSpaces(page)
   await expect(rows(page).locator('> button')).toContainText(['Health', 'Moving house', 'Old flat'])
   await expect(row(page, 'Old flat')).toContainText('Archived · 1 thing')
 
-  // Made in place: Escape first leaves the island open and the form closed.
+  // Made in place on the tab: Escape first leaves the island open and the form closed.
   await button(page, 'New space').click()
   const name = app(page).getByLabel('Name', { exact: true })
   await expect(name).toBeFocused()
@@ -101,8 +111,7 @@ test('a space made, opened, a memory filed into it and taken out, archived, brou
   await expect(rows(page).first()).toContainText('Nothing filed · Training for the 10K')
   await expect(rows(page).first().locator('button')).toBeFocused()
 
-  // A search of the tab reads the spaces alone, the tab staying chosen; cleared, all of them
-  // are back, and so they are when the tab is pressed in the middle of one.
+  // A search of the tab reads the spaces alone, the tab staying chosen.
   const search = app(page).getByLabel('Search spaces')
   await search.fill('alder')
   await expect(rows(page)).toHaveCount(1)
@@ -110,106 +119,237 @@ test('a space made, opened, a memory filed into it and taken out, archived, brou
   await expect(tab(page, 'Spaces')).toHaveAttribute('aria-pressed', 'true')
   await search.fill('')
   await expect(rows(page)).toHaveCount(4)
-  await expect(search).toBeFocused()
-  await search.fill('okoye')
-  await expect(app(page).getByText('Nothing matches.')).toBeVisible()
-  await tab(page, 'Spaces').click()
-  await expect(rows(page)).toHaveCount(4)
 
-  // Opened: its name, what it is for, nothing in it yet.
+  // Opened: the trail the way it came, its name, what it is for, nothing in it yet.
   await rows(page).first().locator('button').click()
   await expect(heading(page)).toHaveText('Running')
   await expect(heading(page)).toBeFocused()
-  await expect(page.locator('#knowledge-back')).toContainText('Spaces')
+  await expect(steps(page)).toHaveText(['Knowledge', 'Spaces'])
+  await expect(here(page)).toHaveText('Running')
   await expect(app(page).getByText('Training for the 10K')).toBeVisible()
-  await expect(app(page).getByText('Nothing is filed here yet.')).toBeVisible()
+  await expect(app(page).getByRole('heading', { name: 'In this space' })).toBeVisible()
+  await expect(app(page).getByRole('button', { name: /^Remove / })).toHaveCount(0)
 
-  // A memory filed from its own page.
-  await page.locator('#knowledge-back').click()
-  await tab(page, 'Memories').click()
-  await row(page, DENTIST).click()
-  await expect(heading(page)).toHaveText(DENTIST)
-  await expect(app(page).getByRole('heading', { name: 'Spaces' })).toBeVisible() // it is in Health
-  await button(page, 'Add to a space').click()
-  const toggle = button(page, 'Running')
-  await expect(button(page, 'Health')).toHaveAttribute('aria-pressed', 'true')
-  await expect(toggle).toBeFocused()
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
-  await expect(button(page, 'Old flat')).toHaveCount(0) // archived: it takes no filing
-  await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
-  await expect(quiet(page, 'You added a memory to Running.')).toBeVisible()
-  await expect(app(page).locator('#knowledge-link-space-space-4')).toBeVisible() // its Spaces section
+  // Add knowledge: its own screen, the trail ending in its name; Escape goes back, nothing sent.
+  const add = app(page).getByRole('button', { name: 'Add knowledge to Running' })
+  await add.click()
+  await expect(screenName(page)).toHaveText('Add knowledge')
+  await expect(screenName(page)).toBeFocused()
+  await expect(steps(page)).toHaveText(['Knowledge', 'Spaces', 'Running'])
+  await expect(here(page)).toHaveText('Add knowledge')
   await page.keyboard.press('Escape')
-  await expect(button(page, 'Add to a space')).toBeFocused()
-  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
-
-  // Seen in the space, by its link; taken out from there.
-  await app(page).locator('#knowledge-link-space-space-4').click()
   await expect(heading(page)).toHaveText('Running')
-  await expect(app(page).getByRole('heading', { name: 'Memories' })).toBeVisible()
+  await expect(add).toBeFocused()
+
+  await add.click()
+  await expect(button(page, 'Add 0')).toHaveAttribute('aria-disabled', 'true')
+  await button(page, 'Memories').click()
+  await app(page).getByLabel('Search', { exact: true }).fill('dentist is')
+  await expect(tick(page, DENTIST)).toHaveAttribute('aria-pressed', 'false')
+  await tick(page, DENTIST).click()
+  await expect(tick(page, 'Dr. Amara Okoye')).toHaveCount(0) // a person: not on the Memories chip
+  await expect(tick(page, DENTIST)).toHaveAttribute('aria-pressed', 'true')
+  await button(page, 'Add 1').click()
+  await expect(heading(page)).toHaveText('Running')
+  await expect(quiet(page, 'You added a memory to Running.')).toBeVisible()
   await expect(app(page).locator('#knowledge-link-memory-memory-1')).toContainText(DENTIST)
-  await app(page).getByRole('button', { name: 'Take this memory out of Running' }).click()
+  await expect(add).toBeFocused()
+
+  // What is in it already is ticked, dimmed, and says so.
+  await add.click()
+  await button(page, 'Memories').click()
+  await app(page).getByLabel('Search', { exact: true }).fill('dentist is')
+  await expect(tick(page, DENTIST)).toHaveAttribute('aria-disabled', 'true')
+  await expect(tick(page, DENTIST)).toContainText('In this space')
+  await button(page, 'Cancel').click()
+  await expect(add).toBeFocused()
+
+  // Taken out from the space's list, then put back with Undo.
+  await app(page).getByRole('button', { name: 'Remove this memory from Running' }).click()
   await expect(quiet(page, 'You took a memory out of Running.')).toBeVisible()
-  await expect(app(page).getByText('Nothing is filed here yet.')).toBeVisible()
+  await expect(app(page).getByText('Removed from Running')).toBeVisible()
+  const undo = app(page).getByRole('button', { name: 'Undo: put the memory back in Running' })
+  await expect(undo).toBeFocused()
+  await undo.click()
+  await expect(app(page).getByText('Removed from Running')).toHaveCount(0)
+  await expect(app(page).locator('#knowledge-link-memory-memory-1')).toBeFocused()
+})
+
+test("a memory's spaces set on their screen, a space made there; a space edited, archived, brought back and deleted", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: HEIGHT })
+  await openChat(page)
+  await openSpaces(page)
+  await row(page, 'Health').click()
+  await expect(heading(page)).toHaveText('Health')
+  await expect(app(page).getByRole('heading', { name: 'In this space · 5' })).toBeVisible()
+  // One list: the person, then the memories, then the file.
+  const held = app(page).locator('[id^="knowledge-link-"]')
+  await expect(held).toHaveCount(5)
+  await expect(held.first()).toContainText('Dr. Amara Okoye')
+  await expect(held.last()).toContainText('10K plan.pdf')
+
+  // A memory followed from the space: the trail goes through it.
+  await app(page).locator('#knowledge-link-memory-memory-1').click()
+  await expect(heading(page)).toHaveText(DENTIST)
+  await expect(steps(page)).toHaveText(['Knowledge', 'Spaces', 'Health'])
+  const change = app(page).getByRole('button', { name: 'Change the spaces this memory is in' })
+  await change.click()
+  await expect(screenName(page)).toHaveText('Spaces for this memory')
+  await expect(here(page)).toHaveText('Spaces')
+  await expect(tick(page, 'Health')).toHaveAttribute('aria-pressed', 'true')
+  await expect(tick(page, 'Moving house')).toHaveAttribute('aria-pressed', 'false')
+  await expect(tick(page, 'Old flat')).toHaveCount(0) // archived: it takes no filing
+  await expect(button(page, 'Save')).toHaveAttribute('aria-disabled', 'true')
+
+  // "New space…": a screen over this one; made, it is ticked here, nothing yet saved.
+  await button(page, 'New space…').click()
+  await expect(screenName(page)).toHaveText('New space')
+  await expect(here(page)).toHaveText('New space')
+  await expect(app(page).getByLabel('Name', { exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(screenName(page)).toHaveText('Spaces for this memory')
+  await expect(button(page, 'New space…')).toBeFocused()
+  await button(page, 'New space…').click()
+  await app(page).getByLabel('Name', { exact: true }).fill('Garden')
+  await button(page, 'Create').click()
+  await expect(quiet(page, 'You made the space Garden.')).toBeVisible()
+  await expect(screenName(page)).toHaveText('Spaces for this memory')
+  await expect(tick(page, 'Garden')).toHaveAttribute('aria-pressed', 'true')
+  await tick(page, 'Health').click()
+  await expect(tick(page, 'Health')).toHaveAttribute('aria-pressed', 'false')
+  await button(page, 'Save').click()
+  await expect(heading(page)).toHaveText(DENTIST)
+  await expect(quiet(page, 'You changed which spaces a memory is in.')).toBeVisible()
+  await expect(change).toBeFocused()
+  await expect(app(page).locator('#knowledge-link-space-space-4')).toContainText('Garden')
+  await expect(app(page).locator('#knowledge-link-space-space-1')).toHaveCount(0)
+
+  // Back by the trail to Health, which no longer holds it.
+  await step(page, 'Health').click()
+  await expect(heading(page)).toHaveText('Health')
+  await expect(app(page).getByRole('heading', { name: 'In this space · 4' })).toBeVisible()
+
+  // Edited on its own screen.
+  await button(page, 'Edit').click()
+  await expect(screenName(page)).toHaveText('Edit Health')
+  await expect(here(page)).toHaveText('Edit')
+  const about = app(page).getByLabel("What it's for")
+  await expect(about).toHaveValue('Check-ups, my knee, and training for a 10K in April.')
+  await about.fill('Check-ups and my knee.')
+  await button(page, 'Save').click()
+  await expect(quiet(page, 'You changed what Health is about.')).toBeVisible()
+  await expect(heading(page)).toHaveText('Health')
+  await expect(app(page).getByText('Check-ups and my knee.')).toBeVisible()
+  await expect(button(page, 'Edit')).toBeFocused()
 
   // Archived and brought back.
   await button(page, 'Archive').click()
-  await expect(quiet(page, 'You archived Running.')).toBeVisible()
-  await expect(app(page).getByText('Archived', { exact: true })).toBeVisible()
+  await expect(quiet(page, 'You archived Health.')).toBeVisible()
   await button(page, 'Bring back').click()
-  await expect(quiet(page, 'You brought Running back.')).toBeVisible()
+  await expect(quiet(page, 'You brought Health back.')).toBeVisible()
   await expect(button(page, 'Archive')).toBeVisible()
 
-  // Deleted, asked in place first; Escape keeps it.
+  // Deleted, asked in the foot first; Escape keeps it.
   await button(page, 'Delete').click()
-  await expect(button(page, 'Delete')).toBeFocused()
-  await expect(app(page).getByRole('group', { name: "Delete this space? What's filed in it stays in Knowledge." })).toBeVisible()
+  const asked = app(page).getByRole('group', { name: 'Delete Health?' })
+  await expect(asked).toContainText('Its 4 things stay in Knowledge.')
+  await expect(asked.getByRole('button', { name: 'Delete' })).toBeFocused()
   await page.keyboard.press('Escape')
-  await expect(app(page).getByRole('group', { name: /Delete this space/ })).toHaveCount(0)
+  await expect(asked).toHaveCount(0)
+  await expect(button(page, 'Delete')).toBeFocused()
   await button(page, 'Delete').click()
-  await button(page, 'Delete').click()
-  await expect(quiet(page, 'You deleted the space Running.')).toBeVisible()
-  // Back to the memory it was opened from, which stays.
-  await expect(heading(page)).toHaveText(DENTIST)
-  await expect(app(page).locator('#knowledge-link-space-space-4')).toHaveCount(0)
+  await asked.getByRole('button', { name: 'Delete' }).click()
+  await expect(quiet(page, 'You deleted the space Health.')).toBeVisible()
+  await expect(row(page, 'Health')).toHaveCount(0)
+  await expect(row(page, 'Garden')).toBeVisible()
 })
 
-test('screenshots: the Spaces tab, Health opened, the form open, a memory adding to a space', async ({ page }) => {
-  test.setTimeout(120_000)
+test('the page fits each board: screenshots of every board at 720, the space page at 1280 and 390', async ({ page }) => {
+  test.setTimeout(180_000)
   const shots = join(test.info().project.outputDir, 'shots')
-  const shoot = async (name: string, width = 1280, scheme: 'light' | 'dark' = 'light') => {
-    await page.emulateMedia({ colorScheme: scheme })
-    await page.setViewportSize({ width, height: HEIGHT })
-    await expect(page.locator('html')).toHaveAttribute('data-theme', scheme)
+  const shoot = async (board: string, width = 720) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : HEIGHT })
+    // The pointer off the island, so no row is drawn hovered.
+    await page.mouse.move(0, 0)
     await fitted(page)
-    // Nothing in the page or the island scrolls sideways (but a narrow island's tabs).
+    // Nothing in the page or the island scrolls sideways.
     const sideways = await page.evaluate(() =>
       [document.documentElement, ...document.querySelectorAll('.island-scroll, .island-content')]
         .filter((element) => element.scrollWidth > element.clientWidth + 1)
         .map((element) => element.className),
     )
-    expect(sideways, `${name} at ${width}`).toEqual([])
-    await page.screenshot({ path: join(shots, `spaces-${name}-${width}-${scheme}.png`) })
+    expect(sideways, `${board} at ${width}`).toEqual([])
+    await page.screenshot({ path: join(shots, `kp-${board}-${width}.png`) })
   }
-  await page.setViewportSize({ width: 1280, height: HEIGHT })
+  /** Back to the page of the space open, by its step in the trail. */
+  const toHealth = async () => {
+    await page.setViewportSize({ width: 720, height: HEIGHT })
+    await step(page, 'Health').click()
+    await expect(heading(page)).toHaveText('Health')
+  }
+  // The boards are drawn in the light scheme.
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.setViewportSize({ width: 720, height: HEIGHT })
   await openChat(page)
   await openSpaces(page)
-  await shoot('tab')
-  await button(page, 'New space').click()
-  await shoot('form')
-  await page.keyboard.press('Escape')
   await row(page, 'Health').click()
   await expect(heading(page)).toHaveText('Health')
-  await shoot('health')
-  await shoot('health', 390)
-  await shoot('health', 1280, 'dark')
-  await shoot('health', 720)
-  await page.emulateMedia({ colorScheme: 'light' })
-  await page.setViewportSize({ width: 1280, height: HEIGHT })
-  await app(page).getByText(DENTIST).click()
+  await shoot('Space')
+  await shoot('Main')
+  await shoot('Main', 1080)
+  await shoot('SpaceWide', 1280)
+  await shoot('SpacePhone', 390)
+  await expect(trail(page).getByRole('button', { name: 'Back to Spaces' })).toBeVisible()
+  await page.setViewportSize({ width: 720, height: HEIGHT })
+
+  await button(page, 'Delete').click()
+  await shoot('SpaceDelete')
+  await page.keyboard.press('Escape')
+  await button(page, 'Edit').click()
+  await shoot('SpaceEdit')
+  await page.keyboard.press('Escape')
+  await app(page).getByRole('button', { name: 'Add knowledge to Health' }).click()
+  // Three ticked, as the board has it.
+  for (let n = 0; n < 3; n += 1) await app(page).locator('li > button[aria-pressed="false"]').first().click()
+  await expect(button(page, 'Add 3')).toBeVisible()
+  await shoot('AddKnowledge')
+  await page.keyboard.press('Escape')
+  await app(page).getByRole('button', { name: `Remove this memory from Health` }).first().click()
+  await expect(app(page).getByText('Removed from Health')).toBeVisible()
+  await shoot('SpaceRemoved')
+  await app(page).getByRole('button', { name: /^Undo/ }).click()
+  await expect(app(page).getByText('Removed from Health')).toHaveCount(0)
+
+  await app(page).locator('#knowledge-link-memory-memory-1').click()
   await expect(heading(page)).toHaveText(DENTIST)
-  await button(page, 'Add to a space').click()
-  await expect(button(page, 'Health')).toHaveAttribute('aria-pressed', 'true')
-  await shoot('add-to-space')
+  await shoot('MemoryFromSpace')
+  await app(page).getByRole('button', { name: 'Change the spaces this memory is in' }).click()
+  await shoot('SpacesForThing')
+  await button(page, 'New space…').click()
+  await shoot('SpaceForm')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await toHealth()
+
+  await step(page, 'Knowledge').click()
+  await tab(page, 'People').click()
+  await row(page, 'Dr. Amara Okoye').click()
+  await expect(heading(page)).toHaveText('Dr. Amara Okoye')
+  await shoot('Person')
+
+  await step(page, 'Knowledge').click()
+  await app(page).getByLabel('Search people, memories and files').fill('the lease asks')
+  await row(page, 'The lease asks').click()
+  await shoot('Memory')
+
+  await step(page, 'Knowledge').click()
+  await tab(page, 'Files').click()
+  await row(page, 'Lease 2026.pdf').click()
+  await expect(app(page).getByRole('button', { name: 'Read all of Lease 2026.pdf' })).toBeVisible()
+  await shoot('File')
+  await app(page).getByRole('button', { name: 'Read all of Lease 2026.pdf' }).click()
+  await expect(here(page)).toHaveText('Text')
+  await shoot('ReadFile')
 })

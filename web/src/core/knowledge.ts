@@ -1,4 +1,4 @@
-import { REFUSED_LINE } from './apps'
+import { APP_CLOSE_ID, APP_SWITCHER_ID, appName, REFUSED_LINE } from './apps'
 import type { ChangeOutcome } from './hand'
 import { sameRef, type ListName, type Look } from './looks'
 import type { AppTab, KnowledgeKind, Ref } from './types'
@@ -68,7 +68,6 @@ export const ERASE_LINE =
   'Splash will stop using it and will not learn it again from that chat. The chat itself stays.'
 
 /** The ids the focus is handed to as Knowledge changes what it shows: a row by its position, a link by its item. */
-export const KNOWLEDGE_BACK_ID = 'knowledge-back'
 export const ITEM_HEADING_ID = 'item-heading'
 export const knowledgeRowId = (pos: number) => `knowledge-row-${pos}`
 export const knowledgeLinkId = (ref: Ref) => `knowledge-link-${ref.kind}-${ref.id}`
@@ -120,11 +119,14 @@ export function readingEnded<R extends { ref: Ref; progress: unknown }>(before: 
 
 /**
  * What is said, politely and once, of a file whose reading has ended, from its subtitle
- * opened (`Added <day> · <state>`, web/API.md): ready, or could not be read; `null` for
- * any other state (held for the person's review, replaced) or none.
+ * opened (`Added <day>`, then ` · <state>` when it is not ready, web/API.md): ready, or
+ * could not be read; `null` for any other state (held for the person's review, replaced)
+ * or no subtitle.
  */
 export function readingEndedLine(name: string, subtitle: string | null | undefined): string | null {
-  const state = subtitle?.split(' · ').at(-1)
+  if (subtitle === null || subtitle === undefined) return null
+  const parts = subtitle.split(' · ')
+  const state = parts.length > 1 ? parts.at(-1) : 'Ready'
   if (state === 'Ready') return `${name} is ready.`
   if (state === 'Could not be read') return `${name} could not be read.`
   return null
@@ -212,11 +214,6 @@ export function stepBack(look: Look): Look {
   return { ...look, open: { ref: last.ref, pos: last.pos, trail: trail.slice(0, -1) } }
 }
 
-/** The name of the way back from the item open on `look`: the item it was opened from; `null` at the list's. */
-export function backName(look: Look): string | null {
-  return look.open?.trail?.at(-1)?.title ?? null
-}
-
 /**
  * The look after the item open on `look` was erased: one step back, and the item is out of
  * the way back too (it may have been opened before, by another link).
@@ -256,4 +253,120 @@ export function refusedChange(action: 'correct' | 'erase', word: string | null, 
     default:
       return line(action === 'correct' ? "Couldn't save that just now." : "Couldn't erase that just now.")
   }
+}
+
+/*
+ * An item opened (web/DESIGN.md, "Knowledge's pages"): the trail, its header, its cards and
+ * its foot, and the screens of a choice that take its place.
+ */
+
+/** The trail's name, for a screen reader. */
+export const TRAIL_LABEL = 'Where you are'
+
+/** A step of the trail that goes back: its words, and where it goes. */
+export interface TrailStep {
+  label: string
+  onGo: () => void
+}
+
+/** A step of the trail before the item open: its words, the look it goes back to, and where the focus goes there. */
+export interface TrailStop {
+  label: string
+  to: Look
+  focus: string
+}
+
+/**
+ * The trail's steps before the Knowledge item open on `look`: Knowledge (back to its first
+ * tab, All); the list the first item was opened from, none when that is All (its tab's
+ * label from `tabs`, the search's words, or `shown`, the name of the list the assistant
+ * showed); and each item come through by a link, by its title. Back on the list, the focus
+ * is on the row that was opened (else the close button; on a list it was not opened from,
+ * the app's name); back on an item, on the link that was followed from it.
+ */
+export function trailBefore(look: Look, tabs: readonly AppTab[], shown: string | null): TrailStop[] {
+  const here = look.open
+  if (look.app !== 'knowledge' || here === null) return []
+  const crumbs = here.trail ?? []
+  const first = crumbs[0] ?? here
+  const row = first.pos !== null ? knowledgeRowId(first.pos) : APP_CLOSE_ID
+  const all = tabs[0]?.id ?? null
+  const { list } = look
+  const onAll = 'tab' in list && (list.tab === null || list.tab === all)
+  const stops: TrailStop[] = [
+    { label: appName(look.app), to: { ...look, list: { tab: all }, open: null }, focus: onAll ? row : APP_SWITCHER_ID },
+  ]
+  const named =
+    'q' in list ? list.q : 'shown' in list ? shown : onAll ? null : (tabs.find((tab) => tab.id === list.tab)?.label ?? null)
+  if (named !== null) stops.push({ label: named, to: { ...look, open: null }, focus: row })
+  crumbs.forEach((crumb, at) =>
+    stops.push({
+      label: crumb.title,
+      to: { ...look, open: { ref: crumb.ref, pos: crumb.pos, trail: crumbs.slice(0, at) } },
+      focus: knowledgeLinkId((crumbs[at + 1] ?? here).ref),
+    }),
+  )
+  return stops
+}
+
+/** The screens of a choice, by the step that names them at the end of the trail. */
+export const SCREEN_NAME = {
+  add: 'Add knowledge',
+  spaces: 'Spaces',
+  make: 'New space',
+  edit: 'Edit',
+  text: 'Text',
+} as const
+export type ScreenKind = keyof typeof SCREEN_NAME
+
+/** The name of a screen of a choice, which takes the focus as it opens. */
+export const SCREEN_HEADING_ID = 'screen-heading'
+
+/** The control each screen is opened from, which takes the focus back as the screen closes. */
+export const OPENER_ID: Record<ScreenKind, string> = {
+  add: 'knowledge-add',
+  spaces: 'knowledge-spaces',
+  make: 'knowledge-new-space',
+  edit: 'space-edit',
+  text: 'knowledge-read-all',
+}
+
+/** The Undo in the place of a thing taken out of the space open. */
+export const UNDO_ID = 'knowledge-undo'
+
+/** The most rows a card shows before "Show all n". */
+export const CARD_ROWS = 5
+
+/** How much of a file's text its page shows, in characters (web/API.md, `limit`). */
+export const FILE_START_CHARS = 600
+
+/** The card of a file's text. */
+export const IN_THE_FILE = 'In the file'
+
+/**
+ * The line of the card of a file's text in place of the text, by the refusal's word
+ * (web/API.md; `null` when the backend was not reached): the file's state, or anything else.
+ */
+export function noTextLine(word: string | null): string {
+  if (word === 'being_read') return 'Being read'
+  if (word === 'not_read') return 'Could not be read'
+  return "Couldn't read the text just now."
+}
+
+/** A file's text as its paragraphs: the runs of words between blank lines. */
+export function paragraphs(text: string): string[] {
+  return text
+    .split(/\n\s*\n/)
+    .map((each) => each.trim())
+    .filter((each) => each !== '')
+}
+
+/**
+ * A space's line on a page and on the screen of a thing's spaces: its row's line (web/API.md:
+ * `Archived`, how many things it holds, what it is for) up to how many things it holds.
+ */
+export function spaceLine(line: string): string {
+  const parts = line.split(' · ')
+  const at = parts.findIndex((part) => /^(Nothing filed|1 thing|\d+ things)$/.test(part))
+  return at === -1 ? line : parts.slice(0, at + 1).join(' · ')
 }

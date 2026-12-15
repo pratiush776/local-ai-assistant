@@ -10,6 +10,7 @@ import type {
   FeatureName,
   Features,
   FeatureSwitch,
+  FileText,
   Items,
   Job,
   JobHold,
@@ -282,6 +283,7 @@ export function createApi(base: string) {
     text?: string,
     fields?: Readonly<Record<string, string>>,
     keepalive = false,
+    items?: readonly string[],
   ): Promise<
     | {
         kind: 'taken'
@@ -304,6 +306,7 @@ export function createApi(base: string) {
         ...(threadId === null ? {} : { thread_id: threadId }),
         ...(text === undefined ? {} : { text }),
         ...(fields === undefined ? {} : { fields }),
+        ...(items === undefined ? {} : { items }),
       }),
     })
     if (res.ok) return { kind: 'taken', body: await res.json() }
@@ -553,9 +556,11 @@ export function createApi(base: string) {
      * deleted; an event edited or deleted; a memory corrected or erased; a draft edited or
      * deleted), with the chat in
      * view (`threadId`) for its quiet line, and the person's new words for an action that
-     * takes them: a memory's (`text`), or each field of an edit (`fields`). A refusal named
-     * in `ActResult` is an answer; any other throws, carrying its word (`unchanged`, `exists`, …)
-     * and, for a refused send, what Gmail said (`detail`), when it said anything.
+     * takes them: a memory's (`text`), or each field of an edit (`fields`); and the ids of
+     * the other items it acts with (`items`: Knowledge's things added to a space, or the
+     * spaces a thing is in). A refusal named in `ActResult` is an answer; any other throws,
+     * carrying its word (`unchanged`, `exists`, …) and, for a refused send, what Gmail said
+     * (`detail`), when it said anything.
      */
     act: async (
       name: AppId,
@@ -564,11 +569,25 @@ export function createApi(base: string) {
       threadId: string | null,
       text?: string,
       fields?: Readonly<Record<string, string>>,
+      items?: readonly string[],
     ): Promise<ActResult> => {
-      const taken = await acted(name, id, action, threadId, text, fields)
+      const taken = await acted(name, id, action, threadId, text, fields, false, items)
       if (taken.kind === 'refused') return taken
       return { kind: 'done', changed: taken.body.changed ?? [], line: taken.body.line ?? null }
     },
+
+    /**
+     * The text Splash read from the file `id` of Knowledge, for the page alone: whole, or
+     * its first `limit` characters cut at a word (`cut`). Throws an `ApiError` carrying the
+     * refusal's word (`being_read`, `not_read`, `not_found`).
+     */
+    fileText: (id: string, limit?: number): Promise<FileText> =>
+      read<FileText>(
+        `${app('knowledge')}/items/${encodeURIComponent(id)}/text${limit === undefined ? '' : `?limit=${limit}`}`,
+      ),
+
+    /** Where the bytes of the file `id` of Knowledge are saved from, as they were added. */
+    originalUrl: (id: string): string => url(`${app('knowledge')}/items/${encodeURIComponent(id)}/original`),
 
     /**
      * The person's send of the draft `id` (with its fields as shown, `fields`), or their

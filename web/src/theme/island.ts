@@ -209,7 +209,8 @@ export function useIsland(
  * Keeps the island's shown height (`--island-h` on its section, which its clip reads) at
  * the height of its content (`content`), which CSS holds between the floor and the cap.
  * The first height is drawn at once; every later change is a transition of the clip
- * (index.css), so it eases and never snaps, while the section's own height stays the cap.
+ * (index.css), so it eases and never snaps, while the section's own height stays the
+ * taller of the two caps (a Knowledge page may grow to the taller).
  */
 export function useIslandHeight(
   island: RefObject<HTMLElement | null>,

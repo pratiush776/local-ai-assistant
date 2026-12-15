@@ -2,7 +2,7 @@ import type { RefObject } from 'react'
 import { APP_CLOSE_ID, appName } from '../core/apps'
 import type { EventFields } from '../core/calendar'
 import type { ChangeOutcome } from '../core/hand'
-import { emptyLine, tabAfterSearch } from '../core/knowledge'
+import { emptyLine, tabAfterSearch, type TrailStop } from '../core/knowledge'
 import type { Look } from '../core/looks'
 import { DRAFTS_TAB, NO_DRAFTS, type DraftFields, type Leaving } from '../core/mail'
 import { SPACES_TAB } from '../core/spaces'
@@ -26,12 +26,13 @@ import { AppSwitcher } from './AppsMenu'
 import { CalendarRows } from './CalendarApp'
 import { ClockFace } from './ClockApp'
 import { CollapseIcon } from './Icons'
-import { KnowledgeLead, KnowledgeOpen, KnowledgeRows } from './KnowledgeApp'
+import { KnowledgeLead, KnowledgeRows } from './KnowledgeApp'
+import { KnowledgeOpen } from './KnowledgePage'
 import { MailOpen, MailRows, MailSearch } from './MailApp'
 import { MailConnect } from './MailConnect'
 import { DraftOpen, DraftRows } from './MailDrafts'
 import { ReminderRows } from './RemindersApp'
-import { SpaceOpen, type SpaceChanges } from './SpacesApp'
+import type { SpaceChanges } from './SpacesApp'
 
 /**
  * Whether a waiting question is about the item `ref`: `null` when none is; else the way to
@@ -56,11 +57,14 @@ interface Props {
   chosen: string | null
   /** The list goes on past its rows. */
   more: boolean
-  /**
-   * The words of the way back from an open item: the list's (an email), or the item it
-   * was opened from, else the app's name (a Knowledge item).
-   */
+  /** The words of the way back from an open email or draft: the list's. */
   back: string
+  /**
+   * The trail over a Knowledge item opened, the steps before it: Knowledge, the list it was
+   * opened from, and each item come through; a step pressed goes back there (`onJump`).
+   */
+  trail?: TrailStop[]
+  onJump?: (stop: TrailStop) => void
   /** The item open, once it is read: an email or a draft, or a Knowledge item. */
   open: OpenItem | undefined
   /**
@@ -133,6 +137,8 @@ export function AppShell({
   chosen,
   more,
   back,
+  trail = [],
+  onJump,
   open,
   conversation,
   arriving,
@@ -225,26 +231,14 @@ export function AppShell({
       const q = 'q' in look.list ? look.list.q : null
       const cleared = tabAfterSearch(look.list, tabs)
       const item = open?.app === 'knowledge' ? open.item : undefined
-      body = look.open && look.open.ref.kind === 'space' && spaces ? (
-        <SpaceOpen
-          key={look.open.ref.id}
-          back={back}
-          open={item}
-          failure={failure}
-          arriving={arriving}
-          onBack={onBack}
-          onFollow={onFollow}
-          spaces={spaces}
-        />
-      ) : look.open ? (
-        // Another item opened in its place starts afresh: its foot, its focus.
+      body = look.open ? (
+        // Another item opened in its place starts afresh: its screens, its foot, its focus.
         <KnowledgeOpen
           key={`${look.open.ref.kind}:${look.open.ref.id}`}
-          back={back}
+          steps={trail.map((stop) => ({ label: stop.label, onGo: () => onJump?.(stop) }))}
           open={item}
           failure={failure}
           arriving={arriving}
-          onBack={onBack}
           onFollow={onFollow}
           onOpenChat={onOpenChat}
           onChange={onChange}

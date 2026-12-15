@@ -455,10 +455,13 @@ describe('the island', () => {
   it('has one size rule: laid out at the cap, shown as high as its content, held between a floor and the cap', () => {
     expect(rule('.island-wrap')).toContain('--island-cap: min(62dvh, 100dvh - 14rem);')
     expect(rule('.island-wrap')).toContain('--island-floor: 20rem;')
-    expect(rule('.island')).toContain('height: var(--island-cap);')
+    expect(rule('.island-wrap')).toContain('--island-tall: min(80dvh, 100dvh - 9rem);')
+    // A Knowledge page (it carries its trail) takes the taller cap; the section is laid out at the taller of the two, so a change of cap only moves the clip.
+    expect(rule('.island-wrap:has([data-island-tall])')).toContain('--island-cap: var(--island-tall);')
+    expect(rule('.island')).toContain('height: max(var(--island-cap), var(--island-tall));')
     expect(rule('.island')).toContain('max-width: 50rem;')
-    expect(rule('.island-content')).toContain('min-height: min(var(--island-floor), 100%);')
-    expect(rule('.island-content')).toContain('max-height: 100%;')
+    expect(rule('.island-content')).toContain('min-height: min(var(--island-floor), var(--island-cap));')
+    expect(rule('.island-content')).toContain('max-height: min(100%, var(--island-cap));')
     expect(rule(".island-wrap[data-phase='open'] .island")).toContain(
       'clip-path: inset(0 0 calc(100% - var(--island-h, 100%)) round 1.75rem);',
     )

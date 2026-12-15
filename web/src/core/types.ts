@@ -597,6 +597,16 @@ export interface ChatBlock {
 export type KnowledgeBlock = TextBlock | LinesBlock | LinksBlock | ChatBlock
 
 /**
+ * A section of a Knowledge item opened: its heading, its blocks, and how many rows they
+ * show (`count`, the number after its heading; `null` for a section drawn with none).
+ */
+export interface KnowledgeSection {
+  heading: string
+  blocks: KnowledgeBlock[]
+  count?: number | null
+}
+
+/**
  * A Knowledge item opened (`GET /v0/apps/knowledge/items/{id}`), one shape whatever its
  * kind, so the page draws it without knowing the kind: its title, a muted subtitle, its
  * sections of blocks, and what `.../act` takes for it (`actions`).
@@ -606,8 +616,14 @@ export interface OpenKnowledge {
   kind: KnowledgeKind
   title: string
   subtitle: string | null
-  sections: { heading: string; blocks: KnowledgeBlock[] }[]
+  sections: KnowledgeSection[]
   actions: string[]
+}
+
+/** The text Splash read from a file (`GET …/items/{id}/text`): whole, or its first characters (`cut`). */
+export interface FileText {
+  text: string
+  cut: boolean
 }
 
 /**
