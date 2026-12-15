@@ -369,6 +369,44 @@ test('Undo refused says why and can be pressed again; put back but not read back
   await page.unroute(listing)
 })
 
+test("leaving a tall page eases the island's edge: the box keeps its height until the clip has eased, then takes the cap", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await openChat(page)
+  await openSpaces(page)
+  await row(page, 'Health').click()
+  await expect(heading(page)).toHaveText('Health')
+  await fitted(page)
+  const cap = await page.evaluate(() => {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+    return Math.min(0.62 * innerHeight, innerHeight - 14 * rem)
+  })
+  // The page is shown higher than the list's cap: the case where the box drops.
+  expect(parseFloat(await page.locator('.island').evaluate((el: HTMLElement) => el.style.getPropertyValue('--island-h')))).toBeGreaterThan(cap + 50)
+
+  // Each frame while it goes back: the box's height, and where the clip puts the edge.
+  await page.evaluate(() => {
+    const island = document.querySelector<HTMLElement>('.island')!
+    const seen: { box: number; edge: number }[] = []
+    ;(window as unknown as { seen: typeof seen }).seen = seen
+    const frame = () => {
+      const edge = /calc\(100% - ([\d.]+)px\)/.exec(getComputedStyle(island).clipPath)
+      seen.push({ box: island.offsetHeight, edge: edge ? Number(edge[1]) : NaN })
+      if (seen.length < 60) requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  })
+  await step(page, 'Spaces').click()
+  await expect(rows(page)).toHaveCount(3)
+  await page.waitForFunction(() => (window as unknown as { seen: unknown[] }).seen.length >= 60)
+  const seen = await page.evaluate(() => (window as unknown as { seen: { box: number; edge: number }[] }).seen)
+  // The box never cuts the clip short: the shown edge is the clip's, and it eases.
+  for (const { box, edge } of seen) expect(edge, JSON.stringify(seen)).toBeLessThanOrEqual(box + 0.5)
+  // Settled, the box is the list's cap again.
+  expect(seen.at(-1)!.box).toBeCloseTo(cap, 0)
+})
+
 test('the page fits each board: screenshots of every board at 720, the space page at 1280 and 390', async ({ page }) => {
   test.setTimeout(180_000)
   const shots = join(test.info().project.outputDir, 'shots')

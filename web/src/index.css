@@ -691,10 +691,11 @@
    * section is always laid out at its cap and the clip shows its top `--island-h`, so a
    * change of height is a transition of the clip (`island-fit`, once the island has grown,
    * `data-grown`): it eases and turns back from where it is, and nothing under the shown
-   * edge takes a press. The cap's own change (a Knowledge item opened or left) changes the
-   * box at once: opened, the box grows under the clip, which eases; left, the box is at the
-   * lower cap at once and the shown edge with it, then the clip eases on from there. Past
-   * the cap the app's own scrolling part scrolls inside.
+   * edge takes a press. The cap's own change (a Knowledge item opened or left) moves the
+   * box under the clip: opened, the box grows at once and the clip eases down to the new
+   * edge; left, the box keeps its height until the clip has eased up to the new edge
+   * (`--island-drop`, the clip's own time), then takes the lower cap, so the shown edge
+   * never jumps. Past the cap the app's own scrolling part scrolls inside.
    */
   .island-wrap {
     --island-tall: min(80dvh, 100dvh - 9rem);
@@ -722,6 +723,8 @@
   }
   .island-wrap:has([data-island-tall]) {
     --island-cap: var(--island-tall);
+    /* Grown to the taller cap at once: the clip eases from where it was. */
+    --island-drop: 0s;
   }
   @media (width < 32.5rem) {
     .island-wrap {
@@ -851,10 +854,12 @@
   .island-wrap[data-phase='open'][data-unfolding] .island-face {
     transition: clip-path var(--motion-island-unfold) var(--ease-in-out-expo);
   }
+  /* A lower cap is taken once the clip has eased to it (`--island-drop`). */
   .island-wrap[data-phase='open'][data-grown] .island {
     transition:
       clip-path var(--motion-island-fit) var(--ease-drawer),
-      transform var(--motion-island-open) var(--ease-drawer);
+      transform var(--motion-island-open) var(--ease-drawer),
+      height 0s linear var(--island-drop, var(--motion-island-fit));
   }
   .island-wrap[data-phase='open'][data-grown] .island-face {
     transition: clip-path var(--motion-island-fit) var(--ease-drawer);

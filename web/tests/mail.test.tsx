@@ -460,6 +460,12 @@ describe('the island', () => {
     // every other app is laid out at its own cap, so nothing of it lies under the clip.
     expect(rule('.island-wrap:has([data-island-tall])')).toContain('--island-cap: var(--island-tall);')
     expect(rule('.island')).toContain('height: var(--island-cap);')
+    // Leaving the taller cap, the box drops only once the clip has eased (the clip's own
+    // time); reaching it, at once.
+    expect(rule(".island-wrap[data-phase='open'][data-grown] .island")).toContain(
+      'height 0s linear var(--island-drop, var(--motion-island-fit));',
+    )
+    expect(rule('.island-wrap:has([data-island-tall])')).toContain('--island-drop: 0s;')
     expect(rule('.island')).toContain('max-width: 50rem;')
     expect(rule('.island-content')).toContain('min-height: min(var(--island-floor), var(--island-cap));')
     expect(rule('.island-content')).toContain('max-height: min(100%, var(--island-cap));')
@@ -473,7 +479,12 @@ describe('the island', () => {
 
   it('never animates a height: the morph and every change of size move only the clip, the transform and opacity', () => {
     const transitioned = [...css.matchAll(/transition:([^;]*);/g)].map((match) => match[1])
-    expect(transitioned.some((value) => /\b(?:max-|min-)?height\b/.test(value))).toBe(false)
+    // A height changes in one step, never over time: only the island's box takes a lower
+    // cap, with no duration, once the clip has eased to it.
+    const heights = transitioned.flatMap((value) =>
+      [...value.matchAll(/\b((?:max-|min-)?height) (\S+)/g)].map((match) => `${match[1]} ${match[2]}`),
+    )
+    expect(heights).toEqual(['height 0s'])
     for (const selector of [
       '.island',
       ".island-wrap[data-phase='open'] .island",
