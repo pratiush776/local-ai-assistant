@@ -16,7 +16,7 @@ write-ahead log the file keeps is the caller's to empty
 """
 
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -264,6 +264,88 @@ def unfile(space_id: int, kind: str, thing: str, *, path: Path = APP_DB_PATH) ->
         if not gone or row is None:  # the raise rolls the change back
             raise Changed(space_id)
     return _space(row)
+
+
+def add(
+    space_id: int,
+    things: Sequence[tuple[str, str]],
+    *,
+    by: str,
+    path: Path = APP_DB_PATH,
+) -> list[tuple[str, str]]:
+    """Each thing of `things` (kind, thing) that is not in the space yet filed into it,
+    by `by`, in one transaction; the ones filed, in the order given (none when every one
+    is in it already: nothing is written then). `Changed` when the space is gone or
+    archived: nothing is filed."""
+    now = _now()
+    with _connect(path) as db:
+        held = {
+            (row["kind"], row["thing"])
+            for row in db.execute(
+                f"SELECT kind, thing FROM {LINKS} WHERE space_id = ?", (space_id,)
+            )
+        }
+        new = [thing for thing in dict.fromkeys(things) if thing not in held]
+        if not new:
+            return []
+        row = db.execute(
+            "UPDATE spaces SET changed_at = ? WHERE id = ? AND state = ? RETURNING *",
+            (now, space_id, ACTIVE),
+        ).fetchone()
+        if row is None:
+            raise Changed(space_id)
+        db.executemany(
+            f"INSERT INTO {LINKS} (space_id, kind, thing, filed_by, filed_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [(space_id, kind, thing, by, now) for kind, thing in new],
+        )
+    return new
+
+
+def place(
+    kind: str,
+    thing: str,
+    space_ids: Sequence[int],
+    *,
+    by: str,
+    path: Path = APP_DB_PATH,
+) -> tuple[list[int], list[int]]:
+    """The thing put in exactly the spaces `space_ids`, in one transaction: filed by
+    `by` into each it is not in yet, taken out of each other it is in; the spaces it
+    was filed into (in the order given) and taken out of (by id). `Changed` when a space
+    it is to be filed into is gone or archived: nothing changes."""
+    now = _now()
+    with _connect(path) as db:
+        held = {
+            row["space_id"]
+            for row in db.execute(
+                f"SELECT space_id FROM {LINKS} WHERE kind = ? AND thing = ?",
+                (kind, thing),
+            )
+        }
+        wanted = list(dict.fromkeys(space_ids))
+        into = [space_id for space_id in wanted if space_id not in held]
+        out = sorted(held - set(wanted))
+        for space_id in into:
+            row = db.execute(
+                "UPDATE spaces SET changed_at = ? WHERE id = ? AND state = ? "
+                "RETURNING id",
+                (now, space_id, ACTIVE),
+            ).fetchone()
+            if row is None:  # the raise rolls every change before it back
+                raise Changed(space_id)
+            db.execute(
+                f"INSERT INTO {LINKS} (space_id, kind, thing, filed_by, filed_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (space_id, kind, thing, by, now),
+            )
+        for space_id in out:
+            db.execute(
+                f"DELETE FROM {LINKS} WHERE space_id = ? AND kind = ? AND thing = ?",
+                (space_id, kind, thing),
+            )
+            db.execute("UPDATE spaces SET changed_at = ? WHERE id = ?", (now, space_id))
+    return into, out
 
 
 def links(*, path: Path = APP_DB_PATH) -> list[tuple[int, str, str]]:

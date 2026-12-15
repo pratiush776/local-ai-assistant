@@ -136,6 +136,13 @@ HAND_EDITS = {
     ("memory", "unfile"): "You took a memory out of {space}.",
     ("person", "unfile"): "You took {name} out of {space}.",
     ("file", "unfile"): "You took {name} out of {space}.",
+    # several things filed into a space at once, by how many (`{n}`, the refs after the
+    # space's); and the spaces of a thing set at once (one filing or one taking out
+    # alone is told as that, `app_view.Told`)
+    ("space", "add"): "You added {n} things to {name}.",
+    ("memory", "spaces"): "You changed which spaces a memory is in.",
+    ("person", "spaces"): "You changed which spaces {name} is in.",
+    ("file", "spaces"): "You changed which spaces {name} is in.",
 }
 # An edit that renamed its item, by the kind of its item and the action: named as it was
 # (`{before}`) and as it is.
@@ -1017,6 +1024,7 @@ def hand_line(
             action=action,
             before=plain(was or ""),
             space=plain(into or refs[-1].kind),
+            n=len(refs) - 1,
         )
     data = {
         "app": app,

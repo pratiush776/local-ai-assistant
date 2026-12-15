@@ -28,7 +28,7 @@ from assistant.agent import snapshot
 from assistant.app_view import Ref
 from assistant.conversations import record
 from assistant.conversations import store as conversations
-from assistant.ingest import documents, queue
+from assistant.ingest import blobs, documents, queue
 from assistant.memory import store as memory_store
 from assistant.people import store as people
 from assistant.tools import registry, store
@@ -375,10 +375,15 @@ def test_a_memory_opened_shows_its_source_and_what_it_names(db, knowledge):
     assert opened["ref"] == {"kind": "memory", "id": f"memory-{mid}"}
     assert opened["kind"] == "memory"
     assert opened["title"] == "Dee and the user share the bank statement"
-    assert opened["subtitle"] == "Saved Tuesday, December 1, 2026"
-    assert opened["actions"] == ["correct", "erase", "file", "unfile"]
-    came, linked = opened["sections"]
-    assert came["heading"] == "Where it came from"
+    # the chat it came from has a day of its own: the page says no "Saved" day
+    assert opened["subtitle"] is None
+    assert opened["actions"] == ["correct", "erase", "file", "unfile", "spaces"]
+    came, linked, spaces = opened["sections"]
+    assert (came["heading"], came["count"]) == ("Came from", None)
+    assert (linked["count"], spaces) == (
+        2,
+        {"heading": "Spaces", "blocks": [], "count": 0},
+    )
     [block] = came["blocks"]
     assert block["type"] == "chat"
     assert block["thread_id"] == bank
@@ -396,7 +401,7 @@ def test_a_memory_opened_shows_its_source_and_what_it_names(db, knowledge):
     assert opened["text"] == (
         "memory | Dee and the user share the bank statement\n"
         "Saved Tuesday, December 1, 2026\n"
-        "Where it came from:\n"
+        "Came from:\n"
         "- From the chat Bank errands\n"
         "Linked:\n"
         "- Dana Whitfield | My sister\n"
@@ -410,7 +415,11 @@ def test_a_memory_from_a_deleted_chat_or_a_file_opened(db, knowledge):
     filed = memory(db, "Home insurance policy", source=f"doc:{doc}")
     other = memory(db, "Something kept", source="turn-1")
 
-    [came] = knowledge.open(f"memory-{gone}")["sections"]
+    opened = knowledge.open(f"memory-{gone}")
+    came, spaces = opened["sections"]
+    # no dated row in Came from: the page says the day it was saved
+    assert opened["subtitle"].startswith("Saved ")
+    assert spaces == {"heading": "Spaces", "blocks": [], "count": 0}
     assert came["blocks"] == [
         {
             "type": "chat",
@@ -420,10 +429,15 @@ def test_a_memory_from_a_deleted_chat_or_a_file_opened(db, knowledge):
             "exists": False,
         }
     ]
-    [came] = knowledge.open(f"memory-{filed}")["sections"]
+    opened = knowledge.open(f"memory-{filed}")
+    came, _ = opened["sections"]
     [links] = came["blocks"]
     assert links["items"][0]["ref"] == {"kind": "file", "id": f"file-{doc}"}
-    assert knowledge.open(f"memory-{other}")["sections"] == []
+    # the file's row carries its day: the page says no "Saved" day
+    assert opened["subtitle"] is None
+    assert knowledge.open(f"memory-{other}")["sections"] == [
+        {"heading": "Spaces", "blocks": [], "count": 0}
+    ]
 
 
 def test_a_person_opened_shows_how_to_reach_them_notes_memories_and_relations(
@@ -451,10 +465,13 @@ def test_a_person_opened_shows_how_to_reach_them_notes_memories_and_relations(
     opened = knowledge.open(f"person-{dana}")
 
     assert (opened["title"], opened["subtitle"]) == ("Dana Whitfield", "my dentist")
-    assert opened["actions"] == ["file", "unfile"]
-    reach, notes, memories, related = opened["sections"]
+    assert opened["actions"] == ["file", "unfile", "spaces"]
+    reach, notes, memories, related, spaces = opened["sections"]
+    assert [s["count"] for s in opened["sections"]] == [None, 2, 1, 2, 0]
+    assert spaces == {"heading": "Spaces", "blocks": [], "count": 0}
     assert reach == {
         "heading": "How to reach them",
+        "count": None,
         "blocks": [
             {
                 "type": "lines",
@@ -475,6 +492,7 @@ def test_a_person_opened_shows_how_to_reach_them_notes_memories_and_relations(
     }
     assert notes == {
         "heading": "Notes",
+        "count": 2,
         "blocks": [
             {"type": "text", "text": "Works downtown"},
             {
@@ -510,10 +528,14 @@ def test_a_file_opened_shows_its_state_and_the_memories_from_it(db, knowledge):
     opened = knowledge.open(f"file-{doc}")
 
     assert opened["title"] == "insurance.pdf"
-    assert opened["subtitle"] == "Added Thursday, December 3, 2026 · Ready"
-    assert opened["actions"] == ["file", "unfile"]
-    [from_it] = opened["sections"]
-    assert from_it["heading"] == "Memories from it"
+    # read and ready: the page says only the day it was added
+    assert opened["subtitle"] == "Added Thursday, December 3, 2026"
+    # the model reads its state as before
+    assert opened["text"].splitlines()[1] == "Added Thursday, December 3, 2026 · Ready"
+    assert opened["actions"] == ["file", "unfile", "spaces"]
+    from_it, spaces = opened["sections"]
+    assert (from_it["heading"], from_it["count"]) == ("Memories from it", 2)
+    assert spaces == {"heading": "Spaces", "blocks": [], "count": 0}
     [links] = from_it["blocks"]
     assert {i["ref"]["id"] for i in links["items"]} == {
         f"memory-{pointer}",
@@ -535,6 +557,179 @@ def test_an_item_not_there_or_named_another_way_is_not_found(db, knowledge):
     assert set(knowledge.get([f"memory-{mid}", f"memory-0{mid}", "x"])) == {
         f"memory-{mid}"
     }
+
+
+def test_a_memory_links_no_file_its_came_from_shows(db, knowledge):
+    doc = file(db, "insurance.pdf")
+    other = file(db, "receipt.pdf")
+    mid = memory(
+        db, "Home insurance policy", source=f"doc:{doc}", points_to={doc, other}
+    )
+
+    came, linked, _ = knowledge.open(f"memory-{mid}")["sections"]
+
+    [came_links] = came["blocks"]
+    assert [i["ref"]["id"] for i in came_links["items"]] == [f"file-{doc}"]
+    [links] = linked["blocks"]
+    assert ([i["ref"]["id"] for i in links["items"]], linked["count"]) == (
+        [f"file-{other}"],
+        1,
+    )
+
+
+# ---------- a file's text and its bytes, for the page ----------
+
+
+LEASE = (
+    "# Lease summary\n\n"
+    "This is the lease for the flat on Alder Street.\n\n"
+    "## Rent and payments\n\n"
+    "Rent is due on the first of each month.\n\n"
+    "## Keys\n\n"
+    "Two keys, one fob.\n"
+)
+
+
+def kept_file(db, name, data: bytes) -> str:
+    """A file whose bytes are in the (test's own) blob store."""
+    key = blobs.store.put(data, ext="." + name.rpartition(".")[2])
+    doc, _ = documents.get_or_create(key, name, db_path=db)
+    return doc.doc_id
+
+
+def test_a_files_text_is_read_again_from_its_bytes_in_reading_order(
+    client, db, knowledge
+):
+    doc = kept_file(db, "lease.md", LEASE.encode())
+
+    whole = client.get(f"/v0/apps/knowledge/items/file-{doc}/text")
+
+    assert whole.status_code == 200
+    text = whole.json()["text"]
+    assert whole.json()["cut"] is False
+    # every heading once, in the file's order, its paragraphs apart
+    places = [
+        text.index(part)
+        for part in (
+            "Lease summary",
+            "This is the lease",
+            "Rent and payments",
+            "Rent is due",
+            "Keys",
+            "Two keys",
+        )
+    ]
+    assert places == sorted(places)
+    assert text.count("Lease summary") == 1
+    assert "\n\n" in text
+
+
+def test_a_files_text_is_cut_at_a_word(client, db, knowledge, monkeypatch):
+    doc = kept_file(db, "notes.txt", b"anything")
+    monkeypatch.setattr(
+        knowledge_view, "read_text", lambda path: "Rent is due on the first day."
+    )
+
+    def text(limit):
+        answer = client.get(
+            f"/v0/apps/knowledge/items/file-{doc}/text", params={"limit": limit}
+        )
+        return answer.status_code, answer.json()
+
+    assert text("14") == (200, {"text": "Rent is due on", "cut": True})
+    assert text("12") == (200, {"text": "Rent is due", "cut": True})  # mid-word
+    assert text("3") == (200, {"text": "Ren", "cut": True})  # one long word
+    assert text("29") == (200, {"text": "Rent is due on the first day.", "cut": False})
+    assert text("600") == (200, {"text": "Rent is due on the first day.", "cut": False})
+    for bad in ("0", "-1", "x", "1.5", ""):
+        assert text(bad) == (422, {"error": "limit"}), bad
+
+
+def test_a_files_text_is_refused_for_no_file_or_one_not_read(
+    client, db, knowledge, monkeypatch
+):
+    mid = memory(db, "A fact")
+    doc = kept_file(db, "lease.md", LEASE.encode())
+    gone = file(db, "gone.pdf")  # its bytes are not in the store
+
+    def refused(item):
+        answer = client.get(f"/v0/apps/knowledge/items/{item}/text")
+        return answer.status_code, answer.json()
+
+    for item in (f"memory-{mid}", "file-nope", f"file-0{doc}", "space-1"):
+        assert refused(item) == (404, {"error": "not_found"}), item
+    assert refused(f"file-{gone}") == (404, {"error": "not_found"})
+    queue.enqueue(doc, "/blob", "lease.md", db_path=db)
+    assert refused(f"file-{doc}") == (409, {"error": "being_read"})
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE ingestion_tasks SET status = 'failed'")
+        conn.execute("UPDATE documents SET status = 'failed'")
+    assert refused(f"file-{doc}") == (409, {"error": "not_read"})
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE ingestion_tasks SET status = 'done'")
+        conn.execute("UPDATE documents SET status = 'ready'")
+
+    def broken(path):
+        raise RuntimeError("no reader")
+
+    monkeypatch.setattr(knowledge_view, "read_text", broken)
+    assert refused(f"file-{doc}") == (409, {"error": "not_read"})
+
+
+def test_a_file_opened_holds_none_of_its_text(client, db, knowledge, monkeypatch):
+    doc = kept_file(db, "lease.md", LEASE.encode())
+    read = []
+    monkeypatch.setattr(knowledge_view, "read_text", lambda path: read.append(path))
+
+    opened = knowledge.open(f"file-{doc}")
+
+    assert read == []  # the file is read again only when its text is asked for
+    assert "Rent is due" not in json.dumps(opened)
+
+
+@pytest.mark.parametrize(
+    ("name", "header"),
+    [
+        (
+            "lease.md",
+            "attachment; filename=\"lease.md\"; filename*=UTF-8''lease.md",
+        ),
+        (
+            'Mietvertrag "Ä".pdf',
+            (
+                'attachment; filename="Mietvertrag____.pdf"; '
+                "filename*=UTF-8''Mietvertrag%20%22%C3%84%22.pdf"
+            ),
+        ),
+        (  # no line break reaches the header
+            "a\r\nb;.txt",
+            "attachment; filename=\"a__b_.txt\"; filename*=UTF-8''a%0D%0Ab%3B.txt",
+        ),
+        (  # no folder
+            "../../etc/c.txt",
+            "attachment; filename=\"c.txt\"; filename*=UTF-8''c.txt",
+        ),
+    ],
+)
+def test_a_files_bytes_are_given_to_be_saved(client, db, knowledge, name, header):
+    data = b"%PDF-1.4 <script>alert(1)</script>"
+    doc = kept_file(db, name if "." in name else name + ".bin", data)
+
+    answer = client.get(f"/v0/apps/knowledge/items/file-{doc}/original")
+
+    assert answer.status_code == 200
+    assert answer.content == data
+    assert answer.headers["content-type"] == "application/octet-stream"
+    assert answer.headers["x-content-type-options"] == "nosniff"
+    assert answer.headers["content-disposition"] == header
+
+
+def test_a_files_bytes_are_refused_for_no_file_or_bytes_gone(client, db, knowledge):
+    mid = memory(db, "A fact")
+    gone = file(db, "gone.pdf")
+    for item in (f"memory-{mid}", "file-nope", f"file-{gone}"):
+        answer = client.get(f"/v0/apps/knowledge/items/{item}/original")
+        assert (answer.status_code, answer.json()) == (404, {"error": "not_found"})
 
 
 @pytest.mark.parametrize(
@@ -583,6 +778,8 @@ def test_the_apps_list_knowledge_last_with_its_kinds(client):
             "delete",
             "file",
             "unfile",
+            "add",
+            "spaces",
         ],
         "tabs": [
             {"id": "all", "label": "All"},
@@ -946,7 +1143,7 @@ def test_a_screen_naming_knowledge_reads_to_the_model_in_full(
         "This item is open on the screen. The user is reading it. Its full text:\n"
         "memory | The user dislikes olives\n"
         "Saved Tuesday, December 1, 2026\n"
-        "Where it came from:\n"
+        "Came from:\n"
         "- From a chat that was deleted\n"
         "The user can see this item. Answer questions about it from this text.\n\n"
         "and now?"

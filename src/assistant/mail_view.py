@@ -261,6 +261,7 @@ class Provider:
         action: str,
         text: str | None = None,
         fields: dict[str, str] | None = None,
+        items: Sequence[str] | None = None,
     ) -> Sequence[app_view.Ref] | app_view.Asks:
         """Edit a draft ("edit", with its `fields` ``to``, ``subject`` and ``body``,
         all three), delete it ("delete"), or send it (`_send`, with its `fields` as the

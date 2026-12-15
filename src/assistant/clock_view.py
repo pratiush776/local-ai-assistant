@@ -104,6 +104,7 @@ class Clock:
         action: str,
         text: str | None = None,
         fields: dict[str, str] | None = None,
+        items: Sequence[str] | None = None,
     ) -> Sequence[Ref]:
         """Clock takes no change by hand."""
         raise BadRequest("action")

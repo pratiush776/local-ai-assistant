@@ -315,20 +315,23 @@ def test_a_space_opened_shows_what_is_filed_people_then_memories_then_files(
         "Health",
         None,
     )
-    assert opened["actions"] == ["edit", "archive", "delete"]
+    assert opened["actions"] == ["edit", "archive", "delete", "add"]
     about, held = opened["sections"]
     assert about == {
         "heading": "What it's for",
         "blocks": [{"type": "text", "text": "Doctor visits\nand running"}],
+        "count": None,
     }
-    assert held["heading"] == "In this space"
-    assert [[i["ref"]["id"] for i in block["items"]] for block in held["blocks"]] == [
-        [f"person-{pid}"],
-        [f"memory-{mid}"],
-        [f"file-{doc}"],
+    assert (held["heading"], held["count"]) == ("In this space", 3)
+    # one list, people then memories then files
+    [block] = held["blocks"]
+    assert [i["ref"]["id"] for i in block["items"]] == [
+        f"person-{pid}",
+        f"memory-{mid}",
+        f"file-{doc}",
     ]
-    assert held["blocks"][0]["items"][0]["line"] == "My GP"
-    file_line = held["blocks"][2]["items"][0]["line"]
+    assert block["items"][0]["line"] == "My GP"
+    file_line = block["items"][2]["line"]
     # as the model reads it
     assert opened["text"] == (
         "space | Health\n"
@@ -346,12 +349,14 @@ def test_a_space_opened_shows_what_is_filed_people_then_memories_then_files(
 
 def test_a_space_with_nothing_filed_and_an_archived_one(client, db, knowledge):
     empty = made(client, "Garden")
-    assert knowledge.open(empty)["sections"] == [
-        {
-            "heading": "In this space",
-            "blocks": [{"type": "text", "text": "Nothing is filed here yet."}],
-        }
+    opened = knowledge.open(empty)
+    # the page draws the card's heading row alone; the model reads it in words
+    assert opened["sections"] == [
+        {"heading": "In this space", "blocks": [], "count": 0}
     ]
+    assert opened["text"] == (
+        "space | Garden\nIn this space:\n- Nothing is filed here yet."
+    )
     assert act(client, empty, action="archive").status_code == 200
     opened = knowledge.open(empty)
     assert opened["subtitle"] == "Archived"
@@ -377,7 +382,7 @@ def test_a_thing_opened_shows_the_spaces_it_is_in(client, db, knowledge):
 
     for thing in things:
         section = knowledge.open(thing)["sections"][-1]
-        assert section["heading"] == "Spaces"
+        assert (section["heading"], section["count"]) == ("Spaces", 2)
         [links] = section["blocks"]
         assert [(i["ref"]["id"], i["title"], i["line"]) for i in links["items"]] == [
             (health, "Health", "3 things · Doctor visits"),
@@ -387,8 +392,10 @@ def test_a_thing_opened_shows_the_spaces_it_is_in(client, db, knowledge):
         "Spaces:\n- Health | 3 things · Doctor visits\n- Old flat | Archived · 3 things"
     )
     lone = memory(db, "Unfiled")
-    headings = [s["heading"] for s in knowledge.open(f"memory-{lone}")["sections"]]
-    assert "Spaces" not in headings
+    opened = knowledge.open(f"memory-{lone}")
+    # the page always has the card (its "Add" lives there); the model is not told it
+    assert opened["sections"][-1] == {"heading": "Spaces", "blocks": [], "count": 0}
+    assert "Spaces" not in opened["text"]
 
 
 # ---------- a link whose thing is gone ----------
@@ -782,6 +789,213 @@ def test_a_change_of_a_space_is_refused_while_away_or_busy(
     assert (busy.status_code, busy.json()) == (409, {"error": "busy"})
     assert spaces.get(key(health), path=db).state == "active"
     assert filed(db) == []
+
+
+# ---------- several things added to a space at once ----------
+
+
+def test_several_things_added_to_a_space_have_one_line(
+    client, db, knowledge, model_server
+):
+    thread_id = a_chat_with_a_turn(client, model_server)
+    health = made(client, "Health")
+    mid = memory(db, "The user's PIN is 4321")
+    pid = person(db, "Dr. Okoye")
+    doc = file(db, "10K plan.pdf")
+    assert act(client, f"person-{pid}", action="file", text=health).status_code == 200
+    things = [f"memory-{mid}", f"person-{pid}", f"file-{doc}"]
+
+    answer = act(client, health, action="add", items=things, thread_id=thread_id)
+
+    # the one in it already is passed over
+    assert answer.status_code == 200
+    assert answer.json() == {
+        "changed": [
+            {"kind": "space", "id": health},
+            {"kind": "memory", "id": f"memory-{mid}"},
+            {"kind": "file", "id": f"file-{doc}"},
+        ],
+        "line": "You added 2 things to Health.",
+    }
+    assert filed(db) == [
+        (key(health), "person", str(pid), "person"),
+        (key(health), "memory", str(mid), "person"),
+        (key(health), "file", doc, "person"),
+    ]
+    [note] = hand_notes(db, thread_id)
+    assert (note["action"], note["line"]) == ("add", "You added 2 things to Health.")
+    assert "4321" not in json.dumps(note)
+
+
+def test_one_thing_added_to_a_space_is_told_as_its_filing(
+    client, db, knowledge, model_server
+):
+    thread_id = a_chat_with_a_turn(client, model_server)
+    health = made(client, "Health")
+    pid = person(db, "Dr. Okoye")
+    mid = memory(db, "A fact")
+    assert act(client, f"memory-{mid}", action="file", text=health).status_code == 200
+
+    answer = act(
+        client,
+        health,
+        action="add",
+        items=[f"memory-{mid}", f"person-{pid}"],
+        thread_id=thread_id,
+    )
+
+    assert answer.json() == {
+        "changed": [
+            {"kind": "person", "id": f"person-{pid}"},
+            {"kind": "space", "id": health},
+        ],
+        "line": "You added Dr. Okoye to Health.",
+    }
+    [note] = hand_notes(db, thread_id)
+    assert note["action"] == "file"
+
+
+def test_adding_to_a_space_is_refused_whole(client, db, knowledge):
+    health = made(client, "Health")
+    old = made(client, "Old flat")
+    assert act(client, old, action="archive").status_code == 200
+    mid = memory(db, "A fact")
+    pid = person(db, "Dr. Okoye")
+    thing = f"memory-{mid}"
+
+    for target, body, status, word in (
+        (health, {}, 422, "items"),
+        (health, {"items": []}, 422, "items"),
+        (health, {"items": thing}, 422, "items"),
+        (health, {"items": [mid]}, 422, "items"),
+        (health, {"items": [thing] * 51}, 422, "items"),
+        (health, {"items": [thing, "memory-999"]}, 404, "not_found"),
+        (health, {"items": [thing, f"memory-0{mid}"]}, 404, "not_found"),
+        (health, {"items": [thing, old]}, 404, "not_found"),  # a space is no thing
+        (old, {"items": [thing]}, 409, "changed"),  # archived
+        ("space-999", {"items": [thing]}, 404, "not_found"),
+        (thing, {"items": [f"person-{pid}"]}, 422, "action"),  # a memory takes none
+    ):
+        refused = act(client, target, action="add", **body)
+        assert (refused.status_code, refused.json()) == (status, {"error": word}), body
+    assert filed(db) == []
+    assert act(client, health, action="add", items=[thing]).status_code == 200
+    unchanged = act(client, health, action="add", items=[thing])
+    assert (unchanged.status_code, unchanged.json()) == (409, {"error": "unchanged"})
+    assert filed(db) == [(key(health), "memory", str(mid), "person")]
+    # an archived space takes none, and says so in its actions
+    assert "add" not in knowledge.open(old)["actions"]
+
+
+def test_adding_waits_while_a_question_names_one_of_the_things(
+    client, db, knowledge, model_server, asking_about_a_memory
+):
+    from test_api_app import new_thread, whole_turn
+
+    health = made(client, "Health")
+    assert memory(db, "A fact") == 1
+    pid = person(db, "Dr. Okoye")
+    thread_id = new_thread(client)
+    model_server.script(final(tool_calls=[tool_call("forget_it", {})]))
+    whole_turn(client, thread_id, "forget it")
+
+    held = act(client, health, action="add", items=[f"person-{pid}", "memory-1"])
+
+    assert (held.status_code, held.json()) == (409, {"error": "waiting"})
+    assert filed(db) == []
+
+
+# ---------- the spaces a thing is in, set at once ----------
+
+
+def test_a_things_spaces_are_set_at_once(client, db, knowledge, model_server):
+    thread_id = a_chat_with_a_turn(client, model_server)
+    health = made(client, "Health")
+    moving = made(client, "Moving house")
+    garden = made(client, "Garden")
+    mid = memory(db, "The user's PIN is 4321")
+    pid = person(db, "Dr. Okoye")
+    doc = file(db, "10K plan.pdf")
+    thing = {"kind": "memory", "id": f"memory-{mid}"}
+
+    def placed(item, into):
+        answer = act(client, item, action="spaces", items=into, thread_id=thread_id)
+        assert answer.status_code == 200, answer.json()
+        return answer.json()
+
+    # one filing alone, then one taking out alone: told as that one
+    assert placed(f"memory-{mid}", [health]) == {
+        "changed": [thing, {"kind": "space", "id": health}],
+        "line": "You added a memory to Health.",
+    }
+    assert placed(f"memory-{mid}", []) == {
+        "changed": [thing, {"kind": "space", "id": health}],
+        "line": "You took a memory out of Health.",
+    }
+    assert placed(f"memory-{mid}", [moving, garden]) == {
+        "changed": [
+            thing,
+            {"kind": "space", "id": moving},
+            {"kind": "space", "id": garden},
+        ],
+        "line": "You changed which spaces a memory is in.",
+    }
+    # into Health, out of Moving house
+    assert placed(f"memory-{mid}", [health, garden])["changed"] == [
+        thing,
+        {"kind": "space", "id": health},
+        {"kind": "space", "id": moving},
+    ]
+    assert placed(f"person-{pid}", [health, moving])["line"] == (
+        "You changed which spaces Dr. Okoye is in."
+    )
+    assert placed(f"file-{doc}", [health, garden])["line"] == (
+        "You changed which spaces 10K plan.pdf is in."
+    )
+    assert sorted(filed(db)) == sorted(
+        [
+            (key(health), "memory", str(mid), "person"),
+            (key(garden), "memory", str(mid), "person"),
+            (key(health), "person", str(pid), "person"),
+            (key(moving), "person", str(pid), "person"),
+            (key(health), "file", doc, "person"),
+            (key(garden), "file", doc, "person"),
+        ]
+    )
+    notes = hand_notes(db, thread_id)
+    assert [n["action"] for n in notes] == ["file", "unfile", *["spaces"] * 4]
+    assert "4321" not in json.dumps(notes)
+
+
+def test_a_things_spaces_are_refused_whole(client, db, knowledge):
+    health = made(client, "Health")
+    old = made(client, "Old flat")
+    mid = memory(db, "A fact")
+    thing = f"memory-{mid}"
+    assert act(client, thing, action="file", text=old).status_code == 200
+    assert act(client, old, action="archive").status_code == 200
+    held = [(key(old), "memory", str(mid), "person")]
+    garden = made(client, "Garden")
+    assert act(client, garden, action="archive").status_code == 200
+
+    for target, body, status, word in (
+        (thing, {}, 422, "items"),
+        (thing, {"items": health}, 422, "items"),
+        (thing, {"items": [thing]}, 422, "items"),
+        (thing, {"items": ["space-x"]}, 422, "items"),
+        (thing, {"items": [old, health, garden]}, 409, "changed"),  # Garden archived
+        (thing, {"items": [old, "space-999"]}, 409, "changed"),  # gone
+        (thing, {"items": [old]}, 409, "unchanged"),
+        ("memory-999", {"items": []}, 404, "not_found"),
+        (health, {"items": []}, 422, "action"),  # a space takes none
+    ):
+        refused = act(client, target, action="spaces", **body)
+        assert (refused.status_code, refused.json()) == (status, {"error": word}), body
+        assert filed(db) == held
+    # an archived space it is in stays when named, and is left when not
+    assert act(client, thing, action="spaces", items=[old, health]).status_code == 200
+    assert act(client, thing, action="spaces", items=[health]).status_code == 200
+    assert filed(db) == [(key(health), "memory", str(mid), "person")]
 
 
 # ---------- what the model reads ----------

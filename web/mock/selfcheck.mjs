@@ -118,8 +118,16 @@ function knowledgeItem(item, kind, where) {
   ref(item.ref, kind, where)
   assert.equal(item.kind, kind, `${where}.kind`)
   for (const [index, section] of item.sections.entries()) {
-    keys(section, ['heading', 'blocks'], `${where}.sections[${index}]`)
-    assert.ok(section.blocks.length > 0, `${where}.sections[${index}]: a section with nothing in it is left out`)
+    keys(section, ['heading', 'count', 'blocks'], `${where}.sections[${index}]`)
+    const always = ['Spaces', 'In this space'].includes(section.heading)
+    assert.ok(always || section.blocks.length > 0, `${where}.sections[${index}]: a section with nothing in it is left out`)
+    if (section.count !== null) {
+      const shown = section.blocks.reduce(
+        (n, block) => n + (block.type === 'links' ? block.items.length : block.type === 'lines' ? block.rows.length : 1),
+        0,
+      )
+      assert.equal(section.count, shown, `${where}.${section.heading}.count: the rows it shows`)
+    }
     for (const block of section.blocks) {
       keys(block, BLOCK_KEYS[block.type], `${where}.${section.heading}.${block.type}`)
       if (block.type === 'lines') {
@@ -205,7 +213,7 @@ try {
         { app: 'clock', title: 'Clock', kind: 'reminder', kinds: ['reminder'], search: false, open: false, actions: [],
           tabs: [] },
         { app: 'knowledge', title: 'Knowledge', kind: 'memory', kinds: ['memory', 'person', 'file', 'space'], search: true,
-          open: true, actions: ['correct', 'erase', 'edit', 'archive', 'restore', 'delete', 'file', 'unfile'],
+          open: true, actions: ['correct', 'erase', 'edit', 'archive', 'restore', 'delete', 'file', 'unfile', 'add', 'spaces'],
           tabs: [{ id: 'all', label: 'All' }, { id: 'spaces', label: 'Spaces' }, { id: 'memories', label: 'Memories' },
             { id: 'people', label: 'People' }, { id: 'files', label: 'Files' }] },
       ],
@@ -1055,7 +1063,7 @@ try {
       seen += next.body.rows.length
       page = next.body
     }
-    assert.equal(seen, 49, '39 memories, 5 people, 5 files; no space')
+    assert.equal(seen, 50, '40 memories, 5 people, 5 files; no space')
     const deposit = (await get('/v0/apps/knowledge/items?q=deposit%20within')).body.rows
     assert.deepEqual(deposit.map((row) => row.line), ['From a chat that was deleted'])
     const address = (await get('/v0/apps/knowledge/items?q=HARBOURLIGHT')).body.rows
@@ -1075,7 +1083,7 @@ try {
       if (!page.next) break
       page = (await get(`/v0/apps/knowledge/items?tab=all&cursor=${page.next}`)).body
     }
-    for (const [tab, kind, count] of [['memories', 'memory', 39], ['people', 'person', 5], ['files', 'file', 5]]) {
+    for (const [tab, kind, count] of [['memories', 'memory', 40], ['people', 'person', 5], ['files', 'file', 5]]) {
       const held = []
       for (let page = (await get(`/v0/apps/knowledge/items?tab=${tab}`)).body; ; ) {
         rows(page.rows, 'knowledge', `knowledge ${tab}`, held.length + 1)
@@ -1101,9 +1109,10 @@ try {
     }
     const dentist = await open('memory-1', 'memory')
     assert.equal(dentist.title, 'Your dentist is Dr. Okoye at Harbor Dental.')
-    assert.match(dentist.subtitle, /^Saved /)
-    assert.deepEqual(dentist.actions, ['correct', 'erase', 'file', 'unfile'])
-    const [chatBlock] = sectionOf(dentist, 'Where it came from').blocks
+    assert.equal(dentist.subtitle, null, 'the chat it came from has a day of its own')
+    assert.deepEqual(dentist.actions, ['correct', 'erase', 'file', 'unfile', 'spaces'])
+    assert.equal(sectionOf(dentist, 'Came from').count, null)
+    const [chatBlock] = sectionOf(dentist, 'Came from').blocks
     const { threads } = (await get('/v0/threads')).body
     const thread = threads.find((each) => each.title === 'Dentist appointment')
     assert.deepEqual(chatBlock, {
@@ -1113,23 +1122,29 @@ try {
     assert.deepEqual(sectionOf(dentist, 'Linked').blocks[0].items.map((link) => link.title), ['Dr. Amara Okoye'])
 
     const deposit = await open('memory-6', 'memory')
-    assert.deepEqual(sectionOf(deposit, 'Where it came from').blocks, [
+    assert.match(deposit.subtitle, /^Saved /, 'a deleted chat has no day: the day it was saved')
+    assert.deepEqual(sectionOf(deposit, 'Came from').blocks, [
       { type: 'chat', thread_id: 'c-deleted-1', title: null, date: null, exists: false },
     ])
     assert.deepEqual(sectionOf(deposit, 'Linked').blocks[0].items.map((link) => link.ref), [
       { kind: 'person', id: 'person-1' }, { kind: 'file', id: 'file-lease' },
     ])
     const fromFile = await open('memory-7', 'memory')
-    assert.deepEqual(sectionOf(fromFile, 'Where it came from').blocks[0].items.map((link) => link.title), ['Lease 2026.pdf'])
-    assert.deepEqual(sectionOf(await open('memory-8', 'memory'), 'Where it came from').blocks, [
+    assert.deepEqual(sectionOf(fromFile, 'Came from').blocks[0].items.map((link) => link.title), ['Lease 2026.pdf'])
+    assert.equal(fromFile.subtitle, null)
+    assert.deepEqual(sectionOf(await open('memory-8', 'memory'), 'Came from').blocks, [
       { type: 'text', text: 'From a file that is no longer here' },
     ])
-    assert.equal(sectionOf(await open('memory-4', 'memory'), 'Where it came from'), undefined, 'saved from no chat or file')
+    const saved = await open('memory-4', 'memory')
+    assert.equal(sectionOf(saved, 'Came from'), undefined, 'saved from no chat or file')
+    assert.match(saved.subtitle, /^Saved /)
 
     const mark = await open('person-1', 'person')
     assert.equal(mark.subtitle, 'My landlord')
-    assert.deepEqual(mark.actions, ['file', 'unfile'])
-    assert.equal(sectionOf(mark, 'Spaces'), undefined, 'in no space: no Spaces section')
+    assert.deepEqual(mark.actions, ['file', 'unfile', 'spaces'])
+    assert.deepEqual(sectionOf(mark, 'Spaces'), { heading: 'Spaces', count: 0, blocks: [] }, 'in no space: the card alone')
+    assert.equal(sectionOf(mark, 'How to reach them').count, null)
+    assert.equal(sectionOf(mark, 'Notes').count, 3)
     assert.deepEqual(sectionOf(mark, 'How to reach them').blocks[0].rows.map((row) => row.state), [
       'Confirmed', 'Confirmed', 'Not confirmed',
     ])
@@ -1140,7 +1155,8 @@ try {
     assert.equal(sectionOf(await open('person-3', 'person'), 'Related').blocks[0].items[0].line, 'Maya is Priya’s friend')
 
     const lease = await open('file-lease', 'file')
-    assert.match(lease.subtitle, /^Added .* · Ready$/)
+    assert.match(lease.subtitle, /^Added [^·]*$/, 'ready: its day alone')
+    assert.deepEqual(lease.actions, ['file', 'unfile', 'spaces'])
     assert.deepEqual(sectionOf(lease, 'Memories from it').blocks[0].items.map((link) => link.ref.id), ['memory-6', 'memory-7'])
     await refused(get('/v0/apps/knowledge/items/memory-999'), 404, 'not_found', 'no such item')
   })
@@ -1228,7 +1244,7 @@ try {
     }
     assert.ok(stages.has('Indexing it, stage 3 of 4') && stages.has('Saving it, stage 4 of 4'), [...stages].join(', '))
     assert.match(row.line, /^Added /)
-    assert.match((await get(`/v0/apps/knowledge/items/${fileRef.id}`)).body.subtitle, / · Ready$/)
+    assert.match((await get(`/v0/apps/knowledge/items/${fileRef.id}`)).body.subtitle, /^Added [^·]*$/)
     assert.equal((await addFile('notes.md', 'words')).body.line, null, 'no chat, no line')
 
     await refused(addFile('photo.jpg', 'x'), 415, 'type', 'a kind it does not read')
@@ -1266,8 +1282,8 @@ try {
     assert.deepEqual(
       listed.rows.map((row) => [row.title, row.line, row.archived]),
       [
-        ['Health', '4 things · Check-ups, my knee, and training for a 10K in April.', false],
-        ['Moving house', '1 thing · Leaving 18 Alder Street by the end of February.', false],
+        ['Health', '5 things · Check-ups, my knee, and training for a 10K in April.', false],
+        ['Moving house', '2 things · Leaving 18 Alder Street by the end of February.', false],
         ['Old flat', 'Archived · 1 thing · The flat before this one.', true],
       ],
       'the active ones first, the most recently changed first, then the archived',
@@ -1278,12 +1294,14 @@ try {
     await refused(get('/v0/apps/knowledge/items?tab=people&q=Mark'), 422, 'query', 'tab and q on a tab of no search of its own')
 
     const health = await open('space-1')
-    assert.deepEqual([health.title, health.subtitle, health.actions], ['Health', null, ['edit', 'archive', 'delete']])
+    assert.deepEqual([health.title, health.subtitle, health.actions], ['Health', null, ['edit', 'archive', 'delete', 'add']])
     assert.deepEqual(sectionOf(health, "What it's for").blocks, [{ type: 'text', text: 'Check-ups, my knee, and training for a 10K in April.' }])
+    assert.equal(sectionOf(health, "What it's for").count, null)
+    assert.equal(sectionOf(health, 'In this space').count, 5)
     assert.deepEqual(
       sectionOf(health, 'In this space').blocks.map((block) => block.items.map((link) => link.ref.id)),
-      [['person-4'], ['memory-39', 'memory-1'], ['file-10k']],
-      'people, then memories, then files, the most recently filed first',
+      [['person-4', 'memory-39', 'memory-40', 'memory-1', 'file-10k']],
+      'one list: people, then memories, then files, the most recently filed first',
     )
     const old = await open('space-3')
     assert.deepEqual([old.subtitle, old.actions], ['Archived', ['edit', 'restore', 'delete']])
@@ -1298,7 +1316,7 @@ try {
     const turn = (await get(`/v0/threads/${id}`)).body.turns.at(-1)
     assert.deepEqual(turn.parts.at(-1), { type: 'hand', line: 'You made the space Garden.', refs: [{ kind: 'space', id: 'space-4' }] })
     const empty = await open('space-4')
-    assert.deepEqual(sectionOf(empty, 'In this space').blocks, [{ type: 'text', text: 'Nothing is filed here yet.' }])
+    assert.deepEqual(sectionOf(empty, 'In this space'), { heading: 'In this space', count: 0, blocks: [] })
     assert.equal((await spaces()).rows[0].line, 'Nothing filed · Beds, pots and the terrace.', 'newest at the top')
     const bare = await post('/v0/apps/knowledge/spaces', { name: 'Books' })
     assert.deepEqual([bare.status, bare.body.line], [201, null], 'no description, no chat: no line')
@@ -1354,16 +1372,84 @@ try {
     assert.equal((await act('memory-1', { action: 'erase' })).status, 200)
     assert.deepEqual(
       sectionOf(await open('space-1'), 'In this space').blocks.map((block) => block.items.map((link) => link.ref.id)),
-      [['person-4'], ['memory-39'], ['file-10k']],
+      [['person-4', 'memory-39', 'memory-40', 'file-10k']],
       'a memory erased leaves the spaces it was in',
     )
     const deleted = await act('space-4', { action: 'delete', thread_id: id })
     assert.deepEqual(deleted.body, { changed: [{ kind: 'space', id: 'space-4' }], line: 'You deleted the space Gardening.' })
     await refused(get('/v0/apps/knowledge/items/space-4'), 404, 'not_found', 'deleted')
     assert.equal((await get('/v0/apps/knowledge/items/file-garden')).status, 200, 'what was filed in it stays')
-    assert.equal(sectionOf(await open('file-garden'), 'Spaces'), undefined)
+    assert.deepEqual(sectionOf(await open('file-garden'), 'Spaces').blocks, [])
     const again = await make({ name: 'Garden' })
     assert.equal(again.body.changed[0].id, 'space-6', 'an id is never given again')
+  })
+
+  await check('Knowledge: several things added to a space at once; the spaces a thing is in, set at once', async () => {
+    const id = await chat()
+    const act = (item, body) => post(`/v0/apps/knowledge/items/${item}/act`, body)
+    const added = await act('space-2', { action: 'add', items: ['memory-2', 'person-3', 'memory-4'], thread_id: id })
+    assert.deepEqual(added.body, {
+      changed: [{ kind: 'space', id: 'space-2' }, { kind: 'memory', id: 'memory-2' }, { kind: 'person', id: 'person-3' }],
+      line: 'You added 2 things to Moving house.',
+    }, 'the one in it already passed over')
+    const turn = (await get(`/v0/threads/${id}`)).body.turns.at(-1)
+    assert.equal(turn.parts.at(-1).line, 'You added 2 things to Moving house.')
+    const one = await act('space-2', { action: 'add', items: ['person-3', 'file-garden'], thread_id: id })
+    assert.deepEqual(one.body, {
+      changed: [{ kind: 'file', id: 'file-garden' }, { kind: 'space', id: 'space-2' }],
+      line: 'You added Garden plan.md to Moving house.',
+    }, 'one thing filed: its own filing')
+    await refused(act('space-2', { action: 'add', items: ['person-3'] }), 409, 'unchanged', 'all in it already')
+    await refused(act('space-2', { action: 'add', items: [] }), 422, 'items', 'no things')
+    await refused(act('space-2', { action: 'add' }), 422, 'items', 'no items')
+    await refused(act('space-2', { action: 'add', items: 'memory-2' }), 422, 'items', 'items not a list')
+    await refused(act('space-2', { action: 'add', items: Array(51).fill('memory-2') }), 422, 'items', 'over 50')
+    await refused(act('space-2', { action: 'add', items: ['memory-2', 'memory-999'] }), 404, 'not_found', 'no such thing')
+    await refused(act('space-2', { action: 'add', items: ['space-1'] }), 404, 'not_found', 'a space is no thing')
+    await refused(act('space-3', { action: 'add', items: ['memory-2'] }), 409, 'changed', 'an archived space')
+    await refused(act('memory-2', { action: 'add', items: ['person-3'] }), 422, 'action', 'a memory takes no add')
+
+    const placed = await act('memory-2', { action: 'spaces', items: ['space-1'], thread_id: id })
+    assert.deepEqual(placed.body, {
+      changed: [{ kind: 'memory', id: 'memory-2' }, { kind: 'space', id: 'space-1' }, { kind: 'space', id: 'space-2' }],
+      line: 'You changed which spaces a memory is in.',
+    }, 'into Health, out of Moving house')
+    const lone = await act('person-3', { action: 'spaces', items: [], thread_id: id })
+    assert.equal(lone.body.line, 'You took Maya Ellison out of Moving house.')
+    const into = await act('person-3', { action: 'spaces', items: ['space-1'], thread_id: id })
+    assert.equal(into.body.line, 'You added Maya Ellison to Health.')
+    await refused(act('person-3', { action: 'spaces', items: ['space-1'] }), 409, 'unchanged', 'as it is')
+    await refused(act('person-3', { action: 'spaces', items: ['space-3'] }), 409, 'changed', 'into an archived space')
+    await refused(act('person-3', { action: 'spaces', items: ['space-99'] }), 409, 'changed', 'no such space')
+    await refused(act('person-3', { action: 'spaces', items: ['Health'] }), 422, 'items', 'not a space id')
+    await refused(act('person-3', { action: 'spaces' }), 422, 'items', 'no items')
+    await refused(act('space-1', { action: 'spaces', items: [] }), 422, 'action', 'a space takes no spaces')
+    assert.equal((await act('space-3', { action: 'restore' })).status, 200)
+    assert.equal((await act('memory-9', { action: 'spaces', items: ['space-3'] })).status, 200)
+    assert.equal((await act('space-3', { action: 'archive' })).status, 200)
+    assert.equal((await act('memory-9', { action: 'spaces', items: ['space-3', 'space-1'] })).status, 200, 'kept in an archived space named')
+  })
+
+  await check("Knowledge: a file's text for the page, and its bytes to be saved", async () => {
+    const whole = await get('/v0/apps/knowledge/items/file-lease/text')
+    assert.equal(whole.status, 200)
+    keys(whole.body, ['text', 'cut'], 'text')
+    assert.equal(whole.body.cut, false)
+    assert.ok(whole.body.text.startsWith('Lease summary'))
+    const head = (await get('/v0/apps/knowledge/items/file-lease/text?limit=600')).body
+    assert.equal(head.cut, true)
+    assert.ok(head.text.length <= 600 && whole.body.text.startsWith(head.text), 'its first characters')
+    assert.ok(/\s/.test(whole.body.text[head.text.length]), 'cut at a word')
+    await refused(get('/v0/apps/knowledge/items/file-lease/text?limit=0'), 422, 'limit', 'limit from 1')
+    await refused(get('/v0/apps/knowledge/items/file-lease/text?limit=x'), 422, 'limit', 'limit a number')
+    await refused(get('/v0/apps/knowledge/items/file-guide/text'), 409, 'being_read', 'being read')
+    await refused(get('/v0/apps/knowledge/items/memory-1/text'), 404, 'not_found', 'not a file')
+    const original = await fetch(`${base}/v0/apps/knowledge/items/file-lease/original`)
+    assert.equal(original.status, 200)
+    assert.equal(original.headers.get('content-type'), 'application/octet-stream')
+    assert.equal(original.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(original.headers.get('content-disposition'), `attachment; filename="Lease_2026.pdf"; filename*=UTF-8''Lease%202026.pdf`)
+    await refused(get('/v0/apps/knowledge/items/person-1/original'), 404, 'not_found', 'not a file')
   })
 
   await check('POST /__reset: the stand-in as it starts', async () => {

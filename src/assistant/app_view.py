@@ -122,6 +122,19 @@ class Noted(list):
         self.note = note
 
 
+MOST_ITEMS = 50  # the most ids a change by hand takes as its `items`
+
+
+class Told(list):
+    """The refs a change by hand changed, with the action its quiet line tells
+    (`snapshot.hand_line`) when that is not the action asked: a change of several things
+    that came out as one filing ("file") or one taking out ("unfile")."""
+
+    def __init__(self, refs: Sequence[Ref], action: str) -> None:
+        super().__init__(refs)
+        self.action = action
+
+
 class NotFound(Exception):
     """No such item, or nothing of that kind to read: 404 ``not_found``."""
 
@@ -198,12 +211,15 @@ class Provider(Protocol):
         action: str,
         text: str | None = None,
         fields: dict[str, str] | None = None,
+        items: Sequence[str] | None = None,
     ) -> Sequence[Ref] | Asks:
         """Do a change by hand; the refs it changed (`Noted` when they come with a
-        line for the person), or the question it waits on (`Asks`). `text` is the
-        person's new words for an action that takes them (Knowledge's "correct"),
-        `fields` the new values of an item's fields for an edit (a draft's, a
-        reminder's); an action that takes neither leaves them unread."""
+        line for the person, `Told` when its quiet line tells another action), or the
+        question it waits on (`Asks`). `text` is the person's new words for an action
+        that takes them (Knowledge's "correct"), `fields` the new values of an item's
+        fields for an edit (a draft's, a reminder's), `items` the ids of other items it
+        acts with (Knowledge's things added to a space, a thing's spaces); an action
+        that takes none of them leaves them unread."""
         ...
 
 

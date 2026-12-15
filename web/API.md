@@ -780,25 +780,30 @@ knowing the kind:
   "ref": {"kind": "memory", "id": "memory-12"},
   "kind": "memory",
   "title": "Dee and the user share the bank statement",
-  "subtitle": "Saved Tuesday, December 1",
+  "subtitle": null,
   "sections": [
-    {"heading": "Where it came from",
+    {"heading": "Came from", "count": null,
      "blocks": [{"type": "chat", "thread_id": "c8a1f0e2", "title": "Bank errands",
                  "date": "2026-12-01T12:00:00.000000+00:00", "exists": true}]},
-    {"heading": "Linked",
+    {"heading": "Linked", "count": 2,
      "blocks": [{"type": "links", "items": [
        {"ref": {"kind": "person", "id": "person-3"}, "title": "Dana Whitfield",
         "line": "My sister"},
        {"ref": {"kind": "file", "id": "file-9f2c"}, "title": "statement.pdf",
-        "line": "Added Monday, November 30"}]}]}
+        "line": "Added Monday, November 30"}]}]},
+    {"heading": "Spaces", "count": 0, "blocks": []}
   ],
-  "actions": ["correct", "erase"]
+  "actions": ["correct", "erase", "file", "unfile", "spaces"]
 }
 ```
 
 `subtitle` may be `null`. `actions`: what `.../act` takes for this item. A section with
-nothing to show is left out. The blocks, a closed set
-(the page leaves out a block of a type it does not know):
+nothing to show is left out, but for "Spaces" on a memory, a person or a file and "In
+this space" on a space, which are always there (the page draws the card's heading row
+and its action alone). `count`: how many rows the section shows (each link, line, chat
+and text one), the number the page puts after its heading; `null` for a section the page
+draws with no number ("Came from", "How to reach them", "What it's for"). The blocks, a
+closed set (the page leaves out a block of a type it does not know):
 
 - `{"type": "text", "text"}`: plain words, shown as plain text.
 - `{"type": "lines", "rows": [{"label", "value", "state"}]}`: label and value rows, such
@@ -811,12 +816,14 @@ nothing to show is left out. The blocks, a closed set
 
 What each kind shows:
 
-- **A memory**: `title` its text; `subtitle` `Saved <day>`; "Where it came from": a
-  `chat` block, or for one from a file a `links` block to it (a `text` block `From a file
-  that is no longer here` when it is gone); a memory of any other origin has no such
-  section. "Linked": a `links` block of the people whose name or another of their names
-  is in its text as a whole word, in any case ("Ann" is not in "Anna"), then the files it
-  points to. "Spaces" (below). Actions `correct`, `erase`, `file` and `unfile`.
+- **A memory**: `title` its text; `subtitle` `Saved <day>` only when "Came from" shows no
+  day of its own (a chat still there, or a file still there, has one), else `null`.
+  "Came from": a `chat` block, or for one from a file a `links` block to it (a `text`
+  block `From a file that is no longer here` when it is gone); a memory of any other
+  origin has no such section. "Linked": a `links` block of the people whose name or
+  another of their names is in its text as a whole word, in any case ("Ann" is not in
+  "Anna"), then the files it points to, but for the file "Came from" shows. "Spaces"
+  (below). Actions `correct`, `erase`, `file`, `unfile` and `spaces`.
 - **A person**: `title` their name; `subtitle` their labels, joined by commas, or `null`.
   "How to reach them": a `lines` block, each address `{"label": "Email" | "Phone",
   "value", "state": "Confirmed" | "Not confirmed"}`. "Notes": a `text` block for each
@@ -824,23 +831,60 @@ What each kind shows:
   (`{"label": "New note", "value", "state": "Waiting for your yes"}`). "Memories that
   mention them": a `links` block (the same rule for names). "Related": a `links` block to
   each person linked to them, `line` saying how ("Mark is Dana's manager"). "Spaces"
-  (below). Actions `file` and `unfile`.
-- **A file**: `title` its name; `subtitle` `Added <day> · <state>`, the state one of
-  `Being read`, `Could not be read`, `Held for your review`, `Replaced by a newer version`,
-  `Ready`. "Memories from it": a `links` block of the memories it is the source of or that
-  point to it. No passage of the file is sent. "Spaces" (below). Actions `file` and
-  `unfile`.
+  (below). Actions `file`, `unfile` and `spaces`.
+- **A file**: `title` its name; `subtitle` `Added <day>`, then ` · <state>` when it is
+  not ready, the state one of `Being read`, `Could not be read`, `Held for your review`,
+  `Replaced by a newer version`. "Memories from it": a `links` block of the memories it
+  is the source of or that point to it. No passage of the file is sent: its text comes by
+  `GET .../items/{id}/text` (below). "Spaces" (below). Actions `file`, `unfile` and
+  `spaces`.
 - **A space**: `title` its name; `subtitle` `Archived` while it is, else `null`. "What
   it's for": a `text` block of what it is for, as the person wrote it (lines kept); none
-  when it is empty. "In this space": a `links` block of the people filed in it, then one
-  of the memories, then one of the files (a group with nothing is left out), each the
-  most recently filed first, `line` as the thing's row has it; with nothing filed, a
-  `text` block `Nothing is filed here yet.`. Actions `edit`, `archive` (`restore` while
-  it is archived) and `delete`.
+  when it is empty. "In this space": one `links` block of what is filed in it, the people
+  first, then the memories, then the files, each the most recently filed first, `line`
+  as the thing's row has it; no block with nothing filed. Actions `edit`, `archive` and
+  `delete`, and `add` (`edit`, `restore` and `delete` while it is archived).
 
 "Spaces", last on a memory, a person or a file opened: a `links` block of the spaces it
-is filed in, in the `spaces` tab's order, `line` as the space's row has it; none when it
-is in none. A link whose thing is gone is not shown (and is taken away when it is met).
+is filed in, in the `spaces` tab's order, `line` as the space's row has it; no block when
+it is in none. A link whose thing is gone is not shown (and is taken away when it is
+met).
+
+What the model reads of an item opened is unchanged by `count` and by the page's
+subtitles: a memory's `Saved <day>` and a file's state always, an empty space's
+`Nothing is filed here yet.`, and no "Spaces" for a thing in none.
+
+### `GET /v0/apps/knowledge/items/{id}/text?limit=`
+
+The text Splash read from a file, for the page alone (the model never reads it here):
+
+```json
+{"text": "Lease summary\n\nThis is the lease for the flat on Alder Street.", "cut": true}
+```
+
+The file's bytes are read again by the reader that read the file (Docling), whole and in
+reading order, its paragraphs apart by an empty line: its stored passages are not used,
+since each begins with the headings above it and they are kept in no order. Plain text,
+shown as plain text. `limit` (optional, a whole number from 1): the first `limit`
+characters, cut back to the end of a word, with `cut` true when there is more; without
+it, the whole text and `cut` false.
+
+| Case | Answer |
+|---|---|
+| no such file (a memory, a person, a space) | `404` `{"error": "not_found"}` |
+| the file's bytes are gone | `404` `{"error": "not_found"}` |
+| `limit` not a whole number from 1 | `422` `{"error": "limit"}` |
+| the file is being read | `409` `{"error": "being_read"}` |
+| its reading failed, or it can not be read again now | `409` `{"error": "not_read"}` |
+
+### `GET /v0/apps/knowledge/items/{id}/original`
+
+The file's bytes as they were added, to be saved: `application/octet-stream`,
+`X-Content-Type-Options: nosniff`, and `Content-Disposition: attachment` with the file's
+name (`filename*` in UTF-8, and a plain `filename` of letters, figures, `.`, `-` and `_`
+for an older reader; no folder, quote or line break of the name reaches the header). The
+page links it with `download` ("Download original"). `404` `{"error": "not_found"}` as for
+the text.
 
 ### `POST /v0/apps/{app}/items/{id}/act`
 
@@ -849,8 +893,9 @@ quiet line is written. `text` (optional) is the person's new words, for an actio
 takes them (Knowledge's `correct`; Mail's `send_answer` takes the id of the question it
 answers); `fields` (optional) an object of strings, the item's new field values, for an
 edit (Mail's `edit` of a draft, Reminders' and Calendar's `edit`), for Mail's `send`
-(the draft as the page showed it) or its `send_answer` (the answer); other actions leave
-them unread. A change that waits on the person's answer to a question its source asks
+(the draft as the page showed it) or its `send_answer` (the answer); `items` (optional) a
+list of at most 50 ids of other items the change acts with (Knowledge's `add` and
+`spaces`); other actions leave them unread. A change that waits on the person's answer to a question its source asks
 answers `{"asks": {...}}` instead (Mail's `send`, below), and a change made may carry a
 `note`, a line for the person about how it went.
 
@@ -875,7 +920,8 @@ once. Marking an item as it already is answers the same `200` and still writes t
 | `thread_id` present and not a string | `422` `{"error": "thread_id"}` |
 | `text` present and not a string | `422` `{"error": "text"}` |
 | `fields` present and not an object of strings | `422` `{"error": "fields"}` |
-| a question waits on this item (its ref is in a waiting decision's `refs`) | `409` `{"error": "waiting"}` |
+| `items` present and not a list of at most 50 strings | `422` `{"error": "items"}` |
+| a question waits on this item or on one of `items` (its ref is in a waiting decision's `refs`) | `409` `{"error": "waiting"}` |
 | a turn runs in the chat `thread_id` names | `409` `{"error": "busy"}` |
 | Splash is away making a video | `409` `{"error": "away"}` |
 
@@ -887,10 +933,11 @@ The quiet line is recorded under the chat's latest turn and reads back as that t
 part: `{"type": "hand", "line": "You marked \"Call the bank\" done.", "refs":
 [{"kind": "reminder", "id": "42"}]}`. The page draws it as one muted line, no bubble.
 
-Knowledge corrects and erases a memory, changes a space, and files a memory, a person or
-a file into a space (an action of another kind of item is a `422` `{"error":
-"action"}`: `correct` of a person, `archive` of a memory, `file` of a space). The call
-does not ask: the page asks the person first.
+Knowledge corrects and erases a memory, changes a space, files a memory, a person or a
+file into a space, adds several things to a space at once, and sets the spaces a thing is
+in (an action of another kind of item is a `422` `{"error": "action"}`: `correct` of a
+person, `archive` of a memory, `file` or `spaces` of a space, `add` of a memory). The
+call does not ask: the page asks the person first.
 
 - `{"action": "erase"}` erases the memory: `{"changed": [{"kind": "memory", "id":
   "memory-12"}], "line": "You erased a memory."}`. Its words are overwritten in the
@@ -949,6 +996,23 @@ to Health.`, `You added 10K plan.pdf to Health.`, and `You took a memory out of
 Health.` (`You took Dr. Okoye out of Health.`, and for a file the same); a person by
 their name, a file by its name, a memory never by its text.
 
+Several things into a space at once, by the space's ref, with the things' ids as `items`
+(`{"action": "add", "items": ["memory-12", "person-3", "file-9f2c"]}`, from 1 to 50 of
+them): each filed into it by the person, in one change; one in it already is passed
+over. `changed` is the space's ref, then each thing filed: `"line": "You added 2 things
+to Health."`. When one thing alone is filed, it is that thing's `file`: its ref, then the
+space's, with its line (`"You added Dr. Okoye to Health."`), and the chat's note records
+it as `file`. Nothing is filed when it is refused.
+
+The spaces a thing is in, all at once, by the thing's ref (a memory, a person or a file),
+with every space it should be in as `items` (`{"action": "spaces", "items": ["space-4",
+"space-7"]}`; `[]` takes it out of every space): filed into those it is not in, taken out
+of the others, in one change. An archived space it is in stays when it is named, and is
+left when not. `changed` is the thing's ref, then each space filed into, then each taken
+out of: `"line": "You changed which spaces Dr. Okoye is in."` (`"You changed which spaces
+a memory is in."`). One filing alone is that `file`, one taking out alone that `unfile`,
+with its line and its note. Nothing changes when it is refused.
+
 | Case | Answer |
 |---|---|
 | `edit` with no `fields`, or a field other than `name` and `description` | `422` `{"error": "fields"}` |
@@ -958,6 +1022,13 @@ their name, a file by its name, a memory never by its text.
 | `archive` of an archived space, `restore` of an active one, or the space changed since the call read it | `409` `{"error": "changed"}` |
 | `file` or `unfile` whose `text` is not a space's id (`space-<n>`) | `422` `{"error": "text"}` |
 | `file` into a space that is gone or archived, or that holds the thing already; `unfile` from one that is gone or does not hold it | `409` `{"error": "changed"}` |
+| `add` with no `items`, none, or over 50 | `422` `{"error": "items"}` |
+| `add` with an id that names no memory, person or file there | `404` `{"error": "not_found"}` |
+| `add` to an archived space | `409` `{"error": "changed"}` |
+| `add` of things all in the space already | `409` `{"error": "unchanged"}` |
+| `spaces` with no `items`, over 50, or an id that is not a space's (`space-<n>`) | `422` `{"error": "items"}` |
+| `spaces` naming a space that is gone, or archived and not holding the thing | `409` `{"error": "changed"}` |
+| `spaces` naming the spaces the thing is in already | `409` `{"error": "unchanged"}` |
 
 The page says `exists` under the form ("There's already a space with that name."),
 `text` there too ("A space needs a name." / "That's too long."), `changed` where the
