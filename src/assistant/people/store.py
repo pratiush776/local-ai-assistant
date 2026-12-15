@@ -18,6 +18,7 @@ import httpx
 import numpy as np
 
 from assistant import clock
+from assistant.spaces import store as spaces
 from assistant.tools import store
 
 log = logging.getLogger(__name__)
@@ -483,9 +484,11 @@ def delete_person(person_id: int) -> None:
     relations touching them. Their confirmed handles go with them, so a pending approval
     bound to one can no longer execute (the security recheck catches the revoked trust),
     and their still-pending harvest asks are voided (`void_proposals_for`), so a surfaced
-    ask can no longer write and a re-harvest meets the tombstone instead of re-offering."""
+    ask can no longer write and a re-harvest meets the tombstone instead of re-offering.
+    Their links to the spaces they are filed in go too (`spaces.unlink`)."""
     with store.connect() as conn:
         void_proposals_for(person_id, conn)
+        spaces.unlink(conn, "person", [person_id])
         conn.execute("DELETE FROM person WHERE id=?", (person_id,))
         conn.execute("DELETE FROM person_name WHERE person_id=?", (person_id,))
         conn.execute("DELETE FROM handle WHERE person_id=?", (person_id,))

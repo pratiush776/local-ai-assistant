@@ -268,6 +268,7 @@ class Reminders:
         action: str,
         text: str | None = None,
         fields: dict[str, str] | None = None,
+        items: Sequence[str] | None = None,
     ) -> Sequence[Ref]:
         """Mark the reminder done ("done") or not done ("undone"); or edit it ("edit",
         with its `fields` ``text``, ``date`` and ``time``, all three, and ``note`` when

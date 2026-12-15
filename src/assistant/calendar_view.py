@@ -273,6 +273,7 @@ class Calendar:
         action: str,
         text: str | None = None,
         fields: dict[str, str] | None = None,
+        items: Sequence[str] | None = None,
     ) -> Sequence[Ref]:
         """Edit the event ("edit", with its `fields` ``title``, ``date``, ``start`` and
         ``end``, all four) or delete it ("delete"). An edit is checked by the calendar

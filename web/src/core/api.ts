@@ -10,6 +10,7 @@ import type {
   FeatureName,
   Features,
   FeatureSwitch,
+  FileText,
   Items,
   Job,
   JobHold,
@@ -221,7 +222,11 @@ export class ApiError extends Error {
 }
 
 /** A list of an app, as asked for: one of its tabs (`null` for an app with none), or search words. */
-export type ListQuery = { tab: string | null } | { q: string }
+/**
+ * What a list asks the backend for: a tab, the person's search words, or both on a tab
+ * whose search reads its own items alone (Knowledge's Spaces, web/API.md).
+ */
+export type ListQuery = { tab: string | null } | { q: string } | { tab: string; q: string }
 
 /**
  * How a hand change was taken: made (the items it changed, and the quiet line written into
@@ -278,6 +283,7 @@ export function createApi(base: string) {
     text?: string,
     fields?: Readonly<Record<string, string>>,
     keepalive = false,
+    items?: readonly string[],
   ): Promise<
     | {
         kind: 'taken'
@@ -300,6 +306,7 @@ export function createApi(base: string) {
         ...(threadId === null ? {} : { thread_id: threadId }),
         ...(text === undefined ? {} : { text }),
         ...(fields === undefined ? {} : { fields }),
+        ...(items === undefined ? {} : { items }),
       }),
     })
     if (res.ok) return { kind: 'taken', body: await res.json() }
@@ -533,8 +540,8 @@ export function createApi(base: string) {
      */
     items: (name: AppId, ask: ListQuery, cursor: string | null = null): Promise<Items> => {
       const query = new URLSearchParams()
+      if ('tab' in ask && ask.tab !== null) query.set('tab', ask.tab)
       if ('q' in ask) query.set('q', ask.q)
-      else if (ask.tab !== null) query.set('tab', ask.tab)
       if (cursor !== null) query.set('cursor', cursor)
       const search = query.toString()
       return read<Items>(`${app(name)}/items${search ? `?${search}` : ''}`)
@@ -549,9 +556,11 @@ export function createApi(base: string) {
      * deleted; an event edited or deleted; a memory corrected or erased; a draft edited or
      * deleted), with the chat in
      * view (`threadId`) for its quiet line, and the person's new words for an action that
-     * takes them: a memory's (`text`), or each field of an edit (`fields`). A refusal named
-     * in `ActResult` is an answer; any other throws, carrying its word (`unchanged`, `exists`, …)
-     * and, for a refused send, what Gmail said (`detail`), when it said anything.
+     * takes them: a memory's (`text`), or each field of an edit (`fields`); and the ids of
+     * the other items it acts with (`items`: Knowledge's things added to a space, or the
+     * spaces a thing is in). A refusal named in `ActResult` is an answer; any other throws,
+     * carrying its word (`unchanged`, `exists`, …) and, for a refused send, what Gmail said
+     * (`detail`), when it said anything.
      */
     act: async (
       name: AppId,
@@ -560,11 +569,25 @@ export function createApi(base: string) {
       threadId: string | null,
       text?: string,
       fields?: Readonly<Record<string, string>>,
+      items?: readonly string[],
     ): Promise<ActResult> => {
-      const taken = await acted(name, id, action, threadId, text, fields)
+      const taken = await acted(name, id, action, threadId, text, fields, false, items)
       if (taken.kind === 'refused') return taken
       return { kind: 'done', changed: taken.body.changed ?? [], line: taken.body.line ?? null }
     },
+
+    /**
+     * The text Splash read from the file `id` of Knowledge, for the page alone: whole, or
+     * its first `limit` characters cut at a word (`cut`). Throws an `ApiError` carrying the
+     * refusal's word (`being_read`, `not_read`, `not_found`).
+     */
+    fileText: (id: string, limit?: number): Promise<FileText> =>
+      read<FileText>(
+        `${app('knowledge')}/items/${encodeURIComponent(id)}/text${limit === undefined ? '' : `?limit=${limit}`}`,
+      ),
+
+    /** Where the bytes of the file `id` of Knowledge are saved from, as they were added. */
+    originalUrl: (id: string): string => url(`${app('knowledge')}/items/${encodeURIComponent(id)}/original`),
 
     /**
      * The person's send of the draft `id` (with its fields as shown, `fields`), or their
@@ -632,6 +655,28 @@ export function createApi(base: string) {
         return { changed: body.changed ?? [], line: body.line ?? null }
       }
       throw new ApiError(res.status, `POST ${path} answered ${res.status}`, await refusalWord(res))
+    },
+
+    /**
+     * Makes a space in Knowledge (`POST /v0/apps/knowledge/spaces`) with the person's
+     * name and what it is for, with the chat in view (`threadId`) for its quiet line.
+     * Refused as `act` is: busy or away is an answer; any other refusal (`text`, `exists`)
+     * throws, carrying its word.
+     */
+    makeSpace: async (fields: { name: string; description: string }, threadId: string | null): Promise<ActResult> => {
+      const path = `${app('knowledge')}/spaces`
+      const res = await fetch(url(path), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...fields, ...(threadId === null ? {} : { thread_id: threadId }) }),
+      })
+      if (res.ok) {
+        const body = (await res.json()) as { changed?: Ref[]; line?: string | null }
+        return { kind: 'done', changed: body.changed ?? [], line: body.line ?? null }
+      }
+      const word = await refusalWord(res)
+      if (res.status === 409 && (word === 'busy' || word === 'away')) return { kind: 'refused', reason: word }
+      throw new ApiError(res.status, `POST ${path} answered ${res.status}`, word)
     },
 
     /** The questions waiting across the chats, oldest first. */

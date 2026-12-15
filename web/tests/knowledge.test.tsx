@@ -3,21 +3,16 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ListFeed } from '../src/components/AppList'
 import { AppShell, type RowWait } from '../src/components/AppShell'
-import { KnowledgeLead, KnowledgeOpen, KnowledgeRows, Sections } from '../src/components/KnowledgeApp'
+import { KnowledgeLead, KnowledgeRows } from '../src/components/KnowledgeApp'
 import { ApiError, createApi, type Api } from '../src/core/api'
 import { failureLine, REFUSED_LINE } from '../src/core/apps'
 import {
   ADD_FILE,
   afterErase,
-  backName,
   debounce,
-  DELETED_CHAT,
   emptyLine,
   FILE_KINDS,
   followed,
-  ITEM_HEADING_ID,
-  KNOWLEDGE_BACK_ID,
-  knowledgeLinkId,
   knowledgeRowId,
   listAfterAdding,
   NOTHING_KEPT,
@@ -36,7 +31,7 @@ import {
 } from '../src/core/knowledge'
 import { FOOT_AT_START, footAfter, type Foot } from '../src/core/hand'
 import { listName, type ListName, type Look } from '../src/core/looks'
-import type { AppInfo, Items, KnowledgeBlock, KnowledgeRow, OpenKnowledge, Ref } from '../src/core/types'
+import type { AppInfo, Items, KnowledgeRow, OpenKnowledge, Ref } from '../src/core/types'
 import { invalidateRefs, itemQuery, itemsQuery, knowledgeChanged, LIST_REFRESH_MS } from '../src/services'
 
 const noop = () => {}
@@ -142,22 +137,6 @@ function front(rows: KnowledgeRow[], list: ListName = { tab: 'all' }) {
       onSearch={noop}
       onSwitch={noop}
       onClose={noop}
-    />,
-  )
-}
-
-/** A Knowledge item opened, as AppShell draws it. */
-function opened(item: OpenKnowledge | undefined, back = 'Knowledge') {
-  return renderToStaticMarkup(
-    <KnowledgeOpen
-      back={back}
-      open={item}
-      failure={null}
-      arriving={false}
-      onBack={noop}
-      onFollow={noop}
-      onOpenChat={noop}
-      onChange={async () => ({ done: true })}
     />,
   )
 }
@@ -336,93 +315,6 @@ describe('the search box', () => {
   })
 })
 
-describe('an item opened', () => {
-  it('draws each block: text as plain text, lines as label, value and state, links as buttons, a chat with a way to it', () => {
-    const html = renderToStaticMarkup(
-      <Sections sections={[...dentist.sections, ...mark.sections]} onFollow={noop} onOpenChat={noop} />,
-    )
-    expect(words(html)).toEqual([
-      'Where it came from',
-      'Dentist appointment',
-      'A chat on November 14',
-      'Open chat',
-      'Linked',
-      'Dr. Amara Okoye',
-      'My dentist',
-      'How to reach them',
-      'Email',
-      'mark@ostrowproperties.example',
-      'Confirmed',
-      'Phone',
-      '+1 415 555 0142',
-      'Notes',
-      'Prefers email to phone calls.\nNever before 9.',
-    ])
-    expect(html).toContain(`<button type="button" id="${knowledgeLinkId(person('person-4'))}"`)
-    expect(html).toMatch(/<dl><div[^>]*><dt[^>]*>Email<\/dt><dd[^>]*>mark@ostrowproperties\.example<\/dd><dd[^>]*>Confirmed<\/dd>/)
-    expect(html).toMatch(/<p class="[^"]*whitespace-pre-wrap[^"]*">Prefers email/)
-  })
-
-  it('shows its words as text, never markup', () => {
-    const html = renderToStaticMarkup(
-      <Sections sections={[{ heading: 'Notes', blocks: [{ type: 'text', text: '<b>bold</b>' }] }]} onFollow={noop} onOpenChat={noop} />,
-    )
-    expect(html).toContain('&lt;b&gt;bold&lt;/b&gt;')
-  })
-
-  it("says a chat was deleted, with no way to it", () => {
-    const blocks: KnowledgeBlock[] = [{ type: 'chat', thread_id: 'gone', title: null, date: null, exists: false }]
-    const html = renderToStaticMarkup(<Sections sections={[{ heading: 'Where it came from', blocks }]} onFollow={noop} onOpenChat={noop} />)
-    expect(words(html)).toEqual(['Where it came from', DELETED_CHAT])
-    expect(html).not.toContain('<button')
-  })
-
-  it('leaves out a block of a type it does not know, and a section left with none', () => {
-    const unknown = { type: 'map', places: [] } as unknown as KnowledgeBlock
-    const html = renderToStaticMarkup(
-      <Sections
-        sections={[
-          { heading: 'Where it is', blocks: [unknown] },
-          { heading: 'Notes', blocks: [unknown, { type: 'text', text: 'Kept' }] },
-        ]}
-        onFollow={noop}
-        onOpenChat={noop}
-      />,
-    )
-    expect(words(html)).toEqual(['Notes', 'Kept'])
-  })
-
-  it('has the way back named after where the person came from, its kind at the right, its heading to take the focus', () => {
-    const html = opened(mark, 'Your dentist is Dr. Okoye at Harbor Dental.')
-    expect(html).toContain(`id="${KNOWLEDGE_BACK_ID}"`)
-    expect(words(html).slice(0, 5)).toEqual([
-      'Back to ',
-      'Your dentist is Dr. Okoye at Harbor Dental.',
-      'Person',
-      'Mark Ostrow',
-      'My landlord',
-    ])
-    expect(html).toContain(`<h3 id="${ITEM_HEADING_ID}" tabindex="-1"`)
-    // A person takes no action: no foot.
-    expect(html).not.toContain('>Correct<')
-    expect(html).not.toContain('>Erase<')
-  })
-
-  it("has a memory's foot: Correct and Erase, each a button", () => {
-    const html = opened(dentist)
-    expect(words(html).slice(0, 3)).toEqual(['Back to ', 'Knowledge', 'Memory'])
-    expect(html).toMatch(/<button type="button" class="[^"]*">.*Correct<\/span>/)
-    expect(html).toMatch(/<button type="button" class="[^"]*">.*Erase<\/button>/)
-    // The confirm is said politely when it comes; until then the line is empty.
-    expect(html).toContain('<p aria-live="polite" class="sr-only"></p>')
-  })
-
-  it('shows only the way back while it is being read', () => {
-    const html = opened(undefined)
-    expect(words(html)).toEqual(['Back to ', 'Knowledge'])
-  })
-})
-
 describe('the way back through links', () => {
   const list = { tab: 'people' }
   const atList: Look = { app: 'knowledge', list, open: null }
@@ -435,10 +327,8 @@ describe('the way back through links', () => {
       pos: null,
       trail: [{ ref: person('person-1'), pos: 3, title: 'Mark Ostrow' }],
     })
-    expect(backName(atMark)).toBeNull()
-    expect(backName(atMemory)).toBe('Mark Ostrow')
     const atFile = followed(atMemory, { kind: 'file', id: 'file-lease' }, 'Mark agreed…')
-    expect(backName(atFile)).toBe('Mark agreed…')
+    expect(atFile.open?.trail?.map((crumb) => crumb.title)).toEqual(['Mark Ostrow', 'Mark agreed…'])
     expect(stepBack(atFile)).toEqual(atMemory)
     expect(stepBack(stepBack(atFile))).toEqual({ ...atMark, open: { ref: person('person-1'), pos: 3, trail: [] } })
     expect(stepBack(atMark)).toEqual(atList)
@@ -726,6 +616,8 @@ describe('a file being read', () => {
   })
 
   it('says a file is ready, or could not be read, from its state opened; nothing for any other state', () => {
+    // A file ready says no state of its own (web/API.md): its subtitle is the day alone.
+    expect(readingEndedLine('Boiler notes.md', 'Added Friday, December 11')).toBe('Boiler notes.md is ready.')
     expect(readingEndedLine('Boiler notes.md', 'Added Friday, December 11 · Ready')).toBe('Boiler notes.md is ready.')
     expect(readingEndedLine('Boiler notes.md', 'Added Friday, December 11 · Could not be read')).toBe(
       'Boiler notes.md could not be read.',

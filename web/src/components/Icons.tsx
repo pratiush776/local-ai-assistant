@@ -354,6 +354,9 @@ export function ItemIcon({ kind }: { kind: string }) {
         <path d="M5 2.5h8v13l-4-3-4 3z" />
       ) : kind === 'chat' ? (
         <path d="M3 4.5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-3.5 3v-3H5a2 2 0 0 1-2-2z" />
+      ) : kind === 'space' ? (
+        // A space: layers, what is filed in it held together.
+        <path d="M9 2.5l6.5 3.25L9 9 2.5 5.75zM2.5 9 9 12.25 15.5 9M2.5 12.25 9 15.5l6.5-3.25" />
       ) : (
         <>
           <circle cx="9" cy="9" r="6.5" />
@@ -402,6 +405,42 @@ export function ExternalIcon() {
   return (
     <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <path d="M7 4.5h6.5V11M13.5 4.5 5 13" />
+    </svg>
+  )
+}
+
+/** Between two steps of a Knowledge page's trail. */
+export function TrailChevronIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3 shrink-0 text-ink-muted" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4.5 2.5 8 6l-3.5 3.5" />
+    </svg>
+  )
+}
+
+/** At the end of a Knowledge card's row that opens something, and after "Read all" and "New space…". */
+export function RowChevronIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M5 2.5 9.5 7 5 11.5" />
+    </svg>
+  )
+}
+
+/** On a file's "Download original". */
+export function DownloadIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8 2.5v8M4.8 7.5 8 10.7l3.2-3.2M3 13.5h10" />
+    </svg>
+  )
+}
+
+/** Before a person's phone number. */
+export function PhoneIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4.5 2.5h2.6l1.2 3.4-1.7 1.2a8.6 8.6 0 0 0 4.3 4.3l1.2-1.7 3.4 1.2v2.6a1.5 1.5 0 0 1-1.6 1.5A12 12 0 0 1 3 4.1a1.5 1.5 0 0 1 1.5-1.6Z" />
     </svg>
   )
 }

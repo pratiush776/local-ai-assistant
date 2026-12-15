@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..spaces import store as spaces
 from ..storage import APP_DB_PATH
 
 
@@ -83,6 +84,14 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
             db.execute(
                 "ALTER TABLE documents ADD COLUMN origin TEXT NOT NULL DEFAULT 'upload'"
             )
+        # The text read from a document's current version, for the page (`kept_text`).
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS document_texts (
+                doc_id TEXT PRIMARY KEY,
+                blob_key TEXT NOT NULL,
+                text TEXT NOT NULL
+            )
+        """)
         yield db
 
 
@@ -200,20 +209,56 @@ def set_content_date(
 
 def set_blob_key(doc_id: str, blob_key: str, *, db_path: Path = APP_DB_PATH) -> bool:
     """Re-version a document in place: point it at a new blob under the SAME doc_id
-    (the 'Replace' resolution — keeps the identity K1 memory pointers rely on)."""
+    (the 'Replace' resolution — keeps the identity K1 memory pointers rely on). The
+    text kept from the version before goes with it (`kept_text`)."""
     with _connect(db_path) as db:
         cur = db.execute(
             "UPDATE documents SET blob_key = ?, updated_at = ? WHERE doc_id = ?",
             (blob_key, _now(), doc_id),
+        )
+        db.execute(
+            "DELETE FROM document_texts WHERE doc_id = ? AND blob_key != ?",
+            (doc_id, blob_key),
+        )
+        return cur.rowcount > 0
+
+
+def kept_text(doc_id: str, blob_key: str, *, db_path: Path = APP_DB_PATH) -> str | None:
+    """The text read from the version `blob_key` of the document, as `keep_text` kept
+    it; None when none is kept for that version."""
+    with _connect(db_path) as db:
+        row = db.execute(
+            "SELECT text FROM document_texts WHERE doc_id = ? AND blob_key = ?",
+            (doc_id, blob_key),
+        ).fetchone()
+        return None if row is None else row["text"]
+
+
+def keep_text(
+    doc_id: str, blob_key: str, text: str, *, db_path: Path = APP_DB_PATH
+) -> bool:
+    """Keep `text`, read from the version `blob_key` of the document, in place of any
+    text kept for it: only while the document is there at that version, checked in the
+    same statement, so a text read while the document was deleted or re-versioned is
+    not kept. Whether it was kept."""
+    with _connect(db_path) as db:
+        cur = db.execute(
+            "INSERT OR REPLACE INTO document_texts (doc_id, blob_key, text) "
+            "SELECT doc_id, blob_key, ? FROM documents WHERE doc_id = ? AND blob_key = ?",
+            (text, doc_id, blob_key),
         )
         return cur.rowcount > 0
 
 
 def delete(doc_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
     """Remove a document row (the provisional pending doc after Replace, or a cancelled
-    upload). The content-addressed blob is left in place (cheap; GC is a later cleanup)."""
+    upload), the text kept from it (`kept_text`) and its links to the spaces it is filed
+    in (`spaces.unlink`), in one transaction. The content-addressed blob is left in
+    place (cheap; GC is a later cleanup)."""
     with _connect(db_path) as db:
         cur = db.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
+        db.execute("DELETE FROM document_texts WHERE doc_id = ?", (doc_id,))
+        spaces.unlink(db, "file", [doc_id])
         return cur.rowcount > 0
 
 

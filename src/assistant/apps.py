@@ -2,7 +2,8 @@
 `app_view.App`), and what it offers to read and change its items (`PROVIDERS`, its
 `app_view.Provider`, in the order the page lists the apps: Mail, Reminders, Calendar,
 Clock, Knowledge). An app with no provider here is not offered: its calls answer 404.
-An app with no words would not be told to the model."""
+An app with no words would not be told to the model. A tab whose search reads that
+tab's items alone is in `SEARCHED_TABS` (Knowledge's Spaces)."""
 
 from assistant import (
     app_view,
@@ -30,3 +31,6 @@ PROVIDERS: dict[str, app_view.Provider] = {
     "clock": clock_view.PROVIDER,
     "knowledge": knowledge_view.PROVIDER,
 }
+# The tabs, by app, whose search reads the tab's own items alone: a search made there
+# names the tab with its words (`GET /v0/apps/{app}/items?tab=&q=`).
+SEARCHED_TABS: dict[str, tuple[str, ...]] = {"knowledge": knowledge_view.SEARCHED_TABS}

@@ -23,7 +23,8 @@ export interface RowField<F> {
  * moving and no words added (the group is named by `question` for a screen reader); a
  * second, separate press of Delete deletes. A refusal about one field puts the focus in it;
  * one that closes the form, or a change made, ends it (`onChange`'s answer: the island then
- * hands the focus on).
+ * hands the focus on). A form of an item not made yet, or one deleted elsewhere (a space,
+ * whose Delete is in its foot), has no Delete (`question` left out).
  */
 export function RowEdit<F extends { [K in keyof F]: string }>({
   label,
@@ -41,8 +42,8 @@ export function RowEdit<F extends { [K in keyof F]: string }>({
   start: F
   /** The id of a field of the one row's form open. */
   fieldId: (name: keyof F & string) => string
-  /** The confirm before a delete. */
-  question: string
+  /** The confirm before a delete; none: the form has no Delete. */
+  question?: string
   /** An edit or a delete of the item (`.../act`), answered with how it was taken. */
   onChange: (action: 'edit' | 'delete', fields?: F) => Promise<ChangeOutcome>
   /** "Cancel" or Escape: the form closes, nothing changed. */
@@ -159,25 +160,27 @@ export function RowEdit<F extends { [K in keyof F]: string }>({
         >
           Cancel
         </button>
-        <button
-          ref={deleteButton}
-          type="button"
-          aria-disabled={saving || undefined}
-          {...ownPress(() => {
-            if (saving) return
-            if (deleting) {
-              void send('delete')
-              return
-            }
-            setLine(null)
-            setFlagged(null)
-            setDeleting(true)
-          })}
-          className={`${deleting ? DANGER : QUIET} ms-auto`}
-        >
-          <EraseIcon />
-          Delete
-        </button>
+        {question !== undefined && (
+          <button
+            ref={deleteButton}
+            type="button"
+            aria-disabled={saving || undefined}
+            {...ownPress(() => {
+              if (saving) return
+              if (deleting) {
+                void send('delete')
+                return
+              }
+              setLine(null)
+              setFlagged(null)
+              setDeleting(true)
+            })}
+            className={`${deleting ? DANGER : QUIET} ms-auto`}
+          >
+            <EraseIcon />
+            Delete
+          </button>
+        )}
       </div>
       {/* Said as it comes: always there, empty until then, so it is heard. */}
       <p id={lineId} role="status" className="text-meta text-ink-muted empty:hidden">

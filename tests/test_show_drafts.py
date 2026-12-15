@@ -273,6 +273,7 @@ def test_knowledge_has_words_like_the_other_apps():
     assert (words.title, words.noun, words.nouns) == ("Knowledge", "item", "items")
     assert words.tabs == {
         "all": "All",
+        "spaces": "Spaces",
         "memories": "Memories",
         "people": "People",
         "files": "Files",
@@ -322,7 +323,7 @@ def test_screen_opens_knowledge_its_tabs_and_an_item(db, knowledge):
         "This item is open on the screen. The user is reading it. Its full text:\n"
         "memory | The user dislikes olives\n"
         f"{knowledge_view.SAVED.format(day=rendered_day(db, mid))}\n"
-        "Where it came from:\n"
+        "Came from:\n"
         "- From a chat that was deleted\n"
         "The user can see this item. Answer questions about it from this text."
     )

@@ -91,6 +91,7 @@ NEITHER = {
     "days_between",
     "current_time",
     "screen",
+    "open_space",
     "draft_email",
     "list_drafts",
     "update_draft",
@@ -111,7 +112,7 @@ def named(flag) -> set[str]:
 
 
 def test_the_tools_and_what_each_one_is():
-    assert len(registry.TOOLS) == 33
+    assert len(registry.TOOLS) == 34
     assert {t.name for t in registry.TOOLS if t.source == "gmail"} == (
         MAIL_READS | MAIL_CARDS
     )

@@ -3,15 +3,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useNavigate } from 'react-router'
 import { APP_CLOSE_ID, APP_SWITCHER_ID, appName, failureLine } from '../core/apps'
 import { refusedNotConnected } from '../core/connections'
-import {
-  backName,
-  followed,
-  knowledgeLinkId,
-  knowledgeRowId,
-  readingEnded,
-  readingEndedLine,
-  stepBack,
-} from '../core/knowledge'
+import { followed, readingEnded, readingEndedLine, trailBefore } from '../core/knowledge'
 import { loadedLine } from '../core/lists'
 import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../core/looks'
 import { MAIL_BACK_ID, DraftAnswers, mailRowId, type Leaving } from '../core/mail'
@@ -299,24 +291,14 @@ export function ChatApp({
     show({ ...look, open: { ref, pos, trail: [] } }, null)
   }
 
-  /**
-   * Back from the item open: to the list (the focus on its row, else the close button),
-   * or, in Knowledge, to the item it was opened from (the focus on the link that was
-   * followed).
-   */
+  /** Back from the email or draft open to the list: the focus on its row, else the close button. */
   function goBack() {
     const here = look.open
     if (here === null) return
-    const row = here.pos !== null ? (look.app === 'knowledge' ? knowledgeRowId : mailRowId)(here.pos) : APP_CLOSE_ID
-    if (look.app !== 'knowledge') {
-      setArriving(null)
-      show({ ...look, open: null }, row)
-      return
-    }
-    const back = stepBack(look)
     setArriving(null)
-    show(back, back.open !== null ? knowledgeLinkId(here.ref) : row)
+    show({ ...look, open: null }, here.pos !== null ? mailRowId(here.pos) : APP_CLOSE_ID)
   }
+
 
   async function loadMore() {
     const before = rows.length
@@ -337,7 +319,7 @@ export function ChatApp({
   }
 
   const tabs = info?.tabs ?? []
-  const { adding, tick, changeReminder, changeEvent, change, changeDraft, addFile } = useHandChanges({
+  const { adding, tick, changeReminder, changeEvent, change, changeDraft, addFile, spaces } = useHandChanges({
     place,
     threadId,
     look,
@@ -351,15 +333,12 @@ export function ChatApp({
     setArriving,
   })
   const chosen = ask !== null && 'tab' in ask ? ask.tab : null
-  const back =
-    look.app === 'knowledge'
-      ? (backName(look) ?? appName(look.app))
-      : capital(
-          shownList?.what?.label ??
-            items.data?.pages[0]?.what ??
-            tabs.find((tab) => tab.id === chosen)?.label ??
-            appName(look.app),
-        )
+  const back = capital(
+    shownList?.what?.label ??
+      items.data?.pages[0]?.what ??
+      tabs.find((tab) => tab.id === chosen)?.label ??
+      appName(look.app),
+  )
 
   useIslandDismiss(island, phase, (focus) => show(null, focus))
 
@@ -375,6 +354,11 @@ export function ChatApp({
         chosen={chosen}
         more={ask !== null && items.hasNextPage}
         back={back}
+        trail={trailBefore(look, tabs, shownList ? capital(shownList.what?.label ?? appName(look.app)) : null)}
+        onJump={(stop) => {
+          setArriving(null)
+          show(stop.to, stop.focus)
+        }}
         open={open}
         conversation={conversation}
         arriving={look.open !== null && arriving === refKey(look.open.ref)}
@@ -397,11 +381,13 @@ export function ChatApp({
         leavingRef={leavingRef}
         adding={adding}
         onAddFile={(file) => void addFile(file)}
+        spaces={spaces}
         heard={heard}
         onBack={goBack}
-        // The focus stays on the tab, or in the search box.
+        // The focus stays on the tab, or in the search box. A search made on a tab that
+        // keeps it chosen (Spaces) ends on that tab too.
         onTab={(tab) => {
-          if (tab !== chosen) show({ ...look, list: { tab }, open: null }, null)
+          if (tab !== chosen || 'q' in look.list) show({ ...look, list: { tab }, open: null }, null)
         }}
         // A search keeps the tab it was made from, through each change of its words.
         onSearch={(q) => {

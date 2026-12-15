@@ -44,12 +44,12 @@ export function TabIndicator({ tabs, chosen }: { tabs: AppTab[]; chosen: string 
       ref={copy}
       aria-hidden="true"
       data-tab-indicator=""
-      className="pointer-events-none absolute inset-0 flex flex-wrap gap-1 bg-tint px-5 pt-3 pb-3 [clip-path:inset(50%)] transition-[clip-path] duration-(--motion-base) ease-out @max-[32rem]:right-auto @max-[32rem]:w-max @max-[32rem]:min-w-full @max-[32rem]:flex-nowrap @max-[32rem]:px-3.5 @max-[32rem]:pt-2.5 @max-[32rem]:pb-2.5"
+      className="pointer-events-none absolute inset-0 flex flex-wrap gap-1 bg-tint px-5 pt-3 pb-3 [clip-path:inset(50%)] transition-[clip-path] duration-(--motion-base) ease-out @max-[32rem]:right-auto @max-[32rem]:w-max @max-[32rem]:min-w-full @max-[32rem]:flex-nowrap @max-[32rem]:px-3.5 @max-[32rem]:pt-2.5 @max-[32rem]:pb-2.5 @max-[24rem]:gap-0"
     >
       {tabs.map((tab) => (
         <span
           key={tab.id}
-          className="flex min-h-7 shrink-0 items-center rounded-full border border-transparent px-3 text-meta font-medium whitespace-nowrap text-ink"
+          className="flex min-h-7 shrink-0 items-center rounded-full border border-transparent px-3 text-meta font-medium whitespace-nowrap text-ink @max-[24rem]:px-2.5"
         >
           {tab.label}
         </span>

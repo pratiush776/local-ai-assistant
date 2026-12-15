@@ -534,15 +534,20 @@ export interface ClockRow {
   when: string
 }
 
-/** The kinds of what Splash keeps about the person, Knowledge's items. */
-export type KnowledgeKind = 'memory' | 'person' | 'file'
+/**
+ * The kinds of Knowledge's items: what Splash keeps about the person (memories, people,
+ * files), and the spaces the person files them into, an area of their life each.
+ */
+export type KnowledgeKind = 'memory' | 'person' | 'file' | 'space'
 
 /**
  * One item of Knowledge's list, at its position on the list, of one shape whatever its
- * kind: a memory's text, a person's name or a file's name (`title`), one muted line
- * (`line`, possibly empty), and when it was observed, changed or added (`date`, ISO 8601
- * in UTC; `null` when the store has none). `progress` is how far a file being read is
- * (`of` is 0 until its number of passages is known), else `null`.
+ * kind: a memory's text, a person's name, a file's name or a space's name (`title`), one
+ * muted line (`line`, possibly empty; a space's says "Archived" when it is, how many
+ * things are filed in it, and what it is for), and when it was observed, changed or added
+ * (`date`, ISO 8601 in UTC; `null` when the store has none). `progress` is how far a file
+ * being read is (`of` is 0 until its number of passages is known), else `null`. A space's
+ * row alone says whether it is archived (`archived`).
  */
 export interface KnowledgeRow {
   ref: Ref
@@ -552,6 +557,7 @@ export interface KnowledgeRow {
   line: string
   date: string | null
   progress: { done: number; of: number } | null
+  archived?: boolean
 }
 
 /** A row of any app's list. */
@@ -591,6 +597,16 @@ export interface ChatBlock {
 export type KnowledgeBlock = TextBlock | LinesBlock | LinksBlock | ChatBlock
 
 /**
+ * A section of a Knowledge item opened: its heading, its blocks, and how many rows they
+ * show (`count`, the number after its heading; `null` for a section drawn with none).
+ */
+export interface KnowledgeSection {
+  heading: string
+  blocks: KnowledgeBlock[]
+  count?: number | null
+}
+
+/**
  * A Knowledge item opened (`GET /v0/apps/knowledge/items/{id}`), one shape whatever its
  * kind, so the page draws it without knowing the kind: its title, a muted subtitle, its
  * sections of blocks, and what `.../act` takes for it (`actions`).
@@ -600,8 +616,23 @@ export interface OpenKnowledge {
   kind: KnowledgeKind
   title: string
   subtitle: string | null
-  sections: { heading: string; blocks: KnowledgeBlock[] }[]
+  sections: KnowledgeSection[]
   actions: string[]
+}
+
+/** The text Splash read from a file (`GET …/items/{id}/text`): whole, or its first characters (`cut`). */
+export interface FileText {
+  text: string
+  cut: boolean
+}
+
+/**
+ * A space made by hand (`POST /v0/apps/knowledge/spaces`): its ref, and the quiet line
+ * written in the chat on the screen (`null` with none).
+ */
+export interface MadeSpace {
+  changed: Ref[]
+  line: string | null
 }
 
 /** The open item of each app that has one, as `GET /v0/apps/{app}/items/{id}` gives it. */
@@ -625,7 +656,7 @@ export type AppId = 'mail' | 'reminders' | 'calendar' | 'clock' | 'knowledge'
 
 /**
  * An app as `GET /v0/apps` lists it: the kinds of its items (`kind` is the first of
- * them; Knowledge holds three), whether it takes search words (`search`) and opens an
+ * them; Knowledge holds four), whether it takes search words (`search`) and opens an
  * item (`open`), the hand actions it takes, and its tabs (the first is where it opens;
  * none for the Clock).
  */

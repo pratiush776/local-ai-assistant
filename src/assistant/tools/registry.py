@@ -26,6 +26,7 @@ from assistant.tools import (
     people,
     reminders,
     screen,
+    spaces,
     store,
     web,
 )
@@ -36,6 +37,7 @@ log = logging.getLogger(__name__)
 BUILT_IN: tuple[Tool, ...] = (
     knowledge.search_knowledge,
     knowledge.deep_search,
+    spaces.open_space,  # beside the searches: a space is asked for by its name
     calendar.list_events,
     calendar.find_event,
     calendar.add_event,

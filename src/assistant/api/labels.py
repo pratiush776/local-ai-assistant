@@ -106,6 +106,9 @@ WORDS = {
         "Moved around the app",
         "Could not move around the app",
     ),
+    "open_space": Words(
+        "Opening your spaces…", "Opened your spaces", "Could not open your spaces"
+    ),
     "list_drafts": Words(
         "Checking your drafts…", "Checked your drafts", "Could not check your drafts"
     ),
@@ -392,6 +395,14 @@ def _screen(args: dict) -> Words | None:
     return None
 
 
+def _open_space(args: dict) -> Words | None:
+    """By the name it was given; the list of the spaces with none."""
+    name = _shown(args.get("name"))
+    if name is None:
+        return None
+    return _named("Opening", "Opened", name, "Could not open")
+
+
 def _draft_email(args: dict) -> Words | None:
     subject = _quoted(args.get("subject"))
     if subject is None:
@@ -457,6 +468,7 @@ _FROM_ARGUMENTS: dict[str, Callable[[dict], Words | None]] = {
     "find_emails": _find_emails,
     "read_email": _read_email,
     "screen": _screen,
+    "open_space": _open_space,
     "draft_email": _draft_email,
     "search_knowledge": _search_files,
     "deep_search": _search_files,

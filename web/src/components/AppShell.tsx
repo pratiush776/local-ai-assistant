@@ -1,10 +1,12 @@
-import type { RefObject } from 'react'
-import { APP_CLOSE_ID, appName } from '../core/apps'
+import { useState, type RefObject } from 'react'
+import { APP_CLOSE_ID, APP_SWITCHER_ID, appName } from '../core/apps'
 import type { EventFields } from '../core/calendar'
 import type { ChangeOutcome } from '../core/hand'
-import { emptyLine, tabAfterSearch } from '../core/knowledge'
+import { emptyLine, tabAfterSearch, type TrailStop } from '../core/knowledge'
 import type { Look } from '../core/looks'
 import { DRAFTS_TAB, NO_DRAFTS, type DraftFields, type Leaving } from '../core/mail'
+import { NEW_SPACE_ID, SPACES_HEADING, SPACES_TAB } from '../core/spaces'
+import { handFocusTo } from '../theme/panel'
 import type { ReminderFields } from '../core/reminders'
 import type {
   AppId,
@@ -25,11 +27,13 @@ import { AppSwitcher } from './AppsMenu'
 import { CalendarRows } from './CalendarApp'
 import { ClockFace } from './ClockApp'
 import { CollapseIcon } from './Icons'
-import { KnowledgeLead, KnowledgeOpen, KnowledgeRows } from './KnowledgeApp'
+import { KnowledgeLead, KnowledgeRows } from './KnowledgeApp'
+import { KnowledgeOpen, NewSpaceFromTab } from './KnowledgePage'
 import { MailOpen, MailRows, MailSearch } from './MailApp'
 import { MailConnect } from './MailConnect'
 import { DraftOpen, DraftRows } from './MailDrafts'
 import { ReminderRows } from './RemindersApp'
+import type { SpaceChanges } from './SpacesApp'
 
 /**
  * Whether a waiting question is about the item `ref`: `null` when none is; else the way to
@@ -54,11 +58,14 @@ interface Props {
   chosen: string | null
   /** The list goes on past its rows. */
   more: boolean
-  /**
-   * The words of the way back from an open item: the list's (an email), or the item it
-   * was opened from, else the app's name (a Knowledge item).
-   */
+  /** The words of the way back from an open email or draft: the list's. */
   back: string
+  /**
+   * The trail over a Knowledge item opened, the steps before it: Knowledge, the list it was
+   * opened from, and each item come through; a step pressed goes back there (`onJump`).
+   */
+  trail?: TrailStop[]
+  onJump?: (stop: TrailStop) => void
   /** The item open, once it is read: an email or a draft, or a Knowledge item. */
   open: OpenItem | undefined
   /**
@@ -103,6 +110,8 @@ interface Props {
   adding: boolean
   /** Adds a file picked by the person to Knowledge. */
   onAddFile: (file: File) => void
+  /** Knowledge's spaces made, changed and filed into by hand; none: they are not offered. */
+  spaces?: SpaceChanges
   /** What is said politely of Knowledge's files whose reading has ended, or `''`. */
   heard: string
   onBack: () => void
@@ -129,6 +138,8 @@ export function AppShell({
   chosen,
   more,
   back,
+  trail = [],
+  onJump,
   open,
   conversation,
   arriving,
@@ -148,6 +159,7 @@ export function AppShell({
   leavingRef,
   adding,
   onAddFile,
+  spaces,
   heard,
   onBack,
   onTab,
@@ -156,6 +168,8 @@ export function AppShell({
   onClose,
 }: Props) {
   const list = { app: look.app, name, rows, tabs, chosen, more, failure, feed, onTab }
+  // The Spaces tab's New space screen is open on the look it was opened from; any other look closes it.
+  const [making, setMaking] = useState<Look | null>(null)
   // The list is read and holds nothing: it says so in its own words (not while a list is
   // on its way, nor beside a line that says it could not be read).
   const none = rowsIn && rows.length === 0 && feed.asking === null && failure === null
@@ -214,22 +228,44 @@ export function AppShell({
       break
     }
     case 'knowledge': {
-      // The search box over the tabs (All, Memories, People, Files); a search is of every
-      // kind, with no tab chosen, and emptied it goes back to the tab it was made from.
+      // The search box over the tabs (All, Spaces, Memories, People, Files); a search is of
+      // every kind Splash keeps, with no tab chosen, but on Spaces of its spaces, and emptied
+      // it goes back to the tab it was made from. A space opened has its own foot.
       const q = 'q' in look.list ? look.list.q : null
       const cleared = tabAfterSearch(look.list, tabs)
+      const item = open?.app === 'knowledge' ? open.item : undefined
+      const closeNewSpace = () => {
+        setMaking(null)
+        handFocusTo(NEW_SPACE_ID)
+      }
       body = look.open ? (
-        // Another item opened in its place starts afresh: its foot, its focus.
+        // Another item opened in its place starts afresh: its screens, its foot, its focus.
         <KnowledgeOpen
           key={`${look.open.ref.kind}:${look.open.ref.id}`}
-          back={back}
-          open={open?.app === 'knowledge' ? open.item : undefined}
+          steps={trail.map((stop) => ({ label: stop.label, onGo: () => onJump?.(stop) }))}
+          open={item}
           failure={failure}
           arriving={arriving}
-          onBack={onBack}
           onFollow={onFollow}
           onOpenChat={onOpenChat}
           onChange={onChange}
+          spaces={spaces}
+        />
+      ) : spaces && chosen === SPACES_TAB && making === look ? (
+        // The Spaces tab's New space: a screen in the list's place, as a page's screens are.
+        <NewSpaceFromTab
+          list={q ?? tabs.find((tab) => tab.id === SPACES_TAB)?.label ?? SPACES_HEADING}
+          spaces={spaces}
+          onAll={() => {
+            setMaking(null)
+            onTab(tabs[0]?.id ?? SPACES_TAB)
+            handFocusTo(APP_SWITCHER_ID)
+          }}
+          onClose={closeNewSpace}
+          onMade={(space) => {
+            setMaking(null)
+            onOpen(space, 1)
+          }}
         />
       ) : (
         <AppList
@@ -243,6 +279,7 @@ export function AppShell({
                 if (cleared !== null) onTab(cleared)
               }}
               onAdd={onAddFile}
+              onNewSpace={spaces && chosen === SPACES_TAB ? () => setMaking(look) : undefined}
             />
           }
           empty={none ? emptyLine(q !== null, chosen) : null}

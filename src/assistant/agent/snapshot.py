@@ -121,7 +121,32 @@ HAND_EDITS = {
     ("reminder", "delete"): 'You deleted the reminder "{name}".',
     ("event", "edit"): 'You changed the event "{name}".',
     ("event", "delete"): 'You deleted the event "{name}".',
+    # a space by its name (Knowledge's Spaces; a space made is `api.app`'s make_space);
+    # an edit that kept the name changed what the space is about (`HAND_RENAMED`)
+    ("space", "make"): "You made the space {name}.",
+    ("space", "edit"): "You changed what {name} is about.",
+    ("space", "archive"): "You archived {name}.",
+    ("space", "restore"): "You brought {name} back.",
+    ("space", "delete"): "You deleted the space {name}.",
+    # a thing filed into a space or taken out of it, the space named by its name
+    # (`{space}`, the change's second ref); a memory never by its text
+    ("memory", "file"): "You added a memory to {space}.",
+    ("person", "file"): "You added {name} to {space}.",
+    ("file", "file"): "You added {name} to {space}.",
+    ("memory", "unfile"): "You took a memory out of {space}.",
+    ("person", "unfile"): "You took {name} out of {space}.",
+    ("file", "unfile"): "You took {name} out of {space}.",
+    # several things filed into a space at once, by how many (`{n}`, the refs after the
+    # space's); and the spaces of a thing set at once (one filing or one taking out
+    # alone is told as that, `app_view.Told`)
+    ("space", "add"): "You added {n} things to {name}.",
+    ("memory", "spaces"): "You changed which spaces a memory is in.",
+    ("person", "spaces"): "You changed which spaces {name} is in.",
+    ("file", "spaces"): "You changed which spaces {name} is in.",
 }
+# An edit that renamed its item, by the kind of its item and the action: named as it was
+# (`{before}`) and as it is.
+HAND_RENAMED = {("space", "edit"): "You renamed {before} to {name}."}
 # An edit or a delete of an item whose text others wrote (`Item.outside_text`), which
 # the line can not quote unfenced: an invitation (its row names who invited), or another
 # event whose title may be someone else's words. Named by what it is, never by its text.
@@ -961,9 +986,12 @@ def hand_line(
     latest turn, as a ``hand_change`` note (``{"app", "action", "refs", "line"}``),
     written by code from the item's own text as it is after the change, or, when it is
     gone (deleted), as it was (`before`, the item read before the change); an item
-    whose text others wrote is named by what it is (`HAND_UNNAMED`). Only while
-    the chat is still there (`record.append_note`'s `existing`). The line written; None
-    with no chat, a chat that is gone or has no turn yet, or no item to name."""
+    whose text others wrote is named by what it is (`HAND_UNNAMED`). An edit that
+    renamed it names it as it was too (`HAND_RENAMED`); a change of a second item
+    (`refs[1]`: the space a thing is filed into) names that one as it is after. Only
+    while the chat is still there (`record.append_note`'s `existing`). The line
+    written; None with no chat, a chat that is gone or has no turn yet, or no item to
+    name."""
     if thread_id is None or not refs:
         return None
     thread = conversations.get_thread(thread_id, db_path=db_path)
@@ -983,10 +1011,21 @@ def hand_line(
     written = None if item is None else _unnamed(item, action)
     if written is None:
         name = None if item is None else named(item)
+        was = None if before is None else named(before)
         said = HAND_EDITS.get((refs[0].kind, action)) or HAND_LINES.get(
             action, HAND_OTHER
         )
-        written = said.format(name=plain(name or refs[0].kind), action=action)
+        if was is not None and name is not None and was != name:
+            said = HAND_RENAMED.get((refs[0].kind, action), said)
+        second = _now(app, refs[1]) if len(refs) > 1 else None
+        into = None if second is None else named(second)
+        written = said.format(
+            name=plain(name or refs[0].kind),
+            action=action,
+            before=plain(was or ""),
+            space=plain(into or refs[-1].kind),
+            n=len(refs) - 1,
+        )
     data = {
         "app": app,
         "action": action,

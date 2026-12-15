@@ -11,7 +11,8 @@ shutdown it stops the sweeps and the turns still running, so each turn is record
 stopped. The background jobs and the long-TTL delete are not started here: a chat is
 deleted by its user only.
 
-A file is added to Knowledge by hand (`POST /v0/apps/knowledge/files`, one of
+A space is made in Knowledge by hand (`POST /v0/apps/knowledge/spaces`), and a file is
+added to it by hand (`POST /v0/apps/knowledge/files`, one of
 `FILE_KINDS`, at most `MAX_FILE_BYTES`): it is handed to the ingestion front door
 (`ingest.ingest`), and read in stages by the file reader (`ingest.start_worker`), which
 the app starts at start-up and stops at shutdown. The front door, the reader and
@@ -98,6 +99,7 @@ import re
 import tempfile
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -117,7 +119,7 @@ from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from assistant import app_view, apps, ingest, mail_copy, mcp
+from assistant import app_view, apps, ingest, knowledge_view, mail_copy, mcp
 from assistant import voice as speech_engines
 from assistant.agent import engine, snapshot
 from assistant.api import labels, runs
@@ -158,6 +160,7 @@ MAX_CLIP_BYTES = 10 * 1024 * 1024  # the largest clip `/v0/voice/transcribe` tak
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024  # the largest file a message can carry
 MAX_ATTACHMENTS = 4  # the most files one message can carry
 MAX_FILE_BYTES = 20 * 1024 * 1024  # the largest file Knowledge takes
+MOST_FILE_TEXT = 200_000  # the most characters of a file's text the page is sent
 # The kinds of file Knowledge takes, by the end of their name: those the file reader has
 # been offered to read since it was built (Docling reads more, some with engines and
 # models of their own).
@@ -1005,6 +1008,16 @@ class Act(BaseModel):
     thread_id: object = None  # the chat the quiet line goes to, or none
     text: object = None  # the person's new words, for an action that takes them
     fields: object = None  # an item's new field values, for an edit: names to strings
+    items: object = None  # other items' ids, for an action that takes them: strings
+
+
+class NewSpace(BaseModel):
+    """A space made by hand in Knowledge; checked by the call and the app (a 422 for
+    what they can not read)."""
+
+    name: object = None
+    description: object = None  # none is a description too
+    thread_id: object = None  # the chat the quiet line goes to, or none
 
 
 def _cursor(inner: str, tab: str | None, q: str | None) -> str:
@@ -1090,6 +1103,30 @@ def _file_name(given: str | None) -> str:
 def _plain(name: str) -> bool:
     """Whether `name` is plain text: no control character (a NUL among them)."""
     return not any(ord(c) < 32 or 127 <= ord(c) < 160 for c in name)
+
+
+def _cut(text: str, most: int) -> str:
+    """The first `most` characters of `text`, cut back to the end of its last whole
+    word (cut where they end when one word is longer), with no space at the end."""
+    head = text[:most]
+    if not text[most].isspace():
+        word_end = max(head.rfind(" "), head.rfind("\n"), head.rfind("\t"))
+        if word_end > 0:
+            head = head[:word_end]
+    return head.rstrip()
+
+
+def _attachment(name: str) -> str:
+    """A ``Content-Disposition`` that saves the bytes as a file named `name`: its
+    letters as UTF-8 (RFC 5987), and a plain name of its own for an older reader, of
+    letters, figures, ``.``, ``-`` and ``_``; no quote, control character or folder
+    of the name reaches the header."""
+    name = _file_name(name)
+    fallback = re.sub(r"[^A-Za-z0-9._-]", "_", name).strip("._") or "file"
+    return (
+        f'attachment; filename="{fallback}"; '
+        f"filename*=UTF-8''{urllib.parse.quote(name, safe='')}"
+    )
 
 
 def _add_file(data: bytes, name: str, kind: str) -> str | None:
@@ -2025,13 +2062,15 @@ def create_app(
         cursor: str | None = None,
     ):
         """One batch of an app's list: a tab (its first when neither is given) or the
-        person's search words (`q`), never both; each row with its ref and its
-        position in the list as the app counts it (`app_view.Listed.first`), the
-        cursor of the next batch (null at the end), and the list's label."""
+        person's search words (`q`), not both but on a tab whose search reads its own
+        items alone (`apps.SEARCHED_TABS`); each row with its ref and its position in
+        the list as the app counts it (`app_view.Listed.first`), the cursor of the next
+        batch (null at the end), and the list's label."""
         provider = apps.PROVIDERS.get(name)
         if provider is None:
             return _not_found()
-        if tab is not None and q is not None:
+        searched_tab = tab in apps.SEARCHED_TABS.get(name, ())
+        if tab is not None and q is not None and not searched_tab:
             return JSONResponse({"error": "query"}, status_code=422)
         if q is not None:
             q = q.strip()
@@ -2071,6 +2110,48 @@ def create_app(
             return _not_found()
         return {key: value for key, value in opened.items() if key != "text"}
 
+    @app.get(f"{API}/apps/knowledge/items/{{item_id}}/text")
+    def file_text(item_id: str, limit: str | None = None):
+        """The text Splash read from a file of Knowledge, for the page alone
+        (`knowledge_view.Knowledge.text`): ``{"text", "cut"}``, its first ``limit``
+        characters (a whole number from 1, of at most 7 digits), or whole up to
+        `MOST_FILE_TEXT` characters, cut back to the end of a word, with ``cut`` true
+        when there is more; ``""`` for a file with no words. 404 for an id that is no
+        file; 422 ``limit`` for one that is not such a number; 409 ``being_read`` while
+        it is being read, ``not_read`` when its reading failed or it can not be read
+        now."""
+        most = MOST_FILE_TEXT
+        if limit is not None:
+            if not (limit.isdecimal() and len(limit) <= 7) or int(limit) < 1:
+                return JSONResponse({"error": "limit"}, status_code=422)
+            most = min(int(limit), MOST_FILE_TEXT)
+        try:
+            text = apps.PROVIDERS["knowledge"].text(item_id)
+        except _PROVIDER_ERRORS as exc:
+            return _refused(exc)
+        if len(text) <= most:
+            return {"text": text, "cut": False}
+        return {"text": _cut(text, most), "cut": True}
+
+    @app.get(f"{API}/apps/knowledge/items/{{item_id}}/original")
+    def file_original(item_id: str):
+        """The bytes of a file of Knowledge as they were added, to be saved, never shown
+        in the page: an attachment named after the file, of no type the browser reads
+        (`application/octet-stream`, not sniffed). 404 for an id that is no file, or a
+        file whose bytes are gone."""
+        try:
+            data, shown = apps.PROVIDERS["knowledge"].original(item_id)
+        except _PROVIDER_ERRORS as exc:
+            return _refused(exc)
+        return Response(
+            data,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": _attachment(shown),
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @app.post(f"{API}/apps/{{name}}/items/{{item_id}}/act")
     def act(name: str, item_id: str, body: Act):
         """A change by hand of an app's item (one of its `actions`): code does it, with
@@ -2082,11 +2163,13 @@ def create_app(
         (`app_view.Asks`), and nothing is written until the answer ("send_answer")
         ends it, as the change it answers. `text` carries the person's new words to an
         action that takes them (an answer's question id), `fields` an item's new field
-        values to an edit (an object of strings); the app checks them. Refused while
-        Splash is away (409
-        ``away``), while a turn runs in that chat or it is held for its save (409
-        ``busy``), while a question waits on the item (409 ``waiting``), and when the
-        item's state refuses the change (409 with the app's word)."""
+        values to an edit (an object of strings), `items` the ids of other items it acts
+        with (a list of at most `app_view.MOST_ITEMS` strings); the app checks them. A
+        change whose quiet line tells another action (`app_view.Told`) is written as
+        that one. Refused while Splash is away (409 ``away``), while a turn runs in that
+        chat or it is held for its save (409 ``busy``), while a question waits on the
+        item or on one of `items` (409 ``waiting``), and when the item's state refuses
+        the change (409 with the app's word)."""
         provider = apps.PROVIDERS.get(name)
         if provider is None:
             return _not_found()
@@ -2103,6 +2186,13 @@ def create_app(
             and all(isinstance(value, str) for value in fields.values())
         ):
             return JSONResponse({"error": "fields"}, status_code=422)
+        items = body.items
+        if items is not None and not (
+            isinstance(items, list)
+            and len(items) <= app_view.MOST_ITEMS
+            and all(isinstance(each, str) for each in items)
+        ):
+            return JSONResponse({"error": "items"}, status_code=422)
         if away():
             return JSONResponse({"error": "away"}, status_code=409)
         if thread_id is not None and (
@@ -2115,6 +2205,7 @@ def create_app(
         # names no item, so the ref checked below is the one the change acts on.
         try:
             item = provider.get([item_id]).get(item_id)
+            others = provider.get(items, fetch=False) if items else {}
         except _PROVIDER_ERRORS as exc:
             return _refused(exc)
         if item is None or item.ref.id != item_id:
@@ -2122,16 +2213,23 @@ def create_app(
         ref = item.ref
         if snapshot.is_waiting(ref, db_path=db_path):
             return JSONResponse({"error": "waiting"}, status_code=409)
+        if others:
+            asked = [
+                each for q in snapshot.waiting(db_path=db_path) for each in q["refs"]
+            ]
+            if any(other.ref.page() in asked for other in others.values()):
+                return JSONResponse({"error": "waiting"}, status_code=409)
         try:
-            changed = provider.act(item_id, body.action, body.text, fields)
+            changed = provider.act(item_id, body.action, body.text, fields, items)
         except _PROVIDER_ERRORS as exc:
             return _refused(exc)
         if isinstance(changed, app_view.Asks):
             return {"asks": changed.page()}
+        told = changed.action if isinstance(changed, app_view.Told) else None
         line = snapshot.hand_line(
             thread_id,
             name,
-            _ENDS.get(body.action, body.action),
+            told or _ENDS.get(body.action, body.action),
             changed or [ref],
             db_path=db_path,
             before=item,
@@ -2141,6 +2239,36 @@ def create_app(
         if isinstance(changed, app_view.Noted):
             answer["note"] = changed.note
         return answer
+
+    @app.post(f"{API}/apps/knowledge/spaces")
+    def make_space(body: NewSpace):
+        """Make a space in Knowledge by hand: its ``name`` and ``description``, which
+        the app checks (`knowledge_view.Knowledge.make`), with the chat on the screen as
+        the optional ``thread_id``, where the quiet line is written
+        (`snapshot.hand_line`, as `act` writes one): 201 ``{"changed": [its ref],
+        "line"}``. Refused while Splash is away (409 ``away``), while a turn runs in
+        that chat or it is held for its save (409 ``busy``); a ``thread_id`` that is not
+        words (422 ``thread_id``); a name or description the app can not take (422
+        ``text``); a name another space has, in any case (409 ``exists``)."""
+        thread_id = body.thread_id
+        if thread_id is not None and not isinstance(thread_id, str):
+            return JSONResponse({"error": "thread_id"}, status_code=422)
+        if away():
+            return JSONResponse({"error": "away"}, status_code=409)
+        if thread_id is not None and (
+            live.running(thread_id) or live.held(thread_id) == "saving"
+        ):
+            return JSONResponse({"error": "busy"}, status_code=409)
+        if thread_id is not None and live.deleting(thread_id):
+            thread_id = None  # no line: the chat is being deleted
+        try:
+            ref = apps.PROVIDERS["knowledge"].make(body.name, body.description)
+        except _PROVIDER_ERRORS as exc:
+            return _refused(exc)
+        line = snapshot.hand_line(
+            thread_id, "knowledge", knowledge_view.MAKE, [ref], db_path=db_path
+        )
+        return JSONResponse({"changed": [ref.page()], "line": line}, status_code=201)
 
     @app.post(f"{API}/apps/knowledge/files")
     async def add_file(request: Request):
