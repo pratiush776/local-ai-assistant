@@ -1,6 +1,5 @@
 import { REFUSED_LINE } from './apps'
 import type { ChangeOutcome } from './hand'
-import type { Look } from './looks'
 import type { OpenKnowledge, Ref } from './types'
 
 /*
@@ -13,17 +12,10 @@ import type { OpenKnowledge, Ref } from './types'
 /** Knowledge's tab of spaces, the one tab whose search reads its own items alone. */
 export const SPACES_TAB = 'spaces'
 
-/** Whether `look` is on Knowledge's Spaces tab, or a search made from it. */
-export function onSpacesTab(look: Look): boolean {
-  const { list } = look
-  if (look.app !== 'knowledge') return false
-  return ('tab' in list && list.tab === SPACES_TAB) || ('q' in list && list.from === SPACES_TAB)
-}
-
 /** The search box's name and placeholder on the Spaces tab. */
 export const SEARCH_SPACES = 'Search spaces'
 
-/** The control that makes a space, on the search box's row of the Spaces tab; the screen and the form that make one. */
+/** The control that makes a space, on the search box's row of the Spaces tab, and the screen that makes one. */
 export const NEW_SPACE = 'New space'
 /** At the end of a thing's screen of spaces: the screen that makes a space. */
 export const NEW_SPACE_MORE = 'New space…'
@@ -46,6 +38,9 @@ export const ABOUT_LABEL = "What it's for"
 export const MOST_NAME_CHARS = 60
 export const MOST_ABOUT_CHARS = 500
 
+/** The most things added to a space at once (web/API.md, `items`). */
+export const MOST_ADDED = 50
+
 /**
  * The confirm before the space `name` holding `n` things is deleted, in its foot: the
  * question, and what stays (none for an empty space).
@@ -62,7 +57,7 @@ export const thingName = (item: { kind: string; title: string }): string =>
 /** The id the focus is handed to: the New space control of the Spaces tab. */
 export const NEW_SPACE_ID = 'new-space'
 
-/** The fields' ids of the one space form open: the Spaces tab's, the New space screen's, or the Edit screen's. */
+/** The fields' ids of the one space form open: a New space screen's (from the Spaces tab, or from a thing's spaces) or the Edit screen's. */
 export const spaceFieldId = (form: string) => (name: string) => `${form}-${name}`
 
 /** Characters as the backend counts them: by code point. */

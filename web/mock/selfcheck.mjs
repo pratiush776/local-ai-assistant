@@ -1442,6 +1442,8 @@ try {
     assert.ok(/\s/.test(whole.body.text[head.text.length]), 'cut at a word')
     await refused(get('/v0/apps/knowledge/items/file-lease/text?limit=0'), 422, 'limit', 'limit from 1')
     await refused(get('/v0/apps/knowledge/items/file-lease/text?limit=x'), 422, 'limit', 'limit a number')
+    await refused(get('/v0/apps/knowledge/items/file-lease/text?limit=10000000'), 422, 'limit', 'limit of at most 7 digits')
+    assert.equal((await get('/v0/apps/knowledge/items/file-lease/text?limit=9999999')).body.cut, false, 'a 7-digit limit')
     await refused(get('/v0/apps/knowledge/items/file-guide/text'), 409, 'being_read', 'being read')
     await refused(get('/v0/apps/knowledge/items/memory-1/text'), 404, 'not_found', 'not a file')
     const original = await fetch(`${base}/v0/apps/knowledge/items/file-lease/original`)

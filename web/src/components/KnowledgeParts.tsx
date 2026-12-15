@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from 'react'
-import { QUIET } from '../core/hand'
+import { escapeKey, QUIET } from '../core/hand'
 import { CARD_ROWS, TRAIL_LABEL, type TrailStep } from '../core/knowledge'
 import type { Ref } from '../core/types'
 import { useServices } from '../services'
@@ -21,9 +21,19 @@ export const INSET = 'px-5 @max-[32rem]:px-3.5'
  * "…" (the first step, "…", the parent, where they are), and where they are is cut with an
  * ellipsis if it still does not fit. Where the island is narrow it is the way back to the
  * parent alone ("‹ parent"). A copy of the whole trail, out of sight, is measured against
- * the room there is, so the trail unfolds again as the island widens.
+ * the room there is, so the trail unfolds again as the island widens. On a screen of a
+ * choice, Escape on the trail goes back one step as anywhere on the screen (`onEscape`),
+ * and never closes the island.
  */
-export function PageTrail({ steps, here }: { steps: TrailStep[]; here: string | null }) {
+export function PageTrail({
+  steps,
+  here,
+  onEscape,
+}: {
+  steps: TrailStep[]
+  here: string | null
+  onEscape?: () => void
+}) {
   const nav = useRef<HTMLElement>(null)
   const whole = useRef<HTMLOListElement>(null)
   const [folded, setFolded] = useState(false)
@@ -51,6 +61,7 @@ export function PageTrail({ steps, here }: { steps: TrailStep[]; here: string | 
       aria-label={TRAIL_LABEL}
       // While a Knowledge item or a screen of it is open, the island may grow (index.css).
       data-island-tall=""
+      onKeyDown={onEscape ? escapeKey(onEscape) : undefined}
       className="relative shrink-0 ps-2 pe-5 text-meta @max-[32rem]:ps-0.5 @max-[32rem]:pe-3.5"
     >
       <ol className="flex min-w-0 flex-nowrap items-center overflow-hidden @max-[32rem]:hidden">
@@ -274,7 +285,8 @@ export const SAYS = 'grid grid-cols-[1.125rem_minmax(0,1fr)] gap-x-3 py-3 text-r
 
 /**
  * A row of a choice with a round tick at its end, pressed while it is ticked. One `held`
- * is ticked, dimmed, and can not be unticked here (a thing already in the space).
+ * is ticked, dimmed, and can not be unticked here (a thing already in the space). One
+ * `off` can not be ticked (as many are ticked as can be), and looks as it is.
  */
 export function TickRow({
   kind,
@@ -282,6 +294,7 @@ export function TickRow({
   line,
   ticked,
   held = false,
+  off = false,
   onToggle,
 }: {
   kind: string
@@ -289,17 +302,19 @@ export function TickRow({
   line: string | null
   ticked: boolean
   held?: boolean
+  off?: boolean
   onToggle: () => void
 }) {
+  const fixed = held || off
   return (
     <li className="border-t border-rule">
       <button
         type="button"
         aria-pressed={ticked || held}
-        aria-disabled={held || undefined}
-        onClick={held ? undefined : onToggle}
+        aria-disabled={fixed || undefined}
+        onClick={fixed ? undefined : onToggle}
         className={`-mx-2 grid min-h-11 w-[calc(100%+1rem)] grid-cols-[1.125rem_minmax(0,1fr)_1.375rem] items-center gap-x-3 rounded-row px-2 py-3 text-left text-row leading-[1.4] @max-[32rem]:gap-x-2.5 ${
-          held ? 'cursor-default' : 'cursor-pointer pointer-fine:hover:bg-tint'
+          fixed ? 'cursor-default' : 'cursor-pointer pointer-fine:hover:bg-tint'
         }`}
       >
         <RowIcon>
@@ -315,7 +330,7 @@ export function TickRow({
             <CheckIcon />
           </span>
         ) : (
-          <span className="size-5.5 rounded-full border-[1.5px] border-ink-muted" />
+          <span className="size-5.5 rounded-full border-[0.09375rem] border-ink-muted" />
         )}
       </button>
     </li>

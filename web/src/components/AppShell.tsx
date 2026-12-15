@@ -1,11 +1,12 @@
-import type { RefObject } from 'react'
-import { APP_CLOSE_ID, appName } from '../core/apps'
+import { useState, type RefObject } from 'react'
+import { APP_CLOSE_ID, APP_SWITCHER_ID, appName } from '../core/apps'
 import type { EventFields } from '../core/calendar'
 import type { ChangeOutcome } from '../core/hand'
 import { emptyLine, tabAfterSearch, type TrailStop } from '../core/knowledge'
 import type { Look } from '../core/looks'
 import { DRAFTS_TAB, NO_DRAFTS, type DraftFields, type Leaving } from '../core/mail'
-import { SPACES_TAB } from '../core/spaces'
+import { NEW_SPACE_ID, SPACES_HEADING, SPACES_TAB } from '../core/spaces'
+import { handFocusTo } from '../theme/panel'
 import type { ReminderFields } from '../core/reminders'
 import type {
   AppId,
@@ -27,7 +28,7 @@ import { CalendarRows } from './CalendarApp'
 import { ClockFace } from './ClockApp'
 import { CollapseIcon } from './Icons'
 import { KnowledgeLead, KnowledgeRows } from './KnowledgeApp'
-import { KnowledgeOpen } from './KnowledgePage'
+import { KnowledgeOpen, NewSpaceFromTab } from './KnowledgePage'
 import { MailOpen, MailRows, MailSearch } from './MailApp'
 import { MailConnect } from './MailConnect'
 import { DraftOpen, DraftRows } from './MailDrafts'
@@ -167,6 +168,8 @@ export function AppShell({
   onClose,
 }: Props) {
   const list = { app: look.app, name, rows, tabs, chosen, more, failure, feed, onTab }
+  // The Spaces tab's New space screen is open on the look it was opened from; any other look closes it.
+  const [making, setMaking] = useState<Look | null>(null)
   // The list is read and holds nothing: it says so in its own words (not while a list is
   // on its way, nor beside a line that says it could not be read).
   const none = rowsIn && rows.length === 0 && feed.asking === null && failure === null
@@ -231,6 +234,10 @@ export function AppShell({
       const q = 'q' in look.list ? look.list.q : null
       const cleared = tabAfterSearch(look.list, tabs)
       const item = open?.app === 'knowledge' ? open.item : undefined
+      const closeNewSpace = () => {
+        setMaking(null)
+        handFocusTo(NEW_SPACE_ID)
+      }
       body = look.open ? (
         // Another item opened in its place starts afresh: its screens, its foot, its focus.
         <KnowledgeOpen
@@ -244,6 +251,22 @@ export function AppShell({
           onChange={onChange}
           spaces={spaces}
         />
+      ) : spaces && chosen === SPACES_TAB && making === look ? (
+        // The Spaces tab's New space: a screen in the list's place, as a page's screens are.
+        <NewSpaceFromTab
+          list={q ?? tabs.find((tab) => tab.id === SPACES_TAB)?.label ?? SPACES_HEADING}
+          spaces={spaces}
+          onAll={() => {
+            setMaking(null)
+            onTab(tabs[0]?.id ?? SPACES_TAB)
+            handFocusTo(APP_SWITCHER_ID)
+          }}
+          onClose={closeNewSpace}
+          onMade={(space) => {
+            setMaking(null)
+            onOpen(space, 1)
+          }}
+        />
       ) : (
         <AppList
           {...list}
@@ -256,7 +279,7 @@ export function AppShell({
                 if (cleared !== null) onTab(cleared)
               }}
               onAdd={onAddFile}
-              spaces={chosen === SPACES_TAB ? spaces : undefined}
+              onNewSpace={spaces && chosen === SPACES_TAB ? () => setMaking(look) : undefined}
             />
           }
           empty={none ? emptyLine(q !== null, chosen) : null}

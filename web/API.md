@@ -852,7 +852,10 @@ met).
 
 What the model reads of an item opened is unchanged by `count` and by the page's
 subtitles: a memory's `Saved <day>` and a file's state always, an empty space's
-`Nothing is filed here yet.`, and no "Spaces" for a thing in none.
+`Nothing is filed here yet.`, and no "Spaces" for a thing in none. Two changes in what
+it reads of a memory opened, since these pages: the heading of where it came from is
+"Came from" (it was "Where it came from"), and "Linked" no longer repeats the file it
+came from, so a memory whose only link was its source file has no "Linked" section.
 
 ### `GET /v0/apps/knowledge/items/{id}/text?limit=`
 
@@ -865,15 +868,22 @@ The text Splash read from a file, for the page alone (the model never reads it h
 The file's bytes are read again by the reader that read the file (Docling), whole and in
 reading order, its paragraphs apart by an empty line: its stored passages are not used,
 since each begins with the headings above it and they are kept in no order. Plain text,
-shown as plain text. `limit` (optional, a whole number from 1): the first `limit`
-characters, cut back to the end of a word, with `cut` true when there is more; without
-it, the whole text and `cut` false.
+shown as plain text. The file is read once per version: the text is kept in the app's
+database, one row per file and version, at the first request, and later requests read
+the row (a second request while the first reads waits, then reads the row). A new
+version of the file is read again; the kept text goes with the file when it is deleted
+or erased. `limit` (optional, a whole number from 1, at most 7 digits): the first
+`limit` characters, cut back to the end of a word, with `cut` true when there is more;
+without it, the whole text. Whole or not, at most 200,000 characters are sent, cut back
+to the end of a word with `cut` true (the page ends such a text with "Cut here. The
+original has the rest."). A file with no words in it (an image-only file) answers
+`{"text": "", "cut": false}`, not an error (the page says "No text in this file.").
 
 | Case | Answer |
 |---|---|
 | no such file (a memory, a person, a space) | `404` `{"error": "not_found"}` |
 | the file's bytes are gone | `404` `{"error": "not_found"}` |
-| `limit` not a whole number from 1 | `422` `{"error": "limit"}` |
+| `limit` not a whole number from 1, or more than 7 digits | `422` `{"error": "limit"}` |
 | the file is being read | `409` `{"error": "being_read"}` |
 | its reading failed, or it can not be read again now | `409` `{"error": "not_read"}` |
 

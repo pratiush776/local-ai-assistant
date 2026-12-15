@@ -37,6 +37,7 @@ the people from the tools' tables (`tools.store`), the same file in the app.
 import json
 import logging
 import re
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -926,6 +927,17 @@ def read_text(path: Path) -> str:
     return DocumentConverter().convert(path).document.export_to_text()
 
 
+# One reading of a file's original at a time, per file (`Knowledge.text`).
+_readings: dict[str, threading.Lock] = {}
+_readings_lock = threading.Lock()
+
+
+def _read_alone(doc_id: str) -> threading.Lock:
+    """The lock held while the original of the document `doc_id` is read."""
+    with _readings_lock:
+        return _readings.setdefault(doc_id, threading.Lock())
+
+
 # ---------- the provider ----------
 
 
@@ -1054,28 +1066,44 @@ class Knowledge:
 
     def text(self, id: str) -> str:
         """The text Splash read from the file `id`, whole, in reading order, as plain
-        text: its original bytes read again by the reader the file reader uses
-        (`read_text`), not its stored passages, which are kept in no order and each
-        begin with the headings above it. For the page alone: the model never reads it
-        (`open`). `NotFound` for an id that is no file, or a file whose bytes are gone;
-        `Conflict` "being_read" while it is being read, "not_read" when its reading
-        failed or its bytes can not be read now (logged)."""
+        text ("" for a file with no words, such as an image alone): its original bytes
+        read again by the reader the file reader uses (`read_text`), not its stored
+        passages, which are kept in no order and each begin with the headings above it.
+        Read once per version of the file and kept (`documents.keep_text`); a second
+        asking while it is read waits for that reading and takes what it kept. For the
+        page alone: the model never reads it (`open`). `NotFound` for an id that is no
+        file, or a file whose bytes are gone; `Conflict` "being_read" while it is being
+        read, "not_read" when its reading failed or its bytes can not be read now
+        (logged)."""
         doc = self._doc(id)
         state = _status(_Read(self.db_path), doc)
         if state == BEING_READ:
             raise Conflict("being_read")
         if state == NOT_READ:
             raise Conflict("not_read")
-        try:
-            path = blobs.store.path(doc.blob_key)
-        except FileNotFoundError:
-            log.warning("the bytes of file %s are not in the blob store", doc.doc_id)
-            raise NotFound(id) from None
-        try:
-            return read_text(path)
-        except Exception:
-            log.exception("file %s could not be read again", doc.doc_id)
-            raise Conflict("not_read") from None
+        kept = documents.kept_text(doc.doc_id, doc.blob_key, db_path=self.db_path)
+        if kept is not None:
+            return kept
+        with _read_alone(doc.doc_id):
+            kept = documents.kept_text(doc.doc_id, doc.blob_key, db_path=self.db_path)
+            if kept is not None:
+                return kept
+            try:
+                path = blobs.store.path(doc.blob_key)
+            except FileNotFoundError:
+                log.warning(
+                    "the bytes of file %s are not in the blob store", doc.doc_id
+                )
+                raise NotFound(id) from None
+            try:
+                text = read_text(path)
+            except Exception:
+                log.exception("file %s could not be read again", doc.doc_id)
+                raise Conflict("not_read") from None
+            if not text.strip():  # no words: an image alone, or blank pages
+                text = ""
+            documents.keep_text(doc.doc_id, doc.blob_key, text, db_path=self.db_path)
+            return text
 
     def original(self, id: str) -> tuple[bytes, str]:
         """The bytes of the file `id` as they were added, and its name as the page shows

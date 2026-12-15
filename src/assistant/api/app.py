@@ -160,6 +160,7 @@ MAX_CLIP_BYTES = 10 * 1024 * 1024  # the largest clip `/v0/voice/transcribe` tak
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024  # the largest file a message can carry
 MAX_ATTACHMENTS = 4  # the most files one message can carry
 MAX_FILE_BYTES = 20 * 1024 * 1024  # the largest file Knowledge takes
+MOST_FILE_TEXT = 200_000  # the most characters of a file's text the page is sent
 # The kinds of file Knowledge takes, by the end of their name: those the file reader has
 # been offered to read since it was built (Docling reads more, some with engines and
 # models of their own).
@@ -2112,21 +2113,23 @@ def create_app(
     @app.get(f"{API}/apps/knowledge/items/{{item_id}}/text")
     def file_text(item_id: str, limit: str | None = None):
         """The text Splash read from a file of Knowledge, for the page alone
-        (`knowledge_view.Knowledge.text`): ``{"text", "cut"}``, whole, or its first
-        ``limit`` characters (a whole number from 1) cut back to the end of a word, with
-        ``cut`` true when there is more. 404 for an id that is no file; 422 ``limit``
-        for one that is not such a number; 409 ``being_read`` while it is being read,
-        ``not_read`` when its reading failed or it can not be read now."""
-        most = None
+        (`knowledge_view.Knowledge.text`): ``{"text", "cut"}``, its first ``limit``
+        characters (a whole number from 1, of at most 7 digits), or whole up to
+        `MOST_FILE_TEXT` characters, cut back to the end of a word, with ``cut`` true
+        when there is more; ``""`` for a file with no words. 404 for an id that is no
+        file; 422 ``limit`` for one that is not such a number; 409 ``being_read`` while
+        it is being read, ``not_read`` when its reading failed or it can not be read
+        now."""
+        most = MOST_FILE_TEXT
         if limit is not None:
-            if not limit.isdecimal() or int(limit) < 1:
+            if not (limit.isdecimal() and len(limit) <= 7) or int(limit) < 1:
                 return JSONResponse({"error": "limit"}, status_code=422)
-            most = int(limit)
+            most = min(int(limit), MOST_FILE_TEXT)
         try:
             text = apps.PROVIDERS["knowledge"].text(item_id)
         except _PROVIDER_ERRORS as exc:
             return _refused(exc)
-        if most is None or len(text) <= most:
+        if len(text) <= most:
             return {"text": text, "cut": False}
         return {"text": _cut(text, most), "cut": True}
 

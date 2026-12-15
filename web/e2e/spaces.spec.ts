@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
-// Knowledge's spaces in the island: the Spaces tab, a space made in place, opened as a page
+// Knowledge's spaces in the island: the Spaces tab, a space made on its own screen, opened as a page
 // (its trail, its cards, its foot), things added to it on a screen of their own, one taken
 // out and put back with Undo, a memory's spaces set on its screen with a space made there,
 // the space edited, archived, brought back and deleted, what was filed in it staying in
@@ -88,13 +88,31 @@ test('a space made and opened as a page; things added on their own screen, one t
   await expect(rows(page).locator('> button')).toContainText(['Health', 'Moving house', 'Old flat'])
   await expect(row(page, 'Old flat')).toContainText('Archived · 1 thing')
 
-  // Made in place on the tab: Escape first leaves the island open and the form closed.
+  // New space from the tab: its own screen in the list's place, under Knowledge › Spaces ›
+  // New space. Escape goes back to the list, the island open, the focus on New space.
   await button(page, 'New space').click()
+  await expect(screenName(page)).toHaveText('New space')
+  await expect(steps(page)).toHaveText(['Knowledge', 'Spaces'])
+  await expect(here(page)).toHaveText('New space')
+  await expect(rows(page)).toHaveCount(0)
   const name = app(page).getByLabel('Name', { exact: true })
   await expect(name).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(name).toHaveCount(0)
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  await expect(rows(page)).toHaveCount(3)
+  await expect(button(page, 'New space')).toBeFocused()
+  // Escape with the focus on the trail goes back one step too, and never closes the island.
+  await button(page, 'New space').click()
+  await step(page, 'Spaces').focus()
+  await page.keyboard.press('Escape')
+  await expect(name).toHaveCount(0)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  await expect(button(page, 'New space')).toBeFocused()
+  // The Spaces step goes back to the list as well.
+  await button(page, 'New space').click()
+  await step(page, 'Spaces').click()
+  await expect(rows(page)).toHaveCount(3)
   await expect(button(page, 'New space')).toBeFocused()
   await button(page, 'New space').click()
   await name.fill('health')
@@ -104,12 +122,16 @@ test('a space made and opened as a page; things added on their own screen, one t
   await name.fill('Running')
   await app(page).getByLabel("What it's for").fill('Training for the 10K')
   await page.keyboard.press('Enter')
-  await expect(name).toHaveCount(0)
   await expect(quiet(page, 'You made the space Running.')).toBeVisible()
+  // Made: the new space opens.
+  await expect(heading(page)).toHaveText('Running')
+  await expect(heading(page)).toBeFocused()
+  await expect(steps(page)).toHaveText(['Knowledge', 'Spaces'])
+  await expect(here(page)).toHaveText('Running')
+  await step(page, 'Spaces').click()
   await expect(rows(page)).toHaveCount(4)
   await expect(rows(page).first()).toContainText('Running')
   await expect(rows(page).first()).toContainText('Nothing filed · Training for the 10K')
-  await expect(rows(page).first().locator('button')).toBeFocused()
 
   // A search of the tab reads the spaces alone, the tab staying chosen.
   const search = app(page).getByLabel('Search spaces')
@@ -139,6 +161,13 @@ test('a space made and opened as a page; things added on their own screen, one t
   await expect(here(page)).toHaveText('Add knowledge')
   await page.keyboard.press('Escape')
   await expect(heading(page)).toHaveText('Running')
+  await expect(add).toBeFocused()
+  // Escape on the trail of a screen goes back one step, the island staying open.
+  await add.click()
+  await step(page, 'Running').focus()
+  await page.keyboard.press('Escape')
+  await expect(heading(page)).toHaveText('Running')
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
   await expect(add).toBeFocused()
 
   await add.click()
@@ -237,6 +266,12 @@ test("a memory's spaces set on their screen, a space made there; a space edited,
   await expect(here(page)).toHaveText('Edit')
   const about = app(page).getByLabel("What it's for")
   await expect(about).toHaveValue('Check-ups, my knee, and training for a 10K in April.')
+  // Save waits for a field to differ, and is off again when it is as it was.
+  await expect(button(page, 'Save')).toHaveAttribute('aria-disabled', 'true')
+  await about.fill('Check-ups and my knee.')
+  await expect(button(page, 'Save')).not.toHaveAttribute('aria-disabled')
+  await about.fill('Check-ups, my knee, and training for a 10K in April.')
+  await expect(button(page, 'Save')).toHaveAttribute('aria-disabled', 'true')
   await about.fill('Check-ups and my knee.')
   await button(page, 'Save').click()
   await expect(quiet(page, 'You changed what Health is about.')).toBeVisible()
@@ -264,6 +299,74 @@ test("a memory's spaces set on their screen, a space made there; a space edited,
   await expect(quiet(page, 'You deleted the space Health.')).toBeVisible()
   await expect(row(page, 'Health')).toHaveCount(0)
   await expect(row(page, 'Garden')).toBeVisible()
+})
+
+test('Undo refused says why and can be pressed again; put back but not read back, "Removed from" goes; Remove is never left off; Add knowledge stops at 50 ticked', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: HEIGHT })
+  await openChat(page)
+  await openSpaces(page)
+  await row(page, 'Health').click()
+  await expect(heading(page)).toHaveText('Health')
+  const removes = app(page).getByRole('button', { name: /^Remove / })
+  await expect(removes).toHaveCount(5)
+  await removes.nth(1).click()
+  await expect(app(page).getByText('Removed from Health')).toBeVisible()
+  await expect(removes).toHaveCount(4)
+  const undo = app(page).getByRole('button', { name: /^Undo: put / })
+
+  // Refused: the foot says why; Undo and every Remove can be pressed again.
+  const acting = (url: URL) => url.pathname.endsWith('/act')
+  await page.route(acting, (route) => route.fulfill({ status: 409, json: { error: 'changed' } }))
+  await undo.click()
+  await expect(app(page).getByText('This space just changed. Look at it again.')).toBeVisible()
+  await expect(app(page).getByText('Removed from Health')).toBeVisible()
+  await expect(undo).not.toHaveAttribute('aria-disabled')
+  for (const remove of await removes.all()) await expect(remove).not.toHaveAttribute('aria-disabled')
+  await page.unroute(acting)
+
+  // Put back, but the space read again after it does not hold it (as if taken out again
+  // meanwhile): "Removed from" goes all the same, and nothing is left off.
+  const asOpened = (url: URL) => url.pathname === '/v0/apps/knowledge/items/space-1'
+  const without = await (await page.request.get('/v0/apps/knowledge/items/space-1')).json()
+  await page.route(asOpened, (route) => route.fulfill({ json: without }))
+  await undo.click()
+  await expect(app(page).getByText('Removed from Health')).toHaveCount(0)
+  await expect(undo).toHaveCount(0)
+  await expect(removes).toHaveCount(4)
+  for (const remove of await removes.all()) await expect(remove).not.toHaveAttribute('aria-disabled')
+  await page.unroute(asOpened)
+
+  // Add knowledge, over a list of 52 memories: at 50 ticked, the rows not ticked can not be
+  // ticked, and nothing says so.
+  const listing = (url: URL) => url.pathname === '/v0/apps/knowledge/items'
+  const memories = Array.from({ length: 52 }, (_, at) => ({
+    ref: { kind: 'memory', id: `memory-many-${at + 1}` },
+    pos: at + 1,
+    kind: 'memory',
+    title: `Note ${at + 1} of 52`,
+    line: '',
+    date: null,
+    progress: null,
+  }))
+  await page.route(listing, (route) => route.fulfill({ json: { rows: memories, next: null, what: 'everything' } }))
+  await app(page).getByRole('button', { name: 'Add knowledge to Health' }).click()
+  await expect(tick(page, 'Note 52 of 52')).toBeVisible()
+  for (let n = 1; n <= 50; n += 1) await tick(page, `Note ${n} of 52`).click()
+  await expect(button(page, 'Add 50')).toBeVisible()
+  for (const n of [51, 52]) {
+    await expect(tick(page, `Note ${n} of 52`)).toHaveAttribute('aria-disabled', 'true')
+    await expect(tick(page, `Note ${n} of 52`)).toHaveAttribute('aria-pressed', 'false')
+  }
+  await tick(page, 'Note 51 of 52').click({ force: true })
+  await expect(button(page, 'Add 50')).toBeVisible()
+  await expect(tick(page, 'Note 51 of 52')).not.toContainText('In this space')
+  // One unticked: the rest can be ticked again.
+  await tick(page, 'Note 1 of 52').click()
+  await expect(button(page, 'Add 49')).toBeVisible()
+  await expect(tick(page, 'Note 51 of 52')).not.toHaveAttribute('aria-disabled')
+  await page.unroute(listing)
 })
 
 test('the page fits each board: screenshots of every board at 720, the space page at 1280 and 390', async ({ page }) => {
@@ -294,6 +397,11 @@ test('the page fits each board: screenshots of every board at 720, the space pag
   await page.setViewportSize({ width: 720, height: HEIGHT })
   await openChat(page)
   await openSpaces(page)
+  // New space from the tab: the SpaceForm board, its trail Knowledge › Spaces › New space.
+  await button(page, 'New space').click()
+  await expect(screenName(page)).toHaveText('New space')
+  await shoot('SpaceFormFromTab')
+  await page.keyboard.press('Escape')
   await row(page, 'Health').click()
   await expect(heading(page)).toHaveText('Health')
   await shoot('Space')

@@ -331,6 +331,100 @@ test('a file opens with its first lines; "Read all" is its whole text on a scree
   expect(sent).toEqual([])
 })
 
+test("a file's text is asked for once while it is unchanged: not on focus, not on opening it again, not for Read all when the card holds it whole; a file with no words says so", async ({
+  page,
+}) => {
+  await openNewChat(page)
+  const asked: string[] = []
+  page.on('request', (request: Request) => {
+    const url = new URL(request.url())
+    if (url.pathname.endsWith('/text')) asked.push(`${url.pathname.split('/').at(-2)}${url.search}`)
+  })
+  await openKnowledge(page)
+  await tab(page, 'Files').click()
+  await row(page, 'Lease 2026.pdf').click()
+  await expect(app(page).getByText('Lease summary: 18 Alder Street, second floor')).toBeVisible()
+  expect(asked).toEqual(['file-lease?limit=600'])
+
+  // The window loses the focus and takes it back: nothing is asked again.
+  // (The query library listens for it on the window.)
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+  await page.waitForTimeout(300)
+  expect(asked).toEqual(['file-lease?limit=600'])
+  const readAll = app(page).getByRole('button', { name: 'Read all of Lease 2026.pdf' })
+  await readAll.click()
+  await expect(app(page).getByText(/Either side may end the lease/)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await readAll.click()
+  await expect(app(page).getByText(/Either side may end the lease/)).toBeVisible()
+  await page.keyboard.press('Escape')
+  // Left and opened again: the text held is drawn, not asked for.
+  await up(page).click()
+  await row(page, 'Lease 2026.pdf').click()
+  await expect(app(page).getByText('Lease summary: 18 Alder Street, second floor')).toBeVisible()
+  expect(asked).toEqual(['file-lease?limit=600', 'file-lease'])
+
+  // A short file: its card holds the whole of it, so "Read all" asks for nothing more.
+  await up(page).click()
+  await row(page, 'Garden plan.md').click()
+  await expect(app(page).getByText('The words Splash read from Garden plan.md.')).toBeVisible()
+  await app(page).getByRole('button', { name: 'Read all of Garden plan.md' }).click()
+  await expect(trail(page).locator('[aria-current="page"]')).toHaveText('Text')
+  await expect(app(page).getByText('The words Splash read from Garden plan.md.')).toBeVisible()
+  expect(asked).toEqual(['file-lease?limit=600', 'file-lease', 'file-garden?limit=600'])
+
+  // A file with no words in it (an image-only one): "No text in this file.", no "Read all".
+  await page.route(
+    (url) => url.pathname.endsWith('/file-10k/text'),
+    (route) => route.fulfill({ json: { text: '', cut: false } }),
+  )
+  await page.keyboard.press('Escape')
+  await up(page).click()
+  await row(page, '10K plan.pdf').click()
+  await expect(app(page).getByText('No text in this file.', { exact: true })).toBeVisible()
+  await expect(app(page).getByRole('button', { name: /^Read all/ })).toHaveCount(0)
+})
+
+test("the list is laid out at the island's cap, nothing of it under the shown edge; an item opened, at the taller cap", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: HEIGHT })
+  await openNewChat(page)
+  await openKnowledge(page)
+  await fitted(page)
+  const measured = () =>
+    page.locator('.island').evaluate((el: HTMLElement) => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+      const top = el.getBoundingClientRect().top
+      const bottom = (selector: string) => el.querySelector(selector)!.getBoundingClientRect().bottom - top
+      return {
+        box: el.offsetHeight,
+        shown: parseFloat(el.style.getPropertyValue('--island-h')),
+        content: bottom('.island-content'),
+        scroller: bottom('.island-scroll'),
+        cap: Math.min(0.62 * innerHeight, innerHeight - 14 * rem),
+        tall: Math.min(0.8 * innerHeight, innerHeight - 9 * rem),
+      }
+    })
+  const list = await measured()
+  expect(list.box).toBeCloseTo(list.cap, 0)
+  expect(list.shown).toBeCloseTo(list.cap, 0)
+  expect(list.content).toBeLessThanOrEqual(list.shown + 0.5)
+  expect(list.scroller).toBeLessThanOrEqual(list.shown + 0.5)
+  // Scrolled to its end, the last row is above the shown edge.
+  await scroller(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  const last = await rows(page).last().evaluate((el) => {
+    const island = document.querySelector('.island')!.getBoundingClientRect().top
+    return el.getBoundingClientRect().bottom - island
+  })
+  expect(last).toBeLessThanOrEqual(list.shown + 0.5)
+
+  await rows(page).first().locator('button').click()
+  await expect(heading(page)).toBeVisible()
+  await fitted(page)
+  const item = await measured()
+  expect(item.box).toBeCloseTo(item.tall, 0)
+  expect(item.content).toBeLessThanOrEqual(item.shown + 0.5)
+})
+
 test("a memory's chat opens from it; a file shows the memories from it", async ({ page }) => {
   await openNewChat(page)
   await openKnowledge(page)

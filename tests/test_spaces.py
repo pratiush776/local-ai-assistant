@@ -11,7 +11,7 @@ up (its fixtures); the model is scripted. No model server, no network.
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import pytest
 import test_api_app
@@ -165,6 +165,70 @@ def test_an_archived_space_takes_no_filing_but_gives_things_back(tmp_path):
     with pytest.raises(spaces.Changed):  # no such space
         spaces.file(999, "memory", "1", by="person", path=path)
     assert spaces.links(path=path) == []
+
+
+def test_an_archived_space_takes_nothing_added_even_what_it_holds(tmp_path):
+    path = tmp_path / "app.db"
+    space = spaces.make("Health", "", path=path)
+    spaces.add(space.id, [("memory", "1")], by="person", path=path)
+    assert spaces.add(space.id, [("memory", "1")], by="person", path=path) == []
+    spaces.set_state(spaces.get(space.id, path=path), spaces.ARCHIVED, path=path)
+    with pytest.raises(spaces.Changed):  # archived, though every thing is in it
+        spaces.add(space.id, [("memory", "1")], by="person", path=path)
+    with pytest.raises(spaces.Changed):  # gone
+        spaces.add(999, [("memory", "1")], by="person", path=path)
+
+
+def test_adding_and_placing_take_the_write_lock_before_they_read(tmp_path, monkeypatch):
+    path = tmp_path / "app.db"
+    space = spaces.make("Health", "", path=path)
+    said: list[str] = []
+    opened = spaces._connect
+
+    @contextmanager
+    def traced(at):
+        with opened(at) as db:
+            db.set_trace_callback(said.append)
+            yield db
+
+    monkeypatch.setattr(spaces, "_connect", traced)
+    spaces.add(space.id, [("memory", "1")], by="person", path=path)
+    assert said[0] == "BEGIN IMMEDIATE"
+    said.clear()
+    spaces.place("memory", "2", [space.id], by="person", path=path)
+    assert said[0] == "BEGIN IMMEDIATE"
+
+
+def test_a_filing_that_lands_meanwhile_is_passed_over(tmp_path):
+    """A link written between what adding or placing reads and what it writes (here by
+    a trigger on the space's change) is passed over, never an error."""
+    path = tmp_path / "app.db"
+    health = spaces.make("Health", "", path=path)
+    moving = spaces.make("Moving house", "", path=path)
+
+    def meanwhile(space_id: int) -> None:
+        """Memory 2 filed into the space `space_id` as that space is changed."""
+        with closing(sqlite3.connect(path)) as con, con:
+            con.execute("DROP TRIGGER IF EXISTS meanwhile")
+            con.execute(
+                "CREATE TRIGGER meanwhile AFTER UPDATE OF changed_at ON spaces "
+                f"WHEN NEW.id = {space_id} BEGIN INSERT OR IGNORE INTO space_links "
+                "(space_id, kind, thing, filed_by, filed_at) "
+                "VALUES (NEW.id, 'memory', '2', 'splash', NEW.changed_at); END"
+            )
+
+    meanwhile(health.id)
+    added = spaces.add(
+        health.id, [("memory", "1"), ("memory", "2")], by="person", path=path
+    )
+    assert added == [("memory", "1")]
+    meanwhile(moving.id)
+    into, out = spaces.place("memory", "2", [moving.id], by="person", path=path)
+    assert (into, out) == ([], [health.id])
+    assert sorted(spaces.links(path=path)) == [
+        (health.id, "memory", "1"),
+        (moving.id, "memory", "2"),
+    ]
 
 
 def test_a_space_deleted_takes_its_links_and_nothing_else(tmp_path):

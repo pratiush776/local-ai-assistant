@@ -688,11 +688,13 @@
    * the window, and never so high that the newest reply and the message box go under it). Where the two meet on a short window, the cap wins.
    * While a Knowledge item or a screen of it is open (`data-island-tall` inside), the cap
    * is the taller `--island-tall` (80% of the window, and never past 9rem from its foot). The
-   * section is always laid out at the taller cap and the clip shows its top `--island-h`, so
-   * a change of height, the cap's too, is a transition of the clip (`island-fit`, once the
-   * island has grown, `data-grown`): it eases and turns back from where it is, and nothing
-   * under the shown edge takes a press. Past the cap the app's own scrolling part scrolls
-   * inside.
+   * section is always laid out at its cap and the clip shows its top `--island-h`, so a
+   * change of height is a transition of the clip (`island-fit`, once the island has grown,
+   * `data-grown`): it eases and turns back from where it is, and nothing under the shown
+   * edge takes a press. The cap's own change (a Knowledge item opened or left) changes the
+   * box at once: opened, the box grows under the clip, which eases; left, the box is at the
+   * lower cap at once and the shown edge with it, then the clip eases on from there. Past
+   * the cap the app's own scrolling part scrolls inside.
    */
   .island-wrap {
     --island-tall: min(80dvh, 100dvh - 9rem);
@@ -733,7 +735,7 @@
     flex-direction: column;
     width: 100%;
     max-width: 50rem;
-    height: max(var(--island-cap), var(--island-tall));
+    height: var(--island-cap);
     background: var(--home-rule);
     color: var(--color-ink);
     transform-origin: 50% 1.05rem;

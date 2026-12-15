@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, type ListQuery } from '../core/api'
 import { escapeKey, FILLED, QUIET, type ChangeOutcome } from '../core/hand'
 import {
+  CUT_LINE,
   debounce,
+  FILE_START_CHARS,
+  fileTextQuery,
   noTextLine,
   OPENER_ID,
   paragraphs,
@@ -17,6 +20,7 @@ import {
   ABOUT_LABEL,
   fieldsOf,
   IN_SPACE,
+  MOST_ADDED,
   NAME_LABEL,
   NEW_SPACE,
   NEW_SPACE_MORE,
@@ -25,7 +29,7 @@ import {
   spacesHolding,
   type SpaceFields,
 } from '../core/spaces'
-import type { KnowledgeRow, OpenKnowledge, Ref } from '../core/types'
+import type { FileText, KnowledgeRow, OpenKnowledge, Ref } from '../core/types'
 import { itemsQuery, rowsOf, useServices } from '../services'
 import { PlusIcon, RowChevronIcon, SearchIcon } from './Icons'
 import { IslandScroll } from './Island'
@@ -68,7 +72,8 @@ const CHIPS = [
  * and Files over rows of what Knowledge keeps, each with a round tick at its end; what is in
  * the space already is ticked, dimmed, says "In this space" and can not be unticked here.
  * Search is Knowledge's own (`?q=`), the chips its tabs; a search with a chip keeps that
- * kind. "Add n" adds the things ticked at once; "Cancel" goes back.
+ * kind. "Add n" adds the things ticked at once; "Cancel" goes back. At `MOST_ADDED`
+ * ticked, the rows not ticked can not be ticked.
  */
 export function AddKnowledge({
   space,
@@ -155,14 +160,16 @@ export function AddKnowledge({
         <ul className={`pb-2 ${INSET}`}>
           {rows.map((row) => {
             const inSpace = held.some((each) => sameRef(each, row.ref))
+            const isTicked = ticked.some((each) => sameRef(each, row.ref))
             return (
               <TickRow
                 key={refKey(row.ref)}
                 kind={row.kind}
                 title={row.title}
                 line={inSpace ? IN_SPACE : row.line}
-                ticked={inSpace || ticked.some((each) => sameRef(each, row.ref))}
+                ticked={inSpace || isTicked}
                 held={inSpace}
+                off={!inSpace && !isTicked && ticked.length >= MOST_ADDED}
                 onToggle={() =>
                   setTicked((now) =>
                     now.some((each) => sameRef(each, row.ref))
@@ -338,8 +345,9 @@ const oneLine = (text: string) => text.replace(/\r?\n/g, ' ')
 
 /**
  * A space's form, a screen of its own: "New space" (`space` none: "Create") or "Edit
- * <name>" ("Save"): its name, one line, and what it is for, in a box three lines tall that
- * wraps. The focus starts in the name. A refusal about a field is said under that field,
+ * <name>" ("Save", off until a field differs from the space's): its name, one line, and
+ * what it is for, in a box three lines tall that wraps. The focus starts in the name. A
+ * refusal about a field is said under that field,
  * the field flagged and the focus put in it; any other under the buttons. `form` names the
  * fields' ids.
  */
@@ -355,7 +363,10 @@ export function SpaceFormScreen({
   onClose: () => void
 }) {
   const id = spaceFieldId(form)
-  const [fields, setFields] = useState<SpaceFields>(() => (space ? fieldsOf(space) : { name: '', description: '' }))
+  const [start] = useState<SpaceFields>(() => (space ? fieldsOf(space) : { name: '', description: '' }))
+  const [fields, setFields] = useState<SpaceFields>(start)
+  // A space edited is saved only once something differs; a space made, always.
+  const differs = !space || fields.name !== start.name || fields.description !== start.description
   const [saving, setSaving] = useState(false)
   const [line, setLine] = useState<string | null>(null)
   const [flagged, setFlagged] = useState<keyof SpaceFields | null>(null)
@@ -365,7 +376,7 @@ export function SpaceFormScreen({
   }, [nameId])
 
   async function save() {
-    if (saving) return
+    if (saving || !differs) return
     setSaving(true)
     setLine(null)
     setFlagged(null)
@@ -439,7 +450,7 @@ export function SpaceFormScreen({
         </form>
       </IslandScroll>
       <PageFoot>
-        <button type="submit" form={id('form')} aria-disabled={saving || undefined} className={FILLED}>
+        <button type="submit" form={id('form')} aria-disabled={saving || !differs || undefined} className={FILLED}>
           {space ? 'Save' : 'Create'}
         </button>
         <button
@@ -459,16 +470,22 @@ export function SpaceFormScreen({
 }
 
 /**
- * A file's whole text, as reading text under its name (`GET …/text`, no limit), and its
- * foot: "Download original", the bytes as they were added.
+ * A file's whole text, as reading text under its name (`GET …/text`, no limit; the text
+ * of the page's card when that was the whole of it, not asked for again), and its foot:
+ * "Download original", the bytes as they were added. A text cut at its most ends with a
+ * quiet line that says so.
  */
 export function FileTextScreen({ file, onClose }: { file: OpenKnowledge; onClose: () => void }) {
   const { api } = useServices()
+  const queryClient = useQueryClient()
   useNameFocus()
+  const start = fileTextQuery(api.fileText, file, FILE_START_CHARS)
   const text = useQuery({
-    queryKey: ['file-text', file.ref.id, null],
-    queryFn: () => api.fileText(file.ref.id),
-    retry: false,
+    ...fileTextQuery(api.fileText, file, null),
+    initialData: () => {
+      const held = queryClient.getQueryData<FileText>(start.queryKey)
+      return held && !held.cut ? held : undefined
+    },
   })
   return (
     <Screen onClose={onClose}>
@@ -481,6 +498,7 @@ export function FileTextScreen({ file, onClose }: { file: OpenKnowledge; onClose
                 {part}
               </p>
             ))}
+            {text.data.cut && <p className="text-meta text-ink-muted">{CUT_LINE}</p>}
           </div>
         ) : text.isError ? (
           <p className={`pt-4.5 pb-4 text-row text-ink-muted ${INSET}`}>

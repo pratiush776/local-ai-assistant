@@ -456,9 +456,10 @@ describe('the island', () => {
     expect(rule('.island-wrap')).toContain('--island-cap: min(62dvh, 100dvh - 14rem);')
     expect(rule('.island-wrap')).toContain('--island-floor: 20rem;')
     expect(rule('.island-wrap')).toContain('--island-tall: min(80dvh, 100dvh - 9rem);')
-    // A Knowledge page (it carries its trail) takes the taller cap; the section is laid out at the taller of the two, so a change of cap only moves the clip.
+    // A Knowledge page (it carries its trail) takes the taller cap, and is laid out at it;
+    // every other app is laid out at its own cap, so nothing of it lies under the clip.
     expect(rule('.island-wrap:has([data-island-tall])')).toContain('--island-cap: var(--island-tall);')
-    expect(rule('.island')).toContain('height: max(var(--island-cap), var(--island-tall));')
+    expect(rule('.island')).toContain('height: var(--island-cap);')
     expect(rule('.island')).toContain('max-width: 50rem;')
     expect(rule('.island-content')).toContain('min-height: min(var(--island-floor), var(--island-cap));')
     expect(rule('.island-content')).toContain('max-height: min(100%, var(--island-cap));')

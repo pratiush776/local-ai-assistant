@@ -2,16 +2,21 @@ import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/r
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { KnowledgeOpen } from '../src/components/KnowledgePage'
-import { PageTrail } from '../src/components/KnowledgeParts'
+import { KnowledgeOpen, NewSpaceFromTab } from '../src/components/KnowledgePage'
+import { PageTrail, TickRow } from '../src/components/KnowledgeParts'
 import { AddKnowledge, FileTextScreen, SpaceFormScreen, SpacesFor } from '../src/components/KnowledgeScreens'
 import type { SpaceChanges } from '../src/components/SpacesApp'
 import { createApi } from '../src/core/api'
 import { APP_CLOSE_ID, APP_SWITCHER_ID } from '../src/core/apps'
 import {
+  CUT_LINE,
+  FILE_START_CHARS,
+  fileState,
+  fileTextQuery,
   ITEM_HEADING_ID,
   knowledgeLinkId,
   knowledgeRowId,
+  NO_TEXT,
   noTextLine,
   paragraphs,
   spaceLine,
@@ -19,6 +24,7 @@ import {
   type TrailStep,
 } from '../src/core/knowledge'
 import type { Look } from '../src/core/looks'
+import { MOST_ADDED } from '../src/core/spaces'
 import type { Items, KnowledgeRow, OpenKnowledge, Ref } from '../src/core/types'
 import { itemsQuery, ServicesContext, type Services } from '../src/services'
 
@@ -333,7 +339,10 @@ describe('a file opened', () => {
 
   it('shows its first lines, the last cut, with "Read all"', () => {
     const cache = new QueryClient()
-    cache.setQueryData(['file-text', 'file-lease', 600], { text: 'Lease summary\n\nRent is 1,450 dollars, due on the first', cut: true })
+    cache.setQueryData(fileTextQuery(api.fileText, LEASE, FILE_START_CHARS).queryKey, {
+      text: 'Lease summary\n\nRent is 1,450 dollars, due on the first',
+      cut: true,
+    })
     const html = drawn(
       <KnowledgeOpen steps={STEPS} open={LEASE} failure={null} arriving={false} onFollow={noop} onOpenChat={noop} onChange={done} spaces={spaces} />,
       cache,
@@ -347,6 +356,30 @@ describe('a file opened', () => {
     expect(noTextLine('being_read')).toBe('Being read')
     expect(noTextLine('not_read')).toBe('Could not be read')
     expect(noTextLine(null)).toBe("Couldn't read the text just now.")
+  })
+
+  it('says "No text in this file." with no "Read all" when its text has no words', () => {
+    const cache = new QueryClient()
+    cache.setQueryData(fileTextQuery(api.fileText, LEASE, FILE_START_CHARS).queryKey, { text: '', cut: false })
+    const html = drawn(
+      <KnowledgeOpen steps={STEPS} open={LEASE} failure={null} arriving={false} onFollow={noop} onOpenChat={noop} onChange={done} spaces={spaces} />,
+      cache,
+    )
+    expect(words(html)).toContain(NO_TEXT)
+    expect(NO_TEXT).toBe('No text in this file.')
+    expect(html).not.toContain('Read all')
+  })
+
+  it("asks for its text once while the file is unchanged, keyed by the file's state so the card is read again as reading ends", () => {
+    const reading = { ...LEASE, subtitle: 'Added Friday, December 11 · Being read' }
+    expect(fileState(LEASE.subtitle)).toBe('Ready')
+    expect(fileState(reading.subtitle)).toBe('Being read')
+    expect(fileState(null)).toBe('Ready')
+    const start = fileTextQuery(api.fileText, LEASE, FILE_START_CHARS)
+    expect(start.queryKey).toEqual(['file-text', 'file-lease', 'Ready', FILE_START_CHARS])
+    expect(fileTextQuery(api.fileText, reading, FILE_START_CHARS).queryKey).toEqual(['file-text', 'file-lease', 'Being read', FILE_START_CHARS])
+    expect(fileTextQuery(api.fileText, LEASE, null).queryKey).toEqual(['file-text', 'file-lease', 'Ready', null])
+    expect(start).toMatchObject({ staleTime: Infinity, refetchOnWindowFocus: false, refetchOnMount: false, retry: false })
   })
 })
 
@@ -419,13 +452,54 @@ describe('the screens of a choice', () => {
     expect(words(edited)).toEqual(['Edit Health', 'Name', "What it's for", 'Check-ups, my knee, and training for a 10K in April.', 'Save', 'Cancel'])
     expect(edited).toContain('value="Health"')
     expect(edited).not.toContain('placeholder=')
+    // Edit's Save waits for a field to differ; New space's Create does not.
+    expect(edited).toMatch(/aria-disabled="true" class="[^"]*">Save</)
+    expect(made).toMatch(/<button type="submit" form="make-space-form" class="[^"]*">Create</)
+  })
+
+  it('New space from the Spaces tab: the trail Knowledge › Spaces › New space, then the form', () => {
+    const html = drawn(<NewSpaceFromTab list="Spaces" spaces={spaces} onAll={noop} onClose={noop} onMade={noop} />)
+    expect(words(html)).toEqual(['Knowledge', 'Spaces', 'New space', 'Back to ', 'Spaces', 'New space', 'Name', "What it's for", 'Create', 'Cancel'])
+    expect(html).toMatch(/<li aria-current="page"[^>]*><span[^>]*>New space</)
+  })
+
+  it('Add knowledge: a row not ticked can not be ticked once the most are', () => {
+    expect(MOST_ADDED).toBe(50)
+    const off = renderToStaticMarkup(<TickRow kind="memory" title="You run on Tuesdays." line={null} ticked={false} off onToggle={noop} />)
+    expect(off).toMatch(/aria-pressed="false" aria-disabled="true"/)
+    expect(words(off)).not.toContain('In this space')
+    const on = renderToStaticMarkup(<TickRow kind="memory" title="You run on Tuesdays." line={null} ticked={false} onToggle={noop} />)
+    expect(on).not.toContain('aria-disabled')
   })
 
   it("Text: the file's whole text, paragraph by paragraph, and Download original", () => {
     const cache = new QueryClient()
-    cache.setQueryData(['file-text', 'file-lease', null], { text: 'Lease summary\n\nRent and payments\n\nMonthly rent.', cut: false })
+    cache.setQueryData(fileTextQuery(api.fileText, LEASE, null).queryKey, {
+      text: 'Lease summary\n\nRent and payments\n\nMonthly rent.',
+      cut: false,
+    })
     const said = words(drawn(<FileTextScreen file={LEASE} onClose={noop} />, cache))
     expect(said).toEqual(['Lease 2026.pdf', 'Lease summary', 'Rent and payments', 'Monthly rent.', 'Download original'])
+  })
+
+  it('Text: a text cut at its most ends with one quiet line; the whole of it held by the card is not asked for again', () => {
+    const cut = new QueryClient()
+    cut.setQueryData(fileTextQuery(api.fileText, LEASE, null).queryKey, { text: 'Lease summary', cut: true })
+    expect(words(drawn(<FileTextScreen file={LEASE} onClose={noop} />, cut))).toEqual([
+      'Lease 2026.pdf',
+      'Lease summary',
+      CUT_LINE,
+      'Download original',
+    ])
+    expect(CUT_LINE).toBe('Cut here. The original has the rest.')
+    // The card holds the whole text (not cut): the screen draws it at once, with nothing asked.
+    const held = new QueryClient()
+    held.setQueryData(fileTextQuery(api.fileText, LEASE, FILE_START_CHARS).queryKey, { text: 'Short lease.', cut: false })
+    expect(words(drawn(<FileTextScreen file={LEASE} onClose={noop} />, held))).toEqual(['Lease 2026.pdf', 'Short lease.', 'Download original'])
+    // The card holds only the start (cut): the screen waits for the whole.
+    const start = new QueryClient()
+    start.setQueryData(fileTextQuery(api.fileText, LEASE, FILE_START_CHARS).queryKey, { text: 'Lease', cut: true })
+    expect(words(drawn(<FileTextScreen file={LEASE} onClose={noop} />, start))).toEqual(['Lease 2026.pdf', 'Download original'])
   })
 })
 

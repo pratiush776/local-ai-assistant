@@ -731,12 +731,13 @@ what is filed stays where it is kept, and is drawn as Knowledge draws it everywh
   one line. The active spaces come first, the archived ones after them. The search box
   reads "Search spaces" and searches them alone, the tab staying chosen. **New space**
   takes "Add a file"'s place on the row (its icon alone where the island is narrow).
-- **Making a space** opens a form in place under that row, the list staying under it: Name,
-  then What it's for, each labelled, then **Save** (ink) and **Cancel**. Enter saves;
-  Escape or Cancel closes it, the island staying open, the focus back on New space. A
-  refusal is said under the buttons, the field it is about taking the focus ("There's
-  already a space with that name.", "A space needs a name."). Made, the form closes, the
-  new space is the first row and takes the focus, and the chat gets its quiet line.
+- **Making a space** opens the New space screen in the list's place, under the trail
+  `Knowledge › Spaces › New space`: Name, then What it's for, each labelled, then
+  **Create** (ink) and **Cancel**. Enter creates; Escape, Cancel or the Spaces step goes
+  back to the list, the island staying open, the focus back on New space. A refusal
+  about a field is said under it, the field taking the focus ("There's already a space
+  with that name.", "A space needs a name."); any other under the buttons. Made, the new
+  space opens, and the chat gets its quiet line.
 - **A space's page**: "What it's for", then "In this space · n", one list (people, then
   memories, then files), each row with **Remove** at its end ("Remove this memory from
   Health"); it leaves "Removed from Health" and **Undo** in its place. The foot: **Edit**,

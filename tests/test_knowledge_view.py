@@ -13,7 +13,10 @@ scripted. No model server, no network.
 
 import json
 import sqlite3
+import threading
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import numpy as np
@@ -25,6 +28,7 @@ from test_snapshot import reminders, rows
 
 from assistant import app_view, apps, knowledge_view
 from assistant.agent import snapshot
+from assistant.api import app as api
 from assistant.app_view import Ref
 from assistant.conversations import record
 from assistant.conversations import store as conversations
@@ -641,8 +645,111 @@ def test_a_files_text_is_cut_at_a_word(client, db, knowledge, monkeypatch):
     assert text("3") == (200, {"text": "Ren", "cut": True})  # one long word
     assert text("29") == (200, {"text": "Rent is due on the first day.", "cut": False})
     assert text("600") == (200, {"text": "Rent is due on the first day.", "cut": False})
-    for bad in ("0", "-1", "x", "1.5", ""):
+    assert text("9999999") == (
+        200,
+        {"text": "Rent is due on the first day.", "cut": False},
+    )
+    for bad in ("0", "-1", "x", "1.5", "", "10000000", "00000001"):
         assert text(bad) == (422, {"error": "limit"}), bad
+
+
+def test_a_files_whole_text_is_cut_at_its_most(client, db, knowledge, monkeypatch):
+    doc = kept_file(db, "long.txt", b"anything")
+    words = "word " * 50_000  # 250,000 characters
+    monkeypatch.setattr(knowledge_view, "read_text", lambda path: words)
+
+    whole = client.get(f"/v0/apps/knowledge/items/file-{doc}/text").json()
+
+    assert whole["cut"] is True
+    assert len(whole["text"]) <= api.MOST_FILE_TEXT
+    assert whole["text"] == words[: api.MOST_FILE_TEXT].rstrip()
+    first = client.get(
+        f"/v0/apps/knowledge/items/file-{doc}/text", params={"limit": "600"}
+    ).json()
+    assert (len(first["text"]), first["cut"]) == (599, True)
+
+
+def test_a_file_with_no_words_has_an_empty_text(client, db, knowledge, monkeypatch):
+    for at, read in enumerate(("", "\n\n  \n")):
+        doc = kept_file(db, f"scan{at}.pdf", b"an image alone, %d" % at)
+        monkeypatch.setattr(knowledge_view, "read_text", lambda path, read=read: read)
+        for params in ({}, {"limit": "600"}):
+            answer = client.get(
+                f"/v0/apps/knowledge/items/file-{doc}/text", params=params
+            )
+            assert (answer.status_code, answer.json()) == (
+                200,
+                {"text": "", "cut": False},
+            )
+
+
+def test_a_files_text_is_read_once_and_kept_for_its_version(db, knowledge, monkeypatch):
+    doc = kept_file(db, "notes.txt", b"version one")
+    read: list[Path] = []
+
+    def reader(path):
+        read.append(path)
+        return path.read_text()
+
+    monkeypatch.setattr(knowledge_view, "read_text", reader)
+
+    assert knowledge.text(f"file-{doc}") == "version one"
+    assert knowledge.text(f"file-{doc}") == "version one"
+    assert len(read) == 1  # the second asking takes what was kept
+    # a new version of the file is read again, and the old version's text goes
+    second = blobs.store.put(b"version two", ext=".txt")
+    documents.set_blob_key(doc, second, db_path=db)
+    assert knowledge.text(f"file-{doc}") == "version two"
+    assert len(read) == 2
+    with closing(sqlite3.connect(db)) as con:
+        kept = con.execute("SELECT blob_key, text FROM document_texts").fetchall()
+    assert kept == [(second, "version two")]
+
+
+def test_a_file_asked_for_twice_at_once_is_read_once(db, knowledge, monkeypatch):
+    doc = kept_file(db, "notes.txt", b"read me")
+    started, release = threading.Event(), threading.Event()
+    read = []
+
+    def slow(path):
+        read.append(path)
+        started.set()
+        release.wait(5)
+        return "read me"
+
+    monkeypatch.setattr(knowledge_view, "read_text", slow)
+    answers: list[str] = []
+    first = threading.Thread(
+        target=lambda: answers.append(knowledge.text(f"file-{doc}"))
+    )
+    second = threading.Thread(
+        target=lambda: answers.append(knowledge.text(f"file-{doc}"))
+    )
+    first.start()
+    assert started.wait(5)
+    second.start()  # asks while the first reads
+    release.set()
+    first.join(5)
+    second.join(5)
+
+    assert answers == ["read me", "read me"]
+    assert len(read) == 1
+
+
+def test_a_files_kept_text_goes_with_the_file(db, knowledge, monkeypatch):
+    doc = kept_file(db, "notes.txt", b"anything")
+    monkeypatch.setattr(knowledge_view, "read_text", lambda path: "kept words")
+    knowledge.text(f"file-{doc}")
+    key = documents.get(doc, db_path=db).blob_key
+    assert documents.kept_text(doc, key, db_path=db) == "kept words"
+
+    assert documents.delete(doc, db_path=db)
+
+    assert documents.kept_text(doc, key, db_path=db) is None
+    # a text read while its file was deleted is not kept
+    assert documents.keep_text(doc, key, "late words", db_path=db) is False
+    with closing(sqlite3.connect(db)) as con:
+        assert con.execute("SELECT COUNT(*) FROM document_texts").fetchone() == (0,)
 
 
 def test_a_files_text_is_refused_for_no_file_or_one_not_read(

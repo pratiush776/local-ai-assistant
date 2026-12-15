@@ -1,7 +1,7 @@
 import { APP_CLOSE_ID, APP_SWITCHER_ID, appName, REFUSED_LINE } from './apps'
 import type { ChangeOutcome } from './hand'
 import { sameRef, type ListName, type Look } from './looks'
-import type { AppTab, KnowledgeKind, Ref } from './types'
+import type { AppTab, FileText, KnowledgeKind, Ref } from './types'
 
 /*
  * Knowledge, what Splash keeps about the person (web/API.md, "The island's apps"): its
@@ -351,6 +351,41 @@ export function noTextLine(word: string | null): string {
   if (word === 'being_read') return 'Being read'
   if (word === 'not_read') return 'Could not be read'
   return "Couldn't read the text just now."
+}
+
+/** The card's line for a file read with no words in it (an image alone). */
+export const NO_TEXT = 'No text in this file.'
+
+/** The line at the end of a file's text cut at its most (web/API.md). */
+export const CUT_LINE = 'Cut here. The original has the rest.'
+
+/**
+ * The state of the file `subtitle` belongs to, as its page gives it ("Added …, · <state>"
+ * when it is not ready): a file's text is asked for again only when this changes.
+ */
+export function fileState(subtitle: string | null): string {
+  const parts = (subtitle ?? '').split(' · ')
+  return parts.length > 1 ? (parts.at(-1) ?? 'Ready') : 'Ready'
+}
+
+/**
+ * How a file's text is asked for and kept on the page: its first `limit` characters
+ * (`null`: whole), by the file and its state, never read again while the file is as it
+ * was (no refetch on focus or on drawing again), and a refusal not tried again.
+ */
+export function fileTextQuery(
+  fileText: (id: string, limit?: number) => Promise<FileText>,
+  file: { ref: Ref; subtitle: string | null },
+  limit: number | null,
+) {
+  return {
+    queryKey: ['file-text', file.ref.id, fileState(file.subtitle), limit] as const,
+    queryFn: () => fileText(file.ref.id, limit ?? undefined),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnMount: false,
+    retry: false,
+  }
 }
 
 /** A file's text as its paragraphs: the runs of words between blank lines. */

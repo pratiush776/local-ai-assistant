@@ -17,7 +17,7 @@ import {
   type DraftFields,
 } from '../core/mail'
 import { focusAfterEdit, focusAfterTick, refusedReminder, type ReminderFields } from '../core/reminders'
-import { NEW_SPACE_ID, onSpacesTab, refusedFiling, refusedSpace, type SpaceFields } from '../core/spaces'
+import { refusedFiling, refusedSpace, type SpaceFields } from '../core/spaces'
 import type { AppInfo, AppTab, CalendarRow, OpenDraft, ReminderRow, Ref, ShownList } from '../core/types'
 import {
   addHandLine,
@@ -339,11 +339,10 @@ export function useHandChanges({
   /**
    * Makes a space of the person's fields; how it was taken, with the new space's ref
    * (`made`). Made, its quiet line is drawn in the chat on the screen and Knowledge's lists
-   * are read again; made from the Spaces tab, the focus goes to its row, at the top (from a
-   * search of it, where the row may not be, to New space).
+   * are read again. Where the focus goes next is the screen's: the space made opens (the
+   * Spaces tab's New space), or is ticked (a thing's spaces).
    */
   async function makeSpace(fields: SpaceFields): Promise<ChangeOutcome & { made?: Ref }> {
-    const on = look
     let result: ActResult
     try {
       result = await held(() => api.makeSpace(fields, threadId), BUSY)
@@ -354,10 +353,6 @@ export function useHandChanges({
     drawHandLine(result)
     const [made] = result.changed
     await knowledgeChanged(queryClient, apps, result.changed, false)
-    const now = looks.get(place)
-    if (now === on && on.open === null && onSpacesTab(on)) {
-      handFocusTo('q' in on.list ? NEW_SPACE_ID : knowledgeRowId(1))
-    }
     return made === undefined ? { done: true } : { done: true, made }
   }
 

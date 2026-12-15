@@ -158,6 +158,10 @@ def written_up(db: Path, thread_id: str, tokens: dict[str, str]) -> str:
         doc.doc_id, str(blobs.store.path(second)), doc.display_name, db_path=db
     )
     documents.set_title(doc.doc_id, f"Trip {tokens['title']}", db_path=db)
+    # its text as the page read it (`Knowledge.text`), kept for the version it is at
+    assert documents.keep_text(
+        doc.doc_id, second, f"Trip {tokens['kept text']}", db_path=db
+    )
     passage(doc.doc_id, f"{tokens['memory']} {tokens['passage']}", unit(3) * 7.25)
     memory_store.index_document(doc.doc_id, f"Trip {tokens['title']}", path=db)
     return doc.doc_id
@@ -198,7 +202,7 @@ def test_an_erased_memory_and_its_chats_write_up_leave_no_word(data, vectors):
     db = data / "app.db"
     tokens = {
         what: token(what)
-        for what in ("memory", "passage", "title", "name", "old version")
+        for what in ("memory", "passage", "title", "name", "old version", "kept text")
     }
     thread_id = chat(db)
     mid = memory(
@@ -207,6 +211,8 @@ def test_an_erased_memory_and_its_chats_write_up_leave_no_word(data, vectors):
     doc_id = written_up(db, thread_id, tokens)
     kept_words = token("kept")
     upload = an_upload(db, f"the warranty {kept_words}")
+    upload_key = documents.get(upload, db_path=db).blob_key
+    assert documents.keep_text(upload, upload_key, "the warranty", db_path=db)
     kept_memory = memory(db, "The user dislikes olives", f"thread:{thread_id}")
     # before: each token where it is kept
     assert set(found(files(data), tokens)) == set(tokens)
@@ -230,6 +236,7 @@ def test_an_erased_memory_and_its_chats_write_up_leave_no_word(data, vectors):
     assert {r.id for r in left} >= {kept_memory}
     assert any(upload in r.points_to for r in left)
     assert documents.get(upload, db_path=db) is not None
+    assert documents.kept_text(upload, upload_key, db_path=db) == "the warranty"
     assert len(retrieval_sqlite.SQLiteBackend().chunks_for_source(upload)) == 1
     assert set(found(files(data), {"kept": kept_words})) == {"kept"}
     assert conversations.get_thread(thread_id, db_path=db) is not None
@@ -277,7 +284,7 @@ def test_a_memory_from_a_deleted_chat_erases_its_write_up_with_no_mark(data, vec
     db = data / "app.db"
     tokens = {
         what: token(what)
-        for what in ("memory", "passage", "title", "name", "old version")
+        for what in ("memory", "passage", "title", "name", "old version", "kept text")
     }
     thread_id = chat(db)
     mid = memory(db, f"The user's code is {tokens['memory']}", f"thread:{thread_id}")
@@ -440,7 +447,7 @@ def test_a_chat_does_not_teach_again_the_words_corrected_from_it(
     thread = thread_of(db)
     tokens = {
         what: token(what)
-        for what in ("memory", "passage", "title", "name", "old version")
+        for what in ("memory", "passage", "title", "name", "old version", "kept text")
     }
     mid = memory(db, DENTIST, f"thread:{thread.thread_id}")
     doc_id = written_up(db, thread.thread_id, tokens)
@@ -501,7 +508,7 @@ def test_a_memory_from_a_deleted_chat_corrects_its_write_up_away_with_no_mark(
     db = data / "app.db"
     tokens = {
         what: token(what)
-        for what in ("memory", "passage", "title", "name", "old version")
+        for what in ("memory", "passage", "title", "name", "old version", "kept text")
     }
     thread_id = chat(db)
     mid = memory(db, f"The user's code is {tokens['memory']}", f"thread:{thread_id}")

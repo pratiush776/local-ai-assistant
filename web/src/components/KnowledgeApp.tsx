@@ -10,14 +10,13 @@ import {
   SEARCH_WORDS,
   shortDate,
 } from '../core/knowledge'
-import { QUIET, type ChangeOutcome } from '../core/hand'
-import { NEW_SPACE, NEW_SPACE_ID, SEARCH_SPACES, type SpaceFields } from '../core/spaces'
+import { QUIET } from '../core/hand'
+import { NEW_SPACE, NEW_SPACE_ID, SEARCH_SPACES } from '../core/spaces'
 import type { KnowledgeRow } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
 import { WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { ItemIcon, PlusIcon, SearchIcon } from './Icons'
-import { SpaceForm } from './SpacesApp'
 
 /*
  * Knowledge's list in the island (AppShell.tsx draws the rest): the search box and the
@@ -97,8 +96,8 @@ function KnowledgeSearch({
  * Where the island is narrow the pill is its icon alone, still named. While the file is
  * sent the pill is busy and takes no press. The file picked is handed to `onAdd`, and the
  * picker forgets it, so the same file can be picked again. On the Spaces tab (`spaces`)
- * the box searches the spaces, and "New space" takes the pill's place: it opens the form
- * that makes one, in place under the row; made or cancelled, the form closes.
+ * the box searches the spaces, and "New space" takes the pill's place: it opens the New
+ * space screen in the list's place (`onNewSpace`, KnowledgePage.tsx's NewSpaceFromTab).
  */
 export function KnowledgeLead({
   q,
@@ -106,59 +105,31 @@ export function KnowledgeLead({
   onSearch,
   onClear,
   onAdd,
-  spaces,
+  onNewSpace,
 }: {
   q: string | null
   adding: boolean
   onSearch: (query: string) => void
   onClear: () => void
   onAdd: (file: File) => void
-  /** On the Spaces tab: how a space is made. */
-  spaces?: { make: (fields: SpaceFields) => Promise<ChangeOutcome> }
+  /** On the Spaces tab: opens the New space screen. */
+  onNewSpace?: () => void
 }) {
   const picker = useRef<HTMLInputElement>(null)
-  const [making, setMaking] = useState(false)
-  const newSpace = useRef<HTMLButtonElement>(null)
-  // Cancelled, the focus is back on "New space"; made, the island hands it to the new row.
-  const [cancelled, setCancelled] = useState(0)
-  useEffect(() => {
-    if (cancelled > 0) newSpace.current?.focus()
-  }, [cancelled])
-  if (spaces) {
+  if (onNewSpace) {
     return (
-      <>
-        <div className="mx-5 mt-2 flex shrink-0 items-center gap-2 @max-[32rem]:mx-3.5 @max-[32rem]:mt-1.5">
-          <KnowledgeSearch q={q} words={SEARCH_SPACES} onSearch={onSearch} onClear={onClear} />
-          <button
-            ref={newSpace}
-            id={NEW_SPACE_ID}
-            type="button"
-            aria-expanded={making}
-            onClick={() => setMaking(!making)}
-            className={`${QUIET} shrink-0 whitespace-nowrap @max-[32rem]:w-11 @max-[32rem]:justify-center @max-[32rem]:px-0`}
-          >
-            <PlusIcon />
-            <span className="@max-[32rem]:sr-only">{NEW_SPACE}</span>
-          </button>
-        </div>
-        {making && (
-          <div className="mx-5 mt-2 shrink-0 @max-[32rem]:mx-3.5">
-            <SpaceForm
-              form="new-space"
-              label={NEW_SPACE}
-              onSave={async (fields) => {
-                const outcome = await spaces.make(fields)
-                if (outcome.done) setMaking(false)
-                return outcome
-              }}
-              onCancel={() => {
-                setMaking(false)
-                setCancelled((n) => n + 1)
-              }}
-            />
-          </div>
-        )}
-      </>
+      <div className="mx-5 mt-2 flex shrink-0 items-center gap-2 @max-[32rem]:mx-3.5 @max-[32rem]:mt-1.5">
+        <KnowledgeSearch q={q} words={SEARCH_SPACES} onSearch={onSearch} onClear={onClear} />
+        <button
+          id={NEW_SPACE_ID}
+          type="button"
+          onClick={onNewSpace}
+          className={`${QUIET} shrink-0 whitespace-nowrap @max-[32rem]:w-11 @max-[32rem]:justify-center @max-[32rem]:px-0`}
+        >
+          <PlusIcon />
+          <span className="@max-[32rem]:sr-only">{NEW_SPACE}</span>
+        </button>
+      </div>
     )
   }
   return (

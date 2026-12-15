@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ApiError } from '../core/api'
+import { appName } from '../core/apps'
 import { DANGER, escapeKey, FILLED, FOOT_AT_START, footAfter, ownPress, QUIET, type ChangeOutcome } from '../core/hand'
 import {
   chatDay,
@@ -8,9 +9,11 @@ import {
   ERASE_LINE,
   ERASE_QUESTION,
   FILE_START_CHARS,
+  fileTextQuery,
   IN_THE_FILE,
   ITEM_HEADING_ID,
   knowledgeLinkId,
+  NO_TEXT,
   noTextLine,
   OPENER_ID,
   paragraphs,
@@ -119,8 +122,18 @@ export function KnowledgeOpen({ steps, open, failure, arriving, onFollow, onOpen
   function closeTo(depth: number) {
     const closing = screens[depth]
     setScreens((now) => now.slice(0, depth))
-    if (closing !== undefined) handFocusTo(OPENER_ID[closing])
+    if (closing !== undefined) opener.current = OPENER_ID[closing]
   }
+  // Handed once what opened the screen is drawn again (a screen may close after a change
+  // is awaited, when the page is drawn later than the next frame).
+  const opener = useRef<string | null>(null)
+  useEffect(() => {
+    const id = opener.current
+    if (id === null) return
+    opener.current = null
+    // After the frame: the screen back in place takes the focus to its name as it is drawn.
+    handFocusTo(id)
+  }, [screens])
 
   const title = open?.title ?? null
   const trail: TrailStep[] =
@@ -206,9 +219,57 @@ export function KnowledgeOpen({ steps, open, failure, arriving, onFollow, onOpen
 
   return (
     <>
-      <PageTrail steps={trail} here={screen === null ? title : SCREEN_NAME[screen]} />
+      <PageTrail
+        steps={trail}
+        here={screen === null ? title : SCREEN_NAME[screen]}
+        onEscape={screen === null ? undefined : () => closeTo(screens.length - 1)}
+      />
       <Failure line={failure} />
       {body}
+    </>
+  )
+}
+
+/**
+ * "New space" from the Spaces tab: the New space screen in the list's place, under the
+ * trail to it (Knowledge, then the list it was opened from, `list`: Spaces or the search's
+ * words). Cancel, Escape, or the list's step close it, the focus back on "New space";
+ * Knowledge's step goes to its first tab. Once made, the new space opens (`onMade`).
+ */
+export function NewSpaceFromTab({
+  list,
+  spaces,
+  onAll,
+  onClose,
+  onMade,
+}: {
+  list: string
+  spaces: SpaceChanges
+  onAll: () => void
+  onClose: () => void
+  onMade: (space: Ref) => void
+}) {
+  return (
+    <>
+      <PageTrail
+        steps={[
+          { label: appName('knowledge'), onGo: onAll },
+          { label: list, onGo: onClose },
+        ]}
+        here={SCREEN_NAME.make}
+        onEscape={onClose}
+      />
+      <SpaceFormScreen
+        form="new-space"
+        onSave={async (fields) => {
+          const outcome = await spaces.make(fields)
+          const made = outcome.done && 'made' in outcome ? outcome.made : undefined
+          if (made !== undefined) onMade(made)
+          else if (outcome.done) onClose()
+          return outcome
+        }}
+        onClose={onClose}
+      />
     </>
   )
 }
@@ -247,34 +308,32 @@ function ItemPage({
   // The thing being taken out of the space open (`taking`), or taken out (`removed`), at its place in the list.
   const [taking, setTaking] = useState<Removed | null>(null)
   const [removed, setRemoved] = useState<Removed | null>(null)
-  // Put back by Undo, until the space read again holds it: its place is kept till then.
+  // Being put back by Undo, until the space is read again after it: "Removed from" stays till then.
   const [returning, setReturning] = useState<Ref | null>(null)
-  // Put back and held again: the row the focus goes to (a new object each time).
-  const [welcomed, setWelcomed] = useState<{ ref: Ref } | null>(null)
+  // Put back: the row the focus goes to once the space read again draws it (a new object
+  // each time); `from` is the space as it was when Undo was pressed.
+  const [welcomed, setWelcomed] = useState<{ ref: Ref; from: OpenKnowledge } | null>(null)
+  const welcomedDone = useRef<object | null>(null)
   const field = useRef<HTMLTextAreaElement>(null)
 
-  // Back in the space as read again: "Removed from" goes, set as the page is drawn.
-  if (
-    returning !== null &&
-    open.sections.some(
-      (section) =>
-        section.heading === IN_SPACE &&
-        section.blocks.some((block) => block.type === 'links' && block.items.some((item) => sameRef(item.ref, returning))),
-    )
-  ) {
-    setRemoved(null)
-    setReturning(null)
-    setWelcomed({ ref: returning })
-  }
-  // ...and its row takes the focus where "Removed from" was.
+  // The row takes the focus as soon as it is drawn; once the space as read again is drawn
+  // without it, nothing does.
   useEffect(() => {
-    if (welcomed !== null) handFocusTo(knowledgeLinkId(welcomed.ref))
-  }, [welcomed])
+    if (welcomed === null || welcomedDone.current === welcomed) return
+    const link = document.getElementById(knowledgeLinkId(welcomed.ref))
+    link?.focus()
+    if (link !== null || open !== welcomed.from) welcomedDone.current = welcomed
+  }, [welcomed, open])
+  // Taken out: Undo, once drawn in its place, takes the focus (a new object each time).
+  useEffect(() => {
+    if (removed !== null) handFocusTo(UNDO_ID)
+  }, [removed])
 
   /** Forgets a thing taken out: its "Removed from" goes, at the next change. */
   function forget() {
     setRemoved(null)
     setReturning(null)
+    setWelcomed(null)
   }
 
   // The focus follows the foot: into the field, onto the filled button to confirm, and back
@@ -321,18 +380,32 @@ function ItemPage({
     if (!spaces || busy) return
     const leaving = { ref: thing, at, named: thing.kind === 'memory' ? 'the memory' : title }
     setReturning(null)
+    setWelcomed(null)
     setTaking(leaving)
     const done = await quick(() => spaces.file(thing, open.ref, 'unfile'))
     setTaking(null)
     setRemoved(done ? leaving : null)
-    if (done) handFocusTo(UNDO_ID)
   }
 
+  /**
+   * Undo: the thing filed back. The change settles once the space is read again after it
+   * (`knowledgeChanged`), whether or not the thing shows in it again; then "Removed from"
+   * goes and the thing's row, if it is there, takes the focus. A refusal says why in the
+   * foot and leaves Undo to press again.
+   */
   async function putBack() {
     const was = removed
+    const from = open
     if (!spaces || was === null || returning !== null) return
-    const done = await quick(() => spaces.file(was.ref, open.ref, 'file'))
-    if (done) setReturning(was.ref)
+    setReturning(was.ref)
+    try {
+      const done = await quick(() => spaces.file(was.ref, from.ref, 'file'))
+      if (!done) return
+      setRemoved(null)
+      setWelcomed({ ref: was.ref, from })
+    } finally {
+      setReturning(null)
+    }
   }
 
   const follow = (ref: Ref) => onFollow(ref, open.title)
@@ -612,12 +685,9 @@ function cardAction(open: OpenKnowledge, section: KnowledgeSection, offered: boo
  */
 function FileStart({ file, onRead }: { file: OpenKnowledge; onRead: () => void }) {
   const { api } = useServices()
-  const text = useQuery({
-    queryKey: ['file-text', file.ref.id, FILE_START_CHARS],
-    queryFn: () => api.fileText(file.ref.id, FILE_START_CHARS),
-    retry: false,
-  })
+  const text = useQuery(fileTextQuery(api.fileText, file, FILE_START_CHARS))
   const words = text.data && text.data.text.trim() !== '' ? text.data : null
+  const empty = text.data !== undefined && words === null
   return (
     <Card
       heading={IN_THE_FILE}
@@ -639,7 +709,7 @@ function FileStart({ file, onRead }: { file: OpenKnowledge; onRead: () => void }
         <FileWords text={words.text} cut={words.cut} />
       ) : (
         <p className="px-4 pb-4 text-row leading-[1.4] text-ink-muted @max-[32rem]:px-3.5">
-          {noTextLine(text.error instanceof ApiError ? text.error.error : null)}
+          {empty ? NO_TEXT : noTextLine(text.error instanceof ApiError ? text.error.error : null)}
         </p>
       )}
     </Card>

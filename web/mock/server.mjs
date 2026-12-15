@@ -1206,6 +1206,8 @@ function knowledgeOpen(item) {
 
 /** The text Splash read from a file, for the page (web/API.md): the file's own, or a stand-in made from its title. */
 const fileText = (file) => file.text ?? `${file.title || file.name}\n\nThe words Splash read from ${file.name}.`
+/** The most characters of a file's text the page is sent, with no `limit` or a larger one (web/API.md). */
+const MOST_FILE_TEXT = 200_000
 
 /** Whether a Knowledge item holds the search words, in any case, in the words a search reads (web/API.md). */
 function knowledgeHolds(item, words) {
@@ -3672,21 +3674,22 @@ function placeIn(res, item, items, thread) {
 
 /**
  * A file's text for the page (`GET …/items/{id}/text?limit=`, web/API.md): `{text, cut}`,
- * whole or its first `limit` characters cut back to a word. Refused: no such file (404), a
- * `limit` that is not a whole number from 1 (`limit`), a file being read (409
- * `being_read`) or one that could not be read (409 `not_read`).
+ * whole or its first `limit` characters, at most `MOST_FILE_TEXT`, cut back to a word; a
+ * file with no words answers `""`. Refused: no such file (404), a `limit` that is not a
+ * whole number from 1 of at most 7 digits (`limit`), a file being read (409 `being_read`)
+ * or one that could not be read (409 `not_read`).
  */
 function readFileText(res, id, params) {
   const file = knowledge.files.find((each) => each.id === id)
   if (!file) return json(res, 404, { error: 'not_found' })
   const limit = params.get('limit')
-  if (limit !== null && !/^[0-9]+$/.test(limit)) return json(res, 422, { error: 'limit' })
-  const most = limit === null ? null : Number(limit)
-  if (most === 0) return json(res, 422, { error: 'limit' })
+  if (limit !== null && !/^[0-9]{1,7}$/.test(limit)) return json(res, 422, { error: 'limit' })
+  if (limit !== null && Number(limit) === 0) return json(res, 422, { error: 'limit' })
+  const most = limit === null ? MOST_FILE_TEXT : Math.min(Number(limit), MOST_FILE_TEXT)
   if (file.state === 'Being read') return json(res, 409, { error: 'being_read' })
   if (file.state === 'Could not be read') return json(res, 409, { error: 'not_read' })
   const text = fileText(file)
-  if (most === null || text.length <= most) return json(res, 200, { text, cut: false })
+  if (text.length <= most) return json(res, 200, { text, cut: false })
   let head = text.slice(0, most)
   if (!/\s/.test(text[most])) {
     const end = Math.max(head.lastIndexOf(' '), head.lastIndexOf('\n'))

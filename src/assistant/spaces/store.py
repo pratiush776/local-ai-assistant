@@ -274,11 +274,19 @@ def add(
     path: Path = APP_DB_PATH,
 ) -> list[tuple[str, str]]:
     """Each thing of `things` (kind, thing) that is not in the space yet filed into it,
-    by `by`, in one transaction; the ones filed, in the order given (none when every one
-    is in it already: nothing is written then). `Changed` when the space is gone or
-    archived: nothing is filed."""
+    by `by`, in one transaction that holds the write lock from its first read, so no
+    other filing lands between what is read and what is written (one that did would be
+    passed over, never an error); the ones filed, in the order given (none when every
+    one is in it already: nothing is written then). `Changed` when the space is gone or
+    archived, whether or not the things are in it already: nothing is filed."""
     now = _now()
     with _connect(path) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT state FROM spaces WHERE id = ?", (space_id,)
+        ).fetchone()
+        if row is None or row["state"] != ACTIVE:
+            raise Changed(space_id)
         held = {
             (row["kind"], row["thing"])
             for row in db.execute(
@@ -288,18 +296,17 @@ def add(
         new = [thing for thing in dict.fromkeys(things) if thing not in held]
         if not new:
             return []
-        row = db.execute(
-            "UPDATE spaces SET changed_at = ? WHERE id = ? AND state = ? RETURNING *",
-            (now, space_id, ACTIVE),
-        ).fetchone()
-        if row is None:
-            raise Changed(space_id)
-        db.executemany(
-            f"INSERT INTO {LINKS} (space_id, kind, thing, filed_by, filed_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            [(space_id, kind, thing, by, now) for kind, thing in new],
-        )
-    return new
+        db.execute("UPDATE spaces SET changed_at = ? WHERE id = ?", (now, space_id))
+        filed = [
+            (kind, thing)
+            for kind, thing in new
+            if db.execute(
+                f"INSERT INTO {LINKS} (space_id, kind, thing, filed_by, filed_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                (space_id, kind, thing, by, now),
+            ).rowcount
+        ]
+    return filed
 
 
 def place(
@@ -310,12 +317,15 @@ def place(
     by: str,
     path: Path = APP_DB_PATH,
 ) -> tuple[list[int], list[int]]:
-    """The thing put in exactly the spaces `space_ids`, in one transaction: filed by
-    `by` into each it is not in yet, taken out of each other it is in; the spaces it
-    was filed into (in the order given) and taken out of (by id). `Changed` when a space
-    it is to be filed into is gone or archived: nothing changes."""
+    """The thing put in exactly the spaces `space_ids`, in one transaction that holds
+    the write lock from its first read: filed by `by` into each it is not in yet (one
+    filed meanwhile is passed over, never an error), taken out of each other it is in;
+    the spaces it was filed into (in the order given) and taken out of (by id).
+    `Changed` when a space it is to be filed into is gone or archived: nothing
+    changes."""
     now = _now()
     with _connect(path) as db:
+        db.execute("BEGIN IMMEDIATE")
         held = {
             row["space_id"]
             for row in db.execute(
@@ -324,9 +334,9 @@ def place(
             )
         }
         wanted = list(dict.fromkeys(space_ids))
-        into = [space_id for space_id in wanted if space_id not in held]
         out = sorted(held - set(wanted))
-        for space_id in into:
+        into = []
+        for space_id in (each for each in wanted if each not in held):
             row = db.execute(
                 "UPDATE spaces SET changed_at = ? WHERE id = ? AND state = ? "
                 "RETURNING id",
@@ -334,11 +344,12 @@ def place(
             ).fetchone()
             if row is None:  # the raise rolls every change before it back
                 raise Changed(space_id)
-            db.execute(
+            if db.execute(
                 f"INSERT INTO {LINKS} (space_id, kind, thing, filed_by, filed_at) "
-                "VALUES (?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
                 (space_id, kind, thing, by, now),
-            )
+            ).rowcount:
+                into.append(space_id)
         for space_id in out:
             db.execute(
                 f"DELETE FROM {LINKS} WHERE space_id = ? AND kind = ? AND thing = ?",

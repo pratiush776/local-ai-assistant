@@ -1,7 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { KnowledgeLead } from '../src/components/KnowledgeApp'
-import type { SpaceChanges } from '../src/components/SpacesApp'
 import { ApiError, createApi } from '../src/core/api'
 import { REFUSED_LINE } from '../src/core/apps'
 import { emptyLine } from '../src/core/knowledge'
@@ -9,7 +8,6 @@ import { listName, listQuery, type Look } from '../src/core/looks'
 import {
   deleteQuestion,
   fieldsOf,
-  onSpacesTab,
   refusedFiling,
   refusedSpace,
   SEARCH_SPACES,
@@ -19,8 +17,6 @@ import {
 import type { AppInfo, OpenKnowledge } from '../src/core/types'
 
 const noop = () => {}
-const done = async () => ({ done: true }) as const
-const spaces: SpaceChanges = { change: done, file: done, add: done, place: done, make: done }
 
 /** Knowledge as `/v0/apps` lists it. */
 const KNOWLEDGE: AppInfo = {
@@ -93,20 +89,19 @@ describe('the Spaces tab', () => {
     const ask = listQuery(searched, KNOWLEDGE)!
     expect(listName({ ...searched, list: ask })).toBe('knowledge|tab:spaces|q:knee')
     expect(listName({ ...searched, list: { q: 'knee' } })).toBe('knowledge|q:knee')
-    expect(onSpacesTab(searched)).toBe(true)
-    expect(onSpacesTab({ ...searched, list: { tab: 'spaces' } })).toBe(true)
-    expect(onSpacesTab({ ...searched, list: { tab: 'all' } })).toBe(false)
     expect(emptyLine(false, 'spaces')).toBe('No spaces yet.')
   })
 
   it('has "New space" in place of "Add a file", and its search box is named for spaces', () => {
     const html = renderToStaticMarkup(
-      <KnowledgeLead q={null} adding={false} onSearch={noop} onClear={noop} onAdd={noop} spaces={spaces} />,
+      <KnowledgeLead q={null} adding={false} onSearch={noop} onClear={noop} onAdd={noop} onNewSpace={noop} />,
     )
     expect(html).toContain(`aria-label="${SEARCH_SPACES}"`)
     expect(words(html)).toContain('New space')
     expect(words(html)).not.toContain('Add a file')
-    expect(html).toContain('aria-expanded="false"')
+    // It opens a screen of its own, not a form in place under the row.
+    expect(html).not.toContain('aria-expanded')
+    expect(html).not.toContain('<form id=')
   })
 
   it('is asked for with both the tab and the words; a space is made, its refusal thrown with its word', async () => {
