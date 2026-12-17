@@ -532,7 +532,7 @@ def test_a_no_changes_nothing_and_the_model_answers(seeded, model_server, thread
     assert said(after) == "Left it."
 
 
-def test_a_change_that_fails_after_the_yes_is_answered_by_the_model(
+def test_a_stale_change_after_the_yes_ends_without_a_model_retry(
     seeded, model_server, thread, db
 ):
     listed(model_server, thread, db)
@@ -546,14 +546,18 @@ def test_a_change_that_fails_after_the_yes_is_answered_by_the_model(
     )
     with store.connect() as conn:  # gone before the yes
         conn.execute("DELETE FROM reminders WHERE id=?", (seeded["Pay rent"],))
-    after = answered(model_server, thread, db, events, True, "It is gone already.")
+    after = answered(model_server, thread, db, events, True)
 
     [result] = results(after)
     assert (result.data["result"], result.data["ok"]) == (
-        "Reminder 2 is no longer there.",
+        (
+            "I couldn't verify the reminder on this card. "
+            "Which title and date do you see in Reminders now?"
+        ),
         False,
     )
-    assert said(after) == "It is gone already."
+    assert said(after) == result.data["result"]
+    assert not any(e.kind == "changed" for e in after)
 
 
 # ---------- the numbers of one reply ----------

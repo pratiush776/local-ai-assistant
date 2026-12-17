@@ -64,7 +64,8 @@ def test_same_task_until_the_replacement_arrives(owner, monkeypatch):
         assert record.record == "answer" and f"{color} tray" in record.summary
         (idea,) = state.ideas
         assert idea.id == scope.goal["linked_idea"] == "personal-buttons"
-        assert f"{color} tray" in idea.summary and idea.minutes == 8
+        assert f"{color} tray" in idea.reason and idea.minutes == 8
+        assert f"{color} tray" not in idea.summary
         assert state.suggested_id == (idea.id if fresh else None)
         return scope
 

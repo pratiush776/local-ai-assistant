@@ -1,6 +1,6 @@
 # Splash
 
-**Local demo** · [Run the fictional morning and review the branch workflow](docs/branches.md).
+**Start Splash** · [Set up the app](#run-it) or [try the same interface with a fictional morning](docs/branches.md).
 
 **A private AI assistant that runs on your Mac.** You talk or type to it; it looks things up in your own mail, calendar, reminders and files; it changes nothing until you say yes; and it remembers you across chats. The model is a 4B one running on the laptop. Claude is used only when you explicitly hand it a question.
 
@@ -76,7 +76,19 @@ uv sync --locked
 uv run python -m assistant.api        # Splash at http://127.0.0.1:8000
 ```
 
-Other ways in: `uv run assistant` (CLI) and `uv run assistant-gui` (developer UI). Use `/claude <message>` to send one turn to Claude. Everything else works without an Anthropic API key.
+Once set up, double-click **Start Splash.command** in this checkout. It opens
+[Today](http://127.0.0.1:8000/today) and uses this checkout’s local profile
+(`data/assistant.db` by default). Keep Terminal open. Control-C stops the app
+and keeps your data. Use the same checkout for subsequent launches.
+
+**Today** starts a new conversation and shows your day. Overview draws from
+your local calendar, reminders and accepted plan. Select a brief item, notification
+or Schedule entry and ask about it in the message box. **Plan** keeps your saved
+work and lets you plan tomorrow. Accepting a plan reserves time on Today without
+adding calendar events. The brief does not read Mail. The fictional demo has its
+own clock, sample activities and overnight research in a temporary profile.
+
+Other ways in include `uv run assistant` (CLI) and `uv run assistant-gui` (developer UI). Use `/claude <message>` to send one turn to Claude. Everything else works without an Anthropic API key.
 
 **Calendar.** Splash keeps a local calendar on the host Mac. Connecting Gmail does
 not sync Google Calendar or Apple Calendar. A fresh calendar starts empty. To try

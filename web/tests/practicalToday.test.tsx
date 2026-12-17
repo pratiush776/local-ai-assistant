@@ -46,6 +46,25 @@ function details(entry: DayEntry, at = morning.at) {
 }
 
 describe('Practical Today', () => {
+  it('shows a local date-only reminder in the brief and its note once in the Island', () => {
+    const due: Finding = {
+      id: 'parcel', kind: 'reminder', version: '1', expires_at: event.end!, idea_id: null,
+      summary: 'Return parcel', sources: [{ title: 'Notes', text: 'Bring the blue bag' }],
+    }
+    const live = { ...morning, live: true, name: '', items: [], ideas: [], findings: [due] }
+    const home = draw(live)
+    expect(home).toContain('Due today · Return parcel')
+    expect(home).not.toContain('Bring the blue bag')
+    expect(home).not.toContain('Demo clock')
+    expect(home).not.toContain('overnight')
+    expect(draw({ ...live, findings: [] })).toContain('Nothing else scheduled today.')
+    const open = renderToStaticMarkup(
+      <DayDetails morning={live} entry={due} close={() => {}} pick={() => {}} change={() => {}} />,
+    )
+    expect(open.match(/Bring the blue bag/g)).toHaveLength(1)
+    expect(open).not.toContain('Ask Splash')
+  })
+
   it('shows the next commitment before the suggestion, without duplicate evidence', () => {
     const other = { ...idea, id: 'other', title: 'Piano break' }
     const source: Finding = {

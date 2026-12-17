@@ -1,4 +1,4 @@
-"""Owner-chosen slots in the demo's local calendar, in the caller's transaction."""
+"""Owner-chosen slots in the local calendar, in the caller's transaction."""
 
 import re
 import sqlite3
@@ -95,7 +95,7 @@ def _prepare_links(db: sqlite3.Connection) -> None:
             END""")
 
 
-def rows(db: sqlite3.Connection, now: datetime, kind: str):
+def rows(db: sqlite3.Connection, now: datetime, kind: str, *, today_only=False):
     """An edit token refers only to this version of a visible local entry.
 
     Recompute inside the same transaction as a write. External edits need
@@ -112,7 +112,15 @@ def rows(db: sqlite3.Connection, now: datetime, kind: str):
     )
     day = now.date()
     tomorrow = datetime.combine(day + timedelta(days=1), time.min)
-    for row in db.execute(query):
+    args = ()
+    if today_only:
+        if kind == "reminder":
+            query += " AND date=?"
+            args = (day.isoformat(),)
+        else:
+            query += " WHERE start < ? AND end >= ?"
+            args = (tomorrow.date().isoformat(), day.isoformat())
+    for row in db.execute(query, args):
         if kind == "reminder":
             editable = row["date"] == day.isoformat()
         else:
@@ -167,7 +175,7 @@ def edit(
     allow_due_start: bool,
     expires_at: str | None = None,
 ) -> None:
-    """Correct one item in today's demo, including a historical entry."""
+    """Correct one item in today's schedule, including a historical entry."""
     kind = item["kind"]
     row = next(
         (r for r, token in rows(db, now, kind) if token and token == item["item_id"]),

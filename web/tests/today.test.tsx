@@ -128,6 +128,21 @@ describe('the dated plan', () => {
 })
 
 describe('day transitions', () => {
+  it('keeps the local overview and schedule edits separate from planner and demo actions', async () => {
+    const fetch = vi.fn(async (_path: string, _options: RequestInit) => Response.json(saved))
+    vi.stubGlobal('fetch', fetch)
+    const api = createApi('')
+    const edit = { action: 'edit_item', item_id: 'token', time: '14:00' } as const
+    await api.day(0, undefined, true)
+    await api.day(0)
+    await api.changeMorning(2, edit, true)
+    await api.changeMorning(2, edit)
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      '/v0/day?offset=0&overview=true', '/v0/day?offset=0', '/v0/day/schedule', '/v0/day/morning',
+    ])
+    expect(JSON.parse(String(fetch.mock.calls[2][1].body))).toEqual({ ...edit, revision: 2 })
+  })
+
   it('pins the day and revision, reuses a retry ID only on the original request', () => {
     const prepare = { action: 'prepare', intent: plan.intent } as const
     const original = dayChange(saved, prepare, null)

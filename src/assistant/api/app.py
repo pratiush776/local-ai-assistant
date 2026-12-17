@@ -1219,6 +1219,11 @@ def create_app(
         raise ValueError("A scoped handler requires the fictional morning demo.")
     if product_demo and (not morning_demo or scoped_chat):
         raise ValueError("The product demo needs Today and normal assistant turns.")
+    today_reader = (
+        chat_context.tool(db_path, live=not morning_demo)
+        if product_demo or not morning_demo
+        else None
+    )
     dist = web_dist if web_dist is not None else _default_dist()
     gateway.use_chat(machine.chat)
     voice = machine.voice
@@ -1373,11 +1378,14 @@ def create_app(
         status.warm_up()
         _open_door()  # before the read-ahead: the menu read ahead holds its tools
         media_jobs.fail_unfinished(db_path=db_path)  # nothing finishes them any more
+        previous_reader = None
+        installed_reader = False
         try:
-            if product_demo:
-                registry.install(
-                    "today", [chat_context.tool(db_path)], before="list_events"
+            if today_reader:
+                previous_reader = registry.swap(
+                    today_reader.source, [today_reader], before="list_events"
                 )
+                installed_reader = True
             # The file reader queues files left half read by a crash first.
             ingest.start_worker()
             if drawing is not None:
@@ -1402,8 +1410,11 @@ def create_app(
             app.state.sweeps.shutdown(wait=False)
             await asyncio.to_thread(live.stop_all)
         finally:
-            if product_demo:
-                registry.remove("today")
+            if today_reader and installed_reader:
+                if previous_reader:
+                    registry.swap(today_reader.source, *previous_reader)
+                else:
+                    registry.remove(today_reader.source)
             if pictures is not None:  # once no turn runs: none reads the menu
                 registry.remove(picture_tools.SOURCE)
             if video is not None:
@@ -1990,9 +2001,8 @@ def create_app(
             if (
                 isinstance(message.screen, dict)
                 and message.screen.get("app") == "today"
-                and morning_demo
             ):
-                if product_demo:
+                if today_reader:
                     try:
                         on_screen = chat_context.Selection.model_validate(
                             message.screen

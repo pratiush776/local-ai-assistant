@@ -334,7 +334,8 @@ function FindingChat({ finding, morning, close, disabled, active, change }: {
 
 const TODAY_PANEL = { app: 'today' } as const
 
-export function DayIsland({ morning, receipt, disabled, unavailable, change, children, screenRef }: {
+export function DayIsland({ morning, receipt, disabled, unavailable, change, children, screenRef, planner }: {
+  planner?: ReactNode
   screenRef?: RefObject<(() => Screen | null) | null>
   morning?: Morning | null; receipt: DayReceipt | null; disabled: boolean; unavailable?: boolean
   change: Change; children: ReactNode
@@ -416,8 +417,8 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
       setPanel, panelActive: active && !topic,
       contextOpen: !covered && !panel?.closing && !!(topic || panel), topic,
     }}>
-      {morning?.practical && <div ref={setDockSlot} inert={covered} hidden={covered}
-        className="absolute end-(--spacing-side) top-4 z-15 wide:end-1 wide:top-0" />}
+      {(morning?.practical || planner) && <div ref={setDockSlot} inert={covered} hidden={covered}
+        className="absolute end-(--spacing-side) top-4 z-15 wide:end-1 wide:top-0">{planner}</div>}
       <Splash ref={home} away={away} working={false} fieldId={MESSAGE_FIELD_ID} />
       {(away || opened.length > 0) && (
         <div data-day-overlay="" className="pointer-events-none absolute inset-0 z-20" hidden={!away}>

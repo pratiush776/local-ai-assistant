@@ -172,7 +172,9 @@ def test_next_day_reuses_update_until_the_task_changes(web, monkeypatch):
     updated = api.post(web, tomorrow, "advance")
     assert REPORT not in str(updated)
     assert updated["suggested_id"] == "personal-buttons"
-    assert "green tray" in updated["ideas"][0]["summary"]
+    idea = updated["ideas"][0]
+    assert "green tray" in idea["reason"] and "blue tray" not in idea["reason"]
+    assert "green tray" not in idea["summary"]
     assert not updated["nudge"]
 
 

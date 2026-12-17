@@ -5,6 +5,7 @@ import { DayPlan } from '../components/DayPlan'
 import { DayIsland } from '../components/DayIsland'
 import { resetPrompts, receiptFor, type DayReceipt } from '../components/dayNotices'
 import { MorningView } from '../components/MorningView'
+import { TodayIcon } from '../components/Icons'
 import { ApiError } from '../core/api'
 import { blankIntent, dateName, dayChange, type Day, type DayAction, type DayChange, type Morning, type MorningAction } from '../core/day'
 import type { Screen } from '../core/types'
@@ -24,6 +25,7 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
   const { api } = useServices()
   const client = useQueryClient()
   const [offset, setOffset] = useState<0 | 1>(0)
+  const [planning, setPlanning] = useState(false)
   const [mode, setMode] = useState<Mode>('view')
   const [issue, setIssue] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -32,10 +34,10 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
   const saving = useRef(false)
   const retry = useRef<DayChange | null>(null)
   const pane = useRef<HTMLDivElement>(null)
-  const queryKey = ['day', offset]
+  const queryKey = planning ? ['day', offset, 'plan'] : ['day', offset]
   const { data: day, error, refetch, isFetching } = useQuery({
     queryKey,
-    queryFn: ({ signal }) => api.day(offset, signal),
+    queryFn: ({ signal }) => api.day(offset, signal, !planning && offset === 0),
     refetchInterval: 30_000,
     retry: false,
     gcTime: 0,
@@ -66,14 +68,14 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
     show('view', message)
   }
 
-  const morning = offset === 0 ? day?.morning : null
+  const morning = !planning && offset === 0 ? day?.morning : null
   const at = morning?.at
   const date = at?.slice(0, 10)
   const previousTime = useRef(at)
   useEffect(() => {
-    if (previousTime.current && at && previousTime.current !== at) void syncDemoClock(client, at)
+    if (!morning?.live && previousTime.current && at && previousTime.current !== at) void syncDemoClock(client, at)
     previousTime.current = at
-  }, [client, at])
+  }, [client, at, morning?.live])
 
   async function change(action: DayAction | MorningAction, recover?: (current?: Morning | null) => boolean) {
     if (!day || saving.current || error) return
@@ -85,7 +87,7 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
       await client.cancelQueries({ queryKey })
       if (typeof action === 'string' || 'idea_id' in action || 'finding_id' in action || 'item_id' in action) {
         if (!morning) return
-        const result = await api.changeMorning(morning.revision, action)
+        const result = await api.changeMorning(morning.revision, action, morning.live)
         // A focus refresh or poll can overlap the POST, including in another visit to Today.
         await client.cancelQueries({ queryKey })
         client.setQueryData<Day>(queryKey, current =>
@@ -111,7 +113,7 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
       const result = await api.changeDay(request)
       const which = result.date === result.today ? 0 : 1
       await client.cancelQueries({ queryKey: ['day'] })
-      client.setQueryData(['day', which], result)
+      client.setQueryData(planning ? ['day', which, 'plan'] : ['day', which], result)
       open(which)
     } catch (failure) {
       const conflict = failure instanceof ApiError && failure.status === 409
@@ -169,6 +171,15 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
   )
   return (
     <DayIsland key={date ? date + '/' + version : 'planner'}
+      planner={(morning?.live || planning) && <button type="button" disabled={busy}
+        className="flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full bg-paper px-3.5 text-chip font-semibold text-ink-muted hover:text-ink"
+        onClick={() => {
+          setPlanning(!planning)
+          setReceipt(null)
+          open(0)
+        }}>
+        <TodayIcon />{planning ? 'Back to Today' : 'Plan'}
+      </button>}
       screenRef={screen} morning={morning} receipt={receipt} unavailable={!!error} disabled={busy} change={change}>
       {content}
     </DayIsland>

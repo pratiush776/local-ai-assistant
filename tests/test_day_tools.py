@@ -309,7 +309,14 @@ def test_a_numbered_reminder_gone_before_the_yes_is_said_so(conn, db, model_serv
     events = yes(db, pause)
 
     [result] = [e.data for e in events if e.kind == "tool_result"]
-    assert (result["result"], result["ok"]) == ("Reminder 1 is no longer there.", False)
+    assert (result["result"], result["ok"]) == (
+        (
+            "I couldn't verify the reminder on this card. "
+            "Which title and date do you see in Reminders now?"
+        ),
+        False,
+    )
+    assert len(model_server.chats) == 1
     assert not [e for e in events if e.kind == "changed"]
 
 

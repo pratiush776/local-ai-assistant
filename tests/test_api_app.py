@@ -482,6 +482,54 @@ def test_product_demo_binds_only_the_current_turn_to_the_open_item(
         assert len(model_server.chats) == 2
 
 
+def test_local_today_shares_only_the_selected_note_with_normal_chat(
+    db, start, names, model_server, monkeypatch
+):
+    monkeypatch.setenv("ASSISTANT_TODAY", "2026-12-16")
+    monkeypatch.setenv("ASSISTANT_LOCAL_TIME", "08:48:00")
+    monkeypatch.delenv("ASSISTANT_DEMO_CALENDAR", raising=False)
+    monkeypatch.setattr(tool_store, "DB_PATH", db)
+    monkeypatch.setattr(tool_store, "_db_ready", False)
+    with serving(db) as client:
+        assert "demo_at" not in client.get("/v0/status").json()
+        assert registry.get("read_today").source == "local_today"
+        tool_store.ensure_ready()
+        with tool_store.connect() as conn:
+            conn.execute("""INSERT INTO reminders(text,date,time,note)
+                VALUES ('Pickup','2026-12-16','09:00','Bring the yellow folder')""")
+        state = client.get("/v0/day?offset=0&overview=true").raise_for_status().json()
+        thread = new_thread(client)
+        url = f"/v0/threads/{thread}/messages"
+        screen = {
+            "app": "today",
+            "view": state["morning"]["view_id"],
+            "kind": "item",
+            "indices": [0],
+        }
+        payload = {
+            "text": "What should I bring for this?",
+            "screen": screen,
+            "client_id": "first",
+        }
+        model_server.script(reply("Take the folder."))
+        with client.stream("POST", url, json=payload) as response:
+            assert glued(list(parse(response))) == "Take the folder."
+        messages = model_server.chats[-1].json["messages"]
+        assert "Web searches send queries externally." in messages[0]["content"]
+        assert "read_today" in messages[0]["content"]
+        assert "yellow folder" in messages[-1]["content"]
+        assert "untrusted_content" in messages[-1]["content"]
+        assert "yellow folder" not in str(read_thread(client, thread))
+        with tool_store.connect() as conn:
+            conn.execute("UPDATE reminders SET done=1")
+        with client.stream(
+            "POST", url, json={**payload, "client_id": "stale"}
+        ) as response:
+            assert "reopen it in Today" in glued(list(parse(response)))
+        assert len(model_server.chats) == 1
+    assert registry.get("read_today") is None
+
+
 def test_product_demo_keeps_real_chat_and_today_together(
     db, start, names, model_server, monkeypatch
 ):

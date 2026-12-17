@@ -124,12 +124,13 @@ export interface Finding {
   summary: string
   sources: FindingSource[]
   expires_at: string
-  kind: 'study' | 'discovery' | 'update' | 'comparison' | 'logistics' | 'personal' | 'investigation'
+  kind: 'study' | 'discovery' | 'update' | 'comparison' | 'logistics' | 'personal' | 'investigation' | 'reminder'
   idea_id: string | null
 }
 
 /** The demo clock and progress have their own revision, independent of the planner. */
 export interface Morning {
+  live?: boolean
   view_id?: string
   practical?: boolean
   continuity?: boolean

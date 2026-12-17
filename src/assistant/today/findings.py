@@ -128,6 +128,7 @@ class Finding(Record):
     web: WebNote | None = None
     id: str
     kind: Literal[
+        "reminder",
         "study",
         "discovery",
         "update",

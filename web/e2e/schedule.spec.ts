@@ -33,7 +33,7 @@ test('Now follows the current time beyond either edge and returns keyboard focus
 
 test('calendar and reminder notes appear as plain text only in the matching Island', async ({ page }) => {
   const note = 'Return <two> keys.\nUse the side entrance.'
-  await page.route('**/v0/day?offset=0', async route => {
+  await page.route('**/v0/day?offset=0&overview=true', async route => {
     const response = await route.fetch()
     const day: Day = await response.json()
     const { items } = day.morning!
@@ -63,7 +63,7 @@ test('calendar and reminder notes appear as plain text only in the matching Isla
 
 test('the current minute crosses a clickable event above the card without replacing hour labels', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' })
-  await page.route('**/v0/day?offset=0', async route => {
+  await page.route('**/v0/day?offset=0&overview=true', async route => {
     const response = await route.fetch()
     const day: Day = await response.json()
     const morning = day.morning!

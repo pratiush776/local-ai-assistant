@@ -296,15 +296,15 @@ def test_approve_runs_the_tool_once_and_the_card_leaves_the_same_bubble(
     assert engine.pending_approval(thread_id, db_path=db) is None
 
 
-def test_deny_shows_the_declined_result_then_the_answer(model_server, db, window):
+def test_deny_shows_the_declined_result_without_retry(model_server, db, window):
     asked = ask_for_a_reminder(model_server)
-    model_server.script(reply("Alright, I did not set it."))
 
     done = decide_on(asked, approved=False)
 
     assert window.calls == []
     assert "declined" in done[-1][3]  # the declined result, in the Flow tab
-    assert bubble(done[-1]).startswith("Alright, I did not set it.")
+    assert bubble(done[-1]).startswith("I didn't add that reminder.")
+    assert len(model_server.chats) == 1
 
 
 def test_a_second_approve_redraws_from_the_record_and_runs_nothing(

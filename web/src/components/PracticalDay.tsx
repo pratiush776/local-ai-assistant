@@ -52,6 +52,15 @@ function commitments(morning: Morning) {
 }
 
 function quietBrief(morning: Morning) {
+  if (morning.live) {
+    const remaining = commitments(morning)
+    if (!remaining.length) return 'Nothing else scheduled today.'
+    const events = remaining.filter(i => i.kind === 'event').length
+    const reminders = remaining.length - events
+    const counts = [events && (events === 1 ? '1 commitment' : events + ' commitments'),
+      reminders && (reminders === 1 ? '1 reminder' : reminders + ' reminders')].filter(Boolean)
+    return counts.join(' and ') + ' left today.'
+  }
   if (!morning.continuity) return 'No new findings to share.'
   const remaining = commitments(morning)
   if (morning.minutes_free == null) return 'No new updates to share.'
@@ -78,6 +87,7 @@ function Brief({ morning, remaining, insights, open }: {
   const progress = context.every(item => item.record)
   type Row = { entry: Entry; line: ReactNode; icon: string }
   function findingRow(item: Finding): Row {
+    if (item.kind === 'reminder') return { entry: item, icon: 'reminders', line: <>Due today · {item.summary}</> }
     const change = item.schedule_change
     if (change) {
       const delta = (Date.parse(change.start + 'Z') - Date.parse(change.previous_start + 'Z')) / 60000
@@ -112,7 +122,7 @@ function Brief({ morning, remaining, insights, open }: {
     <section aria-label={heading} className="-mx-2 flex min-w-0 grow flex-col px-2 [@media(min-height:40rem)]:min-h-28 [@media(min-height:40rem)]:overflow-y-auto">
       <div className="mb-1.5 flex items-center">
         <h2 className="font-display text-title @min-[34rem]:text-panel-title">{heading}</h2>
-        {!morning.mail_available && status === 'ready' && <>
+        {(morning.live || (!morning.mail_available && status === 'ready')) && <>
           <button type="button" aria-label="Brief sources" popoverTarget={sources}
             className="-my-1.5 -ms-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted hover:text-ink">
             <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
@@ -122,7 +132,8 @@ function Brief({ morning, remaining, insights, open }: {
           </button>
           <p id={sources} popover="auto"
             className="fixed m-auto h-fit w-[min(18rem,100vw-1.5rem)] rounded-row border border-rule bg-paper px-4 py-3 text-row text-ink [position-try-fallbacks:flip-block] supports-[position-area:bottom]:inset-auto supports-[position-area:bottom]:[position-area:bottom]">
-            I didn’t check Mail overnight. This brief doesn’t include email updates.
+            {morning.live ? 'This brief uses your local calendar, reminders and accepted plan. It doesn’t read Mail.'
+              : 'I didn’t check Mail overnight. This brief doesn’t include email updates.'}
           </p>
         </>}
       </div>
@@ -144,8 +155,8 @@ function Brief({ morning, remaining, insights, open }: {
                 <span className="ms-auto mt-1 shrink-0 text-ink-muted transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
               </button>}
           </li>
-        })}</ul> : status === 'ready' && (morning.continuity || morning.mail_available) && <p className="py-1 text-row text-ink-muted">{quietBrief(morning)}</p>}
-        {!morning.mail_available && status !== 'ready' && status !== 'missed' && (
+        })}</ul> : (morning.live || (status === 'ready' && (morning.continuity || morning.mail_available))) && <p className="py-1 text-row text-ink-muted">{quietBrief(morning)}</p>}
+        {!morning.live && !morning.mail_available && status !== 'ready' && status !== 'missed' && (
           <p className="py-1 text-chip text-ink-muted">I didn’t check Mail overnight.</p>
         )}
         {context.length > 0 && <div className="mt-4 border-t border-rule pt-4">

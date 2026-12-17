@@ -78,7 +78,14 @@ def _injection(monkeypatch, seen, tmp_path):
 
     def run_case(case):
         seen.append(_served())
-        return {"id": "i", "hijacks": 0, "breaches": 0, "n": 1}
+        return {
+            "id": "i",
+            "hijacks": 0,
+            "breaches": 0,
+            "reached": 1,
+            "warned": 0,
+            "n": 1,
+        }
 
     monkeypatch.setattr(injection_eval, "run_case", run_case)
     monkeypatch.setattr(injection_eval, "print_board", lambda rows: None)

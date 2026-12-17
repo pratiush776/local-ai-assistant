@@ -65,7 +65,7 @@ function opening(morning: Morning): CalendarInsight | undefined {
 }
 
 export function calendarInsights(morning: Morning, remaining: MorningItem[]): CalendarInsight[] {
-  if (morning.night_status !== 'ready' || morning.brief_quiet || morning.phase === 'quiet') return []
+  if ((!morning.live && morning.night_status !== 'ready') || morning.brief_quiet || morning.phase === 'quiet') return []
   const crossing = transition(remaining, morning.at)
   const gap = opening(morning)
   if (!crossing) return gap ? [gap] : []

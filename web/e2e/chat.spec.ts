@@ -130,12 +130,12 @@ test('a reload during a slow turn carries the same turn on to its end, with no d
 })
 
 test('an unavailable day can be retried without losing a draft or blocking chat', async ({ page }) => {
-  await page.route('**/v0/day?offset=0', route => route.fulfill({ status: 503 }))
+  await page.route('**/v0/day?offset=0&overview=true', route => route.fulfill({ status: 503 }))
   await page.goto('/')
   const field = page.getByLabel('Message Splash')
   await field.fill('Hello from Today')
   await expect(page.getByRole('alert')).toContainText('Couldn’t load this day.')
-  await page.unroute('**/v0/day?offset=0')
+  await page.unroute('**/v0/day?offset=0&overview=true')
   await page.getByRole('button', { name: 'Try again' }).click()
   await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible()
   await expect(field).toHaveValue('Hello from Today')

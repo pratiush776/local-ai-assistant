@@ -21,6 +21,7 @@ const eyebrow = 'mb-1 text-chip font-semibold text-ink-muted'
 const detailToggle = 'w-fit cursor-pointer py-3 text-row font-semibold hover:text-ink-muted'
 
 function findingTitle(finding: Finding) {
+  if (finding.kind === 'reminder') return finding.summary
   const subject = finding.logistics?.subject
   if (subject) return subject[0].toUpperCase() + subject.slice(1)
   if (finding.kind === 'study') return 'Study guide'
@@ -156,7 +157,7 @@ export function DayDetails({ entry, update, morning, change, close, pick, showTi
     {scheduleAt && showTime && <button type="button" className={DAY_PRIMARY}
       onClick={() => showTime(minutesAt(scheduleAt.slice(11, 16)))}>Show in Schedule</button>}
     {event?.item_id && <button ref={editButton} type="button" className={DAY_QUIET} onClick={() => setEditing(true)}>Edit</button>}
-    {finding && <>
+    {finding && !morning.live && <>
       <button type="button" className={linked || event?.item_id || moved ? DAY_QUIET : DAY_PRIMARY} onClick={e => ask(finding, e.currentTarget)}>
         {finding.initiative?.question || finding.logistics?.question ? 'Reply' : 'Ask Splash'}
       </button>
@@ -191,7 +192,7 @@ export function DayDetails({ entry, update, morning, change, close, pick, showTi
         <ActivityDetail idea={idea} morning={morning} change={act} pick={() => { close(); pick(idea.id) }} actions={actions} />
       </div>}
       {!idea && <div className="flex flex-wrap items-center gap-1 @max-[24rem]:[&_button]:px-2.5">{actions}</div>}
-      {finding && <div className="-my-2 grid min-w-0">
+      {finding && finding.kind !== 'reminder' && <div className="-my-2 grid min-w-0">
         {linked?.web && <details>
           <summary className={detailToggle}>What I found</summary>
           <div className="grid gap-3 pb-2"><FindingBrief finding={linked} title={title} /></div>

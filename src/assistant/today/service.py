@@ -11,6 +11,7 @@ import time
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
@@ -19,6 +20,9 @@ from assistant.tools import store
 
 from . import goals, preparation
 from .contract import Change, Day, Problem, Proposal, Record
+
+if TYPE_CHECKING:
+    from .morning import ChangeMorning
 
 
 class Conflict(Problem):
@@ -195,6 +199,8 @@ def access(
     change: Change | None = None,
     existing_only: bool = False,
     suggest: bool = False,
+    overview: bool = False,
+    edit: "ChangeMorning | None" = None,
 ) -> Day | None:
     """Read one consistent snapshot or compare and change it atomically.
 
@@ -214,9 +220,10 @@ def access(
         with closing(sqlite3.connect(path, timeout=5)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA secure_delete=ON")
-            db.execute("BEGIN IMMEDIATE" if change else "BEGIN")
+            db.execute("BEGIN IMMEDIATE" if change or edit else "BEGIN")
             now = clock.local_now()
             day = now.date() + timedelta(days=offset)
+            has_plan_table = True
             if change:
                 if change.date not in (
                     now.date().isoformat(),
@@ -230,19 +237,30 @@ def access(
             ).fetchone():
                 if existing_only:
                     return None
-                return Day(
-                    date=day.isoformat(),
-                    today=now.date().isoformat(),
-                    now=now.strftime("%H:%M"),
-                    revision=0,
-                )
-            state = _load(db, day)
+                has_plan_table = False
+            state = _load(db, day) if has_plan_table else _State()
+            if edit:
+                from .live import edit_item
+
+                edit_item(db, now, state.revision, edit)
             if change:
                 updated = _change(db, day, now, state, change)
                 if updated is not state:
                     _save(db, day, updated)
                 state = updated
-            view = _view(db, day, now, state)
+            if has_plan_table:
+                view = _view(db, day, now, state)
+            else:
+                view = Day(
+                    date=day.isoformat(),
+                    today=now.date().isoformat(),
+                    now=now.strftime("%H:%M"),
+                    revision=0,
+                )
+            if overview and day == now.date():
+                from .live import overview_for
+
+                return overview_for(db, view)
             if (
                 suggest
                 and not offset

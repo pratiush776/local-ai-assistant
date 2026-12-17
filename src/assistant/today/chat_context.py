@@ -1,4 +1,4 @@
-"""A fresh, compact view of Today for normal conversation on a demo profile.
+"""A fresh, compact view of Today for normal conversation.
 
 Only project fields from the same view as Today. Raw conversations, files,
 mail bodies, hidden exercises and identifiers stay out. The caller must treat
@@ -17,18 +17,22 @@ from pydantic import Field, model_validator
 from assistant.agent import security
 from assistant.tools.tool import Failure, Tool
 
-from . import demo_profiles, morning, personal_timing
-from .contract import Record
+from . import demo_profiles, morning, personal_timing, service
+from .contract import Problem, Record
 from .findings import Finding
 
 MAX_CHARS = 3200
 
 
-def tool(db_path: Path) -> Tool:
+def tool(db_path: Path, *, live: bool = False) -> Tool:
     """Bind this read to one profile. The model cannot select another database."""
 
     def read_today(alternatives: bool = False) -> str:
-        result = snapshot(db_path)
+        if live:
+            day = _local_day(db_path)
+            result = _project(day) if day else None
+        else:
+            result = snapshot(db_path)
         if not result:
             raise Failure("Today is unavailable. I couldn’t verify the current plan.")
         if alternatives:
@@ -41,9 +45,12 @@ def tool(db_path: Path) -> Tool:
 
     return Tool(
         name="read_today",
-        source="today",
+        source="local_today" if live else "today",
         description=(
-            "Check Today for the user's name, morning brief, schedule, free time, "
+            "Read today's local calendar, reminders, accepted plan and current open time. "
+            "Only timed commitments bound an opening. Planned blocks are not calendar bookings."
+            if live
+            else "Check Today for the user's name, morning brief, schedule, free time, "
             "what to do now, and why. Recheck for follow-ups about the current "
             "suggestion, its steps or supporting evidence. Suggestions are optional. "
             "Quote finish_at and minutes_left_after as given for a possible start now."
@@ -106,6 +113,8 @@ def _activity(idea: morning._Idea, finding: Finding | None) -> dict:
 
 def _brief(finding: Finding) -> dict:
     result = {"kind": finding.kind, "summary": _text(finding.summary, 200)}
+    if finding.kind == "reminder":
+        result["due"] = "today, no time set"
     if finding.correction:
         result["correction"] = _text(finding.correction.text)
     if finding.web:
@@ -290,6 +299,8 @@ def _selected(day: morning.Morning, ref: Selection) -> dict | None:
         if finding.expires_at <= day.at:
             return None
         info = _brief(finding)
+        if finding.kind == "reminder" and finding.sources:
+            info["note"] = _text(finding.sources[0].text, 900)
         if change := finding.schedule_change:
             info["change"] = change.model_dump()
         if research := finding.research:
@@ -336,9 +347,19 @@ def _selected(day: morning.Morning, ref: Selection) -> dict | None:
     }
 
 
-def selected(db_path: Path, ref: Selection) -> str | None:
+def _local_day(db_path: Path) -> morning.Morning | None:
+    if not db_path.is_file():
+        return None
+    try:
+        day = service.access(db_path, overview=True)
+    except Problem:
+        return None
+    return day.morning if isinstance(day, morning.MorningDay) else None
+
+
+def selected(db_path: Path, ref: Selection, *, live: bool = False) -> str | None:
     """Re-read just the open item. Never accept a client-supplied description."""
-    day = _read(db_path)
+    day = _local_day(db_path) if live else _read(db_path)
     if not day:
         return None
     try:

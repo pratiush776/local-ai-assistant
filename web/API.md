@@ -24,6 +24,8 @@ always groups activity by the device's local date, even during a demo.
 | Call | Does | Returns |
 |---|---|---|
 | `GET /v0/day?offset=0` | Read today (0) or tomorrow (1) on this Mac. | A [Day](#today) |
+| `GET /v0/day?offset=0&overview=true` | Read Today with its brief and schedule. | A [Day](#today) with `morning` |
+| `POST /v0/day/schedule` | Edit a local entry on the regular Today screen. | Updated Day and morning, 409 for a stale entry, 422 for invalid input |
 | `POST /v0/day` | Preview or change one local plan. | The updated [Day](#today) |
 | `GET /v0/status` | Is the model ready, and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>", "reminder_alerts": boolean, "away": null \| {"job_id", "thread_id", "kind": "video" \| "picture"}}` |
 | `GET /v0/threads` | All chats with a user message, pinned first and then by most recent activity. Excludes background jobs. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
@@ -118,7 +120,19 @@ The `/today` screen and chat share one plan per date. [Day and Change](../src/as
 define the JSON fields. Dates use `YYYY-MM-DD` and times use `HH:MM` on the Mac. Use the
 returned `today` and `now` even if the browser is on another clock.
 
-Each POST includes the displayed `date`, `revision`, a fresh `action_id` and one `action`.
+The overview adds a `morning` snapshot for today. In the regular app,
+`morning.live` is true. The snapshot includes timed calendar and reminder
+entries, active plan blocks and date-only reminder findings. The plan alone
+does not include calendar titles. A clock tick updates the countdown while
+the view identifier stays valid for unchanged entries.
+
+Use `POST /v0/day/schedule` only for an explicit local edit. Send
+`action: "edit_item"`, the displayed `revision`, the entry’s opaque `item_id`,
+and `time`. A new `title` is optional. Only calendar events take `minutes`.
+Read the updated snapshot after a conflict. The fictional demo keeps its
+own `/v0/day/morning` endpoint and clock controls.
+
+Each `POST /v0/day` includes the displayed `date`, `revision`, a fresh `action_id` and one `action`.
 Reuse that ID only to retry the same request after losing its response.
 
 | Action | Input and effect |
@@ -139,7 +153,7 @@ counts unscheduled work minutes. Only the person's check-in records progress.
 Recheck on focus and after changes. A stale preview needs another preview before acceptance.
 For a `409`, show the returned `detail` and read the latest day before another decision.
 A `422` can ask for corrected inputs and a `503` means Splash could not verify the day.
-These calls never change calendar entries, reminders or mail.
+Planning actions never change calendar entries, reminders or mail.
 
 ## Saving a chat to memory now
 
@@ -1394,7 +1408,7 @@ reads this as it opens, on focus, after each turn and when a change is refused a
 
 ### What is on the screen: `screen`
 
-The first message from a Today detail in the product demo can carry
+The first message from a Today detail in the app or product demo can carry
 `{"app":"today","view":"<morning.view_id>","kind":"item","indices":[2]}` in `screen`.
 The view is a server-issued fingerprint of the dated, ordered data. Positions are
 zero-based in the original arrays. An `item`, `idea` or `finding` selects one

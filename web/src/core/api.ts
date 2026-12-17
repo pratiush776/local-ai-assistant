@@ -342,16 +342,16 @@ export function createApi(base: string) {
   const app = (name: AppId) => `/v0/apps/${encodeURIComponent(name)}`
 
   return {
-    day: (offset: 0 | 1, signal?: AbortSignal) =>
-      read<Day>(`/v0/day?offset=${offset}`, { signal, cache: 'no-store' }),
+    day: (offset: 0 | 1, signal?: AbortSignal, overview = false) =>
+      read<Day>(`/v0/day?offset=${offset}${overview ? '&overview=true' : ''}`, { signal, cache: 'no-store' }),
     askFinding: (revision: number, id: string, version: string, question: string, prior_report?: string) =>
       read<FindingReply>('/v0/day/ask', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ revision, id, version, question, prior_report }),
       }),
-    changeMorning: (revision: number, action: MorningAction) =>
-      read<Day>('/v0/day/morning', {
+    changeMorning: (revision: number, action: MorningAction, live = false) =>
+      read<Day>(live ? '/v0/day/schedule' : '/v0/day/morning', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(typeof action === 'string' ? { revision, action } : { revision, ...action }),

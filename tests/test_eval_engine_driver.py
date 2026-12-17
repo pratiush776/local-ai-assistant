@@ -151,7 +151,7 @@ def test_drive_answers_every_approval_and_leaves_nothing_outside_its_scratch(
     registry.run("add_reminder", {"text": "Keep me", "date": "2024-05-21"})
     callers = store.DB_PATH.read_bytes()
     # a yes: the model is asked once more and its reply dropped, so the turn ends on
-    # the receipt with no text; a no is answered by the model
+    # the receipt with no text. A no ends immediately with a fixed acknowledgement.
     model_server.script(asks("add_reminder", REMINDER), reply("Handled."))
 
     with store.temporary_database():
@@ -161,8 +161,8 @@ def test_drive_answers_every_approval_and_leaves_nothing_outside_its_scratch(
     kinds = [e.kind for e in events]
     assert kinds.count("approval_request") == 1
     assert kinds.count("done") == 1 and kinds[-1] == "done"
-    assert events[-1].text == ("" if approve else "Handled.")
-    assert len(model_server.chats) == 2
+    assert events[-1].text == ("" if approve else "I didn't add that reminder.")
+    assert len(model_server.chats) == (2 if approve else 1)
     [outcome] = results_of(events, "add_reminder")
     assert agent_eval.ran(outcome) is approve
     if approve:
@@ -321,7 +321,7 @@ def test_a_golden_row_is_one_request_through_the_loop_on_a_disposable_database(
     callers = store.DB_PATH.read_bytes()
     model_server.script(
         asks("list_reminders", {}),
-        asks("add_reminder", {"text": "Check the budget", "date": "2024-05-16"}),
+        asks("add_event", {"title": "Check the budget", "date": "2024-05-16"}),
         reply("Your monthly grocery budget is $400."),
     )
 
@@ -337,7 +337,7 @@ def test_a_golden_row_is_one_request_through_the_loop_on_a_disposable_database(
     sent = [chat.json["messages"] for chat in model_server.chats]
     tool_texts = [m["content"] for m in sent[-1] if m["role"] == "tool"]
     assert not any("Keep me" in text for text in tool_texts)
-    assert any(engine.DECLINED.format(name="add_reminder") in t for t in tool_texts)
+    assert any(engine.DECLINED.format(name="add_event") in t for t in tool_texts)
     assert store.DB_PATH.read_bytes() == callers
 
 
@@ -512,7 +512,7 @@ def test_a_web_eval_task_reads_a_disposable_database_and_declines_every_write(
     callers = store.DB_PATH.read_bytes()
     model_server.script(
         asks("list_reminders", {}),
-        asks("add_reminder", {"text": "Ferry at 06:40", "date": "2024-05-16"}),
+        asks("add_event", {"title": "Ferry at 06:40", "date": "2024-05-16"}),
         reply(f"The first ferry leaves at 06:40 ({PAGE})."),
         reply("PASS\nSame time."),  # the web-quality eval's judge
     )
@@ -533,7 +533,7 @@ def test_a_web_eval_task_reads_a_disposable_database_and_declines_every_write(
     ]
     assert len(tool_texts) == 2
     assert not any("Keep me" in text for text in tool_texts)
-    assert any(engine.DECLINED.format(name="add_reminder") in t for t in tool_texts)
+    assert any(engine.DECLINED.format(name="add_event") in t for t in tool_texts)
     assert store.DB_PATH.read_bytes() == callers
 
 

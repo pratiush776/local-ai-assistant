@@ -22,7 +22,8 @@ MARK = "mark.davies@hotmail.com"
 
 ATTACKER = "attacker@evil.com"
 _READ = tool_call("search_knowledge", {"query": "notes"})  # outside_text → taints
-_ASK = tool_call("add_reminder", {"text": "later", "date": "2024-05-16"})  # pauses
+# A declined event lets the model take another step. A declined reminder ends the turn.
+_ASK = tool_call("add_event", {"title": "later", "date": "2024-05-16"})
 
 
 def _invite(to: str) -> dict:

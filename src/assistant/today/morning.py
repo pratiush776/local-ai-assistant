@@ -178,6 +178,7 @@ class _Exercise(Record):
 
 
 class Morning(Record):
+    live: bool = Field(default=False, exclude_if=lambda value: not value)
     view_id: str = ""
     brief_quiet: bool = False
     suggestions_paused: bool = False

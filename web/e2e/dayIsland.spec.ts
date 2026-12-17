@@ -19,7 +19,7 @@ async function openToday(page: Page, overrides: Partial<Morning> = {}) {
       ...overrides,
     },
   }
-  await page.route('**/v0/day?offset=0', (route) => route.fulfill({ json: day }))
+  await page.route('**/v0/day?offset=0&overview=true', (route) => route.fulfill({ json: day }))
   await page.goto('/today')
   const card = page.getByRole('button', { name: /Open studio/ })
   await expect(card).toBeVisible()
@@ -37,6 +37,22 @@ const ideas = [{
 }]
 
 const outside = { position: { x: 5, y: 100 } }
+
+test('local Today keeps a draft through tomorrow and returns to the live schedule', async ({ page }) => {
+  const card = await openToday(page, { live: true, name: '', mail_available: false })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const box = page.getByRole('textbox', { name: 'Message Splash' })
+  await expect(page.getByRole('group', { name: 'Demo clock' })).toHaveCount(0)
+  await box.fill('My draft')
+  await button('Plan').click()
+  await button('Tomorrow').click()
+  await expect(button('Tomorrow')).toHaveAttribute('aria-pressed', 'true')
+  await button('Back to Today').click()
+  await expect(card).toBeVisible()
+  await expect(box).toHaveValue('My draft')
+  await page.getByRole('tab', { name: 'Schedule' }).click()
+  await expect(page.locator('[data-appointment="10:00"]')).toBeVisible()
+})
 
 test('a commitment opens its Island and can jump to the matching Schedule entry', async ({ page }) => {
   const card = await openToday(page)

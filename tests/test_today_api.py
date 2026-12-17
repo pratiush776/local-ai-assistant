@@ -1,5 +1,6 @@
 """One profile, two open views and a moving local clock. No inference or accounts."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from uuid import uuid4
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from assistant import clock
 from assistant.api import app
+from assistant.today import chat_context
 from assistant.tools import store
 
 INTENT = {
@@ -69,6 +71,111 @@ def accepted(web, offset=0):
     preview = change(web, read(web, offset), "prepare", intent=INTENT)
     assert not preview["accepted"] and preview["proposal"]
     return change(web, preview, "accept")
+
+
+def overview(web):
+    response = web.get("/v0/day?offset=0&overview=true")
+    assert response.headers["cache-control"] == "no-store"
+    return response.raise_for_status().json()["morning"]
+
+
+def test_local_overview_and_chat_share_todays_data_without_demo_or_mail(profile):
+    web = client(profile)
+    db, now = profile
+    initial = overview(web)
+    assert initial["live"] and initial["practical"]
+    assert initial["items"] == initial["findings"] == initial["ideas"] == []
+    assert initial["minutes_free"] is None and not initial["mail_available"]
+    with store.connect() as conn:
+        conn.execute("""INSERT INTO events(id,title,start,end,description,origin)
+            VALUES('1','Design review','2026-12-15T08:15','2026-12-15T08:45','Green book','local')""")
+        conn.executemany(
+            "INSERT INTO reminders (text,date,time,done,note) VALUES (?,?,?,?,?)",
+            [
+                ("Call", "2026-12-15", "09:00", 0, "Ask for Mel"),
+                ("Return parcel", "2026-12-15", None, 0, "Take the blue bag"),
+                ("Already done", "2026-12-15", None, 1, None),
+                ("Another day", "2026-12-16", "07:15", 0, None),
+            ],
+        )
+    view = overview(web)
+    assert view["minutes_free"] == 75
+    assert [i["title"] for i in view["items"]] == ["Design review", "Call"]
+    assert [i["summary"] for i in view["findings"]] == ["Return parcel"]
+    assert "Design review" not in str(read(web))
+    assert "morning" not in web.get("/v0/day?offset=1&overview=true").json()
+    reader = chat_context.tool(db, live=True)
+    data = reader.run()
+    assert reader.outside_text and json.loads(data)["free_minutes"] == 75
+    assert "Return parcel" in data and "no time set" in data
+    assert not any(s in data for s in ("Green book", "Ask for Mel", "blue bag"))
+    now[0] = datetime(2026, 12, 15, 7, 1)
+    for kind, index, note in [
+        ("item", 0, "Green book"),
+        ("item", 1, "Ask for Mel"),
+        ("finding", 0, "Take the blue bag"),
+    ]:
+        ref = chat_context.Selection(
+            app="today", view=view["view_id"], kind=kind, indices=[index]
+        )
+        assert (
+            json.loads(chat_context.selected(db, ref, live=True))["details"]["note"]
+            == note
+        )
+    now[0] = datetime(2026, 12, 15, 8, 30)
+    assert overview(web)["minutes_free"] == 0
+    with store.connect() as conn:
+        conn.execute("UPDATE reminders SET done=1 WHERE text='Return parcel'")
+    assert chat_context.selected(db, ref, live=True) is None
+    assert not overview(web)["findings"]
+
+
+def test_local_schedule_edit_rechecks_the_version_and_keeps_notes(profile):
+    web = client(profile)
+    overview(web)
+    with store.connect() as conn:
+        conn.execute("""INSERT INTO reminders(text,date,time,note)
+            VALUES('Library','2026-12-15','09:00','Bring a card')""")
+    view = overview(web)
+    edit = {
+        "revision": view["revision"],
+        "action": "edit_item",
+        "time": "10:30",
+        "item_id": view["items"][0]["item_id"],
+        "title": "Return book",
+    }
+    url = "/v0/day/schedule"
+    after = web.post(url, json=edit).raise_for_status().json()["morning"]
+    assert after == overview(web) and after["view_id"] != view["view_id"]
+    assert after["items"][0]["start"].endswith("10:30:00")
+    assert web.post(url, json={**edit, "time": "09:30"}).status_code == 409
+    reset = {"action": "reset", "revision": 0}
+    assert web.post(url, json=reset).status_code == 422
+    assert web.post("/v0/day/morning", json=reset).status_code == 404
+    with store.connect() as conn:
+        assert tuple(
+            conn.execute("SELECT text,time,note FROM reminders").fetchone()
+        ) == ("Return book", "10:30", "Bring a card")
+
+
+def test_overview_reserves_only_accepted_current_plans_without_calendar_writes(profile):
+    web = client(profile)
+    preview = change(web, read(web), "prepare", intent=INTENT)
+    assert not overview(web)["items"]
+    change(web, preview, "accept")
+    view = overview(web)
+    assert view["minutes_free"] == 120
+    first = view["items"][0]
+    assert (
+        first["title"].startswith("Plan · ") and first["note"] == INTENT["first_step"]
+    )
+    assert not first["item_id"]
+    with store.connect() as conn:
+        assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 0
+        conn.execute("""INSERT INTO events(id,title,start,end,origin)
+            VALUES('1','Meeting','2026-12-15T09:10','2026-12-15T09:30','local')""")
+    assert read(web)["accepted_stale"]
+    assert [i["title"] for i in overview(web)["items"]] == ["Meeting"]
 
 
 def test_tomorrow_reopen_reject_then_recover_and_follow_through(profile):
