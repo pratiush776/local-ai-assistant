@@ -8,7 +8,7 @@ is never an ID or a position in an existing list.
 import re
 from datetime import datetime, time, timedelta
 
-from assistant.agent import spoken_clock
+from assistant.agent import number_words, spoken_clock
 from assistant.conversations.record import Entry
 from assistant.tools import when
 from assistant.tools.tool import Failure
@@ -19,6 +19,12 @@ ASK = "What date and time does the event start?"
 CHECK = "What exact date and time should I use for the new reminder?"
 TARGET = "What should the new reminder say, and when should it be due?"
 _ADD = "add_reminder"
+_FROM_NOW = re.compile(
+    r"(?:(?:can|could|would) you )?(?:please )?remind me to (?P<task>.+?) "
+    r"in (?P<count>[a-z0-9]+(?:[ -][a-z0-9]+){0,3}) (?P<unit>min(?:ute)?s?|hours?)"
+    r"(?: from now)?",
+    re.IGNORECASE,
+)
 _DAY = (
     r"today|tomorrow|\d{4}-\d{2}-\d{2}|(?:(?:this|next) )?(?:"
     + "|".join(when.WEEKDAYS)
@@ -175,7 +181,8 @@ def _same_task(title: str, old: str) -> bool:
 def relevant(message: str) -> bool:
     text = " ".join(message.split()).rstrip(".?!")
     return bool(
-        _RELATIVE.search(text)
+        _FROM_NOW.fullmatch(text)
+        or _RELATIVE.search(text)
         or _POINTS_BACK.match(text)
         or _ANSWER.fullmatch(text)
         or _RESTATE.fullmatch(text)
@@ -202,6 +209,39 @@ def plan(
     """A question, a normal approval-bound tool request or ordinary conversation."""
     text = " ".join(message.split()).rstrip(".?!")
     prior = _previous(entries, current)
+    # A literal delay is relative to the user's clock, even if the last
+    # exchange mentioned a nearby event. Freeze the time before approval.
+    if delay := _FROM_NOW.fullmatch(text):
+        from assistant.tools import registry
+
+        if not {_ADD, "add_reminder_from_now"} <= available:
+            return "I can't add reminders in this turn."
+        title = delay["task"]
+        if re.search(
+            rf"\b(?:{_DAY}|or|instead|then|also|before|after|remind me|(?:mins?|minutes?|hours?))\b|"
+            r"\bat \d|[;?!]",
+            title,
+            re.IGNORECASE,
+        ):
+            return CHECK
+        count = delay["count"].lower().replace("-", " ")
+        amount = (
+            int(count)
+            if count.isdigit() and len(count) <= 5
+            else number_words.VALUES.get(count)
+        )
+        hours = delay["unit"].lower().startswith("hour")
+        if count in ("a", "an"):
+            amount = 1
+        minutes = (
+            30 if hours and count == "half an" else (amount or 0) * (60 if hours else 1)
+        )
+        name, args = registry.settle(
+            "add_reminder_from_now",
+            {"text": title[:1].upper() + title[1:], "minutes": minutes},
+            waiting=None,
+        )
+        return {"name": name, "arguments": args} if name == _ADD else CHECK
     if _RELATIVE.search(text):
         match = _OFFSET.fullmatch(text)
         if not match or re.search(

@@ -53,6 +53,44 @@ START = "Remind me to pack the blue apron 30 minutes before that pottery session
 AGAIN = "Make that reminder for packing the blue apron tomorrow at 2:10 pm instead."
 
 
+@pytest.mark.parametrize(
+    ("delay", "expected"),
+    [
+        ("ten minutes", "09:28"),
+        ("15 mins", "09:33"),
+        ("twenty-five minutes from now", "09:43"),
+        ("half an hour", "09:48"),
+        ("an hour", "10:18"),
+    ],
+)
+def test_explicit_delay_is_independent_of_last_discussed_event(
+    session, model_server, monkeypatch, delay, expected
+):
+    path, rows = session
+    monkeypatch.setenv("ASSISTANT_LOCAL_TIME", "09:18:00")
+    model_server.script(reply("Your collection is due at 9:32 AM."))
+    ask(path, "When is the collection due?")
+    card = ask(path, f"Remind me to test the motor in {delay}.")
+    assert card.kind == "approval_request"
+    assert card.data["args"] == {
+        "text": "Test the motor",
+        "time": expected,
+        "date": "2026-12-15",
+    }
+    assert contents(rows) == [ORIGINAL]
+    monkeypatch.setenv("ASSISTANT_LOCAL_TIME", "09:22:00")
+    resolve(path, card, True)
+    assert contents(rows) == [ORIGINAL, ("Test the motor", "2026-12-15", expected)]
+    assert len(model_server.chats) == 1
+
+
+def test_ambiguous_delay_does_not_create_a_card(session, model_server):
+    path, rows = session
+    answer = ask(path, "Remind me to check in ten or twenty minutes.")
+    assert answer.kind == "done" and "?" in answer.text
+    assert not model_server.chats and contents(rows) == [ORIGINAL]
+
+
 def test_relative_time_requires_the_event_clock_before_any_change(
     session, model_server
 ):
