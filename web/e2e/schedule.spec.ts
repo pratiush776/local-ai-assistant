@@ -74,7 +74,9 @@ test('the current minute crosses a clickable event above the card without replac
   const line = pane.locator('[data-now-line]')
   await expect(line).toBeInViewport()
   await expect(line).toHaveCSS('background-image', /radial-gradient/)
-  await expect(line).toHaveCSS('background-size', '6px 2px')
+  const pitch = await line.evaluate(el => parseFloat(getComputedStyle(el).backgroundSize) /
+    parseFloat(getComputedStyle(document.documentElement).fontSize))
+  expect(pitch).toBeCloseTo(0.4)
   await expect(line).toHaveCSS('color', 'rgb(0, 0, 0)')
   await expect(line).toHaveCSS('opacity', '0.35')
   await expect(line).toHaveCSS('pointer-events', 'none')

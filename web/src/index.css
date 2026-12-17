@@ -557,8 +557,8 @@
   /* Separate the dots even at 1×. A one-pixel dotted border can
      look like a continuous rule where it crosses an event. */
   [data-now-line] {
-    height: 2px;
-    background: radial-gradient(circle, currentColor 0.6px, transparent 1px) left center / 6px 2px;
+    height: 0.125rem;
+    background: radial-gradient(circle, currentColor 0.04rem, transparent 0.07rem) left center / 0.4rem 100% repeat-x;
   }
   .composer-dock {
     flex-shrink: 0;
