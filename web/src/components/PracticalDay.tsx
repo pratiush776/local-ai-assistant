@@ -8,7 +8,9 @@ import { DayAgenda, Time } from './DayAgenda'
 import { DayDetails, EventTime, type DayEntry } from './DayDetails'
 import { AppIcon, RowChevronIcon } from './Icons'
 import { PickTime } from './ScheduleActivity'
+import { useTodayScreen } from './todayScreen'
 import { dayPrompt, useDayIsland } from './dayNotices'
+import { useDaySwipe } from './useDaySwipe'
 import { useDrawer } from './useDrawer'
 
 type Props = { heading: ReactNode; footer: ReactNode; morning: Morning; disabled: boolean; change: (action: MorningAction) => void }
@@ -327,6 +329,7 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
   const update = selected && 'start' in selected ? morning.findings?.find(f => f.expires_at > morning.at && isEventUpdate(f, selected)) : undefined
   const picked = current?.mode === 'pick'
     ? morning.ideas.find(i => i.id === current.key && !i.scheduled_at && !i.completed) : undefined
+  useTodayScreen(morning, selected ?? picked)
   const busy = !!selected || !!picked
   useEffect(() => {
     if (!busy) return
@@ -357,8 +360,10 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
       document.getElementById(id + tab)?.focus()
     }
   }
+  const swipe = useDaySwipe(tab === 'Overview', disabled || busy,
+    () => changeTab(tab === 'Overview' ? 'Schedule' : 'Overview'), setBusy)
   return (
-    <div className="flex h-full min-w-0 flex-col wrap-anywhere">
+    <div ref={swipe.host} className="flex h-full min-w-0 flex-col wrap-anywhere">
       {/* Keep the drawer's space through its closing animation so an outside
           press lands on the same control when released. */}
       <header ref={header} className="flex shrink-0 items-center justify-between gap-2 motion-safe:transition-[margin-top] motion-safe:duration-(--motion-base) @min-[54rem]:-mx-[clamp(1.5rem,50vw-38rem,6rem)] [[data-day-overlay]:has([data-drawer])~[data-day-scroll]_&]:mt-(--drawer-space)">
@@ -386,9 +391,9 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
           </button>)}
         </div>
       </header>
-      <div role="tabpanel" id={id} aria-labelledby={id + tab} className="mt-7 flex min-h-0 min-w-0 flex-1 flex-col gap-3 @min-[34rem]:mt-9 @min-[34rem]:gap-5 [@media(max-height:44rem)]:mt-5 [@media(max-height:44rem)]:gap-3">
+      <div role="tabpanel" ref={swipe.panel} id={id} aria-labelledby={id + tab} className="mt-7 flex min-h-0 min-w-0 flex-1 flex-col gap-3 @min-[34rem]:mt-9 @min-[34rem]:gap-5 [@media(max-height:44rem)]:mt-5 [@media(max-height:44rem)]:gap-3">
         {tab === 'Overview' ? <Overview morning={morning} remaining={remaining} insights={insights} open={open} /> :
-          <DayAgenda initialMinute={anchor} onDrag={setBusy} morning={morning} disabled={disabled} change={change} openDetail={open} />}
+          <DayAgenda initialMinute={anchor} onDrag={swipe.onDrag} morning={morning} disabled={disabled} change={change} openDetail={open} />}
         {footer}
       </div>
       {selected && (isInsight(selected)

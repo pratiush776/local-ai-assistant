@@ -228,3 +228,50 @@ def test_broken_profile_cannot_contribute_context(owner, change):
     with store.connect() as db:
         db.execute(change)
     assert chat_context.snapshot(owner) is None
+
+
+def selection(day, kind, *indices):
+    return chat_context.Selection(
+        app="today", view=day.view_id, kind=kind, indices=list(indices)
+    )
+
+
+def test_selected_reminder_is_current_and_isolated_from_other_cards(owner):
+    ren.prepare(owner)
+    day = ren.day(owner)
+    index = next(i for i, item in enumerate(day.items) if item.kind == "reminder")
+    ref = selection(day, "item", index)
+    raw = chat_context.selected(owner, ref)
+    assert "box office keys" in json.loads(raw)["details"]["note"]
+    assert "item_id" not in raw and day.items[0].title not in raw
+    assert "box office keys" not in chat_context.snapshot(owner)
+    assert not chat_context.selected(owner, selection(day, "item", len(day.items)))
+    with store.connect() as db:
+        db.execute("UPDATE reminders SET note='Changed externally.' WHERE done=0")
+    assert ren.day(owner).revision == day.revision
+    assert not chat_context.selected(owner, ref)
+
+
+def test_opening_and_changed_finding_recheck_the_visible_day(owner):
+    ren.prepare(owner)
+    day = ren.day(owner)
+    ref = selection(day, "opening")
+    details = json.loads(chat_context.selected(owner, ref))["details"]
+    assert details["open_times"][0]["minutes"] == 97
+    assert details["longest_gap"] == max(
+        details["open_times"], key=lambda w: w["minutes"]
+    )
+    idea = selection(day, "idea", 0)
+    assert (
+        json.loads(chat_context.selected(owner, idea))["details"]["activity"]
+        == day.ideas[0].title
+    )
+    advance(owner)
+    assert not chat_context.selected(owner, ref) and not chat_context.selected(
+        owner, idea
+    )
+    day = ren.day(owner)
+    index = next(i for i, finding in enumerate(day.findings) if finding.schedule_change)
+    raw = chat_context.selected(owner, selection(day, "finding", index))
+    assert json.loads(raw)["details"]["change"]["start"].endswith("09:32:00")
+    assert "other_unscheduled" not in raw and day.findings[index].version not in raw

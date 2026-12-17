@@ -52,7 +52,7 @@ function ShellLayout() {
 
   /**
    * An app chosen from the drawer: it opens in the island of the screen (the open chat's, or
-   * the one shared by Today and history), at its first tab; where another app is open, it
+   * the one on Today), at its first tab; where another app is open, it
    * takes that one's place; where it is open already, nothing changes. No chat is made
    * and nothing is sent.
    */

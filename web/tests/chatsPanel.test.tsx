@@ -54,28 +54,30 @@ describe('conversation navigation', () => {
     expect(html).not.toMatch(/New chat|Collapse Today|Expand Today|Yesterday/)
   })
 
-  it('links each heading to its overview and the expanded children to their chats', () => {
-    const html = panel('/history/yesterday', 'panel')
-    expect(html).toMatch(/href="\/today".*Collapse Today.*href="\/c\/A"/)
-    expect(html).toMatch(/aria-current="page"[^>]*href="\/history\/yesterday".*Collapse Yesterday.*href="\/c\/B"/)
-    expect(html.match(/aria-expanded="true"/g)).toHaveLength(2)
+  it('links the whole Today bar and makes only older headings expandable', () => {
+    const html = panel('/today', 'panel')
+    expect(html).toMatch(/aria-current="page"[^>]*href="\/today"[^>]*>.*Today<span[^>]*><svg.*<\/span><\/a>/)
+    expect(html).toMatch(/href="\/c\/A".*Collapse Yesterday.*href="\/c\/B"/)
+    expect(html).not.toMatch(/Collapse Today|Expand Today|href="\/history\//)
+    expect(html.match(/aria-expanded="true"/g)).toHaveLength(1)
   })
 
-  it('shares independent choices between the sheet and dock without hiding the overview link', () => {
+  it('ignores an old closed Today preference and shares older choices between the sheet and dock', () => {
     vi.stubGlobal('window', new EventTarget())
+    localStorage.setItem('splash-chats-today', 'closed')
     const changed = vi.fn()
     const unsubscribe = subscribeGroups(changed)
-    chooseExpanded('today', false)
+    chooseExpanded('yesterday', false)
     unsubscribe()
-    expect(localStorage.getItem('splash-chats-today')).toBe('closed')
+    expect(localStorage.getItem('splash-chats-yesterday')).toBe('closed')
     for (const variant of ['sheet', 'panel'] as const) {
       const html = panel('/c/A', variant)
-      expect(html).toMatch(/href="\/today".*Expand Today.*Collapse Yesterday.*href="\/c\/B"/)
-      expect(html).not.toContain('href="/c/A"')
+      expect(html).toMatch(/aria-current="page"[^>]*href="\/c\/A".*Expand Yesterday/)
+      expect(html).not.toContain('href="/c/B"')
     }
-    chooseExpanded('today', true)
+    chooseExpanded('yesterday', true)
     expect(changed).toHaveBeenCalledTimes(1)
-    expect(panel('/c/A', 'panel')).toMatch(/aria-current="page"[^>]*href="\/c\/A"/)
+    expect(panel('/c/B', 'panel')).toMatch(/aria-current="page"[^>]*href="\/c\/B"/)
   })
 
   it('defaults to expanded and retains the choice for this page if storage is blocked', () => {

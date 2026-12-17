@@ -32,7 +32,7 @@
       {"event":"v3df","received":"2026-12-16T09:12:00","start":"2026-12-16T09:32:00","end":"2026-12-16T09:45:00"}
     ],
     "reminders":[
-      {"text":"Leave for work","due":"2026-12-16T11:35:00","done":false}
+      {"text":"Leave for work","note":"Bring the box office keys and your staff badge. Use the stage door.","due":"2026-12-16T11:35:00","done":false}
     ],
     "mail_available":false,
     "mail":[],

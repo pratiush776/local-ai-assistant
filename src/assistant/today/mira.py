@@ -43,12 +43,13 @@ def seed(*, profile: str = demo_profiles.DEFAULT) -> None:
         for reminder in data.pop("reminders"):
             due = datetime.fromisoformat(reminder["due"])
             db.execute(
-                "INSERT INTO reminders(text,date,time,done) VALUES(?,?,?,?)",
+                "INSERT INTO reminders(text,date,time,done,note) VALUES(?,?,?,?,?)",
                 (
                     reminder["text"],
                     due.date().isoformat(),
                     due.strftime("%H:%M"),
                     reminder["done"],
+                    reminder.get("note"),
                 ),
             )
         inbox = {key: data.pop(key) for key in ("mail", "updates")}

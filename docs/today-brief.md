@@ -38,3 +38,9 @@ Use [Finding](../src/assistant/today/findings.py) for evidence and [Morning](../
 [Calendar insights](../web/src/core/dayBrief.ts) use the same [timeline](../web/src/core/dayAgenda.ts) as Schedule. Use the day clock, not the browser’s current time. A reminder interrupts the interval and the following window starts one minute later. Travel begins at the recorded departure. Compare only intervals with a real ending. Omit a gap when the current budget is unknown or inconsistent. Never infer free time through midnight.
 
 The default thresholds are 20 minutes for the featured planning window and 45 minutes for a transfer between distinct named locations without a known departure. These are presentation choices, not travel estimates. Skip a lone current countdown and avoid proposing a tight transfer as a work window. The time picker and server remain responsible for validating changes. Opening a brief detail, previewing a slot or jumping to Schedule does not save anything.
+
+## Asking from an open detail
+
+The bottom composer can start a normal chat about the item in the Island. Keep the question as written. Resolve its reference against the live view at send time, including when a message was queued. Use the selected event or reminder and its notes, the finding and its evidence, the activity and its steps, or the specific calendar comparison. For a gap, include the start, end and next commitment. If the evidence changed, ask the user to reopen the item before answering. A selection never grants permission to make a change.
+
+Closing the Island or switching tabs leaves the draft intact. A foreground app supplies its own context. The separate question field inside a finding still serves its existing review workflow.

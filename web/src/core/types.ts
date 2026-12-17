@@ -751,6 +751,16 @@ export interface Screen {
   open: Ref | null
 }
 
+/** Only positions within the verified day leave the browser. */
+export interface TodayScreen {
+  app: 'today'
+  view: string
+  kind: 'item' | 'finding' | 'idea' | 'opening' | 'transfer' | 'overlap'
+  indices: number[]
+}
+
+export type MessageScreen = Screen | TodayScreen
+
 export interface Thread {
   thread_id: string
   title: string

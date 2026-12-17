@@ -22,7 +22,7 @@ import type {
   PictureJob,
   Ref,
   SaveResult,
-  Screen,
+  MessageScreen,
   Settings,
   Status,
   Thread,
@@ -537,7 +537,7 @@ export function createApi(base: string) {
       clientId: string,
       speak?: boolean,
       attachments: string[] = [],
-      screen: Screen | null = null,
+      screen: MessageScreen | null = null,
     ) =>
       fetch(url(`${thread(id)}/messages`), {
         method: 'POST',

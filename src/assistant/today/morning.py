@@ -33,6 +33,7 @@ from . import (
     week_reply,
 )
 from .contract import Day, Label, Record, Time
+from .findings import fingerprint
 
 MOMENTS = (week.OPENING.strftime("%H:%M"), "09:18", "09:46", "13:15")
 DURATION = 5
@@ -145,6 +146,7 @@ class _Item(Record):
     start: str
     end: str | None
     location: str | None
+    note: str | None = Field(default=None, exclude_if=lambda v: v is None)
     leave_at: str | None
     update: _Update | None
     idea_id: str | None = None
@@ -176,6 +178,7 @@ class _Exercise(Record):
 
 
 class Morning(Record):
+    view_id: str = ""
     brief_quiet: bool = False
     suggestions_paused: bool = False
     practical: bool = False
@@ -220,6 +223,7 @@ def _facts(db: sqlite3.Connection, row: sqlite3.Row, at: datetime, data: dict) -
     data["calendar"] = [
         {
             **{k: r[k] for k in ("id", "title", "start", "end", "location")},
+            "description": dict(r).get("description"),
             "idea_id": linked.get(r["id"]),
             "item_id": token,
         }
@@ -230,6 +234,7 @@ def _facts(db: sqlite3.Connection, row: sqlite3.Row, at: datetime, data: dict) -
             "id": str(r["id"]),
             "item_id": token,
             "text": r["text"],
+            "note": dict(r).get("note"),
             "due": f"{r['date']}T{r['time']}",
             "done": False,
         }
@@ -481,6 +486,17 @@ def _view(db: sqlite3.Connection, row: sqlite3.Row, progress: _Progress) -> Morn
         now=now,
         revision=0,
         morning=Morning(
+            # External edits need not advance the simulated clock. Bind screen
+            # positions to this exact ordered set of visible entries as well.
+            view_id=fingerprint(
+                [
+                    at.isoformat(),
+                    row["revision"],
+                    facts["items"],
+                    [(f.id, f.version) for f in facts.get("findings") or ()],
+                    [i.model_dump() for i in choices],
+                ]
+            ),
             name=context["profile"]["preferred_name"],
             at=at.isoformat(),
             revision=row["revision"],

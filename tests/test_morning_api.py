@@ -109,6 +109,22 @@ def test_explicit_profile_only(demo):
     )
 
 
+def test_schedule_details_read_current_notes_for_the_matching_entry(demo):
+    web = client(demo)
+    note = "Bring the binder.\nAsk for <two> copies."
+    execute("UPDATE reminders SET note=?", note)
+    execute("UPDATE events SET description='Use the side door' WHERE id='studio'")
+    event, reminder, exam = get(web)["items"]
+    assert event["note"] == "Use the side door"
+    assert reminder["note"] == note
+    assert not exam.get("note")
+
+    execute("UPDATE reminders SET note='   '")
+    assert not get(web)["items"][1].get("note")
+    execute("UPDATE reminders SET note=?, done=1", note)
+    assert all(item.get("note") != note for item in get(web)["items"])
+
+
 def test_complete_morning_and_reopen(ready, demo):
     def snapshot():
         return [

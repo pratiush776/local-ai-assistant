@@ -45,6 +45,7 @@ export interface MorningItem {
   start: string
   end: string | null
   location: string | null
+  note?: string | null
   leave_at: string | null
   update: { subject: string; received: string; body: string; location: string } | null
 }
@@ -129,6 +130,7 @@ export interface Finding {
 
 /** The demo clock and progress have their own revision, independent of the planner. */
 export interface Morning {
+  view_id?: string
   practical?: boolean
   continuity?: boolean
   suggested_id?: string | null

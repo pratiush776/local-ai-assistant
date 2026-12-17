@@ -3,10 +3,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router'
 import { Composer, type MessageOptions } from './Composer'
 import type { Finding } from '../core/day'
-import { NEW_CHAT } from '../core/looks'
-import type { Screen } from '../core/types'
+import { NEW_CHAT, screenOf } from '../core/looks'
+import { dayPlaceholder } from './todayScreen'
+import type { Screen, TodayScreen } from '../core/types'
 import {
   AWAY_PLACEHOLDER,
+  appsQuery,
   createChat,
   refusedAsAway,
   statusQuery,
@@ -47,12 +49,12 @@ function todayQuestions(topics: Finding[], selected?: Finding) {
  * The first message uses the same composer and delivery path as a running conversation.
  * Keep this outside the keyed day panels so a refresh never discards a draft or upload.
  */
-export function FirstMessage({ screen }: { screen: RefObject<(() => Screen | null) | null> }) {
+export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; screen: RefObject<(() => Screen | null) | null> }) {
   const { api, live, looks, voice, waiting } = useServices()
   const status = useQuery(statusQuery(api)).data
   const scoped = status?.decision_chat
   const initiative = status?.initiative_chat
-  const focus = useLocation().state?.findingId
+  const findingId = useLocation().state?.findingId
   const day = useQuery({
     queryKey: ['day', 0],
     queryFn: ({ signal }) => api.day(0, signal),
@@ -66,9 +68,10 @@ export function FirstMessage({ screen }: { screen: RefObject<(() => Screen | nul
   const topics = day.isSuccess ? day.data : undefined
   const hasFindings = !!topics?.length
   const available = topics?.some(f => f.comparison)
-  const selected = initiative ? topics?.find(f => f.id === focus) : undefined
+  const selected = initiative ? topics?.find(f => f.id === findingId) : undefined
   const starters = initiative ? todayQuestions(topics ?? [], selected) : scoped && available ? COMPARISON_QUESTIONS : []
-  const placeholder = initiative
+  const context = scoped || initiative ? null : focus
+  const placeholder = context ? dayPlaceholder[context.kind] : initiative
     ? (hasFindings ? 'Ask about today’s schedule or a finding' : 'Ask about today’s schedule')
     : scoped ? 'Ask about the comparison in Today' : undefined
   const replyVoice = useReplyVoice()
@@ -104,10 +107,12 @@ export function FirstMessage({ screen }: { screen: RefObject<(() => Screen | nul
     if (starting.current) return true // a second press while the chat is being made
     starting.current = true
     try {
+      // Capture at Send, before making the chat. A later fold, refresh or
+      // queued delivery must never substitute a different item.
+      const look = looks.get(NEW_CHAT)
+      const onScreen = look === null ? context ?? null : screen.current?.() ??
+        screenOf(look, queryClient.getQueryData(appsQuery(api).queryKey)?.find(app => app.app === look.app), [], [])
       const id = await (pictureChat.current ?? createChat(api, queryClient))
-      // The assistant is told what is on the screen as it is sent: the open app, its list
-      // and the rows in sight.
-      const onScreen = looks.get(NEW_CHAT) === null ? null : (screen.current?.() ?? null)
       // An app open on Today comes along with the first message.
       looks.move(NEW_CHAT, id)
       pictureChat.current = null

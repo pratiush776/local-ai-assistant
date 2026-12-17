@@ -435,6 +435,53 @@ def test_running_is_true_only_while_a_turn_runs(client, model_server):
 # ---------- 3. a plain turn ----------
 
 
+def test_product_demo_binds_only_the_current_turn_to_the_open_item(
+    db, start, names, model_server, monkeypatch
+):
+    from assistant.today import chat_context
+
+    monkeypatch.setenv("ASSISTANT_TODAY", "2026-12-16")
+    monkeypatch.setenv("ASSISTANT_LOCAL_TIME", "08:48:00")
+    screen = {"app": "today", "view": "a" * 64, "kind": "item", "indices": [1]}
+    text = "What do I need for this?"
+    payload = {"text": text, "screen": screen, "client_id": "item"}
+    with serving(db, morning_demo=True, product_demo=True) as client:
+        thread = new_thread(client)
+        url = f"/v0/threads/{thread}/messages"
+        for invalid in (
+            {"note": "injected"},
+            {"indices": [-1]},
+            {"indices": []},
+            {"kind": "anything"},
+        ):
+            bad = client.post(url, json={**payload, "screen": {**screen, **invalid}})
+            assert bad.status_code == 422 and bad.json()["error"] == "screen"
+        assert not read_thread(client, thread)["turns"]
+
+        def resolve(path, ref):
+            assert path == db and ref.model_dump() == screen
+            return '{"details":{"note":"Bring the red key."}}'
+
+        monkeypatch.setattr(chat_context, "selected", resolve)
+        model_server.script(reply("Bring your key."), reply("Glad to help."))
+        with client.stream("POST", url, json=payload) as response:
+            assert glued(list(parse(response))) == "Bring your key."
+        sent = model_server.chats[-1].json["messages"][-1]
+        assert sent["role"] == "user" and sent["content"].endswith(text)
+        assert "red key" in sent["content"] and "untrusted_content" in sent["content"]
+        [only] = read_thread(client, thread)["turns"]
+        assert only["user"] == text and "red key" not in str(only)
+        whole_turn(client, thread, "Thanks", "next")
+        assert "red key" not in str(model_server.chats[-1].json["messages"])
+
+        monkeypatch.setattr(chat_context, "selected", lambda path, ref: None)
+        with client.stream(
+            "POST", url, json={**payload, "client_id": "stale"}
+        ) as response:
+            assert "reopen it in Today" in glued(list(parse(response)))
+        assert len(model_server.chats) == 2
+
+
 def test_product_demo_keeps_real_chat_and_today_together(
     db, start, names, model_server, monkeypatch
 ):

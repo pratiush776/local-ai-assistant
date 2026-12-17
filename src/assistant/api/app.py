@@ -139,6 +139,7 @@ from assistant.media import jobs as media_jobs
 from assistant.media.keeper import Keeper
 from assistant.models import gateway
 from assistant.storage import APP_DB_PATH
+from assistant.today import chat_context
 from assistant.today import routes as day_routes
 from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
@@ -1374,8 +1375,6 @@ def create_app(
         media_jobs.fail_unfinished(db_path=db_path)  # nothing finishes them any more
         try:
             if product_demo:
-                from assistant.today import chat_context
-
                 registry.install(
                     "today", [chat_context.tool(db_path)], before="list_events"
                 )
@@ -1983,10 +1982,24 @@ def create_app(
         attached = files.described(thread_id, ids, db_path=db_path)
         if attached is None:
             return JSONResponse({"error": "attachments"}, status_code=422)
-        on_screen: snapshot.Snapshot | snapshot.NoScreen | None = snapshot.NO_SCREEN
+        on_screen: (
+            snapshot.Snapshot | snapshot.NoScreen | chat_context.Selection | None
+        ) = snapshot.NO_SCREEN
         if not scoped_chat and "screen" in message.model_fields_set:
             on_screen = None
-            if message.screen is not None:
+            if (
+                isinstance(message.screen, dict)
+                and message.screen.get("app") == "today"
+                and morning_demo
+            ):
+                if product_demo:
+                    try:
+                        on_screen = chat_context.Selection.model_validate(
+                            message.screen
+                        )
+                    except ValueError:
+                        return JSONResponse({"error": "screen"}, status_code=422)
+            elif message.screen is not None:
                 on_screen = snapshot.from_screen(
                     thread_id, message.screen, db_path=db_path
                 )

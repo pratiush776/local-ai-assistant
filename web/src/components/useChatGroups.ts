@@ -6,7 +6,7 @@ import { threadsQuery, useServices } from '../services'
 /** Chat timestamps follow the device clock, including during a demo with a staged calendar. */
 export function useChatGroups() {
   const { api } = useServices()
-  const { data = [], isPending, isError } = useQuery(threadsQuery(api))
+  const { data = [] } = useQuery(threadsQuery(api))
   const [today, setToday] = useState(() => new Date())
 
   // Regroup at local midnight even if the thread list is unchanged. Recheck after sleep.
@@ -21,5 +21,5 @@ export function useChatGroups() {
     }
   }, [today])
 
-  return { groups: groupThreads(data, today), isPending, isError }
+  return groupThreads(data, today)
 }

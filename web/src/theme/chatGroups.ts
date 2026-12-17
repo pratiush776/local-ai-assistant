@@ -1,12 +1,14 @@
 import type { ChatPeriod } from '../core/time'
 
+type OlderPeriod = Exclude<ChatPeriod, 'today'>
+
 // The dock and sheet may be mounted at the same time. Remember only the choice for a
 // relative period, so a new day or an empty group doesn't reset it or store chat data.
-const key = (period: ChatPeriod) => `splash-chats-${period}`
+const key = (period: OlderPeriod) => `splash-chats-${period}`
 const changes = new Set<() => void>()
-const temporary = new Map<ChatPeriod, boolean>()
+const temporary = new Map<OlderPeriod, boolean>()
 
-export function groupExpanded(period: ChatPeriod): boolean {
+export function groupExpanded(period: OlderPeriod): boolean {
   const choice = temporary.get(period)
   if (choice !== undefined) return choice
   try {
@@ -16,7 +18,7 @@ export function groupExpanded(period: ChatPeriod): boolean {
   }
 }
 
-export function chooseExpanded(period: ChatPeriod, expanded: boolean) {
+export function chooseExpanded(period: OlderPeriod, expanded: boolean) {
   try {
     localStorage.setItem(key(period), expanded ? 'open' : 'closed')
     temporary.delete(period)

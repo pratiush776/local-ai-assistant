@@ -94,6 +94,10 @@ def _room_update(
     }
 
 
+def _note(value: object) -> dict[str, str]:
+    return {"note": value} if isinstance(value, str) and value.strip() else {}
+
+
 def project(data: dict, now: datetime, *, checked_travel: bool = False) -> dict:
     """Show today's commitments and the approaching exam, without booking a gap."""
     if now.tzinfo is not None:
@@ -131,6 +135,7 @@ def project(data: dict, now: datetime, *, checked_travel: bool = False) -> dict:
                 "kind": "upcoming" if upcoming else "event",
                 **({"item_id": event["item_id"]} if event.get("item_id") else {}),
                 "title": event["title"],
+                **_note(event.get("description")),
                 "start": start.isoformat(),
                 "end": end.isoformat(),
                 "location": event.get("location"),
@@ -156,6 +161,7 @@ def project(data: dict, now: datetime, *, checked_travel: bool = False) -> dict:
                 "kind": "reminder",
                 **({"item_id": reminder["item_id"]} if reminder.get("item_id") else {}),
                 "title": reminder["text"],
+                **_note(reminder.get("note")),
                 "start": due.isoformat(),
                 "end": None,
                 "location": None,

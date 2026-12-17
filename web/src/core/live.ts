@@ -1,7 +1,7 @@
 import type { Api } from './api'
 import { BeatGate, type VoiceLane } from './beat'
 import { readEvents } from './sse'
-import type { Attachment, Job, Part, Ref, Screen, Show, ShowClosed, Step, TurnEvent } from './types'
+import type { Attachment, Job, Part, Ref, MessageScreen, Show, ShowClosed, Step, TurnEvent } from './types'
 import { answerStart, applyEvent, joinStart, startTurn, withoutMail, type LiveTurn } from './turn'
 
 /** The turn a chat is drawing from its event stream, until the chat is read again. */
@@ -37,7 +37,7 @@ export interface SendOptions {
   /** The pictures uploaded for the message, which it carries. */
   attachments?: Attachment[]
   /** What is on the screen as it is sent (`null`: no app open): sent again with a retry. */
-  screen?: Screen | null
+  screen?: MessageScreen | null
   /**
    * Told each event of the message's stream as it is drawn, with the client id the message
    * was sent with: the id its spoken answer is asked for by.

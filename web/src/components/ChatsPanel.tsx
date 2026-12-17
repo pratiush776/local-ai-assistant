@@ -7,7 +7,7 @@ import { chooseExpanded, groupExpanded, subscribeGroups } from '../theme/chatGro
 import { choosePanel, CLOSE_CHATS_ID, handFocusTo, OPEN_CHATS_ID, ROW_HOVER } from '../theme/panel'
 import { AppsButton } from './AppsMenu'
 import { ChatMenu } from './ChatMenu'
-import { AppIcon, LockIcon, PanelIcon, RowChevronIcon, TodayIcon } from './Icons'
+import { LockIcon, PanelIcon, PlusIcon, RowChevronIcon, TodayIcon } from './Icons'
 import { SettingsButton } from './Settings'
 import { useChatGroups } from './useChatGroups'
 import { Wordmark } from './Wordmark'
@@ -20,13 +20,13 @@ interface Props {
   variant: 'panel' | 'sheet'
   /** Shown at the right of the head (the sheet's close button). */
   extra?: ReactNode
-  /** Called after a chat, a period or an app is chosen. */
+  /** Called after a chat, Today or an app is chosen. */
   onChoose?: () => void
 }
 
 export function ChatsPanel({ variant, extra, onChoose }: Props) {
   const openId = useMatch('/c/:threadId')?.params.threadId
-  const { groups } = useChatGroups()
+  const groups = useChatGroups()
   const sheet = variant === 'sheet'
   const rowSize = sheet ? 'min-h-12 text-message' : 'min-h-11 text-row'
 
@@ -76,8 +76,7 @@ export function ChatsPanel({ variant, extra, onChoose }: Props) {
   )
 }
 
-/** Keep Today in reach as the list scrolls. The name always opens the overview and the
- * chevron alone changes which chats are shown, including in the narrow sheet. */
+/** Today stays pinned over its chats. Older headings only disclose their own chats. */
 function PeriodSection({ group, openId, size, sheet, onChoose }: {
   group: ChatGroup
   openId?: string
@@ -88,42 +87,39 @@ function PeriodSection({ group, openId, size, sheet, onChoose }: {
   const { period, label, threads } = group
   const today = period === 'today'
   const listId = useId()
-  const read = () => groupExpanded(period)
+  const read = () => today || groupExpanded(period)
   const expanded = useSyncExternalStore(subscribeGroups, read, read)
   const containsOpen = !expanded && threads.some((thread) => thread.thread_id === openId)
-  const tab = today
-    ? 'ring-1 ring-rule aria-[current=page]:ring-ink-muted/40 pointer-fine:hover:ring-ink-muted/60'
-    : ''
   return (
     <section className="contents">
-      <div className={today ? 'sticky top-0 z-10 bg-paper py-1' : 'py-1'}>
-        <div className="flex gap-1">
-          <h2 className={`min-w-0 flex-1 rounded-row ${today ? 'bg-tint/60' : ''}`}>
-            <NavLink
-              to={today ? '/today' : `/history/${period}`}
-              onClick={onChoose}
-              className={`flex cursor-pointer items-center gap-2 rounded-row px-3 font-semibold aria-[current=page]:bg-tint aria-[current=page]:font-bold ${tab} ${containsOpen ? 'bg-tint' : ROW_HOVER} pointer-fine:active:bg-tint ${size}`}
-            >
-              {today ? <TodayIcon /> : <AppIcon app="calendar" />}
-              {label}
-            </NavLink>
-          </h2>
-          {threads.length > 0 && (
-            <button
-              type="button"
-              aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}
-              aria-expanded={expanded}
-              aria-controls={listId}
-              onClick={() => chooseExpanded(period, !expanded)}
-              className={`group flex w-11 shrink-0 cursor-pointer items-center justify-center rounded-row text-ink-muted hover:text-ink ${ROW_HOVER}`}
-            >
-              <span className="transition-transform duration-(--motion-fast) ease-out group-aria-expanded:rotate-90">
-                <RowChevronIcon />
-              </span>
-            </button>
-          )}
-        </div>
-      </div>
+      <h2 className={today ? 'sticky top-0 z-10 bg-paper py-1' : 'py-1'}>
+        {today ? (
+          <NavLink
+            to="/today"
+            onClick={onChoose}
+            title="Start a conversation"
+            className={`flex cursor-pointer items-center gap-2 rounded-row bg-tint/60 px-3 font-semibold ring-1 ring-rule aria-[current=page]:bg-tint aria-[current=page]:font-bold aria-[current=page]:ring-ink-muted/40 pointer-fine:hover:ring-ink-muted/60 pointer-fine:active:bg-tint ${size}`}
+          >
+            <TodayIcon />
+            {label}
+            <span className="ms-auto"><PlusIcon /></span>
+          </NavLink>
+        ) : (
+          <button
+            type="button"
+            aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}
+            aria-expanded={expanded}
+            aria-controls={listId}
+            onClick={() => chooseExpanded(period, !expanded)}
+            className={`group flex w-full cursor-pointer items-center justify-between rounded-row px-3 font-semibold hover:text-ink pointer-fine:active:bg-tint ${containsOpen ? 'bg-tint' : `text-ink-muted ${ROW_HOVER}`} ${size}`}
+          >
+            {label}
+            <span className="transition-transform duration-(--motion-fast) ease-out group-aria-expanded:rotate-90">
+              <RowChevronIcon />
+            </span>
+          </button>
+        )}
+      </h2>
       <div id={listId} hidden={!expanded} className="ms-3 space-y-0.5">
         {expanded && threads.map((thread) => (
           <ChatRow

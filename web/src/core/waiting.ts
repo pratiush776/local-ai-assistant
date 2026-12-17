@@ -1,5 +1,5 @@
 import type { SendResult } from './live'
-import type { Attachment, Screen } from './types'
+import type { Attachment, MessageScreen } from './types'
 
 /** A message sent while Splash was away making a video: it waits to be posted to its chat. */
 export interface WaitingMessage {
@@ -9,7 +9,7 @@ export interface WaitingMessage {
   readonly attachments: Attachment[]
   readonly speak: boolean
   /** What was on the screen as it was sent (an app open), which it carries when it is posted. */
-  readonly screen: Screen | null
+  readonly screen: MessageScreen | null
 }
 
 /**
@@ -44,7 +44,7 @@ export class WaitingMessages {
   add(
     threadId: string,
     text: string,
-    options: { attachments?: Attachment[]; speak?: boolean; screen?: Screen | null } = {},
+    options: { attachments?: Attachment[]; speak?: boolean; screen?: MessageScreen | null } = {},
   ): void {
     this.lastKey += 1
     const message = {

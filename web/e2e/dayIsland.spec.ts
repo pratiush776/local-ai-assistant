@@ -407,3 +407,63 @@ test('a reschedule shows what changed and summary-only findings have no empty Is
   await page.getByRole('button', { name: 'Show in Schedule' }).click()
   await expect(page.locator('[data-appointment="10:00"]')).toBeInViewport()
 })
+
+const view = 'a'.repeat(64)
+const question = 'What do I need for this?'
+
+async function submitted(page: Page) {
+  const composer = page.getByRole('textbox', { name: 'Message Splash' })
+  await composer.fill(question)
+  const posted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/messages'))
+  await composer.press('Enter')
+  const body = (await posted).postDataJSON()
+  expect(body.text).toBe(question)
+  return body.screen
+}
+
+test('the composer sends a reference to the open brief without copying its text into chat', async ({ page }) => {
+  await openToday(page, { view_id: view, findings: [{
+    id: 'guide', kind: 'study', idea_id: null, summary: 'Compare two methods.',
+    expires_at: '2026-12-18T09:00:00', version: 'v3', sources: [{ title: 'Handout', text: 'Check your notes.' }],
+  }] })
+  await page.getByRole('button', { name: /Compare two methods/ }).click()
+  await expect(page.getByPlaceholder('Ask about this brief item…')).toBeVisible()
+  expect(await submitted(page)).toEqual({ app: 'today', view, kind: 'finding', indices: [0] })
+})
+
+test('the current schedule selection replaces a closed one and follows the original day order', async ({ page }) => {
+  const date = '2026-12-16T'
+  await openToday(page, { view_id: view, items: [
+    { kind: 'event', title: 'Open studio', start: date + '10:00:00', end: date + '11:00:00', location: null, leave_at: null, update: null },
+    { kind: 'reminder', title: 'Return keys', start: date + '11:15:00', end: null, note: 'Red tag', location: null, leave_at: null, update: null },
+  ] })
+  await page.getByRole('tab', { name: 'Schedule' }).click()
+  await page.locator('[data-appointment="10:00"]').click()
+  await expect(page.getByPlaceholder('Ask about this schedule item…')).toBeVisible()
+  await page.getByRole('button', { name: 'Close details' }).click()
+  await expect(page.getByPlaceholder('Message Splash')).toBeVisible()
+  await page.locator('[data-appointment="11:15"]').click()
+  await expect(page.getByPlaceholder('Ask about this schedule item…')).toBeVisible()
+  expect(await submitted(page)).toEqual({ app: 'today', view, kind: 'item', indices: [1] })
+})
+
+test('a draft only takes the Island still visible at Send', async ({ page }) => {
+  const card = await openToday(page, { view_id: view })
+  await card.click()
+  const field = page.getByRole('textbox', { name: 'Message Splash' })
+  await expect(field).toHaveAttribute('placeholder', /schedule item/)
+  await field.fill(question)
+  await page.locator('[data-day-scroll]').click(outside)
+  await expect(field).toHaveValue(question)
+  await expect(field).toHaveAttribute('placeholder', 'Message Splash')
+  expect(await submitted(page)).toBeNull()
+})
+
+test('an app covering a day selection supplies its own screen', async ({ page }) => {
+  const card = await openToday(page, { view_id: view })
+  await card.click()
+  await expect(page.getByPlaceholder('Ask about this schedule item…')).toBeVisible()
+  await openClock(page)
+  await expect(page.getByPlaceholder('Message Splash')).toBeVisible()
+  expect(await submitted(page)).toMatchObject({ app: 'clock' })
+})

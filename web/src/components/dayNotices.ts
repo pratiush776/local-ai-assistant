@@ -17,6 +17,8 @@ export const DayControls = createContext<{
   showPanel?: () => void
   setPanel?: (panel: DayPanelState | null) => void
   panelActive?: boolean
+  contextOpen?: boolean
+  topic?: Finding
 }>({
   ask: () => {}, setBusy: () => {},
 })

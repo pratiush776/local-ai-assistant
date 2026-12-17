@@ -7,7 +7,7 @@ export function greeting(now: Date, name?: string): string {
   return `Good ${part}${name ? ', ' + name : ''}.`
 }
 
-export const PERIOD_LABELS = {
+const PERIOD_LABELS = {
   today: 'Today',
   yesterday: 'Yesterday',
   'this-week': 'This week',
@@ -37,7 +37,7 @@ function daysBefore(now: Date, then: Date): number {
 }
 
 /**
- * The sidebar and summaries use the last message's local date. Weeks begin on Monday,
+ * The sidebar uses the last message's local date. Weeks begin on Monday,
  * with yesterday always shown separately. Today is also home, even before the first chat.
  */
 export function groupThreads(threads: ThreadSummary[], now: Date): ChatGroup[] {

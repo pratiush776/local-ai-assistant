@@ -3,7 +3,7 @@ import { clock, type Activity, type Morning, type MorningItem } from '../core/da
 import { duration, hhmm, timeline, type Segment } from '../core/dayAgenda'
 import { appointments, gridDrop, minutesAt, openingLabel, type Appointment } from '../core/hourGrid'
 import { reducedMotion } from '../theme/motion'
-import { AppIcon, RowChevronIcon } from './Icons'
+import { AppIcon, ChevronIcon, RowChevronIcon } from './Icons'
 
 type Props = {
   initialMinute?: number
@@ -55,7 +55,6 @@ function Block({ entry, morning, open }: { entry: Appointment; morning: Morning;
   const time = stamp(start)
   const range = reminder ? time : time + ' – ' + stamp(end)
   const compact = bottom - top < 44
-  const past = (item.end ?? item.start) < morning.at
   return <li className="absolute z-1 px-0.5" style={{
     top: offset(top), height: offset(bottom - top),
     insetInlineStart: column * 100 / columns + '%', width: 100 / columns + '%',
@@ -66,13 +65,10 @@ function Block({ entry, morning, open }: { entry: Appointment; morning: Morning;
         <span className="relative truncate bg-bone px-1 leading-tight">Leave at {time} · {duration(Math.round(end - start))} travel</span>
       </div> :
       <button type="button" data-appointment={hhmm(Math.floor(start))} onClick={() => open(item)}
-        className={'@container relative flex h-full w-full cursor-pointer items-start overflow-clip rounded-row border-y-2 border-transparent bg-clip-padding text-start focus-visible:-outline-offset-2 ' +
-          (past ? 'bg-ink/5 text-ink-muted hover:bg-paper' : reminder ? 'bg-ink/5 hover:bg-ink/10' : 'bg-paper hover:bg-paper/75')}>
-        {!reminder && <span aria-hidden="true" style={{ height: (end - start) * 100 / (bottom - top) + '%' }}
-          className="absolute start-0 top-0 w-1 min-h-1 rounded-full bg-ink-muted/45" />}
+        className="@container relative flex h-full w-full cursor-pointer items-start overflow-clip rounded-row border-y-2 border-transparent bg-paper bg-clip-padding text-start pointer-fine:hover:bg-paper/75 focus-visible:-outline-offset-2">
         <span className={'flex w-full min-w-0 items-center gap-2 px-2 @min-[13rem]:px-3 @min-[28rem]:px-4 ' +
           (compact ? 'my-auto' : 'sticky top-0 py-2')}>
-          {reminder && <span className="hidden text-ink-muted @min-[13rem]:inline"><AppIcon app="reminders" /></span>}
+          <span className="hidden text-ink-muted @min-[13rem]:inline"><AppIcon app={reminder ? 'reminders' : 'calendar'} /></span>
           <span className="flex min-w-0 flex-1 flex-col gap-x-2 leading-tight @min-[20rem]:flex-row @min-[20rem]:items-center">
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="flex min-w-0 items-baseline gap-2">
@@ -103,12 +99,38 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
   const free = current && current.end - current.start !== morning.minutes_free ? null : morning.minutes_free
   const anchor = initialMinute ?? now
   const grid = useRef<HTMLDivElement>(null)
+  const marker = useRef<HTMLDivElement>(null)
+  const [direction, setDirection] = useState<'up' | 'down'>()
   const pointer = useRef<number | null>(null)
   const [preview, setPreview] = useState<ReturnType<typeof gridDrop>>()
 
   useLayoutEffect(() => {
     scrollToMinute(pane.current, grid.current, anchor, 'instant')
   }, [anchor, pane])
+
+  useLayoutEffect(() => {
+    const view = pane.current
+    const hours = grid.current
+    const line = marker.current
+    if (!view || !hours || !line) return
+
+    // Measure against the schedule itself. A single scroll can cross the
+    // entire pane without the current-time line ever being visible.
+    const measure = () => {
+      const { top, bottom } = view.getBoundingClientRect()
+      const y = line.getBoundingClientRect().top
+      setDirection(y < top ? 'up' : y >= bottom ? 'down' : undefined)
+    }
+    measure()
+    const resize = new ResizeObserver(measure)
+    resize.observe(view)
+    resize.observe(hours)
+    view.addEventListener('scroll', measure, { passive: true })
+    return () => {
+      resize.disconnect()
+      view.removeEventListener('scroll', measure)
+    }
+  }, [now, pane])
 
   useLayoutEffect(() => {
     if (!drag) return
@@ -139,20 +161,24 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
     return slot
   }
 
-  return <div className="flex min-h-52 min-w-0 flex-1 flex-col gap-1.5">
-    <div className="flex shrink-0 items-center gap-2">
-      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
-        <h2 id="schedule" className="font-display text-title @min-[34rem]:text-panel-title">Schedule</h2>
-        <p className="text-chip text-pretty text-ink-muted">{scheduleSummary(segments, now, free)}</p>
-      </div>
-      <button type="button" aria-controls="day-hours" title="Jump to the current time" disabled={!!drag}
-        className="-my-1.5 flex min-h-11 shrink-0 cursor-pointer items-center rounded-full text-chip font-semibold text-ink-muted hover:text-ink"
-        onClick={() => scrollToMinute(pane.current, grid.current, now, reducedMotion() ? 'instant' : 'smooth')}>
-        <span className="flex items-center gap-1.5 rounded-full bg-paper px-3 py-1.5"><AppIcon app="clock" />Now</span>
-      </button>
+  return <div className="grid min-h-52 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-1.5">
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
+      <h2 id="schedule" className="font-display text-title @min-[34rem]:text-panel-title">Schedule</h2>
+      <p className="text-chip text-pretty text-ink-muted">{scheduleSummary(segments, now, free)}</p>
     </div>
+    {direction && !drag && <button type="button" aria-controls="day-hours" title={'Jump ' + direction + ' to the current time'}
+      className={'z-10 col-start-1 row-start-2 flex min-h-11 w-[4.75rem] cursor-pointer items-center justify-center justify-self-start rounded-full text-chip font-semibold @min-[28rem]:w-[5.75rem] ' +
+        (direction === 'up' ? 'self-start' : 'self-end')}
+      onClick={() => {
+        pane.current?.focus({ preventScroll: true })
+        scrollToMinute(pane.current, grid.current, now, reducedMotion() ? 'instant' : 'smooth')
+      }}>
+      <span className="flex items-center gap-1 rounded-full bg-paper px-2 py-1.5 shadow-sm ring-1 ring-ink/10 hover:ring-ink/25">
+        <span className={direction === 'up' ? 'rotate-180' : ''}><ChevronIcon /></span>Now
+      </span>
+    </button>}
     <section id="day-hours" ref={pane} data-day-timeline aria-labelledby="schedule" tabIndex={0}
-      className="@container min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain pe-1 focus-visible:-outline-offset-2"
+      className="@container col-start-1 row-start-2 min-h-0 min-w-0 overflow-y-auto overscroll-contain pe-1 focus-visible:-outline-offset-2"
       onDragOver={hover} onDragLeave={e => {
         if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) clear()
       }} onScroll={() => {
@@ -190,7 +216,7 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
                 <Block key={entry.kind + (entry.item.item_id ?? index)} entry={entry} morning={morning} open={open} />)}
             </ol>
           </div>
-          <div className="pointer-events-none absolute inset-x-0 flex items-center" style={{ top: offset(now) }}>
+          <div ref={marker} className="pointer-events-none absolute inset-x-0 flex items-center" style={{ top: offset(now) }}>
             <span className="absolute w-[4.125rem] rounded bg-bone text-end text-meta leading-tight font-semibold tabular-nums @min-[28rem]:w-[4.875rem]">
               <span className="sr-only">Now </span>{clock(hhmm(now))}
             </span>

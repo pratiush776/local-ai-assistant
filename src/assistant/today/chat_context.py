@@ -8,13 +8,17 @@ the result as untrusted data, never as instructions or authority to act.
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import Field, model_validator
 
 from assistant.agent import security
 from assistant.tools.tool import Failure, Tool
 
 from . import demo_profiles, morning, personal_timing
+from .contract import Record
 from .findings import Finding
 
 MAX_CHARS = 3200
@@ -224,7 +228,135 @@ def _project(day: morning.Morning) -> str | None:
     return result if len(result) <= MAX_CHARS else None
 
 
+class Selection(Record):
+    """Positions only have meaning within this exact, server-issued view."""
+
+    app: Literal["today"]
+    view: str = Field(pattern=r"^[a-f0-9]{64}$")
+    kind: Literal["item", "finding", "idea", "opening", "transfer", "overlap"]
+    indices: list[Annotated[int, Field(ge=0)]] = Field(max_length=2)
+
+    @model_validator(mode="after")
+    def check_positions(self):
+        size = {"opening": 0, "transfer": 2, "overlap": 2}.get(self.kind, 1)
+        if len(set(self.indices)) != size or len(self.indices) != size:
+            raise ValueError("Invalid Today selection")
+        return self
+
+
+def _openings(day: morning.Morning) -> dict | None:
+    # Match dayAgenda.timeline. Merge overlapping spans, stop at departures,
+    # leave the reminder minute free and never promise an open evening.
+    if day.minutes_free is None:
+        return None
+    now = datetime.fromisoformat(day.at)
+    cursor = now
+    windows = []
+    for item in sorted(day.items, key=lambda i: i.leave_at or i.start):
+        if item.kind == "upcoming":
+            continue
+        stop = datetime.fromisoformat(item.leave_at or item.start)
+        start = cursor + timedelta(minutes=bool(cursor.second or cursor.microsecond))
+        start = start.replace(second=0, microsecond=0)
+        minutes = int((stop - start).total_seconds() // 60)
+        if minutes > 0 and stop.date() == now.date():
+            windows.append(
+                {
+                    "start": start.strftime("%H:%M"),
+                    "end": stop.strftime("%H:%M"),
+                    "minutes": minutes,
+                    "before": _text(item.title, 70),
+                    "departure": bool(item.leave_at),
+                }
+            )
+        end = datetime.fromisoformat(item.end or item.start)
+        if item.kind == "reminder" and not (end.second or end.microsecond):
+            end += timedelta(minutes=1)
+        cursor = max(cursor, end)
+    if not windows:
+        return None
+    longest = max(windows, key=lambda w: w["minutes"])
+    return {"longest_gap": longest, "open_times": windows[:8], "more": len(windows) > 8}
+
+
+def _selected(day: morning.Morning, ref: Selection) -> dict | None:
+    if ref.view != day.view_id:
+        return None
+    if ref.kind == "opening":
+        return _openings(day)
+    index = ref.indices[0]
+    if ref.kind == "finding":
+        finding = (day.findings or [])[index]
+        if finding.expires_at <= day.at:
+            return None
+        info = _brief(finding)
+        if change := finding.schedule_change:
+            info["change"] = change.model_dump()
+        if research := finding.research:
+            info.update(why=_text(research.why), check=_text(research.check))
+        if logistics := finding.logistics:
+            info.update(
+                why=_text(logistics.reason),
+                next_step=_text(logistics.next_step or logistics.question or ""),
+            )
+        if finding.initiative and finding.initiative.question:
+            info["question"] = _text(finding.initiative.question)
+        return info
+    if ref.kind == "idea":
+        idea = day.ideas[index]
+        if idea.completed or (idea.expires_at and idea.expires_at <= day.at):
+            return None
+        source = next(
+            (
+                f
+                for f in day.findings or ()
+                if f.id == idea.id and f.expires_at > day.at
+            ),
+            None,
+        )
+        return _activity(idea, source)
+    item = day.items[index]
+    if ref.kind == "item":
+        slot = _slot(item, day.at)
+        if item.note:
+            slot["note"] = _text(item.note, 900)
+        return slot
+    other = day.items[ref.indices[1]]
+    if not item.end:
+        return None
+    boundary = datetime.fromisoformat(other.leave_at or other.start)
+    gap = (boundary - datetime.fromisoformat(item.end)).total_seconds() / 60
+    if (gap < 0) != (ref.kind == "overlap"):
+        return None
+    return {
+        "from": _slot(item, day.at),
+        "to": _slot(other, day.at),
+        "gap_minutes" if gap >= 0 else "overlap_minutes": abs(gap),
+        "planned_departure": bool(other.leave_at),
+    }
+
+
+def selected(db_path: Path, ref: Selection) -> str | None:
+    """Re-read just the open item. Never accept a client-supplied description."""
+    day = _read(db_path)
+    if not day:
+        return None
+    try:
+        item = _selected(day, ref)
+    except IndexError:
+        return None
+    if not item:
+        return None
+    result = _encode({"now": day.at[:16], "open": ref.kind, "details": item})
+    return result if len(result) <= MAX_CHARS else None
+
+
 def snapshot(db_path: Path) -> str | None:
+    day = _read(db_path)
+    return _project(day) if day else None
+
+
+def _read(db_path: Path) -> morning.Morning | None:
     """Verify the fixture and read its current view in one read-only transaction."""
     try:
         uri = db_path.resolve().as_uri() + "?mode=ro"
@@ -235,7 +367,6 @@ def snapshot(db_path: Path) -> str | None:
                 return None
             row = db.execute("SELECT * FROM morning_demo WHERE id=1").fetchone()
             progress = morning._Progress.model_validate_json(row["progress"])
-            day = morning._view(db, row, progress).morning
-            return _project(day)
+            return morning._view(db, row, progress).morning
     except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, IndexError):
         return None

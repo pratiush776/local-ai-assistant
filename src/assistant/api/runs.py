@@ -59,6 +59,7 @@ from assistant.conversations import record, titles
 from assistant.conversations import store as conversations
 from assistant.events import Event
 from assistant.models import gateway
+from assistant.today import chat_context
 from assistant.trace import recorder
 from assistant.voice.tts import DEFAULT_TTS, TTSConfig
 
@@ -409,7 +410,10 @@ class Runs:
         speak: bool = False,
         voice: TTSConfig = DEFAULT_TTS,
         attachments: Sequence[dict] = (),
-        screen: snapshot.Snapshot | snapshot.NoScreen | None = snapshot.NO_SCREEN,
+        screen: snapshot.Snapshot
+        | snapshot.NoScreen
+        | chat_context.Selection
+        | None = snapshot.NO_SCREEN,
     ) -> Run | str:
         """The run a message belongs to: the one `client_id` started on this thread
         (running, or still joinable), else a new turn answering `text` and the files it

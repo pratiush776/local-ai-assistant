@@ -179,6 +179,10 @@ export function DayDetails({ entry, update, morning, change, close, pick, showTi
         {event.update && event.location && event.location !== location &&
           <p className="text-row text-ink-muted">Your calendar still shows {event.location}.</p>}
       </div>}
+      {event?.note?.trim() && <section className="grid min-w-0 gap-1">
+        <h3 className={eyebrow}>Notes</h3>
+        <p className="text-row whitespace-pre-wrap [overflow-wrap:anywhere]">{event.note}</p>
+      </section>}
       {moved ? <TimeChange change={moved} at={morning.at} /> :
         !event && !linked && finding && <FindingBrief finding={finding} title={title} />}
       {idea && <div>
