@@ -905,6 +905,10 @@
       opacity var(--motion-fast) var(--ease-out) calc(var(--motion-island-open) * 0.4),
       transform 300ms var(--ease-out);
   }
+  .island-wrap[data-reopening] .island-content,
+  .island-wrap[data-reopening] .island-eyes {
+    transition-delay: 0s;
+  }
   .island-wrap[data-phase='open'][data-unfolding] .island-content {
     transition: opacity calc(var(--motion-island-unfold) / 3) var(--ease-out)
       calc(var(--motion-island-unfold) * 2 / 3);

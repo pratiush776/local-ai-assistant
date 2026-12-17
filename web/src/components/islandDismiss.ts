@@ -36,6 +36,9 @@ export function useIslandDismiss(
   useEffect(() => {
     if (!dismissable) return
     const outside = (target: EventTarget | null) => {
+      // Moving directly to another day detail replaces the selection on
+      // click. Starting a close on pointerdown makes the old panel flash.
+      if (island.current?.closest('[data-day]') && target instanceof Element && target.closest('[data-day-detail]')) return false
       // The message box: its field, its button, anything in its form.
       const box = document.getElementById(MESSAGE_FIELD_ID)?.closest('form')
       return (

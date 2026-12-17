@@ -145,7 +145,13 @@ export function useIsland<View extends IslandView>(
     // Reading the layout settles home as the start, where the island looks just as Splash
     // did; it grows from there on the next frame.
     void section.offsetWidth
-    const frame = requestAnimationFrame(() => setState((now) => ({ ...now, phase: 'open' })))
+    const frame = requestAnimationFrame(() => {
+      // A Today detail mounts through a portal after the shell. Measure
+      // again before starting the clip, even if ResizeObserver hasn't run.
+      const content = section.querySelector<HTMLElement>('.island-content')
+      if (content) writeHeight(section, content)
+      setState(now => now.phase === 'home' ? { ...now, phase: 'open' } : now)
+    })
     return () => cancelAnimationFrame(frame)
   }, [phase, splash])
 
@@ -154,7 +160,7 @@ export function useIsland<View extends IslandView>(
     const section = island.current
     let current = true
     void (section ? afterMorph(section) : Promise.resolve()).then(() => {
-      if (current) setState((now) => ({ ...now, phase: 'closed' }))
+      if (current) setState(now => now.phase === 'closing' ? { ...now, phase: 'closed' } : now)
     })
     return () => {
       current = false
@@ -170,7 +176,7 @@ export function useIsland<View extends IslandView>(
     void (section ? afterMorph(section) : Promise.resolve()).then(() => {
       if (!current) return
       foldedAt.current = performance.now()
-      setState((now) => ({ ...now, folded: true, shown: latest.current ?? now.shown }))
+      setState(now => now.phase === 'pill' ? { ...now, folded: true, shown: latest.current ?? now.shown } : now)
     })
     return () => {
       current = false
@@ -208,6 +214,13 @@ export function useIsland<View extends IslandView>(
   return { ...state, island }
 }
 
+// Hidden questions and empty portal slots have no layout yet. Retain
+// the last real height until the next visible panel can be measured.
+function writeHeight(section: HTMLElement, content: HTMLElement) {
+  const height = content.offsetHeight
+  if (height > 0) section.style.setProperty('--island-h', `${height}px`)
+}
+
 /**
  * Keeps the island's shown height (`--island-h` on its section, which its clip reads) at
  * the height of its content (`content`), which CSS holds between the floor and the cap.
@@ -224,8 +237,7 @@ export function useIslandHeight(
     const box = content.current
     const face = section?.querySelector<HTMLElement>('.island-face')
     if (!section || !box || !face) return
-    // Whole pixels, the same on every write: an unchanged height is no change of style.
-    const write = () => section.style.setProperty('--island-h', `${box.offsetHeight}px`)
+    const write = () => writeHeight(section, box)
     for (const layer of [section, face]) layer.style.transition = 'none'
     write()
     // Reading the clip settles the first height with no transition; then the rules' own.

@@ -467,3 +467,46 @@ test('an app covering a day selection supplies its own screen', async ({ page })
   await expect(page.getByPlaceholder('Message Splash')).toBeVisible()
   expect(await submitted(page)).toMatchObject({ app: 'clock' })
 })
+
+test('a detail measures the portal before opening even when the first resize notification is late', async ({ page }) => {
+  // Withhold only the content observer. The first frame must be correct
+  // independently of when the browser delivers resize notifications.
+  await page.addInitScript(() => {
+    window.ResizeObserver = class extends ResizeObserver {
+      override observe(target: Element, options?: ResizeObserverOptions) {
+        if (!target.matches('.island-content')) super.observe(target, options)
+      }
+    }
+  })
+  const card = await openToday(page)
+  await card.click()
+  const panel = page.locator('.island-wrap[data-phase=open] .island')
+  const size = await panel.evaluate(el => ({
+    clip: parseFloat(getComputedStyle(el).getPropertyValue('--island-h')),
+    body: el.querySelector<HTMLElement>('.island-content')!.offsetHeight,
+  }))
+  expect(size.body).toBeGreaterThan(0)
+  expect(size.clip).toBe(size.body)
+})
+
+test('switching details keeps the Island open and reversing a close reveals content immediately', async ({ page }) => {
+  const card = await openToday(page, { ideas })
+  await card.click()
+  const wrap = page.locator('.island-wrap')
+  await expect(wrap).toHaveAttribute('data-grown', '')
+  const next = page.getByRole('button', { name: /Study notes/ })
+  await next.hover()
+  await page.mouse.down()
+  await expect(wrap).toHaveAttribute('data-phase', 'open')
+  await page.mouse.up()
+  await expect(wrap.getByRole('heading', { name: 'Study notes' })).toBeVisible()
+  await expect(wrap).toHaveAttribute('data-grown', '')
+  // Reverse while the outgoing clip is still in flight.
+  await page.getByRole('button', { name: 'Close details' }).click()
+  await expect(wrap).toHaveAttribute('data-phase', 'closing')
+  await card.click()
+  await expect(wrap).toHaveAttribute('data-reopening', '')
+  await expect(wrap.locator('.island-content')).toHaveCSS('transition-delay', '0s')
+  await expect(wrap).toHaveAttribute('data-grown', '')
+  await expect(wrap.getByRole('heading', { name: 'Open studio' })).toBeVisible()
+})

@@ -123,7 +123,7 @@ function Row({ title, line, timing, children, drag, onEnd, open }: {
       {open ? <RowChevronIcon /> : <ChevronIcon />}
     </span>
   </>
-  if (open) return <button type="button" onClick={open} {...trigger}
+  if (open) return <button type="button" data-day-detail="" onClick={open} {...trigger}
     className={`${card} ${trigger.className} w-full text-start focus-visible:-outline-offset-2`}>{face}</button>
   return (
     <details className={`group/row ${card}`} name="agenda-row">

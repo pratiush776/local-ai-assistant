@@ -57,3 +57,32 @@ test('calendar and reminder notes appear as plain text only in the matching Isla
   await expect(island.getByText('Bring a sketchbook.')).toBeVisible()
   await expect(island).not.toContainText('Use the side entrance.')
 })
+
+test('the current minute crosses a clickable event above the card without replacing hour labels', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' })
+  await page.route('**/v0/day?offset=0', async route => {
+    const response = await route.fetch()
+    const day: Day = await response.json()
+    const morning = day.morning!
+    morning.at = day.date + 'T09:04:00'
+    morning.items = [{ ...morning.items[0], start: day.date + 'T08:30:00', end: day.date + 'T10:00:00' }]
+    await route.fulfill({ json: day })
+  })
+  await page.goto('/today')
+  await page.getByRole('tab', { name: 'Schedule' }).click()
+  const pane = page.locator('[data-day-timeline]')
+  const line = pane.locator('[data-now-line]')
+  await expect(line).toBeInViewport()
+  await expect(line).toHaveCSS('border-top-style', 'dotted')
+  await expect(line).toHaveCSS('border-top-color', 'rgb(0, 0, 0)')
+  await expect(line).toHaveCSS('pointer-events', 'none')
+  await expect(line).toBeEmpty()
+  await expect(pane).not.toContainText('9:04')
+  await expect(pane.locator('[data-hour="09:00"] span').last()).toBeInViewport()
+  const card = pane.locator('[data-appointment="08:30"]')
+  const layer = await card.evaluate(el => Number(getComputedStyle(el.closest('li')!).zIndex))
+  expect(await line.evaluate(el => Number(getComputedStyle(el).zIndex))).toBeGreaterThan(layer)
+  const box = (await line.boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y + 1)
+  await expect(page.getByRole('heading', { name: 'Open studio' })).toBeVisible()
+})

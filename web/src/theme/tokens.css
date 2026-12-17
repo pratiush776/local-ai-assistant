@@ -11,6 +11,7 @@
   --ink: #1a1a1a;
   --ink-muted: #5f5c57;
   --amber: #d4861a;
+  --now-line: #000000;
   --bubble: #1a1a1a;
   --on-bubble: #fbfaf8;
   --danger: #b3261e;
@@ -26,6 +27,7 @@
   --ink: #ede8df;
   --ink-muted: #a9a49b;
   --amber: #e3a24c;
+  --now-line: #ede8df;
   --bubble: #33312d;
   --on-bubble: #ede8df;
   --danger: #f2857b;
@@ -86,7 +88,7 @@
   color-scheme: dark;
 }
 
-/* Tailwind's own palette is cleared, so only these eleven names exist as colour utilities. */
+/* Tailwind's own palette is cleared, so only these names exist as colour utilities. */
 @theme inline {
   --color-*: initial;
   --color-bone: var(--bone);
@@ -96,6 +98,7 @@
   --color-ink: var(--ink);
   --color-ink-muted: var(--ink-muted);
   --color-amber: var(--amber);
+  --color-now-line: var(--now-line);
   --color-bubble: var(--bubble);
   --color-on-bubble: var(--on-bubble);
   --color-danger: var(--danger);

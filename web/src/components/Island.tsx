@@ -38,6 +38,10 @@ export function Island({ ref, phase, unfolding, folded, label, fits = false, day
   const content = useRef<HTMLDivElement>(null)
   useIslandHeight(ref, content)
   const grown = useGrown(ref, phase)
+  // Reversing a close shortens the clip transition automatically. The
+  // full opening delay would leave the expanded Island blank.
+  const [from, setFrom] = useState(phase)
+  if (phase !== 'open' && phase !== from) setFrom(phase)
   // Splash cheering for a beat (`IslandCheer`): its eyes over the title, the droplets
   // drawn, until the eyes' own animation ends (index.css, `--motion-cheer`).
   const [cheering, setCheering] = useState(false)
@@ -48,6 +52,7 @@ export function Island({ ref, phase, unfolding, folded, label, fits = false, day
     <div
       className="island-wrap"
       data-phase={phase}
+      data-reopening={phase === 'open' && from === 'closing' ? '' : undefined}
       data-unfolding={unfolding ? '' : undefined}
       data-folded={folded ? '' : undefined}
       data-grown={grown ? '' : undefined}

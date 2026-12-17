@@ -10,6 +10,7 @@ colors:
   ink: "#1A1A1A"
   ink-muted: "#5F5C57"
   amber: "#D4861A"
+  now-line: "#000000"
   bubble: "#1A1A1A"
   on-bubble: "#FBFAF8"
   danger: "#B3261E"
@@ -22,6 +23,7 @@ colors-dark:
   ink: "#EDE8DF"
   ink-muted: "#A9A49B"
   amber: "#E3A24C"
+  now-line: "#EDE8DF"
   bubble: "#33312D"
   on-bubble: "#EDE8DF"
   danger: "#F2857B"
@@ -179,6 +181,7 @@ composer.
 | `ink` | `#1A1A1A` | Text, your bubble, the one filled button. |
 | `ink-muted` | `#5F5C57` | Secondary text. 5.7:1 on bone, 6.4:1 on paper. |
 | `amber` | `#D4861A` | The working dot. Nothing else. |
+| `now-line` | `#000000` | The dotted line over Schedule. |
 | `bubble` | `#1A1A1A` | Your message's bubble. |
 | `on-bubble` | `#FBFAF8` | The text in it. |
 | `danger` | `#B3261E` | Deleting: the word "Delete" in a chat's menu, and the fill of a Delete (or Erase) asked to confirm in the island (see A delete asked in place). |
@@ -198,6 +201,7 @@ pure white.
 | `ink` | `#1A1A1A` | `#EDE8DF` | A warm white. 14:1 on the page. |
 | `ink-muted` | `#5F5C57` | `#A9A49B` | 6.7:1 on the page, 6:1 on paper. |
 | `amber` | `#D4861A` | `#E3A24C` | A little lighter, to hold on the dark page. |
+| `now-line` | `#000000` | `#EDE8DF` | Matches the light ink on dark cards. |
 | `bubble` | `#1A1A1A` | `#33312D` | A quiet raised tone: the bubble is not the brightest thing on a dark page. |
 | `on-bubble` | `#FBFAF8` | `#EDE8DF` | 11:1 on the bubble. |
 | `danger` | `#B3261E` | `#F2857B` | Lighter, to read on dark paper. |
@@ -254,8 +258,8 @@ there is no uppercase and no letter-spaced label.
 - **Rhythm:** 2rem between turns; 0.875rem between an answer and its source tags.
 - **Composer:** the same 54rem column, pinned to the bottom of Today and each conversation. With a detail open, the placeholder identifies what Splash can answer about. Sending uses the item visible at that moment. Closing it keeps the draft and clears the reference.
 - **Today** opens at launch. The greeting and local date sit on the left, opposite a single lightly tinted pill for Overview and Schedule. The selected segment slides across the pill as the panel enters from the corresponding side. Swipe left for Schedule or right for Overview with one finger or a horizontal trackpad gesture. Vertical scrolling, drag placement and open Islands take priority. Reduced motion skips the slide. On small screens the date shortens and the tabs keep their labels. The compact header spans a wider row with extra space before the section heading. The [brief](../docs/today-brief.md) leads with changes and decisions, then highlights conflicts, tight transfers or useful gaps. Only rows with more to show open the Island. Related items are direct links under a divider. Their padded hover and the brief rows use the same faint paper tint. The information button explains missing overnight Mail coverage. Failed checks remain in the brief. Up next comes before Suggested. Both cards share the composer’s edges and use message-sized titles. Up next shows the countdown to a departure, start or end alongside the calendar time. Suggested pairs the duration with a short rationale or summary. A verified opening adds the estimated finish if started now and time left before the next commitment. The day scrolls above the composer. Sending the first message opens a conversation.
-- **Schedule** opens at the current time or the hour selected from a brief detail. Its heading summarizes the current opening or active commitment. When the clock line leaves the pane, Now sits in the time gutter at the edge nearest that line and returns focus to the hours. Events and reminders share a card style. Open the Island to read their notes. The grid retains a linear time scale for drag placement and labels gaps where space allows. Proposed activities show current fit or a later candidate time. Two options fit without a carousel, with scroll controls reserved for overflow.
-- **Splash** stays at the top centre, follows the message field and shows when a turn is running. The island takes this same position for day details, questions and apps. An outside click or tap closes it. Typing in the composer keeps it open.
+- **Schedule** opens at the current time or the hour selected from a brief detail. Its heading summarizes the current opening or active commitment. A dotted line marks the current minute above cards. The time stays in the day header. When the line leaves the pane, Now sits in the time gutter at the edge nearest that line and returns focus to the hours. Events and reminders share a card style. Open the Island to read their notes. The grid retains a linear time scale for drag placement and labels gaps where space allows. Proposed activities show current fit or a later candidate time. Two options fit without a carousel, with scroll controls reserved for overflow.
+- **Splash** stays at the top centre, follows the message field and shows when a turn is running. The island takes this same position for day details, questions and apps. An outside click or tap closes it. Typing in the composer keeps it open. The Island measures its content before expanding. Switching between day details keeps the shell open. Reversing a close restores the content immediately.
 - **Density:** low in the conversation, compact in the list (2.75rem rows, 3rem in a
   narrow window).
 
@@ -373,7 +377,7 @@ Top to bottom, each part with room around it:
 
 1. **The head:** the wordmark, and at its right one ghost circle that closes the panel
    (the sheet: its close button). Nothing else.
-2. **Today** stays at the top while the conversations scroll. The entire row, including the trailing plus, opens the combined day and new conversation. Its threads stay visible just below it, grouped by a slight indent.
+2. **Today** stays at the top while the conversations scroll. The entire row, including the trailing plus, opens the combined day and new conversation. The row has no border or selected fill. Reopening it returns to Overview and keeps the composer draft. Its threads stay visible just below it. Each expanded group has a faint vertical line beside the indented conversations.
 3. **Yesterday, This week, Last week and Earlier** appear when they have conversations. The last message determines the local date, with weeks starting Monday and Yesterday shown separately. Each heading toggles its own chats in place. Groups start expanded and remember their own settings on this device.
 4. **Apps** stays above the privacy label and Settings. It opens the same drawer as pressing Splash.
 

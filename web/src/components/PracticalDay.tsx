@@ -136,7 +136,7 @@ function Brief({ morning, remaining, insights, open }: {
           const row = 'flex min-h-11 w-full items-start gap-2.5 px-2 py-2 text-start text-message @min-[34rem]:gap-3 @min-[34rem]:py-2.5 @min-[34rem]:text-body'
           return <li key={entryKey(entry)} className="-mx-2">
             {'version' in entry && !hasDetail(entry) ? <div className={row}>{body}</div> :
-              <button type="button" onClick={() => open(entry)}
+              <button type="button" data-day-detail="" onClick={() => open(entry)}
                 className={`${row} group cursor-pointer rounded-row pointer-fine:hover:bg-paper/50 focus-visible:-outline-offset-2`}>
                 {body}
                 <span className="ms-auto mt-1 shrink-0 text-ink-muted transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
@@ -151,7 +151,7 @@ function Brief({ morning, remaining, insights, open }: {
           {context.map(item => (
             <li key={entryKey(item)} className="-mx-2 min-w-0">
               {!hasDetail(item) ? <p className="px-2 py-2 text-row text-ink-muted">{contextLine(item)}</p> :
-              <button type="button" onClick={() => open(item)}
+              <button type="button" data-day-detail="" onClick={() => open(item)}
                 className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-row px-2 py-2 text-start text-row font-medium text-ink-muted pointer-fine:hover:bg-paper/50 focus-visible:-outline-offset-2">
                 <span className="min-w-0 text-pretty">{contextLine(item)}</span>
                 <span className="shrink-0 transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
@@ -196,7 +196,7 @@ function Card({ label, icon, entry, timing, line, open, interval, note }: {
   line?: string | null; open: Open; interval?: string; note?: string
 }) {
   return (
-    <button type="button" onClick={() => open(entry)}
+    <button type="button" data-day-detail="" onClick={() => open(entry)}
       className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-card bg-paper px-3.5 py-3 text-start text-chip focus-visible:-outline-offset-2 pointer-fine:hover:bg-paper/70 @min-[38rem]:gap-4 @min-[38rem]:px-5 @min-[38rem]:py-4">
       <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 @min-[38rem]:flex-nowrap @min-[38rem]:gap-4">
         <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ink-muted @min-[38rem]:w-32 @min-[38rem]:shrink-0">

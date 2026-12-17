@@ -5,7 +5,7 @@ import { cssTimeMs } from '../src/theme/motion'
 
 const SRC = join(import.meta.dirname, '..', 'src')
 const TOKENS = join(SRC, 'theme', 'tokens.css')
-const NAMES = ['bone', 'paper', 'tint', 'rule', 'ink', 'ink-muted', 'amber', 'bubble', 'on-bubble', 'danger', 'on-danger']
+const NAMES = ['bone', 'paper', 'tint', 'rule', 'ink', 'ink-muted', 'amber', 'now-line', 'bubble', 'on-bubble', 'danger', 'on-danger']
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -38,7 +38,7 @@ describe('the Token Rule', () => {
     expect(offences).toEqual([])
   })
 
-  it('tokens.css gives the eleven tokens a value in both themes', () => {
+  it('tokens.css gives all page tokens a value in both themes', () => {
     const css = readFileSync(TOKENS, 'utf8')
     const block = (selector: string) => {
       const start = css.indexOf(selector)

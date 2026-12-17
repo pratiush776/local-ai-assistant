@@ -56,7 +56,8 @@ describe('conversation navigation', () => {
 
   it('links the whole Today bar and makes only older headings expandable', () => {
     const html = panel('/today', 'panel')
-    expect(html).toMatch(/aria-current="page"[^>]*href="\/today"[^>]*>.*Today<span[^>]*><svg.*<\/span><\/a>/)
+    expect(html).not.toContain('aria-current="page"')
+    expect(html).toMatch(/href="\/today"[^>]*>.*Today<span[^>]*><svg.*<\/span><\/a>/)
     expect(html).toMatch(/href="\/c\/A".*Collapse Yesterday.*href="\/c\/B"/)
     expect(html).not.toMatch(/Collapse Today|Expand Today|href="\/history\//)
     expect(html.match(/aria-expanded="true"/g)).toHaveLength(1)

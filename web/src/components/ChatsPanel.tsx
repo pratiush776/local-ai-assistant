@@ -1,5 +1,5 @@
 import { useId, useSyncExternalStore, type ReactNode } from 'react'
-import { Link, NavLink, useMatch } from 'react-router'
+import { Link, useMatch } from 'react-router'
 import { chatTitle, type ChatGroup } from '../core/time'
 import type { ThreadSummary } from '../core/types'
 import { useAnswering, usePendingMessage } from '../services'
@@ -94,16 +94,16 @@ function PeriodSection({ group, openId, size, sheet, onChoose }: {
     <section className="contents">
       <h2 className={today ? 'sticky top-0 z-10 bg-paper py-1' : 'py-1'}>
         {today ? (
-          <NavLink
+          <Link
             to="/today"
             onClick={onChoose}
             title="Start a conversation"
-            className={`flex cursor-pointer items-center gap-2 rounded-row bg-tint/60 px-3 font-semibold ring-1 ring-rule aria-[current=page]:bg-tint aria-[current=page]:font-bold aria-[current=page]:ring-ink-muted/40 pointer-fine:hover:ring-ink-muted/60 pointer-fine:active:bg-tint ${size}`}
+            className={`flex cursor-pointer items-center gap-2 rounded-row px-3 font-semibold ${ROW_HOVER} pointer-fine:active:bg-tint ${size}`}
           >
             <TodayIcon />
             {label}
             <span className="ms-auto"><PlusIcon /></span>
-          </NavLink>
+          </Link>
         ) : (
           <button
             type="button"
@@ -120,7 +120,7 @@ function PeriodSection({ group, openId, size, sheet, onChoose }: {
           </button>
         )}
       </h2>
-      <div id={listId} hidden={!expanded} className="ms-3 space-y-0.5">
+      <div id={listId} hidden={!expanded} className="relative ms-6 space-y-0.5 before:pointer-events-none before:absolute before:inset-y-2 before:-start-1 before:w-px before:bg-ink/10 empty:before:hidden">
         {expanded && threads.map((thread) => (
           <ChatRow
             key={thread.thread_id}

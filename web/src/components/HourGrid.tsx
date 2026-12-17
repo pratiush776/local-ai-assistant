@@ -43,7 +43,9 @@ function scheduleSummary(segments: Segment[], now: number, free: number | null) 
 function scrollToMinute(pane: HTMLElement | null, grid: HTMLElement | null, minute: number, behavior: ScrollBehavior) {
   if (!pane || !grid) return
   const scale = grid.clientHeight / 1440
-  pane.scrollTo({ top: Math.max(0, (minute - 18) * scale), behavior })
+  // Leave clearance below the sticky two-line event title when jumping
+  // into a long appointment so the dotted line starts below its text.
+  pane.scrollTo({ top: Math.max(0, (minute - 32) * scale), behavior })
 }
 
 function Block({ entry, morning, open }: { entry: Appointment; morning: Morning; open: Props['open'] }) {
@@ -64,7 +66,7 @@ function Block({ entry, morning, open }: { entry: Appointment; morning: Morning;
         <span className="absolute inset-x-0 bottom-0 rounded-t-row bg-ink/5" style={{ height: offset(end - start) }} />
         <span className="relative truncate bg-bone px-1 leading-tight">Leave at {time} · {duration(Math.round(end - start))} travel</span>
       </div> :
-      <button type="button" data-appointment={hhmm(Math.floor(start))} onClick={() => open(item)}
+      <button type="button" data-day-detail="" data-appointment={hhmm(Math.floor(start))} onClick={() => open(item)}
         className="@container relative flex h-full w-full cursor-pointer items-start overflow-clip rounded-row border-y-2 border-transparent bg-paper bg-clip-padding text-start pointer-fine:hover:bg-paper/75 focus-visible:-outline-offset-2">
         <span className={'flex w-full min-w-0 items-center gap-2 px-2 @min-[13rem]:px-3 @min-[28rem]:px-4 ' +
           (compact ? 'my-auto' : 'sticky top-0 py-2')}>
@@ -193,7 +195,7 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
           {hours.map(min => <div key={min} data-hour={hhmm(min)} aria-hidden="true"
             className="pointer-events-none absolute inset-x-0 h-24 text-meta leading-tight tabular-nums text-ink-muted" style={{ top: offset(min) }}>
             <span className={gutter + ' border-t border-ink/10'} />
-            <span className={'absolute w-[4.125rem] -translate-y-1/2 text-end @min-[28rem]:w-[4.875rem] ' + (Math.abs(min - now) < 10 ? 'sr-only' : '')}>
+            <span className="absolute w-[4.125rem] -translate-y-1/2 text-end @min-[28rem]:w-[4.875rem]">
               {stamp(min)}
             </span>
           </div>)}
@@ -216,14 +218,8 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
                 <Block key={entry.kind + (entry.item.item_id ?? index)} entry={entry} morning={morning} open={open} />)}
             </ol>
           </div>
-          <div ref={marker} className="pointer-events-none absolute inset-x-0 flex items-center" style={{ top: offset(now) }}>
-            <span className="absolute w-[4.125rem] rounded bg-bone text-end text-meta leading-tight font-semibold tabular-nums @min-[28rem]:w-[4.875rem]">
-              <span className="sr-only">Now </span>{clock(hhmm(now))}
-            </span>
-            <div className={gutter + ' flex items-center border-t border-amber'}>
-              <span className="absolute -start-1 size-2 rounded-full bg-amber" />
-            </div>
-          </div>
+          <div ref={marker} data-now-line="" aria-hidden="true" style={{ top: offset(now) }}
+            className={gutter + ' pointer-events-none z-2 border-t-2 border-dotted border-now-line'} />
           {drag && preview && <div data-preview={hhmm(preview.start)}
             className={gutter + ' pointer-events-none z-10 flex min-h-10 items-start gap-2 rounded-row bg-paper px-3 py-2 text-chip shadow-sm ring-1 ' +
               (preview.error ? 'text-danger ring-danger' : 'ring-ink-muted')}
