@@ -414,6 +414,9 @@ class Runs:
         | snapshot.NoScreen
         | chat_context.Selection
         | None = snapshot.NO_SCREEN,
+        edit: bool = False,
+        animate: bool = False,
+        region: tuple[float, float, float, float] | None = None,
     ) -> Run | str:
         """The run a message belongs to: the one `client_id` started on this thread
         (running, or still joinable), else a new turn answering `text` and the files it
@@ -454,6 +457,8 @@ class Runs:
                 settings=settings(),
                 attachments=attachments,
                 screen=screen,
+                **({"edit": True, "region": region} if edit else {}),
+                **({"animate": True} if animate else {}),
                 db_path=self.db_path,
             )
         self._begin(run, stream)

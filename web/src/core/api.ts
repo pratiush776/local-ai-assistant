@@ -19,6 +19,7 @@ import type {
   ModelSwitch,
   OAuthClient,
   OpenItems,
+  PictureIntent,
   PictureJob,
   Ref,
   SaveResult,
@@ -35,6 +36,7 @@ import type {
 } from './types'
 import type { Day, DayChange, FindingSource, MorningAction } from './day'
 import type { VoiceTimings } from './stopwatch'
+import { pictureIntent } from './pictures'
 
 export interface FindingReply {
   answer: string
@@ -162,8 +164,12 @@ export function readJob(item: unknown): Job | null {
   const attachment = isAttachment(job.attachment)
     ? { id: job.attachment.id, kind: job.attachment.kind, media_type: job.attachment.media_type }
     : null
+  const ids = job.source_ids
   const shared = {
     id: job.id,
+    ...(Array.isArray(ids) && ids.length && ids.every(id => typeof id === 'string' && id)
+      ? { source_ids: ids }
+      : {}),
     state,
     step: count(job.step),
     steps: count(job.steps),
@@ -538,6 +544,7 @@ export function createApi(base: string) {
       speak?: boolean,
       attachments: string[] = [],
       screen: MessageScreen | null = null,
+      intent?: PictureIntent,
     ) =>
       fetch(url(`${thread(id)}/messages`), {
         method: 'POST',
@@ -547,6 +554,7 @@ export function createApi(base: string) {
           client_id: clientId,
           ...(speak ? { speak: true } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
+          ...(attachments.length > 0 && pictureIntent(intent)),
           screen,
         }),
       }),

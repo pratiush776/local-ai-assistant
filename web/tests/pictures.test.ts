@@ -1,15 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApi } from '../src/core/api'
+import { createApi, readJob } from '../src/core/api'
 import { LiveTurns } from '../src/core/live'
-import { isPictureType, LARGEST_BYTES, LONGEST_SIDE, shrunkSize } from '../src/core/pictures'
+import { isPictureType, LARGEST_BYTES, LONGEST_SIDE, shrunkSize, pictureHistory } from '../src/core/pictures'
 import { LocalPictures, NOT_A_PICTURE, TOO_MANY, Tray, UNREADABLE, UPLOAD_FAILED, type TrayHooks } from '../src/core/tray'
 import type { Attachment } from '../src/core/types'
+import { WaitingMessages } from '../src/core/waiting'
 import { sse, streamOf } from './helpers'
 
 describe('the resize rule', () => {
-  it('is the two numbers of the brief', () => {
-    expect(LONGEST_SIDE).toBe(1568)
-    expect(LARGEST_BYTES).toBe(2 * 1024 * 1024)
+  it('keeps phone photos at original size up to the upload limit', () => {
+    expect(LONGEST_SIDE).toBe(4096)
+    expect(LARGEST_BYTES).toBe(5 * 1024 * 1024)
+    expect(shrunkSize(4032, 3024, LARGEST_BYTES)).toBeNull()
   })
 
   it('leaves a picture as it is when its longer side and its file are within both', () => {
@@ -17,13 +19,13 @@ describe('the resize rule', () => {
     expect(shrunkSize(800, 1568, 10_000)).toBeNull()
   })
 
-  it('draws a picture longer than 1568 at 1568 on its longer side, keeping its shape', () => {
-    expect(shrunkSize(4032, 3024, 10_000)).toEqual({ width: 1568, height: 1176 })
-    expect(shrunkSize(1000, 3136, 10_000)).toEqual({ width: 500, height: 1568 })
-    expect(shrunkSize(1569, 10, 10_000)).toEqual({ width: 1568, height: 10 })
+  it('preserves aspect ratio for images beyond the maximum side', () => {
+    expect(shrunkSize(6144, 3072, 10_000)).toEqual({ width: 4096, height: 2048 })
+    expect(shrunkSize(1000, 8192, 10_000)).toEqual({ width: 500, height: 4096 })
+    expect(shrunkSize(4097, 10, 10_000)).toEqual({ width: 4096, height: 10 })
   })
 
-  it('saves a file over 2 MB again even when its sides are short, at its own size', () => {
+  it('saves a file over 5 MB again even when its sides are short, at its own size', () => {
     expect(shrunkSize(1200, 900, LARGEST_BYTES + 1)).toEqual({ width: 1200, height: 900 })
   })
 
@@ -67,6 +69,45 @@ const attachment = (id: string): Attachment => ({ id, kind: 'image', media_type:
 const states = (tray: Tray) => tray.current().map((p) => p.state)
 
 describe('the tray', () => {
+  it('animates one source, replacing any edit region without adding references', () => {
+    const { tray, notices } = trayOf()
+    tray.reuse(attachment('a'), '/attachments/a')
+    tray.edit(tray.current()[0].key, [0, 0.5, 1, 1])
+    tray.animate()
+    tray.add([picture('b')])
+    expect(notices[0]).toContain('one picture')
+    const taken = tray.take()
+    expect(taken).toMatchObject({ animate: true, attachments: [attachment('a')] })
+    expect(taken.edit).toBeUndefined()
+    expect(taken.region).toBeUndefined()
+    taken.putBack()
+    tray.edit(tray.current()[0].key)
+    expect(tray.take().animate).toBeUndefined()
+  })
+
+  it('makes a selected attachment the source and binds the selection only to it', async () => {
+    const { tray, uploads, local, revoked } = trayOf()
+    tray.add([picture('a')])
+    await vi.waitFor(() => expect(uploads).toHaveLength(1))
+    uploads[0].resolve(attachment('a'))
+    await vi.waitFor(() => expect(tray.waiting).toBe(false))
+    tray.reuse(attachment('b'), '/attachments/b')
+    tray.edit(tray.current()[0].key, [0, 0.5, 1, 1])
+    tray.reuse(attachment('b'), '/attachments/b')
+    const taken = tray.take()
+    expect(taken.attachments.map(a => a.id)).toEqual(['b', 'a'])
+    expect(taken).toMatchObject({ edit: true, region: [0, 0.5, 1, 1] })
+    expect(local.get('b')).toBeUndefined()
+    taken.putBack()
+    tray.edit(tray.current()[1].key)
+    expect(tray.current()[0].attachment?.id).toBe('a')
+    expect(tray.current().map(p => p.region)).toEqual([undefined, undefined])
+    tray.remove(tray.current()[0].key)
+    expect(tray.current()[0].edit).toBeUndefined()
+    tray.clear()
+    expect(revoked).toEqual(['blob:a'])
+  })
+
   it('takes four pictures at most: the rest are not attached, and the line says why', async () => {
     const { tray, notices, uploads } = trayOf()
     tray.add([picture('a'), picture('b'), picture('c')])
@@ -193,6 +234,33 @@ describe('the pictures of a message sent from this page', () => {
 })
 
 describe('a message with pictures', () => {
+  it('includes the selected region and source across queued delivery', async () => {
+    const queue = new WaitingMessages()
+    queue.add('t', 'warm this up', { attachments: [attachment('a')], edit: true, region: [0, 0, 1, 0.8] })
+    const bodies: unknown[] = []
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(init.body as string))
+      return new Response(null, { status: 204 })
+    })
+    await queue.flush(async message => {
+      await createApi('').send('t', message.text, 'c', false, message.attachments.map(p => p.id), message.screen, message)
+      return 'started'
+    })
+    expect(bodies[0]).toMatchObject({ edit: true, region: [0, 0, 1, 0.8], attachments: ['a'] })
+  })
+
+  it('traces the current branch to the original without reference images or sibling edits', () => {
+    const turns = [{
+      user_attachments: [attachment('a'), attachment('b')],
+      reply_attachments: [],
+      jobs: [
+        readJob({ id: '1', kind: 'picture', state: 'done', attachment: attachment('c'), source_ids: ['a', 'b'] })!,
+        readJob({ id: '2', kind: 'picture', state: 'done', attachment: attachment('d'), source_ids: ['a'] })!,
+      ],
+    }]
+    expect(pictureHistory(attachment('e'), 'c', turns).map(p => p.id)).toEqual(['a', 'c', 'e'])
+  })
+
   afterEach(() => {
     vi.unstubAllGlobals()
   })

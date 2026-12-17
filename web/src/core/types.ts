@@ -136,7 +136,8 @@ export type FeatureName = 'voice' | 'pictures'
  */
 export interface Features {
   voice: { installed: boolean; on: boolean; state: VoiceReadiness }
-  pictures: { installed: boolean; on: boolean }
+  pictures: { installed: boolean; on: boolean; editing?: boolean }
+  video?: { installed: boolean }
 }
 
 /**
@@ -232,6 +233,8 @@ export interface DecisionRow {
 export interface Decision {
   request_id: string
   kind: DecisionKind
+  source_ids?: string[]
+  region?: EditRegion
   /** The question. */
   title: string
   /** The words of the yes button. */
@@ -305,6 +308,16 @@ export interface Attachment {
   media_type: string
 }
 
+/** Left, top, right and bottom, as fractions of the first picture's displayed dimensions. */
+export type EditRegion = [number, number, number, number]
+
+/** The first picture is the source. Only an edit can use references or a region. */
+export interface PictureIntent {
+  edit?: true
+  region?: EditRegion
+  animate?: true
+}
+
 /**
  * Where a job stands: `waiting` in line, `working` (step by step), or ended: `done`,
  * `failed`, `cancelled`.
@@ -314,6 +327,8 @@ export type JobState = 'waiting' | 'working' | 'done' | 'failed' | 'cancelled'
 /** What every job carries, a picture's or a video's (web/API.md, the job contract). */
 interface JobBase {
   id: string
+  /** For an edit or animation, the first id is the picture it was made from. */
+  source_ids?: string[]
   state: JobState
   /** The steps finished; a video's are counted across all its pieces. */
   step: number
@@ -398,7 +413,7 @@ export interface Source {
   search_result?: boolean
 }
 
-export interface Turn {
+export interface Turn extends PictureIntent {
   turn_id: string
   user: string
   /** The files attached to the person's message. */

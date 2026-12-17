@@ -110,6 +110,9 @@ class Card:
     not_done: str
     failed: str
     refs: tuple["Ref", ...] = ()
+    # Preview the exact input pictures, in order, for edit approvals only.
+    source_ids: tuple[str, ...] = ()
+    region: tuple[float, float, float, float] | None = None
 
 
 @dataclass(frozen=True)

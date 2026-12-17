@@ -155,8 +155,14 @@ WORDS = {
         "Checking the time…", "Checked the time", "Could not check the time"
     ),
     # each starts a job that makes it in the background
+    "edit_picture": Words(
+        "Starting your edit…", "Started your edit", "Could not start your edit"
+    ),
     "make_picture": Words(
         "Starting your picture…", "Started your picture", "Could not start your picture"
+    ),
+    "animate_picture": Words(
+        "Animating your picture…", "Started your video", "Could not start your video"
     ),
     "make_video": Words(
         "Starting your video…", "Started your video", "Could not start your video"

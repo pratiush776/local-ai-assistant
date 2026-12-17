@@ -9,7 +9,9 @@ tool use teaches the model to answer a request to act with a sentence.
 Four kinds of entry, the same four things a chat model's own conversation format has:
 
 ``user``
-    ``{"text", "surface"}``, and ``"attachments"`` when it carries files. `surface` is
+    ``{"text", "surface"}``, and ``"attachments"`` when it carries files. Explicit
+    media requests also store ``"edit"`` with optional normalized ``"region"``
+    or ``"animate"`` with one source picture for a retried message. `surface` is
     where the message came from ("gui", "cli", "voice", ...): any non-empty string.
     `attachments` are the files the message carries, in order, each ``{"id", "kind",
     "media_type"}`` (`attachments.described`; `kind` one of `attachments.KINDS`): never
@@ -201,7 +203,7 @@ _FIELDS: dict[str, dict[str, _Check]] = {
 _REQUEST_FIELDS: dict[str, _Check] = {"id": _NAME, "name": _NAME, "arguments": _OBJECT}
 # The fields a payload of a kind may hold besides its own, checked when present.
 _OPTIONAL: dict[str, dict[str, _Check]] = {
-    USER: {"attachments": _LIST},
+    USER: {"attachments": _LIST, "edit": _FLAG, "animate": _FLAG, "region": _LIST},
     ASSISTANT: {"attachments": _LIST},
 }
 _ATTACHMENT_FIELDS: dict[str, _Check] = {
@@ -269,6 +271,23 @@ def validate_payload(kind: str, payload: dict) -> None:
     )
     if "attachments" in payload:
         _check_attachments(payload["attachments"])
+    if kind == USER:
+        if payload.get("animate") and (
+            payload.get("edit")
+            or len(payload.get("attachments", [])) != 1
+            or not payload["text"].strip()
+        ):
+            raise RecordError("animation needs one source picture and instructions")
+        if payload.get("edit") and not (
+            payload.get("attachments") and payload["text"].strip()
+        ):
+            raise RecordError(
+                "an explicit edit needs a source picture and instructions"
+            )
+        if "region" in payload and not (
+            payload.get("edit") and files.valid_region(payload["region"])
+        ):
+            raise RecordError("a region needs an edit and valid picture bounds")
     if kind == ASSISTANT:
         for request in payload["requests"]:
             _check_fields("a tool request", request, _REQUEST_FIELDS)
@@ -360,6 +379,9 @@ def append_user(
     *,
     surface: str,
     attachments: Sequence[dict] = (),
+    edit: bool = False,
+    animate: bool = False,
+    region: files.Region | None = None,
     now: str | None = None,
     db_path: Path = APP_DB_PATH,
 ) -> Entry:
@@ -370,6 +392,12 @@ def append_user(
     there by its picture (`attachments.MARKER`)."""
     stamp = now or _now()
     payload = _with_attachments({"text": text, "surface": surface}, attachments)
+    if edit:
+        payload["edit"] = True
+    if animate:
+        payload["animate"] = True
+    if region is not None:
+        payload["region"] = list(region)
     with store.connect(db_path) as db:
         entry = _insert(db, thread_id, turn_id, USER, payload, stamp)
         shown = text

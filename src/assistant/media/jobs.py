@@ -28,6 +28,10 @@ which is the job's progress (`step` of `steps`), and the worker keeps the moment
 ended (`step_ends`): it is not asked for a picture of each step, which costs several
 times the drawing itself.
 
+An edit or a video made from a picture keeps the ordered source ids and the hashes
+of the approved bytes. The worker rechecks the bytes and gives the engine only
+private copies. A video anchors just its first piece to the selected picture.
+
 A video is made inside the app's keeper (`keeper.Keeper.making`), which first puts the
 chat models and the voice away for the memory; a video job cancelled or deleted before
 they are put away ends there. A picture is drawn inside the keeper the same way when
@@ -70,8 +74,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from assistant import machine
+from assistant import machine, picture_ops
 from assistant.conversations import attachments
+from assistant.media import editing
 
 if TYPE_CHECKING:
     from assistant.media.keeper import Keeper
@@ -104,6 +109,9 @@ UNFINISHED = ("waiting", "working")
 PICTURE_TYPE = "image/png"  # what the engine writes
 VIDEO_TYPE = "video/mp4"  # what the video engine writes, and a joined video is
 TIME_LIMIT_SECONDS = 600  # a job working longer is stopped and failed
+EDIT_LIMIT_SECONDS = (
+    1800  # full editing schedule, also bounded by time without progress
+)
 PIECE_LIMIT_SECONDS = 900  # a video piece taking longer is stopped and its job failed
 POLL_SECONDS = 0.2  # how often the worker looks at its job while the engine works
 HOLD_SECONDS = 0.5  # how often the worker asks again whether a held job may start
@@ -132,11 +140,17 @@ _STEP_ENDS = "step_ends TEXT NOT NULL DEFAULT '[]'"  # a JSON list of seconds
 _STAGE = "stage TEXT NOT NULL DEFAULT 'waiting'"
 _HELD = "held TEXT"  # one of `HOLDS` while the job is held; NULL when it is not
 _DONE_LINE = "done_line TEXT"  # one of `SAID_DONE`, once the job is done
+_SOURCE_IDS = "source_ids TEXT NOT NULL DEFAULT '[]'"
+_SOURCE_HASHES = "source_hashes TEXT NOT NULL DEFAULT '[]'"
+_REGION = "region TEXT"
 _ADDED = {
     "step_ends": _STEP_ENDS,
     "stage": _STAGE,
     "held": _HELD,
     "done_line": _DONE_LINE,
+    "source_ids": _SOURCE_IDS,
+    "source_hashes": _SOURCE_HASHES,
+    "region": _REGION,
 }
 
 # The sentence the person reads for each way a job fails.
@@ -144,6 +158,12 @@ FAILED = "The picture could not be made."
 NO_MEMORY = "There was not enough memory to make the picture."
 TOO_LONG = "The picture took too long and was stopped."
 RESTARTED = "Splash was restarted before the picture was finished."
+EDIT_FAILED = "The edit failed. Your original is unchanged."
+EDIT_NO_MEMORY = "There wasn't enough memory for this edit. Your original is unchanged."
+EDIT_TOO_LONG = "The edit took too long and was stopped. Your original is unchanged."
+EDIT_RESTARTED = (
+    "Splash restarted before the edit finished. Your original is unchanged."
+)
 VIDEO_FAILED = "The video could not be made."
 VIDEO_NO_MEMORY = "There was not enough memory to make the video."
 VIDEO_RESTARTED = "Splash was restarted before the video was finished."
@@ -238,6 +258,65 @@ class Job:
     stage: str = "waiting"
     held: str | None = None
     done_line: str | None = None
+    source_ids: tuple[str, ...] = ()
+    source_hashes: tuple[str, ...] = ()
+    region: attachments.Region | None = None
+
+    @property
+    def is_edit(self) -> bool:
+        return self.kind == KIND and bool(self.source_ids)
+
+
+def edit_usable(engine: machine.Pictures | None) -> bool:
+    """Whether reference-conditioned edits can run. Precise edits run locally
+    without an editing checkpoint."""
+    return editing.ready(editing.settings(engine))
+
+
+def _failed(job: Job) -> str:
+    if job.kind == VIDEO:
+        return VIDEO_FAILED
+    return EDIT_FAILED if job.source_ids else FAILED
+
+
+def _edit_steps(
+    engine: machine.Pictures | None,
+    description: str,
+    source_ids: Sequence[str],
+    region: Sequence[float] | None,
+) -> int:
+    """One CPU step for an exact operation, otherwise the native model's schedule."""
+    if not description.strip() or len(description) > 4000 or "\x00" in description:
+        raise ValueError("Describe the edit in up to 4,000 characters.")
+    if region is not None and not attachments.valid_region(region):
+        raise ValueError("Select an area inside the picture.")
+    if len(source_ids) == 1 and picture_ops.precise(description, region):
+        return 1
+    edit = editing.settings(engine)
+    if edit is None or not editing.ready(edit):
+        raise ValueError(editing.UNAVAILABLE)
+    return edit.steps
+
+
+def edit_ready(
+    engine: machine.Pictures | None,
+    description: str,
+    source_ids: Sequence[str],
+    region: Sequence[float] | None = None,
+) -> str | None:
+    """Tell the user before showing a card if the change cannot run locally."""
+    try:
+        _edit_steps(engine, description, source_ids, region)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def source_hashes(
+    thread_id: str, source_ids: Sequence[str], *, db_path: Path
+) -> tuple[str, ...]:
+    """Bind an approval to the bytes of these pictures of this chat, in order."""
+    return editing.source_hashes(thread_id, source_ids, db_path=db_path)
 
 
 def usable(engine: machine.Pictures) -> bool:
@@ -288,6 +367,9 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 {_STAGE},
                 {_HELD},
                 {_DONE_LINE},
+                {_SOURCE_IDS},
+                {_SOURCE_HASHES},
+                {_REGION},
                 made_at       TEXT NOT NULL,
                 started_at    TEXT,
                 ended_at      TEXT,
@@ -322,7 +404,10 @@ def _now() -> str:
 
 def _job(row: sqlite3.Row) -> Job:
     values = {field.name: row[field.name] for field in fields(Job)}
-    values["step_ends"] = tuple(json.loads(values["step_ends"]))
+    for name in ("step_ends", "source_ids", "source_hashes"):
+        values[name] = tuple(json.loads(values[name]))
+    if values["region"] is not None:
+        values["region"] = tuple(json.loads(values["region"]))
     return Job(**values)
 
 
@@ -335,6 +420,9 @@ def make(
     *,
     db_path: Path,
     kind: str = KIND,
+    source_ids: tuple[str, ...] = (),
+    hashes: tuple[str, ...] = (),
+    region: attachments.Region | None = None,
 ) -> tuple[Job, int]:
     """A new ``waiting`` job for a picture of `description` at `size`, drawn in
     `steps` steps (its quality's), asked for in the turn `turn_id` of the chat
@@ -349,8 +437,8 @@ def make(
         job_id = secrets.token_hex(16)
         db.execute(
             "INSERT INTO media_jobs (id, thread_id, turn_id, kind, description, size, "
-            "seed, state, steps, made_at, held) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, 'turn')",
+            "seed, state, steps, made_at, held, source_ids, source_hashes, region) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, 'turn', ?, ?, ?)",
             (
                 job_id,
                 thread_id,
@@ -361,6 +449,9 @@ def make(
                 secrets.randbelow(2**31),
                 steps,
                 _now(),
+                json.dumps(source_ids),
+                json.dumps(hashes),
+                None if region is None else json.dumps(region),
             ),
         )
         row = db.execute("SELECT * FROM media_jobs WHERE id = ?", (job_id,)).fetchone()
@@ -425,8 +516,9 @@ def fail_unfinished(*, db_path: Path) -> int:
     with _connect(db_path) as db:
         changed = db.execute(
             "UPDATE media_jobs SET state = 'failed', ended_at = ?, "
-            "error = CASE kind WHEN ? THEN ? ELSE ? END WHERE state IN (?, ?)",
-            (_now(), VIDEO, VIDEO_RESTARTED, RESTARTED, *UNFINISHED),
+            "error = CASE WHEN kind = ? THEN ? WHEN source_ids != '[]' THEN ? "
+            "ELSE ? END WHERE state IN (?, ?)",
+            (_now(), VIDEO, VIDEO_RESTARTED, EDIT_RESTARTED, RESTARTED, *UNFINISHED),
         )
     shutil.rmtree(db_path.parent / SCRATCH, ignore_errors=True)
     return changed.rowcount
@@ -467,6 +559,8 @@ def page(job: Job, *, db_path: Path) -> dict:
         "held": job.held if job.state == "waiting" and ahead == 0 else None,
         "said": said(job),
     }
+    if job.source_ids:
+        shown["source_ids"] = list(job.source_ids)
     if job.kind == VIDEO:
         pieces = job.steps // PIECE_STEPS
         shown |= {
@@ -490,6 +584,8 @@ def said(job: Job) -> str | None:
         error = job.error or (VIDEO_FAILED if job.kind == VIDEO else FAILED)
         if not error.startswith("Splash"):
             error = error[:1].lower() + error[1:]
+        if job.is_edit:
+            return job.error or EDIT_FAILED
         return SAID_FAILED[job.kind].format(error=error)
     return None
 
@@ -865,14 +961,68 @@ class Worker:
         self._wake.set()
         return made
 
+    def _approved_hashes(
+        self, thread_id: str, ids: tuple[str, ...], hashes: Sequence[str] | None
+    ) -> tuple[str, ...]:
+        expected = source_hashes(thread_id, ids, db_path=self.db_path) if ids else ()
+        if hashes is not None and tuple(hashes) != expected:
+            raise ValueError(editing.MISSING)
+        return expected
+
+    def add_edit(
+        self,
+        thread_id: str,
+        turn_id: str,
+        description: str,
+        source_ids: Sequence[str],
+        *,
+        region: Sequence[float] | None = None,
+        hashes: Sequence[str] | None = None,
+    ) -> tuple[Job, int]:
+        """Queue an edit after approval. Reject changed or cross-chat inputs before
+        taking a place in line and check their bytes again at execution."""
+        ids = tuple(source_ids)
+        steps = _edit_steps(self.engine, description, ids, region)
+        if not ids:
+            raise ValueError(editing.MISSING)
+        expected = self._approved_hashes(thread_id, ids, hashes)
+        # MFLUX applies the pixel budget to each reference. Keep a set of
+        # references within about the same working memory as one larger photo.
+        size = "small" if len(ids) > 1 else "medium"
+        made = make(
+            thread_id,
+            turn_id,
+            description,
+            size,
+            steps,
+            db_path=self.db_path,
+            source_ids=ids,
+            hashes=expected,
+            region=None if region is None else tuple(region),
+        )
+        self._wake.set()
+        return made
+
     def add_video(
-        self, thread_id: str, turn_id: str, description: str, seconds: int
+        self,
+        thread_id: str,
+        turn_id: str,
+        description: str,
+        seconds: int,
+        *,
+        source_ids: Sequence[str] = (),
+        hashes: Sequence[str] | None = None,
     ) -> tuple[Job, int]:
         """`make` a video job of `description`, `seconds` long (one of the engine's
         `lengths`), and wake the worker for it. ValueError for a length the engine
-        does not offer, or with no video engine."""
+        does not offer, with no video engine or if a requested starting image
+        cannot be used. A text-only video has no source."""
         if self.video is None or seconds not in self.video.lengths:
             raise ValueError(f"no video of {seconds} seconds can be made")
+        ids = tuple(source_ids)
+        if len(ids) > 1:
+            raise ValueError("Choose one picture as the start of the video.")
+        expected = self._approved_hashes(thread_id, ids, hashes)
         steps = pieces(seconds, self.video) * PIECE_STEPS
         made = make(
             thread_id,
@@ -882,6 +1032,8 @@ class Worker:
             steps,
             db_path=self.db_path,
             kind=VIDEO,
+            source_ids=ids,
+            hashes=expected,
         )
         self._wake.set()
         return made
@@ -904,18 +1056,22 @@ class Worker:
                 continue  # cancelled or gone meanwhile: the next in line is asked about
             began = time.monotonic()
             folder = self.db_path.parent / SCRATCH / job.id
-            failed = VIDEO_FAILED if job.kind == VIDEO else FAILED
             try:
-                folder.mkdir(parents=True)
+                folder.mkdir(mode=0o700, parents=True)
                 if job.kind == VIDEO:
                     self._kept(job, folder, began, self._film)
+                elif job.source_ids:
+                    if job.steps == 1:
+                        self._edit(job, folder, began)
+                    else:
+                        self._kept(job, folder, began, self._edit)
                 elif self.engine.put_away:
                     self._kept(job, folder, began, self._draw)
                 else:
                     self._draw(job, folder, began)
             except Exception:
                 log.exception("the %s job %s failed", job.kind, job.id)
-                _fail(job.id, failed, _since(began), self.db_path)
+                _fail(job.id, _failed(job), _since(began), self.db_path)
             finally:
                 shutil.rmtree(folder, ignore_errors=True)
             self._ended(job.id)
@@ -954,6 +1110,44 @@ class Worker:
             if ready:
                 make(job, folder, began)
 
+    def _edit(self, job: Job, folder: Path, began: float) -> None:
+        """Always use the bytes pinned to the approved job. MFLUX runs offline in
+        the same cancellable process group as a new picture."""
+        try:
+            inputs = [
+                editing.checked(job.thread_id, key, digest, self.db_path)
+                for key, digest in zip(job.source_ids, job.source_hashes, strict=True)
+            ]
+        except ValueError:
+            _fail(job.id, editing.MISSING, _since(began), self.db_path)
+            return
+        if job.steps == 1:
+            try:
+                data = picture_ops.apply(inputs[0], job.description, region=job.region)
+            except ValueError as exc:
+                _fail(job.id, str(exc), _since(began), self.db_path)
+                return
+            self._keep(job, data, _since(began))
+            return
+        edit = editing.settings(self.engine)
+        if edit is None or not editing.ready(edit) or edit.steps != job.steps:
+            _fail(job.id, editing.UNAVAILABLE, _since(began), self.db_path)
+            return
+        resolution = max(32, round(self.engine.sizes[job.size] / 32) * 32)
+        try:
+            command = editing.prepare(
+                edit, folder, inputs, job.region, job.description, job.seed, resolution
+            )
+        except ValueError:
+            _fail(job.id, editing.INVALID, _since(began), self.db_path)
+            return
+        if self._stopping.is_set() or _state(job.id, self.db_path) != "working":
+            return
+        data = self._run_picture(job, folder, began, command)
+        if data is not None:
+            result = editing.finish(inputs[0], data, job.region)
+            self._keep(job, result, _since(began))
+
     def _draw(self, job: Job, folder: Path, began: float) -> None:
         """Have the engine draw the job's picture in `folder`, and end the job by how
         that went."""
@@ -987,6 +1181,14 @@ class Worker:
             "--output",
             str(final),
         ]
+        data = self._run_picture(job, folder, began, command)
+        if data is not None:
+            self._keep(job, data, _since(began))
+
+    def _run_picture(
+        self, job: Job, folder: Path, began: float, command: list[str]
+    ) -> bytes | None:
+        final = folder / "final.png"
         output = folder / "output.txt"
         with output.open("wb") as printed:
             process = subprocess.Popen(
@@ -1000,19 +1202,26 @@ class Worker:
             ended = self._watch(job, process, output, began)
         if ended != "exited":
             if ended == "time":
-                _fail(job.id, TOO_LONG, _since(began), self.db_path)
+                _fail(
+                    job.id,
+                    EDIT_TOO_LONG if job.source_ids else TOO_LONG,
+                    _since(began),
+                    self.db_path,
+                )
             return  # cancelled, gone with its chat, or the app is stopping
         if process.returncode == 0 and final.is_file():
-            self._keep(job, final.read_bytes(), _since(began))
-            return
+            return final.read_bytes()
         said = _tail(output)
         log.warning(
             "the picture engine failed on job %s (exit %s):\n%s",
             job.id,
             process.returncode,
-            said,
+            "edit output withheld" if job.source_ids else said,
         )
-        error = NO_MEMORY if _OUT_OF_MEMORY.search(said) else FAILED
+        if job.source_ids:
+            error = EDIT_NO_MEMORY if _OUT_OF_MEMORY.search(said) else EDIT_FAILED
+        else:
+            error = NO_MEMORY if _OUT_OF_MEMORY.search(said) else FAILED
         _fail(job.id, error, _since(began), self.db_path)
 
     def _watch(
@@ -1035,6 +1244,9 @@ class Worker:
         filming = job.kind == VIDEO
         limit = PIECE_LIMIT_SECONDS if filming else TIME_LIMIT_SECONDS
         deadline = time.monotonic() + limit
+        edit_deadline = began + EDIT_LIMIT_SECONDS
+        if job.is_edit:
+            deadline = min(edit_deadline, deadline)
         ends = [] if ends is None else ends
         first, shown = len(ends), None
         while True:
@@ -1047,6 +1259,10 @@ class Worker:
             if seen > len(ends):
                 ends.extend([_since(began)] * (seen - len(ends)))
                 changed |= {"step": seen, "step_ends": json.dumps(ends)}
+                if job.is_edit:
+                    # A native edit can have 40 steps instead of eight. Give it
+                    # more time while it progresses, never while stalled.
+                    deadline = min(edit_deadline, time.monotonic() + limit)
             if stage is not None and stage != shown:
                 shown = changed["stage"] = stage
             if changed:
@@ -1088,14 +1304,30 @@ class Worker:
                 return
             piece = folder / f"piece-{n + 1}.mp4"
             if n == 0:
+                width, height = video.width, video.height
+                anchor = []
+                if job.source_ids or job.source_hashes:
+                    frame = folder / "first.png"
+                    try:
+                        [key], [digest] = job.source_ids, job.source_hashes
+                        data = editing.checked(job.thread_id, key, digest, self.db_path)
+                        width, height = editing.video_frame(data, frame, width, height)
+                        del data
+                    except (ValueError, OSError):
+                        _fail(job.id, editing.MISSING, _since(began), self.db_path)
+                        return
+                    # LTX frame zero, full strength, pin the first latent and
+                    # skip the optional lossy H.264 round trip on the still.
+                    anchor = ["--image", str(frame), "0", "1.0", "replace", "0"]
                 command = [
                     *engine,
                     "generate",
                     *common,
+                    *anchor,
                     "-H",
-                    str(video.height),
+                    str(height),
                     "-W",
-                    str(video.width),
+                    str(width),
                     "-f",
                     str(_first_frames(video)),
                     "--frame-rate",
@@ -1141,7 +1373,7 @@ class Worker:
                     n + 1,
                     job.id,
                     process.returncode,
-                    said,
+                    "image-to-video output withheld" if job.source_ids else said,
                 )
                 error = VIDEO_NO_MEMORY if _OUT_OF_MEMORY.search(said) else VIDEO_FAILED
                 _fail(job.id, error, _since(began), self.db_path)
@@ -1167,7 +1399,7 @@ class Worker:
         if _state(job.id, self.db_path) != "working":
             return
         filming = job.kind == VIDEO
-        failed = VIDEO_FAILED if filming else FAILED
+        failed = _failed(job)
         try:
             saved = attachments.save(job.thread_id, data, db_path=self.db_path)
         except ValueError:
@@ -1186,7 +1418,11 @@ class Worker:
             )
             _fail(job.id, failed, seconds, self.db_path)
             return
-        line = pick(SAID_DONE[job.kind], _last_done_line(job, self.db_path))
+        line = (
+            "Your edit is ready."
+            if job.is_edit
+            else pick(SAID_DONE[job.kind], _last_done_line(job, self.db_path))
+        )
         done = _working(
             job.id,
             self.db_path,

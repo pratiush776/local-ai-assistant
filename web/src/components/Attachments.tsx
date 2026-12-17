@@ -1,8 +1,21 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import type { Attachment } from '../core/types'
+import { pictureHistory } from '../core/pictures'
 import { useServices } from '../services'
-import { CloseIcon } from './Icons'
+import { CloseIcon, DownloadIcon, KindIcon, PencilIcon } from './Icons'
+import { PictureActions } from './pictureActions'
+
+const ACTION = 'inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-meta font-semibold text-ink-muted pointer-fine:hover:text-ink'
+
+function Download({ src, picture }: { src: string; picture: Attachment }) {
+  const ext = picture.media_type.split('/')[1]
+  return (
+    <a href={src} download={`Splash-${picture.id}.${ext}`} className={ACTION}>
+      <DownloadIcon /> Save
+    </a>
+  )
+}
 
 interface Props {
   threadId: string
@@ -100,6 +113,8 @@ export function Picture({
   recorded,
   square,
   arriving,
+  result = false,
+  parent,
 }: {
   threadId: string
   attachment: Attachment
@@ -107,15 +122,36 @@ export function Picture({
   recorded: boolean
   square: boolean
   arriving: boolean
+  result?: boolean
+  parent?: string
 }) {
+  const { api } = useServices()
+  const actions = useContext(PictureActions)
   const src = usePictureSource(threadId, attachment.id, recorded)
   // Whether it came in on this screen is taken once: it keeps fading in when the chat is
   // read again and the picture is listed with the turn's attachments.
   const [fades] = useState(arriving)
   const [settled, setSettled] = useState(false)
   const hidden = fades && !settled
+  const [open, setOpen] = useState(false)
+  const [versions, setVersions] = useState<Attachment[]>([])
+  const [index, setIndex] = useState(0)
+  const afterClose = useRef<(() => void) | null>(null)
+  const current = versions[index] ?? attachment
+  const url = current.id === attachment.id ? src : api.attachmentUrl(threadId, current.id)
+  function show(next: boolean) {
+    if (next) {
+      afterClose.current = null
+      const history = pictureHistory(attachment, parent, actions?.turns ?? [])
+      setVersions(history)
+      setIndex(history.length - 1)
+    }
+    setOpen(next)
+  }
   return (
-    <Dialog.Root>
+    <Dialog.Root open={open} onOpenChange={show} onOpenChangeComplete={visible => {
+      if (!visible) afterClose.current?.()
+    }}>
       <Dialog.Trigger className="max-w-full cursor-pointer rounded-bubble">
         <img
           ref={(img) => {
@@ -127,21 +163,72 @@ export function Picture({
           alt={label}
           loading="lazy"
           decoding="async"
-          className={`block h-36 max-w-full rounded-bubble border border-rule bg-tint object-cover ${
+          className={`block h-36 max-w-full rounded-bubble border border-rule bg-tint object-contain ${
             square ? 'w-36' : 'w-auto min-w-16'
           } ${fades ? 'transition-opacity duration-(--motion-base) ease-out' : ''} ${hidden ? 'opacity-0' : ''}`}
         />
       </Dialog.Trigger>
+      {result && (
+        <div className="-ms-2.5 flex flex-wrap items-center">
+          {actions && (
+            <button type="button" className={ACTION} onClick={() => actions.edit(attachment)}>
+              <PencilIcon /> Edit
+            </button>
+          )}
+          {actions?.animate && (
+            <button type="button" className={ACTION} onClick={() => actions.animate?.(attachment)}>
+              <KindIcon kind="video" /> Animate
+            </button>
+          )}
+          {parent && <button type="button" className={ACTION} onClick={() => show(true)}>Compare</button>}
+          <Download src={src} picture={attachment} />
+        </div>
+      )}
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 bg-bone/80 transition-opacity duration-(--motion-base) ease-out data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:opacity-0" />
         {/* Grows into place as it fades in, from its own centre; leaves the same way, faster. */}
-        <Dialog.Popup className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:scale-96 data-starting-style:opacity-0">
+        <Dialog.Popup
+          finalFocus={() => !afterClose.current}
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:scale-96 data-starting-style:opacity-0"
+        >
           <Dialog.Title className="sr-only">{label}</Dialog.Title>
-          <img
-            src={src}
-            alt={label}
-            className="block h-auto max-h-[calc(100dvh-2rem)] w-auto max-w-[calc(100vw-2rem)] rounded-panel border border-rule bg-paper object-contain"
-          />
+          <div className="relative grid min-w-[min(16rem,90vw)] place-items-center">
+            <img
+              src={url}
+              alt={label}
+              className="block h-auto max-h-[calc(100dvh-10rem)] w-auto max-w-[calc(100vw-2rem)] rounded-panel border border-rule bg-paper object-contain"
+            />
+          </div>
+          <div className="mt-2 flex max-w-[calc(100vw-2rem)] flex-wrap items-center justify-center gap-x-2 rounded-card border border-rule bg-paper px-1.5 py-1">
+            {versions.length > 1 && (
+              <div className="flex max-w-full overflow-x-auto rounded-full bg-tint" role="group" aria-label="Picture versions">
+                {versions.map((version, i) => (
+                  <button
+                    key={version.id}
+                    type="button"
+                    aria-pressed={index === i}
+                    onClick={() => setIndex(i)}
+                    className={`${ACTION} shrink-0 aria-pressed:bg-ink aria-pressed:text-paper aria-pressed:hover:text-paper`}
+                  >
+                    {i === versions.length - 1 ? 'After' : i === versions.length - 2 ? 'Before' : i === 0 ? 'Original' : `Edit ${i}`}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-center">
+              {actions && (
+                <Dialog.Close className={ACTION} onClick={() => { afterClose.current = () => actions.edit(current) }}>
+                  <PencilIcon /> Edit
+                </Dialog.Close>
+              )}
+              {actions?.animate && (
+                <Dialog.Close className={ACTION} onClick={() => { afterClose.current = () => actions.animate?.(current) }}>
+                  <KindIcon kind="video" /> Animate
+                </Dialog.Close>
+              )}
+              <Download src={url} picture={current} />
+            </div>
+          </div>
           <Dialog.Close
             aria-label="Close"
             className="absolute top-2 right-2 grid size-11 cursor-pointer place-items-center rounded-full border border-rule bg-paper text-ink"
@@ -183,7 +270,7 @@ export function MediaPlayer({
         <video
           {...player}
           playsInline
-          className={failed ? 'hidden' : `block w-full rounded-bubble border border-rule bg-tint ${tile ? 'h-full aspect-[16/10]' : 'max-h-72'}`}
+            className={failed ? 'hidden' : `block w-full rounded-bubble border border-rule bg-tint object-contain ${tile ? 'h-full aspect-[16/10]' : 'max-h-72'}`}
         />
       )}
       {failed && (

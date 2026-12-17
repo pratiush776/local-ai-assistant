@@ -77,7 +77,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Collection, Generator, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -95,6 +95,7 @@ from assistant.agent import (
     file_citation,
     honesty,
     minute_budget,
+    picture_request,
     reliability,
     reminder_action,
     reminder_dates,
@@ -119,7 +120,7 @@ from assistant.models.local import sampling_for
 from assistant.storage import APP_DB_PATH
 from assistant.today import chat as today_chat
 from assistant.today import chat_context
-from assistant.tools import approval_guard, registry, spaces
+from assistant.tools import approval_guard, edits, registry, spaces
 from assistant.tools import pictures as picture_tools
 from assistant.tools import screen as screen_tool
 from assistant.tools import videos as video_tools
@@ -219,6 +220,8 @@ def instructions_for(model: str, *, core: str | None = None) -> str:
 NOT_AVAILABLE = "Tool '{name}' is not available in this run."
 DECLINED = "The user declined to run '{name}'."
 _DECLINED_CHANGE = {
+    edits.ANIMATE: "I didn’t start a video.",
+    edits.NAME: "I left the picture unchanged.",
     "add_reminder": "I didn't add that reminder.",
     "draft_email": "I didn't save that draft.",
     "update_draft": "I didn't change that draft.",
@@ -675,6 +678,14 @@ class _Held:
     line: str | None = None
 
 
+def _model_menu(scope: tuple[str, ...] | list[str] | None) -> list[dict]:
+    """Only a direct picture-to-video request can offer a first frame.
+    Keep ordinary text-to-video generation on its original tool."""
+    if scope is None and registry.get(edits.ANIMATE) is not None:
+        return registry.menu(registry.names() - {edits.ANIMATE})
+    return registry.menu(scope)
+
+
 @dataclass
 class _Turn:
     """One turn: where it lives and its settings, plus what this run of the loop has
@@ -774,7 +785,7 @@ class _Turn:
             ),
             None,
         )
-        menu = registry.menu(scope)
+        menu = _model_menu(scope)
         if self.named_reply or (
             self.file_draft and any(p["kind"] == "file" for p in self.sources)
         ):
@@ -996,6 +1007,9 @@ def run_turn(
     settings: Settings = DEFAULTS,
     requests: Sequence[dict] = (),
     attachments: Sequence[dict] = (),
+    edit: bool = False,
+    animate: bool = False,
+    region: files.Region | None = None,
     screen: snapshot.Snapshot
     | snapshot.NoScreen
     | chat_context.Selection
@@ -1006,7 +1020,9 @@ def run_turn(
     the message carries, as its record holds them (`record.append_user`): a model that
     sees pictures is sent its pictures, on this turn and every later one; a message with
     pictures sent while the model in use does not see them ends the turn with no model
-    call, ``stopped: "unsupported"`` (`UNSUPPORTED`). `screen` is what the message says
+    call, ``stopped: "unsupported"`` (`UNSUPPORTED`). Direct edit instructions, including
+    explicit `edit` with an optional `region` or `animate`, go to the media tool for
+    approval and never need a vision-capable chat model. `screen` is what the message says
     is on the person's screen (`snapshot.from_screen`): kept with the turn right after
     the message, and read by the model beside it while the turn lasts; a number in a
     reply names its rows. None is a page with nothing open: nothing is kept, and a
@@ -1073,10 +1089,29 @@ def run_turn(
             text,
             surface=surface,
             attachments=attachments,
+            **({"edit": True, "region": region} if edit else {}),
+            **({"animate": True} if animate else {}),
             db_path=db_path,
         )
         if shown is not None:
             snapshot.record(thread_id, turn.turn_id, shown, db_path=db_path)
+        # Only the person's message can take this route. Allow an explicit edit
+        # even with another item open, but never infer a follow-up across it.
+        scope = settings.tools
+        if not first_step and not chat_intent.chat_only(text):
+            action = picture_request.plan(
+                message,
+                turn.entries,
+                db_path,
+                selected=bool(shown or selection),
+                scope=scope,
+            )
+            if isinstance(action, str):
+                return turn, _coded_answer(turn, action)
+            if action:
+                turn.note("scope", {"tools": [action["name"]]})
+                turn.note("trust_eligible", {"addresses": []})
+                return turn, _advance(turn, planned=action)
         if (
             selection
             and surface == "web"
@@ -1104,7 +1139,6 @@ def run_turn(
                     f"{opening}{details}{closing}"
                 ),
             )
-        scope = settings.tools
         mail_reads = None
         today_enabled = (
             not turn.today_selection
@@ -1603,6 +1637,13 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
             "user_attachments": next(
                 (_attached(e) for e in own if e.kind == "user"), []
             ),
+            **{
+                key: e.payload[key]
+                for e in own
+                if e.kind == "user"
+                for key in ("edit", "region", "animate")
+                if key in e.payload
+            },
             "parts": _turn_parts(own, decisions, replaced),
             "reply_attachments": [
                 each for e in own if e.kind == "assistant" for each in _attached(e)
@@ -3034,8 +3075,17 @@ def _resolve(
             yield from _result(turn, request, said, is_error=True)
             continue
         own = turn.own_entries()
-        with snapshot.request(turn.thread_id, request["id"], turn.db_path):
+        with (
+            snapshot.request(turn.thread_id, request["id"], turn.db_path),
+            in_turn(turn.thread_id, turn.turn_id)
+            if name in edits.SOURCE_TOOLS
+            else nullcontext(),
+        ):
             refused = registry.check(name, args)
+            if name in edits.SOURCE_TOOLS and refused:
+                # A missing source or editing model is not permission to
+                # regenerate the picture or send it to the chat model.
+                turn.clarification = refused
             if refused is None and not turn.clarification:
                 if name in ("web_search", "web_fetch"):
                     turn.clarification = reliability.web_pause(own, name, args)
@@ -3373,8 +3423,18 @@ def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
     with (
         snapshot.request(turn.thread_id, request["id"], turn.db_path),
         approval_guard.preview() as preview,
+        in_turn(turn.thread_id, turn.turn_id)
+        if request["name"] in edits.SOURCE_TOOLS
+        else nullcontext(),
     ):
         decision = _decision(request, turn.own_entries(), turn.entries())
+    if request["name"] in edits.SOURCE_TOOLS and "target_version" not in preview:
+        turn.clarification = (
+            "I couldn’t read the first frame. Please attach the picture again."
+            if request["name"] == edits.ANIMATE
+            else edits.SELECT
+        )
+        return
     if turn.required_draft_version is not None and (
         preview.get("target_version") != turn.required_draft_version
     ):
@@ -3492,6 +3552,8 @@ def _decision(
         "failed": card.failed,
         "replaces": replaced["id"] if replaced is not None else None,
         "refs": [ref.page() for ref in card.refs],
+        **({"source_ids": list(card.source_ids)} if card.source_ids else {}),
+        **({"region": list(card.region)} if card.region else {}),
     }
 
 
@@ -3997,7 +4059,7 @@ def _read_ahead(
     built = builder.build(
         entries,
         instructions=instructions_for(model),
-        tools=registry.menu(settings.tools) or None,
+        tools=_model_menu(settings.tools) or None,
         profile="",
         settings=settings.context or context_settings(model),
         snapshots=snapshot.texts(entries, snapshot.render)[0],

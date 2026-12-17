@@ -27,12 +27,21 @@ for flag in ("--distilled", "--low-ram"):
 for flag in ("--model", "-p", "--seed", "-o"):
     parser.add_argument(flag, required=True)
 if mode == "generate":
+    parser.add_argument("--image", nargs=5)
     for flag in ("-H", "-W", "-f", "--frame-rate"):
         parser.add_argument(flag, required=True)
 else:
     for flag in ("-v", "--extend-frames"):
         parser.add_argument(flag, required=True)
 args = parser.parse_args(rest)
+if mode == "generate" and args.image:
+    from PIL import Image
+
+    path, index, strength, binding, crf = args.image
+    assert (index, strength, binding, crf) == ("0", "1.0", "replace", "0")
+    with Image.open(path) as frame:
+        assert frame.size == (int(args.W), int(args.H))
+        assert frame.mode == "RGB" and not frame.getexif()
 behaviour = os.environ.get("FAKE_VIDEO_MODE", "")
 pause = float(os.environ.get("FAKE_VIDEO_PAUSE", "0.01"))
 ffmpeg = shutil.which("ffmpeg")

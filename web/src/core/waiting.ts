@@ -1,8 +1,9 @@
 import type { SendResult } from './live'
-import type { Attachment, MessageScreen } from './types'
+import type { Attachment, MessageScreen, PictureIntent } from './types'
+import { pictureIntent } from './pictures'
 
 /** A message sent while Splash was away making a video: it waits to be posted to its chat. */
-export interface WaitingMessage {
+export interface WaitingMessage extends PictureIntent {
   readonly key: number
   readonly threadId: string
   readonly text: string
@@ -44,7 +45,7 @@ export class WaitingMessages {
   add(
     threadId: string,
     text: string,
-    options: { attachments?: Attachment[]; speak?: boolean; screen?: MessageScreen | null } = {},
+    options: PictureIntent & { attachments?: Attachment[]; speak?: boolean; screen?: MessageScreen | null } = {},
   ): void {
     this.lastKey += 1
     const message = {
@@ -52,6 +53,7 @@ export class WaitingMessages {
       threadId,
       text,
       attachments: options.attachments ?? [],
+      ...pictureIntent(options),
       speak: options.speak === true,
       screen: options.screen ?? null,
     }

@@ -23,6 +23,7 @@ import type { Voice, VoiceState } from './core/voice'
 import type { WaitingMessage, WaitingMessages } from './core/waiting'
 import { isActive, newestJob, POLL_MS } from './core/jobs'
 import { speaksReply } from './core/replies'
+import { pictureIntent } from './core/pictures'
 import { withoutMail } from './core/turn'
 import type {
   AppId,
@@ -350,6 +351,7 @@ export function useAwayFollower(): void {
       const result = await live.send(message.threadId, message.text, base, {
         ...replyVoice(message.threadId, message.speak),
         attachments: message.attachments,
+        ...pictureIntent(message),
         screen: message.screen,
       })
       if (result === 'started') await turnOver(live, message.threadId)

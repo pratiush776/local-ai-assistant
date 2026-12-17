@@ -4,11 +4,14 @@ import type { Decision, Outcome } from '../core/types'
 import { curve, motionMs } from '../theme/motion'
 import { AlertIcon, DoneIcon, KindIcon, ShieldIcon } from './Icons'
 import { WorkingLine } from './WorkingLine'
+import { useServices } from '../services'
+import { Selection } from './RegionPicker'
 
 /** How long a new card's live region stays empty before the question is put in it. */
 const ANNOUNCE_MS = 100
 
 interface Props {
+  threadId: string
   decision: Decision
   /** The outcome it is drawn with: `waiting` and `doing` are the card, the rest a receipt. */
   outcome: Outcome
@@ -37,6 +40,7 @@ interface Props {
  * declined, or whose change failed, settles into its receipt with nothing drawn.
  */
 export function DecisionCard({
+  threadId,
   decision,
   outcome,
   arriving,
@@ -100,6 +104,7 @@ export function DecisionCard({
     <div ref={place} className="grid">
       {(isCard || leaving) && (
         <Card
+          threadId={threadId}
           decision={decision}
           doing={(isCard ? outcome : drawn.outcome) === 'doing'}
           working={working}
@@ -129,7 +134,26 @@ const MOTION = {
   leaving: '',
 }
 
+function SourcePreview({ decision, threadId }: { decision: Decision; threadId: string }) {
+  const { api } = useServices()
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      {decision.source_ids?.map((id, index) => (
+        <div className="relative overflow-hidden rounded-row" key={id}>
+          <img
+            alt={decision.kind === 'video' ? 'Picture to animate' : index === 0 ? 'Picture to edit' : `Reference ${index}`}
+            src={api.attachmentUrl(threadId, id)}
+            className={index === 0 ? 'max-h-32 max-w-44' : 'max-h-16 max-w-20'}
+          />
+          {index === 0 && decision.region && <Selection region={decision.region} />}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function Card({
+  threadId,
   decision,
   doing,
   working,
@@ -138,6 +162,7 @@ function Card({
   motion,
   focusTarget,
 }: {
+  threadId: string
   decision: Decision
   doing: boolean
   working?: string | null
@@ -177,6 +202,9 @@ function Card({
         {said ? decision.title : ''}
       </p>
 
+      {asksForMedia(decision) && decision.source_ids?.length ? (
+        <SourcePreview decision={decision} threadId={threadId} />
+      ) : null}
       <dl className="mt-4 grid grid-cols-[5rem_minmax(0,1fr)] gap-x-4 gap-y-2">
         {decision.rows.map((row, index) => (
           <div key={index} className="contents">

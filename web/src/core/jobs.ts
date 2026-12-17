@@ -139,6 +139,10 @@ const missingWords = (job: Job): string =>
  */
 export function announcement(job: Job, missing: boolean): string {
   if (missing) return missingWords(job)
+  if (job.kind === 'picture' && job.source_ids?.length) {
+    if (job.state === 'working') return 'Editing your picture.'
+    if (job.state === 'done') return 'Your edit is ready.'
+  }
   const video = job.kind === 'video'
   if (job.state === 'waiting') return video ? 'Your video is waiting.' : `${waitingWords(job.ahead)}.`
   if (job.state === 'working') return video ? 'Making your video.' : 'Making your picture.'
@@ -172,7 +176,16 @@ const HEADS: Record<Job['kind'], Record<LineState, string>> = {
 }
 
 /** A job's line, its first words: what became of what it makes. */
-export const jobHead = (seen: Seen): string => HEADS[seen.job.kind][lineState(seen)]
+const EDIT_HEADS = { active: 'Editing a picture', made: 'Edit ready', lost: 'Edit not made' }
+const ANIMATE_HEADS = { active: 'Animating a picture', made: 'Video ready', lost: 'Video not made' }
+
+export const jobHead = (seen: Seen): string => {
+  const job = seen.job
+  const heads = job.source_ids?.length
+    ? job.kind === 'video' ? ANIMATE_HEADS : EDIT_HEADS
+    : HEADS[job.kind]
+  return heads[lineState(seen)]
+}
 
 /**
  * A job's line, its quiet words: why it was not made, or else what its card named besides
@@ -187,6 +200,7 @@ export function jobMeta(seen: Seen, parts: Part[]): string | null {
     if (!missing && job.state === 'failed' && job.said !== null) return null
     return (missing ? null : endedWords(job)) ?? missingWords(job)
   }
+  if (job.kind === 'picture' && job.source_ids?.length) return null
   for (const part of parts) {
     if (part.type !== 'decision' || part.decision.kind !== job.kind) continue
     const [prompt, ...rest] = part.decision.rows

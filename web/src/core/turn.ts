@@ -1,8 +1,8 @@
 import { readJob } from './api'
-import type { Attachment, DecisionPart, Job, Part, Show, ShownPart, Source, Step, TurnEvent } from './types'
+import type { Attachment, DecisionPart, Job, Part, PictureIntent, Show, ShownPart, Source, Step, TurnEvent } from './types'
 
 /** A turn as it is being drawn from its event stream. */
-export interface LiveTurn {
+export interface LiveTurn extends PictureIntent {
   /** Your message. */
   user: string
   /** The files attached to your message. */

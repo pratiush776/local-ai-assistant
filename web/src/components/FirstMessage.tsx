@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router'
 import { Composer, type MessageOptions } from './Composer'
+import { pictureIntent } from '../core/pictures'
 import type { Finding } from '../core/day'
 import { NEW_CHAT, screenOf } from '../core/looks'
 import { dayPlaceholder } from './todayScreen'
@@ -130,6 +131,7 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
         .send(id, text, 0, {
           ...replyVoice(id, options?.speak === true),
           attachments: options?.attachments,
+          ...pictureIntent(options),
           screen: onScreen,
         })
         .then((result) => {

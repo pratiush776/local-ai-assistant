@@ -112,7 +112,7 @@ from fastapi import Body, FastAPI, Query, Request, Response
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.sse import EventSourceResponse, format_sse_event
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictFloat
 from starlette.background import BackgroundTask
 from starlette.datastructures import FormData, Headers, UploadFile
 from starlette.exceptions import HTTPException
@@ -982,6 +982,9 @@ class NewMessage(BaseModel):
     speak: bool = False  # the message was spoken: its answer is read aloud too
     # the files it carries: ids uploaded to its chat, at most `MAX_ATTACHMENTS`
     attachments: list[str] = []
+    edit: StrictBool = False
+    animate: StrictBool = False
+    region: tuple[StrictFloat, StrictFloat, StrictFloat, StrictFloat] | None = None
     # what is on the person's screen (`snapshot.from_screen`), null for nothing open;
     # checked by the call, which also tells it from a message that has none
     screen: object = None
@@ -1741,7 +1744,9 @@ def create_app(
             "pictures": {
                 "installed": installed["pictures"],
                 "on": chosen["pictures_on"],
+                **({"editing": media_jobs.edit_usable(pictures)} if pictures else {}),
             },
+            **({"video": {"installed": True}} if video else {}),
         }
 
     def apply_switch(name: str, on: bool) -> None:
@@ -1998,6 +2003,22 @@ def create_app(
         Splash is away, ``busy`` while a turn runs in the chat or it is held."""
         text = message.text.strip()
         ids = message.attachments
+        if message.animate and (
+            message.edit
+            or message.region is not None
+            or len(ids) != 1
+            or not text
+            or len(text) > picture_tools.MAX_DESCRIPTION
+        ):
+            return JSONResponse({"error": "animate"}, status_code=422)
+        if message.edit and (
+            not text or not ids or len(text) > picture_tools.MAX_DESCRIPTION
+        ):
+            return JSONResponse({"error": "edit"}, status_code=422)
+        if message.region is not None and (
+            not message.edit or not files.valid_region(message.region)
+        ):
+            return JSONResponse({"error": "region"}, status_code=422)
         if scoped_chat and ids:
             return JSONResponse({"error": "attachments"}, status_code=422)
         if len(ids) > MAX_ATTACHMENTS or len(set(ids)) != len(ids):
@@ -2041,6 +2062,9 @@ def create_app(
             voice=voice_saved(),
             attachments=attached,
             screen=on_screen,
+            edit=message.edit,
+            animate=message.animate,
+            region=message.region,
         )
         if isinstance(run, str):
             return JSONResponse({"error": run}, status_code=409)

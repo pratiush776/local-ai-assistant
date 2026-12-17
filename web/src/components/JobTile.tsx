@@ -113,13 +113,15 @@ export function JobTile({
         />
       )}
       {job.kind === 'picture' && state === 'made' && job.attachment !== null && picture !== undefined && (
-        <div className="mt-1 flex">
+        <div className="mt-1 flex flex-col items-start">
           <Picture
             threadId={threadId}
             attachment={job.attachment}
             label={picture.label}
             recorded
-            square
+            square={!job.source_ids?.length}
+            result
+            parent={job.source_ids?.[0]}
             arriving={picture.arriving}
           />
         </div>

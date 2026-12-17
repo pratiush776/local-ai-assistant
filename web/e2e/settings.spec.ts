@@ -461,10 +461,10 @@ test.describe('at 1440 wide', () => {
       await page.goto('/')
       await open(page, 'Pictures')
       const pictures = section(page, 'Pictures')
-      await expect(pictures.getByText('Pictures Splash draws for you.')).toBeVisible()
+      await expect(pictures.getByText('How Splash creates and edits pictures.')).toBeVisible()
       await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'true')
       await expect(switchOf(page, 'Pictures')).toHaveAccessibleDescription(
-        'Splash draws a picture when you ask for one, on this Mac.',
+        'Create and edit pictures on this Mac.',
       )
       await switchOf(page, 'Pictures').click()
       await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'false')
@@ -486,6 +486,16 @@ test.describe('at 1440 wide', () => {
     } finally {
       await picturesBackOn(page)
     }
+  })
+
+  test('Pictures describes the installed editing capability', async ({ page }) => {
+    await page.route('**/v0/features', route => route.fulfill({ json: {
+      voice: { installed: false, on: false, state: 'off' },
+      pictures: { installed: true, on: true, editing: false },
+    } }))
+    await page.goto('/')
+    await open(page, 'Pictures')
+    await expect(section(page, 'Pictures')).toContainText('You can make basic edits')
   })
 
   test('where pictures are not set up, their switch is off and can not be pressed', async ({ page }) => {

@@ -490,9 +490,11 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
                 },
             },
         }
-        assert menu[:-1] == app_menu(before, db)
+        assert menu[-2]["function"]["name"] == "edit_picture"
+        assert menu[:-2] == app_menu(before, db)
         assert len(worker_threads()) == 1
     assert "make_picture" not in registry.names()
+    assert "edit_picture" not in registry.names()
     assert registry.menu() == before
     assert not worker_threads()  # the worker stops with the app
 
@@ -528,7 +530,8 @@ def test_another_installed_engine_is_what_is_looked_for_worded_and_run(
     assert jobs.usable(other)
 
     worker = jobs.Worker(other, db_path=db)
-    [tool] = pictures.tools(worker)
+    [edit, tool] = pictures.tools(worker)
+    assert edit.name == "edit_picture"
     size = tool.parameters["properties"]["size"]["description"]
     quality = tool.parameters["properties"]["quality"]["description"]
     assert size.startswith(
@@ -1587,6 +1590,7 @@ def test_installed_pictures_with_no_saved_switch_offer_the_stand_in(
         assert client.get("/v0/features").json()["pictures"] == {
             "installed": True,
             "on": False,
+            "editing": False,
         }
         assert len(worker_threads()) == 1  # the worker runs whatever the switch
     assert "make_picture" not in registry.names()
@@ -1652,11 +1656,16 @@ def test_the_switch_swaps_the_tool_and_its_stand_in_in_their_place(
     switched = switch(switched_off, True)
 
     assert switched.status_code == 200
-    assert switched.json()["pictures"] == {"installed": True, "on": True}
+    assert switched.json()["pictures"] == {
+        "installed": True,
+        "on": True,
+        "editing": False,
+    }
     turned_on = registry.menu()
     assert turned_on[-2]["function"]["name"] == "make_picture"
     assert turned_on[-2]["function"]["description"] == pictures.DESCRIPTION
-    assert turned_on[:-2] + turned_on[-1:] == menu[:-2] + menu[-1:]
+    assert turned_on[-3]["function"]["name"] == "edit_picture"
+    assert turned_on[:-3] + turned_on[-1:] == menu[:-2] + menu[-1:]
     until(lambda: read_ahead == [None], "the read-ahead after the switch")
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
     assert saved["pictures_on"] is True

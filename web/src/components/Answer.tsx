@@ -177,6 +177,7 @@ export function Answer({
         return (
           <DecisionCard
             key={decision.request_id}
+            threadId={threadId}
             decision={decision}
             outcome={part.outcome}
             arriving={index >= arrivedFrom}

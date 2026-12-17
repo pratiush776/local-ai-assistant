@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING
 
 from assistant import machine
 from assistant.media import jobs
+from assistant.tools import edits
 from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, turn
 
 if TYPE_CHECKING:
@@ -224,6 +225,10 @@ def _card(args: dict) -> Card:
 
 def _started(job: jobs.Job) -> str:
     """The result recorded for the request that started `job`."""
+    if job.kind == jobs.VIDEO and job.source_ids:
+        return edits.ANIMATED.format(instruction=job.description, seconds=job.size)
+    if job.source_ids:
+        return edits.STARTED.format(instruction=job.description)
     return STARTED_RESULT.format(
         description=job.description, size=job.size, quality=_quality_of(job)
     )
@@ -246,7 +251,7 @@ def result_lines(
         entry
         for entry in entries
         if entry.kind == "tool"
-        and entry.payload["tool_name"] == NAME
+        and entry.payload["tool_name"] in (NAME, edits.NAME, edits.ANIMATE)
         and not entry.payload["is_error"]
     ]
     if thread_id is None or not results:
@@ -282,6 +287,8 @@ def line(job: jobs.Job, ahead: int, now: datetime) -> str:
     video job is named as a video, with its length (`VIDEO`)."""
     if job.kind == jobs.VIDEO:
         picture = VIDEO.format(description=job.description, seconds=job.size)
+    elif job.source_ids:
+        picture = f'Picture edit "{job.description}"'
     else:
         picture = PICTURE.format(
             description=job.description, size=job.size, quality=_quality_of(job)
@@ -293,6 +300,9 @@ def line(job: jobs.Job, ahead: int, now: datetime) -> str:
             return WAITING_BEHIND_ONE.format(picture=picture)
         return WAITING_BEHIND.format(picture=picture, ahead=ahead)
     if job.state == "working":
+        if job.source_ids:
+            stage = "animating" if job.kind == jobs.VIDEO else "editing a copy"
+            return f"{picture}: {stage}, step {min(job.step + 1, job.steps)} of {job.steps}."
         return _working(job, picture, now)
     if job.state == "done":
         return DONE.format(picture=picture, took=_seconds(job.seconds or 0.0))
@@ -367,6 +377,7 @@ def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
         )
 
     return (
+        edits.tool(worker, SOURCE),
         Tool(
             name=NAME,
             description=DESCRIPTION,

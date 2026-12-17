@@ -13,17 +13,19 @@ import {
   type Ref,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { preparePicture } from '../core/pictures'
+import { PICTURE_TYPES, pictureIntent, preparePicture } from '../core/pictures'
 import { timingsLine } from '../core/stopwatch'
 import { freeLine, handsFree, type FreeLine } from '../core/handsfree'
 import { turnEnded } from '../core/held'
 import { Tray } from '../core/tray'
-import type { Attachment } from '../core/types'
-import { useServices, useVoice, voiceQuery } from '../services'
-import { Glyph, MicIcon, SendIcon, StopIcon } from './Icons'
+import type { Attachment, PictureIntent } from '../core/types'
+import { featuresQuery, useServices, useVoice, voiceQuery } from '../services'
+import { Glyph, MicIcon, PlusIcon, SendIcon, StopIcon } from './Icons'
 import { PictureTray } from './PictureTray'
 
 const NOTICE_MS = 4000
+const EDIT_LIMIT = 4000
+const LONG_EDIT = 'Use 4,000 characters or fewer for the instructions.'
 
 const BUSY = 'Still working on your last message. Stop it to send another.'
 const MIC_ON = 'Microphone is on. Hold to talk.'
@@ -41,6 +43,7 @@ const TIMINGS_SHOWN = import.meta.env.DEV
 export const MESSAGE_FIELD_ID = 'message'
 
 export interface ComposerHandle {
+  choosePicture(attachment: Attachment, action: 'edit' | 'animate'): void
   /** Says, under the field, that a turn still runs here (an answer to a card was refused). */
   showBusy(): void
 }
@@ -49,7 +52,7 @@ export interface ComposerHandle {
  * What a message carries besides its text, and how it was given: the pictures uploaded for
  * it; `speak` when it was spoken, so its answer is read aloud too.
  */
-export interface MessageOptions {
+export interface MessageOptions extends PictureIntent {
   attachments?: Attachment[]
   speak?: boolean
 }
@@ -97,10 +100,8 @@ const FREE_LINE: Record<FreeLine, string> = {
  * runs, the circle is Stop, for the speech. Under the field, on the development server, the
  * stopwatch of the last spoken turn of the chat on screen (`Voice`).
  *
- * Pictures are attached by pasting them into the field or dropping them on the box (it has
- * no picture button); they wait in a tray above the field, uploading, and go with the next
- * typed message (one may be pictures alone) once all are up. A spoken message leaves them
- * there.
+ * Pictures are picked, pasted or dropped. A spoken message uses them only when the user
+ * explicitly chose to edit or animate a picture.
  */
 export function Composer({
   running,
@@ -114,6 +115,7 @@ export function Composer({
 }: Props) {
   const { api, voice, pictures: local } = useServices()
   const { data: ability } = useQuery(voiceQuery(api))
+  const { data: features } = useQuery(featuresQuery(api))
   const { speaking, last } = useVoice()
   const [text, setText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
@@ -122,6 +124,7 @@ export function Composer({
   const fresh = useSyncExternalStore(handsFree.subscribe, handsFree.fresh)
   const [sending, setSending] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
   const held = useRef(false)
   // A release can still be waiting for the device after the page is put away.
   const tapAllowed = useRef(false)
@@ -144,7 +147,10 @@ export function Composer({
   const pictures = useSyncExternalStore(tray.subscribe, tray.current)
   // A file dragged over the message box: how many of its parts the drag is inside.
   const [dragDepth, setDragDepth] = useState(0)
-  const empty = text.trim() === '' && pictures.length === 0
+  const animating = pictures[0]?.animate
+  const editing = pictures[0]?.edit || animating
+  const tooLong = editing && text.trim().length > EDIT_LIMIT
+  const empty = text.trim() === '' && (pictures.length === 0 || editing === true)
   // A picture still uploading, or one that did not: the message waits for it.
   const waiting = tray.waiting
   const stopping = running || speaking
@@ -152,7 +158,16 @@ export function Composer({
   // the person or Splash is busy with what was said.
   const freeShown = freeLine(free, fresh, running || speaking || sending)
 
-  useImperativeHandle(ref, () => ({ showBusy: () => setNotice(BUSY) }), [])
+  useImperativeHandle(ref, () => ({
+    showBusy: () => setNotice(BUSY),
+    choosePicture(attachment, action) {
+      if (saving) return
+      void chat().then(threadId => {
+        tray.reuse(attachment, api.attachmentUrl(threadId, attachment.id), action)
+        field.current?.focus()
+      })
+    },
+  }), [api, chat, saving, tray])
 
   useLayoutEffect(() => {
     runningNow.current = running
@@ -269,6 +284,15 @@ export function Composer({
    * pictures to the tray (`putBack`).
    */
   async function submit(message: string, options?: MessageOptions, putBack?: () => void) {
+    if (options?.speak && (tray.current()[0]?.edit || tray.current()[0]?.animate)) {
+      if (tray.waiting || message.trim().length > EDIT_LIMIT) {
+        setText(message)
+        return
+      }
+      const taken = tray.take()
+      options = { ...options, attachments: taken.attachments, ...pictureIntent(taken) }
+      putBack = taken.putBack
+    }
     let taken: boolean
     try {
       taken = await onSend(message, options)
@@ -291,7 +315,7 @@ export function Composer({
    * goes on past `TURN_ENDING_MS`, it returns to the field.
    */
   async function send() {
-    if (empty || saving) return
+    if (empty || saving || tooLong) return
     if (running && !answered) {
       setNotice(BUSY)
       return
@@ -299,14 +323,14 @@ export function Composer({
     if (waiting) return
     const message = text
     setText('')
-    const { attachments, putBack } = tray.take()
+    const { attachments, putBack, ...intent } = tray.take()
     if (running && !(await turnEnded(() => runningNow.current))) {
       setText(message)
       putBack()
       setNotice(BUSY)
       return
     }
-    await submit(message, attachments.length > 0 ? { attachments } : undefined, putBack)
+    await submit(message, attachments.length > 0 ? { attachments, ...intent } : undefined, putBack)
   }
 
   /** Attaches the pictures among `files`; the field keeps the focus where it had it. */
@@ -446,9 +470,44 @@ export function Composer({
         }`}
       >
         {pictures.length > 0 && (
-          <PictureTray pictures={pictures} onRemove={(key) => tray.remove(key)} onRetry={(key) => tray.retry(key)} />
+          <PictureTray
+            pictures={pictures}
+            onRemove={(key) => tray.remove(key)}
+            onRetry={(key) => tray.retry(key)}
+            onEdit={(key, region) => {
+              tray.edit(key, region)
+              field.current?.focus()
+            }}
+            onStopEditing={() => tray.stopEditing()}
+            onAnimate={features?.video?.installed ? () => {
+              tray.animate()
+              field.current?.focus()
+            } : undefined}
+          />
         )}
         <div className="flex items-end gap-1 wide:gap-1.5">
+          <input
+            ref={picker}
+            type="file"
+            accept={PICTURE_TYPES.join(',')}
+            hidden
+            multiple
+            onChange={event => {
+              attach(Array.from(event.currentTarget.files ?? []))
+              event.currentTarget.value = ''
+              field.current?.focus()
+            }}
+          />
+          <button
+            type="button"
+            aria-label="Attach pictures"
+            title="Attach pictures"
+            disabled={saving || animating}
+            onClick={() => picker.current?.click()}
+            className="-ms-3 grid size-send shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
+          >
+            <PlusIcon />
+          </button>
           <label htmlFor={MESSAGE_FIELD_ID} className="sr-only">
             Message Splash
           </label>
@@ -458,7 +517,7 @@ export function Composer({
             rows={1}
             value={text}
             disabled={saving}
-            placeholder={placeholder}
+            placeholder={animating ? 'Describe the motion' : editing ? 'Describe your edit' : placeholder}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
@@ -519,7 +578,7 @@ export function Composer({
             type={stopping ? 'button' : 'submit'}
             aria-label={stopping ? 'Stop' : 'Send'}
             onClick={stopping ? stop : undefined}
-            disabled={!stopping && (empty || saving || waiting)}
+            disabled={!stopping && (empty || saving || waiting || tooLong)}
             className="grid size-send shrink-0 cursor-pointer place-items-center rounded-full bg-ink text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
           >
             <Glyph shown={!stopping}>
@@ -534,6 +593,8 @@ export function Composer({
       <div aria-live="polite" className="px-5.5 text-chip text-ink-muted">
         {saving ? (
           <p className="pt-2">Saving this chat to memory…</p>
+        ) : tooLong ? (
+          <p className="pt-2">{LONG_EDIT}</p>
         ) : notice ? (
           <p className="pt-2">{notice}</p>
         ) : (

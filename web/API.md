@@ -297,7 +297,7 @@ another type, and never stored by the browser, so a deleted chat's pictures are 
 in its cache). An upload that is never sent stays until its chat is deleted; deleting a
 chat deletes its pictures, whether the user deletes it or its time is up.
 
-Which model answers is chosen in Settings, and **what it takes comes from the model
+For visual questions the model is chosen in Settings, and **what it takes comes from the model
 server** (`takes` of `GET /v0/models`):
 
 - **A model that sees pictures** (`takes` holds `"image"`) is sent them, with the
@@ -316,6 +316,41 @@ server** (`takes` of `GET /v0/models`):
   chat: it is left out of what a model that sees is sent, and the message it came with
   is followed by the line `[A picture the user attached here is no longer available.]`.
 - In the chat list, a first message of pictures alone is titled `[picture]`.
+
+## Editing a picture
+
+With Pictures enabled, an edit can run directly from a chat using a text-only
+model. Send `edit: true` on a message with instructions and one to four
+`attachments`. The first id identifies the original or an earlier version
+in this thread. Extra ids are ordered references. An optional `region` is
+`[left, top, right, bottom]` in fractions of the upright picture dimensions
+from 0 to 1, with positive area. Invalid bounds, an explicit edit without a
+picture or instructions, or a region without edit mode give HTTP 422.
+Explicit edit and region fields are kept on the turn for retry.
+
+Direct requests also work without the flag. A follow-up can use an unambiguous
+picture from the preceding turn. The `edit_picture` approval includes ordered
+`source_ids` and the selected region when present. The server checks that the
+files still match at approval and execution. Each approved edit uses the usual
+picture job events and cancellation. Edit jobs include `source_ids` and return
+a new PNG attachment on success. Following the first source back through earlier
+jobs gives the revision history. Generated and uploaded pictures are both valid
+sources. Deleting a chat removes its revisions.
+
+When Pictures is installed, `GET /v0/features` includes `pictures.editing`
+for the generative editing engine. Simple adjustments can still run locally
+when it is unavailable. The shared Pictures switch controls both kinds.
+
+## Animating a picture
+
+When a video engine is installed, `GET /v0/features` includes
+`"video": {"installed": true}`. Send `animate: true` with a single
+attachment and a description of the motion. An explicit animation cannot
+also be an edit or specify a region. Bad combinations give HTTP 422.
+The turn stores the explicit flag for retry. The `animate_picture` approval
+and video job have one `source_ids` entry, the first-frame reference.
+Animation uses the video engine independently of the Pictures switch.
+Normal video job progress, cancellation, playback and download apply.
 
 ## Making a picture
 

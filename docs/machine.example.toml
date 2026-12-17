@@ -118,6 +118,20 @@ small = 512
 medium = 768
 large = 1024
 
+# Optional local reference editing. Exact adjustments use Pillow. For generative
+# edits MFLUX needs a complete QwenImage21Edit export, including visual weights,
+# processor and component configs. A text-generation export cannot supply those.
+# With mflux-generate-qwen-2.1, Splash detects its sibling edit executable and
+# either qwen-image-2.1-turbo-edit-q4 (8 steps) or qwen-image-2.1-edit-q4
+# (40 steps) next to the configured model directory. Override with this section
+# for other locations. Use the edit model's own sampling settings.
+# [pictures.edit]
+# command = "/path/to/picture-engine/.venv/bin/mflux-generate-qwen-2.1-edit"
+# model = "/path/to/picture-engine/models/qwen-image-2.1-edit-q4"
+# base_model = "qwen-image-2.1"
+# steps = 40
+# flags = ["--low-ram"]
+
 # ---------- video: the video engine ----------
 # Leave the whole section out on a Mac with no video engine.
 

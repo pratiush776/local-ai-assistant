@@ -5432,6 +5432,34 @@ def test_a_bad_list_of_pictures_is_422_and_nothing_starts(
     assert model_server.chats == []
 
 
+def test_invalid_edit_modes_never_start_a_turn(client, db, model_server):
+    thread = new_thread(client)
+    image = uploaded(client, thread)
+    other = uploaded(client, new_thread(client))
+    body = {"text": "change this", "client_id": "c1", "attachments": [image]}
+    for extra in (
+        {"region": [0, 0, 1, 1]},
+        {"edit": True, "region": [0, 0, 1, 1.1]},
+        {"edit": True, "region": [0, 0, 0, 1]},
+        {"edit": True, "region": [False, 0, 1, 1]},
+        {"edit": True, "attachments": [other]},
+        {"edit": True, "animate": True},
+        {"edit": True, "text": "  "},
+        {"edit": True, "attachments": []},
+        {"animate": True, "attachments": []},
+        {"animate": True, "attachments": [image, uploaded(client, thread)]},
+        {"animate": True, "region": [0, 0, 1, 1]},
+        {"animate": True, "attachments": [other]},
+        {"animate": True, "text": "x" * 4001},
+    ):
+        assert (
+            client.post(f"/v0/threads/{thread}/messages", json=body | extra).status_code
+            == 422
+        )
+    assert user_messages(db, thread) == []
+    assert model_server.chats == []
+
+
 def test_pictures_that_are_not_a_list_of_ids_are_422(client, db):
     thread_id = new_thread(client)
     for ids in ([7], "abc", {"id": "x"}):

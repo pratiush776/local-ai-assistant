@@ -144,6 +144,18 @@ class Quality:
 
 
 @dataclass(frozen=True)
+class Edit:
+    """A complete local Qwen Image editing export. Its weights and sampling options
+    are independent of the text-to-image command and its acceleration add-ons."""
+
+    command: Path
+    model: Path
+    base_model: str
+    steps: int
+    flags: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Pictures:
     """The picture engine: its `command`, a file this process may run, and `model`,
     the folder of the model it draws with; the engine's `base_model` and `schedule`;
@@ -162,6 +174,7 @@ class Pictures:
     qualities: Mapping[str, Quality]
     sizes: Mapping[str, int]
     put_away: bool = False
+    edit: Edit | None = None
 
 
 @dataclass(frozen=True)
@@ -327,7 +340,7 @@ class _Reader:
 
     def pictures(self, data: dict) -> Pictures:
         keys = ("command", "model", "base_model", "schedule", "addon_flags", "flags")
-        self.only(data, "pictures", (*keys, "qualities", "sizes", "put_away"))
+        self.only(data, "pictures", (*keys, "qualities", "sizes", "put_away", "edit"))
         command = self.text(data, "pictures", "command")
         model = self.text(data, "pictures", "model")
         base_model = self.text(data, "pictures", "base_model")
@@ -356,6 +369,7 @@ class _Reader:
             each[name] = quality
         sizes = self.table(data, "pictures", "sizes")
         self.only(sizes, "pictures.sizes", SIZES)
+        edit = self.table(data, "pictures", "edit", required=False)
         return Pictures(
             command=Path(command),
             model=Path(model),
@@ -368,6 +382,21 @@ class _Reader:
                 {name: self.count(sizes, "pictures.sizes", name) for name in SIZES}
             ),
             put_away=self.flag(data, "pictures", "put_away") or False,
+            edit=None if edit is None else self.edit(edit),
+        )
+
+    def edit(self, data: dict) -> Edit:
+        key = "pictures.edit"
+        self.only(data, key, ("command", "model", "base_model", "steps", "flags"))
+        steps = self.count(data, key, "steps")
+        if steps < 2:
+            self.wrong("pictures.edit.steps", "at least 2", steps)
+        return Edit(
+            command=Path(self.text(data, key, "command")),
+            model=Path(self.text(data, key, "model")),
+            base_model=self.text(data, key, "base_model"),
+            steps=steps,
+            flags=self.words(data, key, "flags"),
         )
 
     def video(self, data: dict) -> Video:

@@ -19,6 +19,7 @@ import math
 
 from assistant import machine
 from assistant.media import jobs
+from assistant.tools import edits
 from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, turn
 
 SOURCE = "videos"
@@ -89,6 +90,47 @@ def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
     video: machine.Video = worker.video
     offered = video.lengths
 
+    def duration(seconds: object) -> int:
+        return min(offered) if seconds is None else length(seconds, offered)
+
+    def check_animation(instruction: str, seconds: object = None) -> None:
+        if seconds is not None and (_number(seconds) or 0) <= 0:
+            raise Failure("Please give a positive length in seconds.")
+        edits.validate(worker, instruction, animation=True)
+
+    def animation_card(args: dict) -> Card:
+        instruction = args["instruction"].strip()
+        seconds = duration(args.get("seconds"))
+        _, _, ids, _, _ = edits.bound(worker, instruction, seconds=seconds)
+        return Card(
+            kind="video",
+            title="Animate this picture?",
+            action="Make video",
+            rows=(Row("Motion", instruction), Row("Length", f"{seconds} seconds")),
+            note="Splash pauses everything else until it's done.",
+            done="Video started",
+            not_done="No video",
+            failed="Couldn’t start the video",
+            source_ids=ids,
+        )
+
+    def animate(instruction: str, seconds: object = None) -> ToolResult:
+        instruction = instruction.strip()
+        made = duration(seconds)
+        thread_id, turn_id, ids, _, hashes = edits.bound(
+            worker, instruction, seconds=made
+        )
+        try:
+            job, _ = worker.add_video(
+                thread_id, turn_id, instruction, made, source_ids=ids, hashes=hashes
+            )
+        except ValueError as exc:
+            raise Failure(str(exc)) from exc
+        return ToolResult(
+            edits.ANIMATED.format(instruction=instruction, seconds=made),
+            {"reply": "", "job": jobs.page(job, db_path=worker.db_path)},
+        )
+
     def card(args: dict) -> Card:
         return Card(
             kind="video",
@@ -118,6 +160,23 @@ def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
         )
 
     return (
+        Tool(
+            name=edits.ANIMATE,
+            description="Animate one picture selected by the user as the first video frame.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "instruction": {"type": "string", "description": "Motion to show."},
+                    "seconds": PARAMETERS["properties"]["seconds"],
+                },
+                "required": ["instruction"],
+            },
+            run=animate,
+            asks=True,
+            card=animation_card,
+            check=check_animation,
+            source=SOURCE,
+        ),
         Tool(
             name=NAME,
             description=DESCRIPTION,

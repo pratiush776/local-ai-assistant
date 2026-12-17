@@ -1,10 +1,11 @@
-import { isPictureType, MOST_PICTURES } from './pictures'
-import type { Attachment } from './types'
+import { isPictureType, MOST_PICTURES, pictureIntent } from './pictures'
+import type { Attachment, EditRegion, PictureIntent } from './types'
 
 export const TOO_MANY = `A message can carry ${MOST_PICTURES} pictures at most.`
 export const NOT_A_PICTURE = 'Only JPEG, PNG and WebP pictures can be attached.'
 export const UNREADABLE = "That picture couldn't be read."
 export const UPLOAD_FAILED = "A picture didn't upload. Try it again, or remove it."
+export const ONE_FRAME = 'Animate one picture at a time. Remove the other pictures first.'
 
 /**
  * The pictures of messages sent from this page, by attachment id: drawn from the file on
@@ -54,9 +55,9 @@ export class LocalPictures {
 }
 
 /** A picture in the tray: on its way up (`uploading`), uploaded (`ready`), or not uploaded (`failed`). */
-export interface TrayPicture {
+export interface TrayPicture extends PictureIntent {
   key: number
-  /** The file on this device, drawn as the thumbnail. */
+  /** A local preview URL, or an existing attachment in this conversation. */
   url: string
   state: 'uploading' | 'ready' | 'failed'
   /** The attachment the backend keeps, once uploaded. */
@@ -114,6 +115,10 @@ export class Tray {
    * another type, or one past the most, is not attached, and the line says why.
    */
   add(files: File[]): void {
+    if (this.pictures[0]?.animate) {
+      this.hooks.notice(ONE_FRAME)
+      return
+    }
     const pictures = files.filter((file) => isPictureType(file.type))
     const room = MOST_PICTURES - this.pictures.length
     if (pictures.length > room) this.hooks.notice(TOO_MANY)
@@ -132,9 +137,53 @@ export class Tray {
   remove(key: number): void {
     const picture = this.find(key)
     if (!picture) return
-    this.files.delete(key)
-    this.hooks.revoke(picture.url)
+    if (this.files.delete(key)) this.hooks.revoke(picture.url)
     this.set(this.pictures.filter((p) => p.key !== key))
+  }
+
+  /** Reuse an immutable chat picture without re-uploading or owning its URL. */
+  reuse(attachment: Attachment, url: string, action: 'edit' | 'animate' = 'edit'): void {
+    const existing = this.pictures.find(p => p.attachment?.id === attachment.id)
+    if (action === 'animate' && this.pictures.length > (existing ? 1 : 0)) {
+      this.hooks.notice(ONE_FRAME)
+      return
+    }
+    if (existing) {
+      if (action === 'animate') this.animate()
+      else this.edit(existing.key, existing.region)
+      return
+    }
+    if (this.pictures.length >= MOST_PICTURES) {
+      this.hooks.notice(TOO_MANY)
+      return
+    }
+    const key = ++this.lastKey
+    const source: TrayPicture = { key, url, attachment, state: 'ready' }
+    if (action === 'animate') this.set([{ ...source, animate: true }])
+    else this.select(source)
+  }
+
+  animate(): void {
+    if (this.pictures.length !== 1) return
+    this.set([{ ...this.pictures[0], animate: true, edit: undefined, region: undefined }])
+  }
+
+  /** Keep the source first. Each region belongs only to the picture it was drawn on. */
+  edit(key: number, region?: EditRegion): void {
+    const picture = this.find(key)
+    if (picture) this.select(picture, region)
+  }
+
+  private select(source: TrayPicture, region?: EditRegion): void {
+    const references = this.pictures
+      .filter(p => p.key !== source.key)
+      .map(p => p.edit || p.animate ? { ...p, animate: undefined, edit: undefined, region: undefined } : p)
+    this.set([{ ...source, animate: undefined, edit: true, region }, ...references])
+  }
+
+  stopEditing(): void {
+    const source = this.pictures[0]
+    if (source) this.update(source.key, { animate: undefined, edit: undefined, region: undefined })
   }
 
   /** Uploads a picture that did not upload again. */
@@ -149,21 +198,22 @@ export class Tray {
    * are drawn from this device until the backend's copies are (`LocalPictures`).
    * `putBack` returns them to the tray, as they were, when the message is not taken.
    */
-  take(): { attachments: Attachment[]; putBack: () => void } {
+  take(): PictureIntent & { attachments: Attachment[]; putBack: () => void } {
     const taken = this.pictures
     const files = new Map(this.files)
     const attachments = taken.flatMap((picture) => (picture.attachment ? [picture.attachment] : []))
     for (const picture of taken) {
-      if (picture.attachment) this.hooks.local.keep(picture.attachment.id, picture.url)
+      if (picture.attachment && files.has(picture.key)) this.hooks.local.keep(picture.attachment.id, picture.url)
     }
     this.files.clear()
     this.set([])
     return {
       attachments,
+      ...pictureIntent(taken[0]),
       putBack: () => {
         for (const [key, file] of files) this.files.set(key, file)
         for (const picture of taken) {
-          if (picture.attachment) this.hooks.local.handBack(picture.attachment.id)
+          if (picture.attachment && files.has(picture.key)) this.hooks.local.handBack(picture.attachment.id)
         }
         this.set([...taken, ...this.pictures])
       },
@@ -172,7 +222,9 @@ export class Tray {
 
   /** Lets every picture still in the tray go (the message box is gone). */
   clear(): void {
-    for (const picture of this.pictures) this.hooks.revoke(picture.url)
+    for (const picture of this.pictures) {
+      if (this.files.has(picture.key)) this.hooks.revoke(picture.url)
+    }
     this.files.clear()
     this.set([])
   }

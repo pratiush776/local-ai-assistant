@@ -36,6 +36,7 @@ ACCEPTED = {"image/jpeg": "image", "image/png": "image", "image/webp": "image"}
 # makes.
 KEPT = {**ACCEPTED, "video/mp4": "video"}
 MARKER = "[picture]"  # a picture, where only text is read
+Region = tuple[float, float, float, float]
 _ID = re.compile(r"[0-9a-f]{32}")
 _THREAD = re.compile(r"[0-9A-Za-z_-]{1,64}")
 
@@ -52,6 +53,15 @@ def media_type(data: bytes) -> str | None:
     if len(data) >= 12 and data[4:8] == b"ftyp":
         return "video/mp4"
     return None
+
+
+def valid_region(value: object) -> bool:
+    """An upright image rectangle, expressed as fractions of its width and height."""
+    if not isinstance(value, (tuple, list)) or len(value) != 4:
+        return False
+    if not all(type(n) in (int, float) and 0 <= n <= 1 for n in value):
+        return False
+    return value[0] < value[2] and value[1] < value[3]
 
 
 def is_id(value: object) -> bool:

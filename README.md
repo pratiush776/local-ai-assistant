@@ -96,6 +96,32 @@ Enable **Settings → Voice** or **Settings → Pictures** in each new profile.
 Video needs its own installed engine. Web searches and opening public pages
 contact external services.
 
+**Edit a picture.** With Pictures on, attach a JPEG, PNG or WebP to a chat and
+ask Splash to change it. Try “rotate this 90 degrees clockwise” or “make it
+black and white”. For a specific area, choose Edit and select the area first.
+Review the source and approve the edit. Compare versions and save or edit
+any version from the result. Edits create new files within that chat.
+
+For changes like replacing a background or combining pictures, install a
+complete Qwen-Image-2.1 editing checkpoint with its visual encoder and
+processor. See [the optional editing settings](docs/machine.example.toml).
+The first attachment is the picture being changed. Up to three others can
+guide the edit. A text-only chat model can request changes directly.
+Questions about what a picture shows still need a model with vision.
+For a new installation, use the MFLUX environment to export with
+`QwenImage21Edit(quantize=4).save_model("./qwen-image-2.1-edit-q4")`
+from `mflux.models.qwen21.reference`. The [editing guide](https://github.com/mflux-community/mflux/blob/main/src/mflux/models/qwen21/reference/README.md)
+describes the required checkpoint and disk space. The ordinary text-only
+export omits the visual encoder. The editor uses the medium working resolution
+for one source and small for multiple references, then returns a copy at the
+input dimensions. Outside a selection, Splash copies the original pixels.
+
+**Animate a picture.** With a local video engine installed, choose Animate
+on an upload, generated picture or earlier edit. Describe the motion and
+approve the source picture and clip length. The engine uses the picture
+as its starting frame. As with text-to-video, chat and speech pause during
+rendering and resume when the engine finishes.
+
 **Sample data.** [Start Splash Demo.command](Start%20Splash%20Demo.command) opens the same app
 on port 8091 with a stepped clock, a temporary profile and a sample mailbox.
 Its prepared projects and overnight research use approved fictional sources.

@@ -1,17 +1,46 @@
-/**
- * A picture is made ready for upload here, in the page: one whose longer side is over
- * `LONGEST_SIDE` pixels, or whose file is over `LARGEST_BYTES`, is drawn at `LONGEST_SIDE`
- * on its longer side and saved again as JPEG; any other goes as it is.
- */
+import type { Attachment, PictureIntent, Turn } from './types'
 
-/** The longer side a picture is drawn at when it is made smaller, in pixels. */
-export const LONGEST_SIDE = 1568
+/** Copy only the explicit operation, never an edit selection into an animation. */
+export function pictureIntent(source?: PictureIntent): PictureIntent {
+  if (source?.animate) return { animate: true }
+  if (source?.edit) return { edit: true, region: source.region }
+  return {}
+}
 
-/** The largest file that goes as it is: 2 MB. */
-export const LARGEST_BYTES = 2 * 1024 * 1024
+/** Reconstruct only the chain leading to this revision, excluding secondary references. */
+export function pictureHistory(
+  result: Attachment,
+  parent: string | undefined,
+  turns: Pick<Turn, 'user_attachments' | 'reply_attachments' | 'jobs'>[],
+): Attachment[] {
+  const versions = [result]
+  if (!parent) return versions
+  const pictures = new Map<string, Attachment>()
+  const parents = new Map<string, string>()
+  for (const turn of turns) {
+    for (const item of [...turn.user_attachments, ...turn.reply_attachments]) {
+      if (item.kind === 'image') pictures.set(item.id, item)
+    }
+    for (const job of turn.jobs) {
+      if (job.kind !== 'picture' || !job.attachment) continue
+      pictures.set(job.attachment.id, job.attachment)
+      if (job.source_ids?.[0]) parents.set(job.attachment.id, job.source_ids[0])
+    }
+  }
+  pictures.delete(result.id)
+  while (parent) {
+    const picture = pictures.get(parent)
+    if (!picture) break
+    versions.push(picture)
+    pictures.delete(parent)
+    parent = parents.get(parent)
+  }
+  return versions.reverse()
+}
 
-/** The quality a picture made smaller is saved at, as JPEG. */
-export const JPEG_QUALITY = 0.85
+/** Keep ordinary camera photos intact for editing and respect the upload limit. */
+export const LONGEST_SIDE = 4096
+export const LARGEST_BYTES = 5 * 1024 * 1024
 
 /** The pictures a message takes, by their type. */
 export const PICTURE_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const
@@ -34,8 +63,8 @@ export function shrunkSize(width: number, height: number, bytes: number): { widt
 }
 
 /**
- * The picture as it is uploaded: `file` itself, or drawn smaller and saved as JPEG (on
- * white, as JPEG has no transparency). Throws when the file can not be read as a picture.
+ * Preserve transparency on oversized WebP and PNG files. Each size is drawn from the
+ * original bitmap so compression artifacts do not accumulate.
  */
 export async function preparePicture(file: Blob): Promise<Blob> {
   const bitmap = await createImageBitmap(file)
@@ -43,20 +72,23 @@ export async function preparePicture(file: Blob): Promise<Blob> {
     const size = shrunkSize(bitmap.width, bitmap.height, file.size)
     if (size === null) return file
     const canvas = document.createElement('canvas')
-    canvas.width = size.width
-    canvas.height = size.height
     const context = canvas.getContext('2d')
     if (!context) throw new Error('no canvas to draw the picture on')
-    context.fillStyle = 'white'
-    context.fillRect(0, 0, size.width, size.height)
-    context.drawImage(bitmap, 0, 0, size.width, size.height)
-    return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (blob) => (blob ? resolve(blob) : reject(new Error('the picture could not be saved again'))),
-        'image/jpeg',
-        JPEG_QUALITY,
-      )
-    })
+    const type = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp'
+    for (let scale = 1; scale > 0.05; scale *= 0.8) {
+      canvas.width = Math.max(1, Math.round(size.width * scale))
+      canvas.height = Math.max(1, Math.round(size.height * scale))
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+      const result = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (blob) => (blob ? resolve(blob) : reject(new Error('the picture could not be saved again'))),
+          type,
+          0.93,
+        )
+      })
+      if (result.size <= LARGEST_BYTES) return result
+    }
+    throw new Error('the picture could not fit the upload limit')
   } finally {
     bitmap.close()
   }

@@ -23,6 +23,8 @@ _REMINDER = (
     "Which title and date do you see in Reminders now?"
 )
 _PROTECTED = {
+    "animate_picture": "I couldn’t verify the first frame. Please select the picture again.",
+    "edit_picture": "I couldn’t verify this edit. Please select the picture again.",
     "draft_email": _DRAFT,
     "update_draft": _DRAFT,
     "delete_draft": _DRAFT,

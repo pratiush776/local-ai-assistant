@@ -1,7 +1,8 @@
 import type { Api } from './api'
 import { BeatGate, type VoiceLane } from './beat'
 import { readEvents } from './sse'
-import type { Attachment, Job, Part, Ref, MessageScreen, Show, ShowClosed, Step, TurnEvent } from './types'
+import type { Attachment, Job, Part, PictureIntent, Ref, MessageScreen, Show, ShowClosed, Step, TurnEvent } from './types'
+import { pictureIntent } from './pictures'
 import { answerStart, applyEvent, joinStart, startTurn, withoutMail, type LiveTurn } from './turn'
 
 /** The turn a chat is drawing from its event stream, until the chat is read again. */
@@ -31,7 +32,7 @@ export interface LiveEntry {
 export type SendResult = 'started' | 'busy' | 'away' | 'missing' | 'decided'
 
 /** How a message is sent. */
-export interface SendOptions {
+export interface SendOptions extends PictureIntent {
   /** The message was spoken: its answer is read aloud too (on a stream of its own). */
   speak?: boolean
   /** The pictures uploaded for the message, which it carries. */
@@ -51,7 +52,7 @@ export interface SendOptions {
 }
 
 /** What a turn is drawn from: the message, its attachments and the parts, jobs and steps recorded for it. */
-type Recorded = { user: string; user_attachments: Attachment[]; parts: Part[]; jobs: Job[]; steps: Step[] }
+type Recorded = PictureIntent & { user: string; user_attachments: Attachment[]; parts: Part[]; jobs: Job[]; steps: Step[] }
 
 export interface LiveHooks {
   /** The backend has the message (the `turn` event arrived). */
@@ -119,13 +120,13 @@ export class LiveTurns {
     const attachments = options.attachments ?? []
     const key = this.begin(
       threadId,
-      { user: text, user_attachments: attachments, parts: [], jobs: [], steps: [] },
+      { user: text, user_attachments: attachments, ...pictureIntent(options), parts: [], jobs: [], steps: [] },
       base,
     )
     const ids = attachments.map((attachment) => attachment.id)
     const screen = options.screen ?? null
     // Sending the same client_id again joins the turn it already started (web/API.md).
-    const open = () => this.api.send(threadId, text, clientId, options.speak, ids, screen)
+    const open = () => this.api.send(threadId, text, clientId, options.speak, ids, screen, options)
     const { onEvent, lane } = options
     const told = onEvent && ((event: TurnEvent) => onEvent(event, clientId))
     return new Promise((resolve) => {
@@ -189,7 +190,10 @@ export class LiveTurns {
     const key = ++this.lastKey
     this.put(threadId, {
       key,
-      turn: startTurn(from.user, from.parts, from.user_attachments, from.jobs, from.steps),
+      turn: {
+        ...startTurn(from.user, from.parts, from.user_attachments, from.jobs, from.steps),
+        ...pictureIntent(from),
+      },
       base,
       seeded: from.parts.length,
       seededJobs: from.jobs.length,

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
+import { PictureActions } from '../components/pictureActions'
 import { DrawerIsland } from '../components/AppsMenu'
 import { DRAWER, useDrawer } from '../components/useDrawer'
 import { ChatApp } from '../components/ChatApp'
@@ -26,9 +27,11 @@ import type { LiveEntry } from '../core/live'
 import { type Look, lookOfShow } from '../core/looks'
 import { displayNumbers, sourceLabel } from '../core/sources'
 import { momentOf } from '../core/turn'
+import { pictureIntent } from '../core/pictures'
 import type { Attachment, Job, Part, Screen, ShownList, Source, Step } from '../core/types'
 import {
   AWAY_PLACEHOLDER,
+  featuresQuery,
   refusedAsAway,
   statusQuery,
   threadQuery,
@@ -64,6 +67,7 @@ type AnswerCard = (
 
 function ConversationView({ threadId }: { threadId: string }) {
   const { api, live, looks, voice, waiting } = useServices()
+  const { data: features } = useQuery(featuresQuery(api))
   const replyVoice = useReplyVoice()
   const messagesWait = useMessagesWait()
   const navigate = useNavigate()
@@ -213,6 +217,7 @@ function ConversationView({ threadId }: { threadId: string }) {
     const result = await live.send(threadId, text, thread?.turns.length ?? 0, {
       ...spoken,
       attachments: options?.attachments,
+      ...pictureIntent(options),
       screen: onScreen,
     })
     if (result === 'away') {
@@ -294,6 +299,13 @@ function ConversationView({ threadId }: { threadId: string }) {
           ref={column}
           className="mx-auto mt-auto flex w-full max-w-column flex-col gap-turn pt-4 pb-5 wide:pt-6"
         >
+          <PictureActions value={{
+            turns: thread?.turns ?? [],
+            edit: attachment => composer.current?.choosePicture(attachment, 'edit'),
+            animate: features?.video?.installed
+              ? attachment => composer.current?.choosePicture(attachment, 'animate')
+              : undefined,
+          }}>
           {recorded.map((turn, index) => {
             const last = !entry && index === recorded.length - 1
             return (
@@ -308,7 +320,9 @@ function ConversationView({ threadId }: { threadId: string }) {
                   sources={turn.sources}
                   ending={endingFor(turn.stopped, turn.ending)}
                   onRetry={
-                    last && !running ? () => void send(turn.user, { attachments: turn.user_attachments }) : undefined
+                    last && !running
+                      ? () => void send(turn.user, { attachments: turn.user_attachments, ...pictureIntent(turn) })
+                      : undefined
                   }
                   finished
                   onAnswer={
@@ -328,7 +342,9 @@ function ConversationView({ threadId }: { threadId: string }) {
               threadId={threadId}
               entry={entry}
               parts={liveParts}
-              onRetry={() => void send(entry.turn.user, { attachments: entry.turn.user_attachments })}
+              onRetry={() => void send(entry.turn.user, {
+                attachments: entry.turn.user_attachments, ...pictureIntent(entry.turn),
+              })}
               onAnswer={(requestId, choice) => answer(entry.turn, entry.base, requestId, choice)}
               pressed={pressed}
               onShow={showList}
@@ -336,6 +352,7 @@ function ConversationView({ threadId }: { threadId: string }) {
               onSource={sourceOf(entry.base, entry.turn.sources)}
             />
           )}
+          </PictureActions>
         </div>
       </div>
 

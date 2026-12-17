@@ -8,6 +8,7 @@ real pieces (skipped when it is not there), else a fake that logs its command li
 writes a few bytes of MP4. Nothing reaches a model server or the real engine.
 """
 
+import io
 import json
 import os
 import shutil
@@ -22,10 +23,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from assistant import machine
 from assistant.conversations import attachments
-from assistant.media import jobs
+from assistant.media import editing, jobs
 
 TESTS = Path(__file__).resolve().parent
 OTTER = "a sea otter floating on its back, gentle ripples"
@@ -153,6 +155,81 @@ def running():
 
 
 # ---------- the pieces and their command lines ----------
+
+
+def _portrait() -> bytes:
+    image = Image.new("RGB", (64, 32), "orange")
+    image.paste("red", (0, 0, 1, 32))
+    image.paste("blue", (63, 0, 64, 32))
+    exif = Image.Exif()
+    exif[274] = 6
+    exif[270] = "private metadata"
+    data = io.BytesIO()
+    image.save(data, "PNG", exif=exif)
+    return data.getvalue()
+
+
+def test_frame_fits_whole_oriented_source_with_no_metadata(tmp_path):
+    path = tmp_path / "first.png"
+    assert editing.video_frame(_portrait(), path, 64, 48) == (48, 64)
+    with Image.open(path) as frame:
+        assert frame.mode == "RGB" and not frame.getexif()
+        assert frame.size == (48, 64)
+        # The upright picture spans 32 pixels and retains both extreme edges.
+        assert frame.getpixel((24, 0)) == (255, 0, 0)
+        assert frame.getpixel((24, 63)) == (0, 0, 255)
+        assert frame.getpixel((7, 2)) == frame.getpixel((40, 2)) == (24, 24, 24)
+        assert frame.getpixel((8, 2)) == frame.getpixel((39, 2)) == (255, 165, 0)
+
+
+def test_only_first_piece_is_anchored_to_the_approved_picture(
+    engine, ffmpeg, db, running
+):
+    worker = running(worker_for(engine, db, ffmpeg))
+    source = _portrait()
+    key = attachments.save("chat-1", source, db_path=db)["id"]
+    hashes = jobs.source_hashes("chat-1", [key], db_path=db)
+    job, _ = worker.add_video("chat-1", "t1", OTTER, 4, source_ids=[key], hashes=hashes)
+    done = ended(job.id, db)
+    assert done.state == "done", done.error
+    assert done.source_hashes == hashes and not done.is_edit
+    page = jobs.page(done, db_path=db)
+    assert page["kind"] == "video" and page["source_ids"] == [key]
+    assert page["attachment"]["kind"] == "video" and "source_hashes" not in page
+    assert page["said"] in jobs.SAID_DONE[jobs.VIDEO]
+    first, second = runs(engine.log)
+    args = first["argv"]
+    assert args[args.index("--image") + 1] == str(
+        db.parent / jobs.SCRATCH / job.id / "first.png"
+    )
+    assert args[args.index("-H") + 1] == "64" and args[args.index("-W") + 1] == "48"
+    assert "--image" not in second["argv"]
+    assert attachments.read("chat-1", key, db_path=db)[0] == source
+    until(lambda: scratch_is_empty(db), "the input copy to go")
+
+
+def test_an_invalid_or_replaced_picture_never_falls_back_to_text_video(
+    engine, ffmpeg, db, running
+):
+    worker = worker_for(engine, db, ffmpeg)
+    key = attachments.save("chat-1", _portrait(), db_path=db)["id"]
+    for thread, ids, hashes in (
+        ("chat-1", [key, key], None),
+        ("chat-2", [key], None),
+        ("chat-1", [key], ["stale"]),
+        ("chat-1", [], ["stale"]),
+    ):
+        with pytest.raises(ValueError):
+            worker.add_video(thread, "t1", OTTER, 4, source_ids=ids, hashes=hashes)
+    job, _ = worker.add_video("chat-1", "t2", OTTER, 4, source_ids=[key])
+    (db.parent / attachments.FOLDER / "chat-1" / key).write_bytes(
+        _portrait() + b"changed"
+    )
+    running(worker)
+    failed = ended(job.id, db)
+    assert failed.error == editing.MISSING and failed.state == "failed"
+    assert failed.attachment_id is None and not runs(engine.log)
+    until(lambda: scratch_is_empty(db), "the scratch folder to go")
 
 
 def test_a_video_is_made_in_pieces_each_continuing_from_the_end_of_the_last(
@@ -489,13 +566,20 @@ def test_a_restart_fails_the_unfinished_with_their_own_sentence_and_empties_scra
     shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
     reason="needs ffmpeg and ffprobe",
 )
-@pytest.mark.parametrize("seconds", [2, 5])
+@pytest.mark.parametrize(
+    ("seconds", "from_picture"), [(2, False), (5, False), (4, True)]
+)
 def test_the_joined_video_is_exactly_the_length_asked_for(
-    engine, db, running, monkeypatch, tmp_path, seconds
+    engine, db, running, monkeypatch, tmp_path, seconds, from_picture
 ):
     monkeypatch.delenv("FAKE_VIDEO_PLAIN", raising=False)
     worker = running(worker_for(engine, db))
-    job, _ = worker.add_video("chat-1", "t1", OTTER, seconds)
+    ids = (
+        [attachments.save("chat-1", _portrait(), db_path=db)["id"]]
+        if from_picture
+        else []
+    )
+    job, _ = worker.add_video("chat-1", "t1", OTTER, seconds, source_ids=ids)
 
     done = ended(job.id, db)
 
@@ -515,7 +599,7 @@ def test_the_joined_video_is_exactly_the_length_asked_for(
                 "error",
                 "-count_frames",
                 "-show_entries",
-                "stream=codec_type,nb_read_frames,duration",
+                "stream=codec_type,nb_read_frames,duration,width,height",
                 "-of",
                 "json",
                 str(clip),
@@ -526,6 +610,8 @@ def test_the_joined_video_is_exactly_the_length_asked_for(
         ).stdout
     )
     streams = {stream["codec_type"]: stream for stream in probed["streams"]}
+    if from_picture:
+        assert (streams["video"]["width"], streams["video"]["height"]) == (48, 64)
     assert int(streams["video"]["nb_read_frames"]) == seconds * engine.video.fps
     assert abs(float(streams["audio"]["duration"]) - seconds) < 0.05
     until(lambda: scratch_is_empty(db), "the scratch folder to go")

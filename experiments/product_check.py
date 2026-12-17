@@ -3,7 +3,8 @@
 Start .venv/bin/python -IBu experiments/splash_demo.py --port 8094 --no-open,
 then run .venv/bin/python -Iu experiments/product_check.py. Web checks make real
 public Python documentation requests. The media checks decline by default.
-Pass --render to approve one small draft and one four-second video, if selected.
+Pass --render to approve the selected media checks. For editing this includes
+a masked two-reference render followed by a precise adjustment in the same chat.
 The sample chats disappear when the demo is stopped.
 """
 
@@ -11,6 +12,7 @@ import argparse
 import base64
 import io
 import json
+import subprocess
 import time
 import wave
 from collections import defaultdict
@@ -19,8 +21,9 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
+from PIL import Image, ImageDraw
 
-CHECKS = ("apps", "voice", "web", "picture", "video")
+CHECKS = ("apps", "voice", "web", "picture", "video", "edit", "animate")
 
 
 def require(ok, reason):
@@ -242,6 +245,172 @@ def media(api, kind, approve):
         print(f"PASS {kind} approval and decline (render skipped)")
 
 
+def edit(api, approve):
+    """User-created fixtures only. Verify the real installed worker and chat history."""
+    thread = "threads/" + api.post("threads").raise_for_status().json()["thread_id"]
+    source = Image.new("RGB", (640, 448), "#f3f0e8")
+    draw = ImageDraw.Draw(source)
+    draw.ellipse((196, 94, 444, 360), fill="#e53026")
+    draw.ellipse((320, 55, 405, 90), fill="#136845")
+    reference = Image.new("RGB", (384, 384), "#226bbe")
+    ids = []
+    for image in (source, reference):
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        result = api.post(
+            f"{thread}/attachments",
+            content=buffer.getvalue(),
+            headers={"Content-Type": "image/png"},
+        )
+        ids.append(result.raise_for_status().json()["id"])
+
+    def submit(text, expected, **extra):
+        request = {"client_id": uuid4().hex, "text": text, **extra}
+        turn = events(api.post(f"{thread}/messages", json=request))
+        require(len(turn["decision"]) == 1 and not turn["job"], "Missing edit approval")
+        card = turn["decision"][0]
+        require(card.get("source_ids") == expected, "Incorrect approval sources")
+        response = events(
+            api.post(
+                f"{thread}/decisions/{card['request_id']}",
+                json={"answer": "yes" if approve else "no"},
+            )
+        )
+        if not approve:
+            require(
+                not response["job"] and response["outcome"][0]["outcome"] == "declined",
+                "Edit started",
+            )
+            print("PASS edit approval and decline")
+            return
+        [job] = response["job"]
+        require(job.get("source_ids") == expected, "Wrong source version")
+        render(api, thread, job)
+        return read(api, f"jobs/{job['id']}")["attachment"]["id"]
+
+    def get_image(key):
+        data = api.get(f"{thread}/attachments/{key}").raise_for_status().content
+        return Image.open(io.BytesIO(data)).convert("RGB")
+
+    version = submit(
+        "Change the red circle in image 1 to the blue color in image 2.",
+        ids,
+        attachments=ids,
+        edit=True,
+        region=[0.25, 0, 0.75, 1],
+    )
+    if approve:
+        edited = get_image(version)
+        require(
+            edited.size == source.size and edited.tobytes() != source.tobytes(),
+            "No change",
+        )
+        for box in ((0, 0, 160, 448), (480, 0, 640, 448)):
+            require(
+                edited.crop(box).tobytes() == source.crop(box).tobytes(),
+                "Unselected pixels changed",
+            )
+        rotated = submit("Rotate it 90 degrees clockwise", [version])
+        require(
+            get_image(rotated).tobytes()
+            == edited.transpose(Image.Transpose.ROTATE_270).tobytes(),
+            "Rotation failed",
+        )
+        require(get_image(ids[0]).tobytes() == source.tobytes(), "Original changed")
+        print("PASS two references, region protection, original and follow-up")
+
+
+def animate(api, approve):
+    """Check the first frame comes from the chosen version, even after a chat reload."""
+    thread = "threads/" + api.post("threads").raise_for_status().json()["thread_id"]
+    image = Image.new("RGB", (512, 320), "#256bcc")
+    ImageDraw.Draw(image).rectangle((0, 0, 255, 319), fill="#e33120")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    source = (
+        api.post(
+            f"{thread}/attachments",
+            content=buffer.getvalue(),
+            headers={"Content-Type": "image/png"},
+        )
+        .raise_for_status()
+        .json()["id"]
+    )
+
+    def decide(text, expected, kind, yes, **extra):
+        turn = events(
+            api.post(
+                f"{thread}/messages",
+                json={"text": text, "client_id": uuid4().hex, **extra},
+            )
+        )
+        [card] = turn["decision"]
+        require(
+            card["kind"] == kind and card["source_ids"] == [expected], "Wrong source"
+        )
+        require(not turn["job"], "Started before approval")
+        response = events(
+            api.post(
+                f"{thread}/decisions/{card['request_id']}",
+                json={"answer": "yes" if yes else "no"},
+            )
+        )
+        if not yes:
+            require(
+                not response["job"] and response["outcome"][0]["outcome"] == "declined",
+                "Unexpected render",
+            )
+            return
+        [job] = response["job"]
+        require(job.get("source_ids") == [expected], "Source lost after approval")
+        render(api, thread, job)
+        return read(api, f"jobs/{job['id']}")["attachment"]["id"]
+
+    decide("Slowly zoom in", source, "video", False, animate=True, attachments=[source])
+    print("PASS first-frame approval and decline on an upload")
+    if not approve:
+        return
+    version = decide(
+        "Flip horizontally", source, "picture", True, edit=True, attachments=[source]
+    )
+    clip = decide(
+        "Animate this picture for 4 seconds with a gentle camera push in.",
+        version,
+        "video",
+        True,
+    )
+    data = api.get(f"{thread}/attachments/{clip}").raise_for_status().content
+    pixels = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            "pipe:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=32:20",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        check=True,
+        input=data,
+        capture_output=True,
+        timeout=20,
+    ).stdout
+    frame = Image.frombytes("RGB", (32, 20), pixels)
+    left, right = frame.getpixel((8, 10)), frame.getpixel((24, 10))
+    require(
+        left[2] > left[0] and right[0] > right[2],
+        "First frame does not follow the flipped version",
+    )
+    print("PASS edited picture to video, decoded first frame and restored chat")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, choices=(8092, 8094), default=8094)
@@ -258,7 +427,9 @@ def main():
         changed = []
         try:
             for check, feature in [("voice", "voice"), ("picture", "pictures")]:
-                if check in args.checks:
+                if check in args.checks or (
+                    check == "picture" and {"edit", "animate"}.intersection(args.checks)
+                ):
                     require(original[feature]["installed"], f"{feature} not installed")
                     if not original[feature]["on"]:
                         switch(api, feature, True)
@@ -275,6 +446,15 @@ def main():
             for kind in ("picture", "video"):
                 if kind in args.checks:
                     media(api, kind, args.render)
+            if "edit" in args.checks:
+                if read(api, "features")["pictures"].get("editing"):
+                    edit(api, args.render)
+                elif args.checks != CHECKS:
+                    raise RuntimeError("Generative editing weights unavailable")
+                else:
+                    print("SKIP generative editing weights unavailable")
+            if "animate" in args.checks:
+                animate(api, args.render)
         finally:
             for feature in reversed(changed):
                 switch(api, feature, False)

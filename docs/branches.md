@@ -37,6 +37,16 @@ The default chat model is `maternion/spark-x2.6:4b`. Knowledge uses the local `n
 
 For an optional installed-engine check, run `.venv/bin/python -IBu experiments/splash_demo.py --port 8094 --no-open` in a separate Terminal. Run `.venv/bin/python -Iu experiments/product_check.py` in the same checkout. This uses a temporary profile and public web requests. The default check declines media jobs. Add `--render` to generate a draft and short video. Stop the temporary instance afterward.
 
+To verify picture editing in the isolated 8094 demo, run
+`.venv/bin/python -Iu experiments/product_check.py --checks edit --render`.
+It creates two synthetic test pictures, confirms the selected area and source
+order, runs a real edit, then checks a follow-up rotation, the unchanged pixels
+outside the selection and the original file. Omit `--render` to decline at preview.
+The check needs an installed editing checkpoint and restores the Pictures switch.
+Run the same command with `--checks animate --render` to decline a video from
+an upload, then approve a flipped copy and a four-second video. The check
+decodes the first frame to confirm that the video uses the flipped version.
+
 ## Promote a candidate
 
 1. Commit the reviewed development changes. Record the full candidate SHA with `git rev-parse development`. Make sure both `git merge-base --is-ancestor main "$candidate"` and `git merge-base --is-ancestor demo "$candidate"` succeed. Stop if a branch has diverged.

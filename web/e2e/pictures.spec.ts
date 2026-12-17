@@ -3,7 +3,7 @@ import type { Page, Request } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 // Pictures in the chat, against the stand-in backend (mock/server.mjs): pasted or dropped
-// onto the message box (it has no picture button), sent with a message or alone, shown in
+// onto the message box or picked, sent with a message or alone, shown in
 // the chat and opened larger; and whatever is attached to Splash's answer, shown.
 
 const WIDTHS = [320, 390, 720, 864, 1024, 1440, 1920]
@@ -102,8 +102,8 @@ test('pictures attached on the new-chat screen go into one chat, and send with n
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/v0/threads') created.push(request.url())
   })
   await page.goto('/')
-  await expect(page.getByRole('button', { name: 'Attach a picture' })).toHaveCount(0)
-  await expect(page.locator('input[type="file"]')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Attach pictures' })).toBeVisible()
+  await expect(page.locator('input[type="file"]')).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp')
   await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
 
   await attach(page, pictures(2))
@@ -147,21 +147,162 @@ async function startChat(page: Page) {
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
 }
 
-test('a picture longer than 1568 is drawn at 1568 and uploaded as JPEG', async ({ page }) => {
+test('a picture longer than 4096 is drawn at 4096 with support for transparency', async ({ page }) => {
   await page.goto('/')
   const upload = page.waitForRequest(
     (request) => request.method() === 'POST' && /\/v0\/threads\/[^/]+\/attachments$/.test(request.url()),
   )
-  await drop(page, [{ name: 'wide.png', mimeType: 'image/png', buffer: png(2000, 1000, [214, 134, 26], [30, 50, 90]) }])
-  expect((await upload).headers()['content-type']).toBe('image/jpeg')
+  await drop(page, [{ name: 'wide.png', mimeType: 'image/png', buffer: png(4200, 1050, [214, 134, 26], [30, 50, 90]) }])
+  expect((await upload).headers()['content-type']).toBe('image/webp')
   await expect(tray(page).locator('[aria-busy="true"]')).toHaveCount(0)
   await page.getByRole('button', { name: 'Send' }).click()
   await expect(page).toHaveURL(/\/c\/[^/]+$/)
   const picture = main(page).getByRole('img', { name: 'Picture 1 of 1' })
   // Read from the backend once the turn is recorded: what was uploaded, not the file chosen.
   await expect(picture).toHaveAttribute('src', /\/v0\/threads\/[^/]+\/attachments\/[^/]+$/, { timeout: 15_000 })
-  await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1568)
-  expect(await picture.evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(784)
+  await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(4096)
+  expect(await picture.evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(1024)
+})
+
+test('picked photo and reference keep their order and the selected area from Today to chat', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto('/')
+  const picker = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Attach pictures' }).click()
+  await (await picker).setFiles(pictures(2))
+  await expect(tray(page).getByRole('listitem')).toHaveCount(2)
+  await expect(tray(page).locator('[aria-busy="true"]')).toHaveCount(0)
+  const second = await tray(page).getByRole('img', { name: 'Picture 2' }).getAttribute('src')
+  await tray(page).getByRole('button', { name: 'Edit picture 2' }).click({ position: { x: 10, y: 30 } })
+  await expect(tray(page).getByRole('img', { name: 'Picture 1' })).toHaveAttribute('src', second!)
+  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Select area' }).click()
+  const area = page.getByRole('dialog').getByRole('img')
+  await expect(area).toBeVisible()
+  const bounds = (await area.boundingBox())!
+  await page.mouse.move(bounds.x + bounds.width * 0.75, bounds.y + bounds.height * 0.8)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width * 0.2, bounds.y + bounds.height * 0.3)
+  await page.mouse.up()
+  await page.getByRole('button', { name: 'Use area' }).click()
+  await expect(page.getByRole('button', { name: 'Change area' })).toBeVisible()
+  await expect(page.getByLabel('Message Splash')).toBeFocused()
+  await page.getByLabel('Message Splash').fill('Match the color to the reference')
+  const sent = page.waitForRequest(isMessage)
+  await page.getByRole('button', { name: 'Send' }).click()
+  const body = (await sent).postDataJSON()
+  expect(body.edit).toBe(true)
+  expect(body.attachments).toHaveLength(2)
+  expect(body.region).toHaveLength(4)
+  for (const [index, value] of [0.2, 0.3, 0.75, 0.8].entries()) {
+    expect(body.region[index]).toBeCloseTo(value, 1)
+  }
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  await expect(tray(page)).toHaveCount(0)
+})
+
+async function openRevisions(page: Page, portrait = false) {
+  const id = `revisions-${Date.now()}`
+  const picture = (id: string) => ({ id, kind: 'image', media_type: 'image/png' })
+  const turns = ['first', 'second'].map((version, i) => ({
+    turn_id: version, user: 'Rotate left', user_attachments: i === 0 ? [picture('original')] : [],
+    parts: [], reply_attachments: [picture(version)], stopped: null, steps: [],
+    jobs: [{
+      id: 'job-' + version, kind: 'picture', attachment: picture(version), state: 'done', size: 'small',
+      description: 'Rotate left', source_ids: [i === 0 ? 'original' : 'first'],
+    }],
+  }))
+  await page.route(`**/v0/threads/${id}`, route => route.fulfill({ json: {
+    thread_id: id, title: 'Revisions', turns, running: false, naming: false, memory: 'pending', deleting: false,
+    created_at: new Date().toISOString(), stats: { context_tokens: 100, window_tokens: 16384, turns: 2, summaries: 0 },
+  } }))
+  await page.route(`**/v0/threads/${id}/attachments/*`, route => route.fulfill({
+    contentType: 'image/png', body: png(portrait ? 512 : 240, portrait ? 768 : 180, [90, 140, 200], [30, 50, 90]),
+  }))
+  const requests: string[] = []
+  page.on('request', req => { if (req.method() === 'POST' && req.url().endsWith('/attachments')) requests.push(req.url()) })
+  await page.goto(`/c/${id}`)
+  return requests
+}
+
+test('compare an edit and continue from the older version without a new upload', async ({ page }) => {
+  const requests = await openRevisions(page)
+  await expect(main(page).getByRole('button', { name: 'Animate' })).toHaveCount(0)
+  await main(page).getByRole('button', { name: 'Compare' }).last().click()
+  const view = page.getByRole('dialog')
+  await expect(view.getByRole('img')).toHaveAttribute('src', /attachments\/second$/)
+  await view.getByRole('button', { name: 'Before' }).click()
+  await expect(view.getByRole('link', { name: 'Save' })).toHaveAttribute('href', /attachments\/first$/)
+  await view.getByRole('button', { name: 'Original' }).click()
+  await expect(view.getByRole('img')).toHaveAttribute('src', /attachments\/original$/)
+  await view.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(tray(page).getByRole('img')).toHaveAttribute('src', /attachments\/original$/)
+  await expect(page.getByLabel('Message Splash')).toBeFocused()
+  await page.getByLabel('Message Splash').fill('Rotate right')
+  const sent = page.waitForRequest(isMessage)
+  await page.getByRole('button', { name: 'Send' }).click()
+  expect((await sent).postDataJSON()).toMatchObject({ edit: true, attachments: ['original'] })
+  expect(requests).toEqual([])
+})
+
+function videoOn(page: Page) {
+  return page.route('**/v0/features', route => route.fulfill({ json: {
+    voice: { installed: false, on: false, state: 'off' },
+    pictures: { installed: true, on: false, editing: true },
+    video: { installed: true },
+  } }))
+}
+
+test('animate an earlier version from Compare with only its source attached', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await videoOn(page)
+  const uploads = await openRevisions(page, true)
+  await expect(main(page).getByRole('button', { name: 'Animate' })).toHaveCount(2)
+  await main(page).getByRole('button', { name: 'Compare' }).last().click()
+  const view = page.getByRole('dialog')
+  await view.getByRole('button', { name: 'Before' }).click()
+  await expect.poll(() => view.getByRole('button', { name: 'Before' }).evaluate(button => {
+    const style = getComputedStyle(button)
+    return style.color !== style.backgroundColor
+  })).toBe(true)
+  await expect(view.getByRole('img')).toBeInViewport({ ratio: 0.99 })
+  await expect(view.getByRole('button', { name: 'Animate' })).toBeInViewport({ ratio: 0.99 })
+  await expect(view.getByRole('link', { name: 'Save' })).toBeInViewport({ ratio: 0.99 })
+  await page.screenshot({ path: testInfo.outputPath('compare-portrait.png'), animations: 'disabled' })
+  await view.getByRole('button', { name: 'Animate' }).click()
+  await expect(page.getByPlaceholder('Describe the motion')).toBeFocused()
+  await expect(tray(page).getByRole('img')).toHaveAttribute('src', /attachments\/first$/)
+  await expect(page.getByRole('button', { name: 'Attach pictures' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeInViewport({ ratio: 0.99 })
+  await page.screenshot({ path: testInfo.outputPath('animate-portrait.png'), animations: 'disabled' })
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Follow the runner for 4 seconds')
+  const sent = page.waitForRequest(isMessage)
+  await field.press('Enter')
+  const body = (await sent).postDataJSON()
+  expect(body).toMatchObject({ animate: true, attachments: ['first'] })
+  expect(body.edit).toBeUndefined()
+  expect(body.region).toBeUndefined()
+  expect(uploads).toEqual([])
+})
+
+test('animate an attachment from Today only with a single source', async ({ page }) => {
+  await videoOn(page)
+  await page.goto('/')
+  await attach(page, pictures(2))
+  const animate = page.getByRole('button', { name: 'Animate', exact: true })
+  await expect(animate).toHaveCount(0)
+  await tray(page).getByRole('button', { name: 'Remove picture 2' }).click()
+  await animate.click()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Pan to the right')
+  const sent = page.waitForRequest(isMessage)
+  await field.press('Enter')
+  const body = (await sent).postDataJSON()
+  expect(body).toMatchObject({ animate: true, attachments: [expect.any(String)] })
+  expect(body.edit).toBeUndefined()
+  expect(body.region).toBeUndefined()
 })
 
 test('Try again on a turn with pictures sends them again', async ({ page }) => {

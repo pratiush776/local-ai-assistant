@@ -72,7 +72,7 @@ const SECTIONS = [
   {
     id: 'pictures',
     title: 'Pictures',
-    description: 'Pictures Splash draws for you.',
+    description: 'How Splash creates and edits pictures.',
   },
   {
     id: 'connections',
@@ -742,17 +742,29 @@ function PicturesSection() {
   const { flip, line } = useSwitchFeature('pictures')
   if (isError && !features) return <Problem>Can't reach Splash on this Mac.</Problem>
   if (!features) return null
-  const { installed, on } = features.pictures
+  const { installed, on, editing } = features.pictures
   return (
     <div className="flex flex-col gap-1">
       <SwitchRow
         id="settings-pictures-switch"
         label="Pictures"
-        line={installed ? 'Splash draws a picture when you ask for one, on this Mac.' : NOT_SET_UP}
+        line={installed ? 'Create and edit pictures on this Mac.' : NOT_SET_UP}
         checked={installed && on}
         disabled={!installed}
         onCheckedChange={(next) => void flip(next)}
       />
+      {installed && editing !== undefined && (
+        <p className="max-w-prose text-meta leading-relaxed text-ink-muted">
+          {editing
+            ? 'Attach a photo and describe a change, or choose Edit on a picture in chat. Each edit makes a copy.'
+            : 'You can make basic edits like rotating a picture. To change the scene or remove objects, set up the image editing model.'}
+        </p>
+      )}
+      {features.video?.installed && (
+        <p className="max-w-prose text-meta leading-relaxed text-ink-muted">
+          Choose Animate on a single picture to turn it into a video. Describe the motion and how long it should last.
+        </p>
+      )}
       {line && <Problem>{line}</Problem>}
     </div>
   )
