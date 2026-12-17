@@ -201,7 +201,7 @@ describe('the shell', () => {
     ]) {
       const name = appName(app)
       const head = headOf(html)
-      expect(head).toMatch(/^<div class="grid [^"]*grid-cols-\[2\.75rem_minmax\(0,1fr\)_2\.75rem\]/)
+      expect(head).toContain('grid-cols-[var(--spacing-11)_minmax(0,1fr)_var(--spacing-11)]')
       expect(head).toMatch(
         new RegExp(
           `<h2 class="col-start-2 [^"]*justify-self-center[^"]*"><button type="button"[^>]*aria-haspopup="menu"[^>]*aria-label="Switch app, current: ${name}".*${name}<svg.*</button></h2>`,

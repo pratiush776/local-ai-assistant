@@ -430,12 +430,12 @@ test.describe('the filter tabs', () => {
       const title = section.querySelector('[data-island-title]')!
       return {
         height: box.height / rem,
-        text: parseFloat(style.fontSize) / rem,
+        text: parseFloat(style.fontSize),
         weight: style.fontWeight,
         outline: [style.borderTopColor, style.backgroundColor],
         colour: style.color,
         reach: [target(-1.3 * rem) === unchosen, target(1.3 * rem) === unchosen],
-        beyond: [parseFloat(getComputedStyle(unchosen, '::before').top) / rem, parseFloat(getComputedStyle(unchosen, '::before').bottom) / rem],
+        targetHeight: parseFloat(getComputedStyle(unchosen, '::before').height) / rem,
         pill: getComputedStyle(indicator).backgroundColor,
         tint: probe('var(--color-tint)'),
         mutedDrawn: probe('var(--color-ink-muted)'),
@@ -444,13 +444,11 @@ test.describe('the filter tabs', () => {
       }
     })
     expect(measures.height).toBeCloseTo(1.75, 2)
-    expect(measures.text).toBeCloseTo(0.84375, 4)
+    expect(measures.text).toBeCloseTo(12, 2)
     expect(measures.weight).toBe('500')
     expect(measures.outline).toEqual(['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'])
     expect(measures.colour).toBe(measures.mutedDrawn)
-    // The target reaches 0.5rem past the tab above and below: 2.75rem in all.
-    expect(measures.beyond[0]).toBeCloseTo(-0.5, 3)
-    expect(measures.beyond[1]).toBeCloseTo(-0.5, 3)
+    expect(measures.targetHeight).toBeCloseTo(2.75, 2)
     expect(measures.reach).toEqual([true, true])
     expect(measures.pill).toBe(measures.tint)
     expect(measures.title).toBe(measures.ink)

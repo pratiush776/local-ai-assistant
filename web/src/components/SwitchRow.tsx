@@ -40,7 +40,7 @@ export function SwitchRow({
         checked={checked}
         disabled={disabled}
         onCheckedChange={(next) => onCheckedChange(next)}
-        className="relative flex h-6 w-[2.6rem] shrink-0 cursor-pointer items-center rounded-full bg-rule p-[0.2rem] before:absolute before:-inset-x-[0.075rem] before:-inset-y-[0.625rem] data-checked:bg-ink data-disabled:cursor-default data-disabled:opacity-45"
+        className="relative flex h-6 w-[2.6rem] shrink-0 cursor-pointer items-center rounded-full bg-rule p-[0.2rem] before:absolute before:top-1/2 before:left-1/2 before:size-11 before:-translate-1/2 data-checked:bg-ink data-disabled:cursor-default data-disabled:opacity-45"
       >
         <Switch.Thumb className="size-[1.1rem] rounded-full bg-paper transition-transform duration-150 ease-out data-checked:translate-x-[1.1rem] motion-reduce:transition-none" />
       </Switch.Root>

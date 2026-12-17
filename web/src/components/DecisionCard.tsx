@@ -206,7 +206,7 @@ function Card({
         <p className="mt-3 text-meta text-ink-muted">{decision.note}</p>
       )}
       {decision.warning !== null && (
-        <div className="mt-4 flex items-start gap-2.5 rounded-row bg-tint px-3.5 py-3 text-[0.875rem] leading-[1.45] text-ink">
+        <div className="mt-4 flex items-start gap-2.5 rounded-row bg-tint px-3.5 py-3 text-chip leading-[1.45] text-ink">
           <ShieldIcon />
           <p className="min-w-0">{decision.warning}</p>
         </div>

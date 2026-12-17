@@ -29,7 +29,7 @@ colors-dark:
 typography:
   display:
     fontFamily: "'Bricolage Grotesque', system-ui, sans-serif"
-    fontSize: "clamp(2rem, 1.5rem + 2vw, 2.75rem)"
+    fontSize: "clamp(2rem, 1.5rem + 2vw * var(--ui-scale), 2.75rem)"
     fontWeight: 700
     lineHeight: 1.05
     letterSpacing: "-0.03em"
@@ -69,19 +69,19 @@ typography:
     fontWeight: 500
   chip:
     fontFamily: "'Figtree', system-ui, sans-serif"
-    fontSize: "0.875rem"
+    fontSize: "max(0.875rem, var(--text-mark))"
     fontWeight: 600
   label:
     fontFamily: "'Figtree', system-ui, sans-serif"
-    fontSize: "0.84375rem"
+    fontSize: "max(0.84375rem, var(--text-mark))"
     fontWeight: 600
   meta:
     fontFamily: "'Figtree', system-ui, sans-serif"
-    fontSize: "0.84375rem"
+    fontSize: "var(--text-label)"
     fontWeight: 400
   mark:
     fontFamily: "'Figtree', system-ui, sans-serif"
-    fontSize: "max(0.75rem, 0.9231rem - 0.1922vw)"
+    fontSize: "clamp(0.75rem / var(--ui-scale), 0.9231rem / var(--ui-scale) - 0.1922vw, 0.828rem / var(--ui-scale))"
     fontWeight: 600
   passage:
     fontFamily: "'Figtree', system-ui, sans-serif"
@@ -237,9 +237,8 @@ there is no uppercase and no letter-spaced label.
   left-aligned in the bar, one side-padding away from whatever is at its left: the docked
   panel's edge, or the corner's buttons when the panel is closed. Chat details sit at the
   bar's right edge and balance it.
-- Every size is in `rem` and follows the fluid root (see Responsive). One holds still: a
-  source's number, `mark`, is 12px wherever the root is fluid (written in `rem` less a
-  little `vw`, never under 0.75rem), so it is never under the 12px floor.
+- Every size follows the fluid root (see Responsive). A source's number, `mark`, sets
+  the reading floor for labels, metadata and chips at 12px at the default browser size.
 - The passage Splash read, in a source's panel, is `passage` (0.97rem / 1.55).
 - Emphasis inside an answer is weight 600, never colour.
 - Weights in use: 400, 500, 600 for Figtree; 700 for Bricolage Grotesque.
@@ -247,7 +246,7 @@ there is no uppercase and no letter-spaced label.
 ## Layout
 
 - **Page:** a 0.75rem gutter all round, on bone.
-- **Chats panel:** a paper panel at the left, `clamp(15rem, 24vw, 17.5rem)` wide, the full
+- **Chats panel:** a paper panel at the left, `clamp(15rem, 24vw * var(--ui-scale), 17.5rem)` wide, the full
   height. It can be closed and opened again (see Chats panel). In a narrow window it is a
   full-screen sheet opened from the top-left button.
 - **Conversation:** one centred column, 45rem at most. Your bubbles align right and take
@@ -272,23 +271,27 @@ widths. `em` is for a thing that should follow its own text (the padding of inli
 any other `px` in `src/`. Sizes written in `rem` follow the reader's own browser text
 size and zoom.
 
-**The fluid root.** One line sets the scale of everything:
+**The fluid root.** Today, Chat and Apps share a 90% scale. The greeting, chats panel
+and side padding apply the same scale to the viewport part of their sizing rules.
 
 ```css
-html { font-size: clamp(0.90625rem, 0.8125rem + 0.2083vw, 1.0625rem); }
+html {
+  --ui-scale: 0.9;
+  --root-min: 0.90625rem;
+  font-size: calc(var(--ui-scale) * clamp(var(--root-min), 0.8125rem + 0.2083vw, 1.0625rem));
+}
 ```
 
 | Window width | 1rem is | Answers (`body`) are |
 |---|---|---|
-| 720px and narrower (half of a split screen) | 14.5px | 15px |
-| 1440px (full screen) | 16px | 16.5px |
-| 1920px and wider | 17px | 17.5px |
+| 720px and narrower (half of a split screen) | 13.05px | 13.46px |
+| 1440px (full screen) | 14.4px | 14.85px |
+| 1920px and wider | 15.3px | 15.78px |
 
-In between it moves smoothly. **Floors, for reading:** answers are never under 15px and
-nothing is under 12px (at the browser's default text size). **Where a finger is the
-pointer** (`pointer: coarse`) the root does not go under 1rem: text and targets keep their
-full size on a phone, a target is at least 44px, and the message field stays at 16px or
-more, so the phone does not zoom the page when it takes focus.
+In between it moves smoothly. **Touch** (`pointer: coarse`) starts at `--root-min: 1rem`
+before scaling, giving a 14.4px root at the default browser size. Buttons with the
+standard target size (`--spacing-11`) keep at least 44px of room. Field text stays
+at least 16px to avoid zooming the page when the field takes focus.
 
 **Two layouts, switched by the window's width** (written in `em`, so zoom moves it too):
 
@@ -297,7 +300,7 @@ more, so the phone does not zoom the page when it takes focus.
 | under 56rem (a phone, half of a split screen, a small window) | a full-screen sheet | Chats button, the chat's title, chat details, new chat |
 | 56rem and wider | docked at the left; can be closed | when the panel is closed: Chats button and new chat at the left, then the title, chat details |
 
-- The conversation column is fluid up to 45rem, with side padding `clamp(1rem, 4vw, 2rem)`.
+- The conversation column is fluid up to 45rem, with side padding `clamp(1rem, 4vw * var(--ui-scale), 2rem)`.
 - The greeting scales by its own rule (`display`), from 2rem to 2.75rem.
 - **Nothing scrolls sideways** at any width from 320px up. Long words and addresses wrap;
   a table or a code block scrolls inside its own box.

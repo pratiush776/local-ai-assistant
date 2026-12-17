@@ -7,7 +7,9 @@
   --font-sans: 'Figtree Variable', system-ui, sans-serif;
   --font-display: 'Bricolage Grotesque Variable', system-ui, sans-serif;
 
-  --text-display: clamp(2rem, 1.5rem + 2vw, 2.75rem);
+  /* rem follows the root. Only the viewport part of a fluid length needs the scale again. */
+  --ui-scale: 0.9;
+  --text-display: clamp(2rem, 1.5rem + 2vw * var(--ui-scale), 2.75rem);
   --text-display--line-height: 1.05;
   --text-display--letter-spacing: -0.03em;
   --text-display--font-weight: 700;
@@ -33,16 +35,13 @@
   --text-status--font-weight: 500;
   --text-row: 0.9375rem;
   /* web/DESIGN.md's `chip` size: the lines under the message box. */
-  --text-chip: 0.875rem;
-  --text-label: 0.84375rem;
+  --text-chip: max(0.875rem, var(--text-mark));
+  --text-label: max(0.84375rem, var(--text-mark));
   --text-label--font-weight: 600;
-  --text-meta: 0.84375rem;
-  /* A source's number (in the answer's text and on its tag): 12 pixels at the browser's
-     own text size wherever the root is fluid. The root there is 13 pixels plus 0.2083vw
-     (the html rule below), so 12/13 of a rem less 12/13 of 0.2083vw holds it at 12 (each
-     rounded up a hair, so it never dips under); never under 0.75rem, so never under the
-     reading floor. */
-  --text-mark: max(0.75rem, 0.9231rem - 0.1922vw);
+  --text-meta: var(--text-label);
+  /* Source numbers set the reading floor. Undo the scale and the fluid root's viewport
+     contribution to keep 12/13 of its base, or 12/14.5 when the root hits its minimum. */
+  --text-mark: clamp(0.75rem / var(--ui-scale), 0.9231rem / var(--ui-scale) - 0.1922vw, 0.828rem / var(--ui-scale));
   /* What Splash read, in a source's panel. */
   --text-passage: 0.96875rem;
   --text-passage--line-height: 1.55;
@@ -55,14 +54,22 @@
 
   --container-column: 45rem;
   --container-measure: 40rem;
-  --container-panel: clamp(15rem, 24vw, 17.5rem);
+  --container-panel: clamp(15rem, 24vw * var(--ui-scale), 17.5rem);
   /* A source's panel beside the chat (SourcePanel). */
   --container-source: 22.5rem;
   /* The widest a source's tag under the answer gets, so one long name cannot take the row. */
   --container-source-tag: 12rem;
 
   /* The side padding of the conversation column (and of everything that lines up with it). */
-  --spacing-side: clamp(1rem, 4vw, 2rem);
+  --spacing-side: clamp(1rem, 4vw * var(--ui-scale), 2rem);
+
+  /* The standard button, the slightly larger send button and the list rows. */
+  --spacing-11: 2.75rem;
+  --spacing-send: max(2.875rem, var(--spacing-11));
+  --spacing-12: max(3rem, var(--spacing-11));
+  /* Space around 1.75rem chips belongs to their tap targets. */
+  --spacing-chip-gap: calc(var(--spacing-11) - 1.75rem);
+  --spacing-chip-pad: calc(var(--spacing-chip-gap) / 2);
 
   /* The rhythm of the conversation, from the closest to the widest: one part of a reply to
      the next (a code line, Splash's words, a card, a picture), under half the room between
@@ -148,14 +155,17 @@
     height: 100%;
   }
 
-  /* The fluid root: 1rem is 14.5 pixels in a window up to 720 wide, 16 at 1440, 17 from 1920. */
+  /* Keep the browser's own text size and the same fluid range (720 to 1920). */
   html {
-    font-size: clamp(0.90625rem, 0.8125rem + 0.2083vw, 1.0625rem);
+    --root-min: 0.90625rem;
+    font-size: calc(var(--ui-scale) * clamp(var(--root-min), 0.8125rem + 0.2083vw, 1.0625rem));
   }
-  /* Where a finger is the pointer, text and targets keep their full size. */
+  /* Keep the full tap target while the rest of the page scales. */
   @media (pointer: coarse) {
     html {
-      font-size: clamp(1rem, 0.8125rem + 0.2083vw, 1.0625rem);
+      --root-min: 1rem;
+      --text-mark: calc(0.75rem / var(--ui-scale));
+      --spacing-11: calc(2.75rem / var(--ui-scale));
     }
   }
 
@@ -226,6 +236,15 @@
     .popup-motion[data-ending-style] {
       transition-duration: var(--motion-press) !important;
     }
+  }
+}
+
+/* Larger than the compact type utilities on touch to prevent zoom on field focus. */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: calc(1rem / var(--ui-scale));
   }
 }
 
@@ -368,10 +387,8 @@
 
   /* A source's tag under the answer: one small paper chip for every kind, 1.75rem tall, its
      number when the answer cites it, its kind's icon and its name, cut with an ellipsis when
-     room is short. Its target is the whole 2.75rem all the same: an unseen area reaching
-     0.5rem above and below the chip, inside the row's own room (Sources.tsx), so it covers
-     no other target; nothing around it clips, or the area would be cut. Pressed (its panel
-     open), its edge takes the muted ink. */
+     room is short. Its target reaches above and below the chip, inside the row's own room
+     (Sources.tsx). Its edge takes the muted ink while its panel is open. */
   .source-tag {
     position: relative;
     display: inline-flex;
@@ -391,10 +408,11 @@
     white-space: nowrap;
   }
   /* Drawn from inside the hairline edge, so it reaches past it by the edge's width too. */
-  .source-tag::before {
+  .source-tag::before,
+  .island-tabs button::before {
     content: '';
     position: absolute;
-    inset: calc(-0.5rem - 1px) -1px;
+    inset: calc(-1 * var(--spacing-chip-pad) - 1px) -1px;
   }
   .source-tag[aria-pressed='true'] {
     border-color: var(--color-ink-muted);
@@ -469,7 +487,7 @@
     margin-block: calc(var(--spacing-beat) * -1);
   }
   .reply > .reply-control:first-child {
-    margin-top: calc((var(--text-meta) * 1.5 - 2.75rem) / 2);
+    margin-top: calc((var(--text-meta) * 1.5 - var(--spacing-11)) / 2);
   }
   .reply > .reply-control + .reply-control {
     margin-top: 0;
@@ -481,7 +499,7 @@
   /* While the turn runs its steps are a list; under it the list keeps the room its closed
      line will have, so what follows stays where it is when one step closes into that line. */
   .reply > .reply-steps {
-    padding-bottom: calc((2.75rem - var(--text-meta) * 1.5) / 2 - var(--spacing-beat));
+    padding-bottom: calc((var(--spacing-11) - var(--text-meta) * 1.5) / 2 - var(--spacing-beat));
   }
 
   /* Hover is an extra: only where the device can hover is the copy button hidden until its
@@ -493,7 +511,7 @@
     .turn:not(:last-child) .copy-answer {
       position: relative;
       z-index: 1;
-      margin-bottom: -2.75rem;
+      margin-bottom: calc(-1 * var(--spacing-11));
     }
     .turn:not(:last-child, :hover, :focus-within) .copy-answer {
       opacity: 0;

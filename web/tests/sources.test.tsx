@@ -439,7 +439,7 @@ describe('the source tags under an answer', () => {
     )
     // Opened: every tag at every width, and the row may wrap; each "+N" reads "Fewer".
     const opened = renderToStaticMarkup(<SourceTagRow sources={many} open />)
-    expect(opened).toContain('<ul aria-label="Sources" class="flex min-w-0 gap-x-1.5 flex-wrap gap-y-4">')
+    expect(opened).toContain('<ul aria-label="Sources" class="flex min-w-0 gap-x-1.5 flex-wrap gap-y-chip-gap">')
     expect(opened.match(/<li class="flex min-w-0">/g)).toHaveLength(6)
     expect(opened).not.toContain('flex min-w-0 max-wide:hidden')
     expect(

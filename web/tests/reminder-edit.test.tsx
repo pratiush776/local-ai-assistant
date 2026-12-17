@@ -115,14 +115,14 @@ describe('a reminder row edited by hand', () => {
     expect(buttons[0][2]).toMatch(/rounded-full bg-danger [^"]*text-on-danger/)
     expect(buttons[0][1]).toContain('size-11')
     expect(buttons[1][1]).toContain('size-11')
-    expect(ROW_CONTROLS_WIDTH).toBe('[--row-controls:5.5rem]')
+    expect(ROW_CONTROLS_WIDTH).toBe('[--row-controls:calc(2*var(--spacing-11))]')
     expect(html).toContain('role="status"')
   })
 
   it('keeps the controls a width of their own in every row, the one the confirm takes', () => {
     const html = rows()
     expect(html).toContain(`<ul class="${ROW_CONTROLS_WIDTH}">`)
-    expect(html.match(/grid-cols-\[1\.25rem_2\.75rem_minmax\(0,1fr\)_var\(--row-controls\)\]/g)).toHaveLength(ROWS.length)
+    expect(html.match(/grid-cols-\[1\.25rem_var\(--spacing-11\)_minmax\(0,1fr\)_var\(--row-controls\)\]/g)).toHaveLength(ROWS.length)
   })
 
   it('takes a confirming press only as a press of its own: not a double click’s second, not a held key’s repeat', () => {

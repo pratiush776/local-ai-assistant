@@ -1,11 +1,12 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { Activity } from '../core/day'
 import { reducedMotion } from '../theme/motion'
+import { rem } from '../theme/rem'
 import { ChevronIcon } from './Icons'
 
 type Props = { ideas: Activity[]; locked: boolean; children: (idea: Activity) => ReactNode }
 const control = 'grid size-11 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-paper aria-disabled:cursor-default aria-disabled:text-ink-muted/50 aria-disabled:hover:bg-transparent'
-const edge = 'pointer-events-none absolute inset-x-0 bg-bone/80 backdrop-blur-[4px] [mask-image:linear-gradient(to_bottom,black,transparent)] forced-colors:hidden'
+const edge = 'pointer-events-none absolute inset-x-0 bg-bone/80 backdrop-blur-[0.25rem] [mask-image:linear-gradient(to_bottom,black,transparent)] forced-colors:hidden'
 
 // Real rows keep their own drag handlers, focus and identity. The browser
 // owns the wheel, trackpad and touch physics, including a change of direction.
@@ -26,7 +27,7 @@ export function ActivityDeck({ ideas, locked, children }: Props) {
       if (!height) return
       const range = view.scrollHeight - height
       const offset = Math.max(0, Math.min(range, view.scrollTop))
-      const length = Math.max(16, height * height / view.scrollHeight)
+      const length = Math.max(rem(1), height * height / view.scrollHeight)
       const top = range ? (height - length) * offset / range : 0
       marker.style.height = length + 'px'
       marker.style.transform = `translateY(${top}px)`

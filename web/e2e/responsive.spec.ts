@@ -82,23 +82,32 @@ test('nothing scrolls sideways at any width, on a new chat and in a long convers
   }
 })
 
-test('the root follows the window, answers stay at 15px or more, and no text is under 12px', async ({ page }) => {
+test('the layout and type follow the 90% fluid scale, with a 12px reading floor', async ({ page }) => {
   const address = await longConversation(page)
-  const expected: Record<number, number> = { 720: 14.5, 1440: 16, 1920: 17 }
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: HEIGHT })
     await page.goto(address)
     const answer = main(page).locator('.answer').first()
     await expect(answer).toBeVisible()
 
-    if (width in expected) expect(await rootFontSize(page)).toBeCloseTo(expected[width], 1)
+    const base = Math.max(14.5, Math.min(13 + width / 480, 17))
+    const rem = 0.9 * base
+    expect(await rootFontSize(page)).toBeCloseTo(rem, 2)
     const answerSize = px(await answer.evaluate((el) => getComputedStyle(el).fontSize))
-    expect(answerSize, `the answer at ${width}`).toBeGreaterThanOrEqual(14.9)
+    expect(answerSize, `the answer at ${width}`).toBeCloseTo(rem * 1.03125, 2)
     const conversation = await smallestText(page)
     expect(conversation.size, `"${conversation.text}" at ${width}`).toBeGreaterThanOrEqual(12)
 
     await page.goto('/')
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+    const greeting = page.getByRole('heading', { level: 1 })
+    await expect(greeting).toHaveText(/^Good /)
+    const display = Math.max(2 * base, Math.min(1.5 * base + width * 0.02, 2.75 * base))
+    expect(px(await greeting.evaluate(el => getComputedStyle(el).fontSize))).toBeCloseTo(display * 0.9, 2)
+    if (width >= 896) {
+      const panel = page.getByRole('navigation', { name: 'Conversations' })
+      const panelWidth = Math.max(15 * base, Math.min(width * 0.24, 17.5 * base))
+      expect((await panel.boundingBox())!.width).toBeCloseTo(panelWidth * 0.9, 1)
+    }
     const newChat = await smallestText(page)
     expect(newChat.size, `"${newChat.text}" on a new chat at ${width}`).toBeGreaterThanOrEqual(12)
   }
@@ -107,12 +116,12 @@ test('the root follows the window, answers stay at 15px or more, and no text is 
 test.describe('on a touch phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
-  test('text keeps its full size, the field is 16px or more, and every button is 44 by 44', async ({ page }) => {
+  test('touch scales to 90%, the field stays at least 16px and buttons at least 44 by 44', async ({ page }) => {
     const address = await longConversation(page)
     for (const screen of ['/', address]) {
       await page.goto(screen)
       await expect(page.getByLabel('Message Splash')).toBeVisible()
-      expect(await rootFontSize(page)).toBeGreaterThanOrEqual(16)
+      expect(await rootFontSize(page)).toBeCloseTo(14.4, 2)
       const field = px(await page.getByLabel('Message Splash').evaluate((el) => getComputedStyle(el).fontSize))
       expect(field).toBeGreaterThanOrEqual(16)
 
@@ -344,7 +353,7 @@ test.describe('the question card at 1440 wide and 200% zoom', () => {
   test('the approved states fit, with no sideways scroll', async ({ page }) => {
     test.setTimeout(90_000)
     const states = await approvedStates(page)
-    expect(await rootFontSize(page)).toBeCloseTo(14.5, 1)
+    expect(await rootFontSize(page)).toBeCloseTo(13.05, 2)
     for (const [name, address] of Object.entries(states)) {
       await page.goto(address)
       await expect(

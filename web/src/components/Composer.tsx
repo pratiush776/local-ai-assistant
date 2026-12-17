@@ -507,7 +507,7 @@ export function Composer({
                 void release()
               }}
               onContextMenu={(event) => event.preventDefault()}
-              className={`grid size-11.5 shrink-0 cursor-pointer touch-none place-items-center rounded-full text-ink select-none disabled:cursor-default disabled:text-ink-muted ${
+              className={`grid size-send shrink-0 cursor-pointer touch-none place-items-center rounded-full text-ink select-none disabled:cursor-default disabled:text-ink-muted ${
                 free === 'hearing' ? 'bg-ink text-paper' : hold === 'listening' || free !== 'off' ? 'bg-tint' : ''
               }`}
             >
@@ -520,7 +520,7 @@ export function Composer({
             aria-label={stopping ? 'Stop' : 'Send'}
             onClick={stopping ? stop : undefined}
             disabled={!stopping && (empty || saving || waiting)}
-            className="grid size-11.5 shrink-0 cursor-pointer place-items-center rounded-full bg-ink text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
+            className="grid size-send shrink-0 cursor-pointer place-items-center rounded-full bg-ink text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
           >
             <Glyph shown={!stopping}>
               <SendIcon />

@@ -17,7 +17,7 @@ const CONTROL =
  * `var(--row-controls)`. So nothing moves when one row confirms and the others put their
  * controls away.
  */
-export const ROW_CONTROLS_WIDTH = '[--row-controls:5.5rem]'
+export const ROW_CONTROLS_WIDTH = '[--row-controls:calc(2*var(--spacing-11))]'
 
 /**
  * A row's two quiet controls at its right, each named for the item: Edit (a pencil) and

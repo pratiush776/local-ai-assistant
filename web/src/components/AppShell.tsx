@@ -347,7 +347,7 @@ export function AppShell({
   return (
     <>
       {/* The name sits in the middle column, between two of the close button's width. */}
-      <div className="grid shrink-0 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center px-2 pt-2.5 @max-[32rem]:px-0.5 @max-[32rem]:pt-2">
+      <div className="grid shrink-0 grid-cols-[var(--spacing-11)_minmax(0,1fr)_var(--spacing-11)] items-center px-2 pt-2.5 @max-[32rem]:px-0.5 @max-[32rem]:pt-2">
         <h2 className="col-start-2 flex justify-self-center">
           <AppSwitcher app={look.app} onOpenApp={onSwitch} />
         </h2>

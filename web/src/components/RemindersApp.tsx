@@ -343,7 +343,7 @@ function Row({
       ref={place}
       inert={leaving}
       aria-hidden={leaving || undefined}
-      className={`group/row grid grid-cols-[1.25rem_2.75rem_minmax(0,1fr)_var(--row-controls)] items-start gap-x-1 border-t border-rule ps-5 pe-3 py-0.5 text-row leading-[1.4] @max-[32rem]:ps-3.5 @max-[32rem]:pe-1.5 ${
+      className={`group/row grid grid-cols-[1.25rem_var(--spacing-11)_minmax(0,1fr)_var(--row-controls)] items-start gap-x-1 border-t border-rule ps-5 pe-3 py-0.5 text-row leading-[1.4] @max-[32rem]:ps-3.5 @max-[32rem]:pe-1.5 ${
         locked ? 'bg-tint' : ''
       }`}
       data-row={leaving ? undefined : row.pos}

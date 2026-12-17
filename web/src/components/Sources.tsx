@@ -73,11 +73,11 @@ export function SourceTagRow({
     { key: 'more-wide', folded: tagsFolded(sources, TAGS_WIDE), shownAt: 'max-wide:hidden' },
   ].filter((each) => each.folded > 0)
   return (
-    <div className="flex min-w-0 items-start gap-2 py-2">
+    <div className="flex min-w-0 items-start gap-2 py-chip-pad">
       <span aria-hidden="true" className="flex h-7 shrink-0 items-center text-meta text-ink-muted">
         {label}
       </span>
-      <ul aria-label={label} className={`flex min-w-0 gap-x-1.5 ${open ? 'flex-wrap gap-y-4' : 'flex-nowrap'}`}>
+      <ul aria-label={label} className={`flex min-w-0 gap-x-1.5 ${open ? 'flex-wrap gap-y-chip-gap' : 'flex-nowrap'}`}>
         {tagsShown(sources, open).map((source, index) => {
           const number = numbers.get(source.n)
           return (

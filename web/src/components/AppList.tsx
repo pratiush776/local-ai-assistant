@@ -130,7 +130,7 @@ export function AppList({
         <div
           aria-label="Lists"
           role="group"
-          className="island-tabs relative flex shrink-0 flex-wrap gap-1 px-5 pt-3 pb-3 @max-[32rem]:flex-nowrap @max-[32rem]:overflow-x-auto @max-[32rem]:px-3.5 @max-[32rem]:pt-2.5 @max-[32rem]:pb-2.5 @max-[24rem]:gap-0"
+          className="island-tabs relative flex shrink-0 flex-wrap gap-x-1 gap-y-chip-gap px-5 py-3 @max-[32rem]:flex-nowrap @max-[32rem]:overflow-x-auto @max-[32rem]:px-3.5 @max-[32rem]:pointer-fine:py-2.5 @max-[24rem]:gap-0"
         >
           {tabs.map((tab) => {
             const isChosen = chosenTab === tab.id
@@ -141,7 +141,7 @@ export function AppList({
                 aria-pressed={isChosen}
                 onClick={() => onTab(tab.id)}
                 // The chosen tab's pill and ink are TabIndicator's, drawn over it.
-                className={`relative min-h-7 shrink-0 cursor-pointer rounded-full border border-transparent px-3 text-meta font-medium whitespace-nowrap text-ink-muted before:absolute before:inset-x-0 before:-inset-y-2 @max-[24rem]:px-2.5 ${
+                className={`relative min-h-7 shrink-0 cursor-pointer rounded-full border border-transparent px-3 text-meta font-medium whitespace-nowrap text-ink-muted @max-[24rem]:px-2.5 ${
                   isChosen ? '' : 'pointer-fine:hover:text-ink'
                 }`}
               >

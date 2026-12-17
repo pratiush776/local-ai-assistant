@@ -147,7 +147,7 @@ export function AppSwitcher({ app, onOpenApp }: SwitcherProps) {
             the island folds into this pill (ISLAND_TITLE). */}
         <span
           data-island-title=""
-          className="flex min-h-8 items-center gap-2 rounded-full bg-ink ps-3 pe-2.5 text-[0.875rem] font-semibold text-paper outline-offset-2 outline-ink group-focus-visible:outline-2 @max-[32rem]:min-h-7 @max-[32rem]:text-meta"
+          className="flex min-h-8 items-center gap-2 rounded-full bg-ink ps-3 pe-2.5 text-chip font-semibold text-paper outline-offset-2 outline-ink group-focus-visible:outline-2 @max-[32rem]:min-h-7 @max-[32rem]:text-meta"
         >
           <AppIcon app={app} />
           {name}

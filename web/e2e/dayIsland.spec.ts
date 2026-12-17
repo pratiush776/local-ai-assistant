@@ -30,6 +30,21 @@ async function openClock(page: Page) {
   await page.getByRole('menuitem', { name: 'Clock' }).click()
 }
 
+test('Today, Splash and the open Island share the compact scale', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const card = await openToday(page)
+  const greeting = page.getByRole('heading', { level: 1 })
+  expect(parseFloat(await greeting.evaluate(el => getComputedStyle(el).fontSize))).toBeCloseTo(39.6, 1)
+  expect((await page.locator('.splash-body').boundingBox())!.width).toBeCloseTo(30.24, 1)
+  expect((await page.getByRole('tabpanel').boundingBox())!.width).toBeCloseTo(777.6, 1)
+  await card.click()
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-grown', '')
+  expect((await page.locator('.island').boundingBox())!.width).toBeCloseTo(720, 1)
+  const close = page.getByRole('button', { name: 'Close Details' })
+  expect((await close.boundingBox())!.width).toBeCloseTo(39.6, 1)
+  expect((await close.locator('svg').boundingBox())!.width).toBeCloseTo(14.4, 1)
+})
+
 for (const reducedMotion of ['no-preference', 'reduce'] as const) {
   test(`Today details and Apps open and close with the same motion (${reducedMotion})`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion })
