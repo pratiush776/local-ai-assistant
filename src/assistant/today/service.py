@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from assistant import clock
 from assistant.tools import store
 
-from . import goals, preparation
+from . import demo_profiles, goals, placement, preparation
 from .contract import Change, Day, Problem, Proposal, Record
 
 if TYPE_CHECKING:
@@ -52,6 +52,14 @@ def _ensure(db: sqlite3.Connection) -> None:
     goals.ensure(db)
 
 
+def _state(db: sqlite3.Connection, day: date) -> _State | None:
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='today_plans'"
+    ).fetchone():
+        return None
+    return _load(db, day)
+
+
 def _load(db: sqlite3.Connection, day: date) -> _State:
     row = db.execute(
         "SELECT state FROM today_plans WHERE day=?", (day.isoformat(),)
@@ -71,8 +79,14 @@ def _bind(key: str) -> str:
     return hashlib.sha256(repr((time.tzname, time.timezone, key)).encode()).hexdigest()
 
 
-def _view(db: sqlite3.Connection, day: date, now: datetime, state: _State) -> Day:
+def _view(
+    db: sqlite3.Connection, day: date, now: datetime, state: _State | None
+) -> Day:
     current = now.strftime("%H:%M")
+    if state is None:
+        return Day(
+            date=day.isoformat(), today=now.date().isoformat(), now=current, revision=0
+        )
     saved, preview = state.accepted, state.proposal
 
     def stale(plan: Proposal | None) -> bool:
@@ -101,6 +115,11 @@ def _view(db: sqlite3.Connection, day: date, now: datetime, state: _State) -> Da
         review=goals.read(db, day) if saved else None,
         seed=goals.seed(db, day) if not (saved or preview or state.hide_seed) else None,
     )
+
+
+def plan_for(db: sqlite3.Connection, now: datetime) -> Day:
+    """Use the caller's clock and calendar snapshot, even before the first plan."""
+    return _view(db, now.date(), now, _state(db, now.date()))
 
 
 def _refresh_seed(db: sqlite3.Connection, day: date) -> None:
@@ -201,6 +220,7 @@ def access(
     suggest: bool = False,
     overview: bool = False,
     edit: "ChangeMorning | None" = None,
+    sample_clock: bool = False,
 ) -> Day | None:
     """Read one consistent snapshot or compare and change it atomically.
 
@@ -221,9 +241,21 @@ def access(
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE" if change or edit else "BEGIN")
-            now = clock.local_now()
+            # Standalone plan questions pass only the bound profile path.
+            # Use the stepped clock solely for a verified fictional profile.
+            if sample_clock or (
+                existing_only
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='morning_demo'"
+                ).fetchone()
+                and demo_profiles.identity(db)
+            ):
+                from .morning import sample_now
+
+                now = sample_now(db)
+            else:
+                now = clock.local_now()
             day = now.date() + timedelta(days=offset)
-            has_plan_table = True
             if change:
                 if change.date not in (
                     now.date().isoformat(),
@@ -232,31 +264,22 @@ def access(
                     raise Conflict("The day changed. Open today or tomorrow again.")
                 day = date.fromisoformat(change.date)
                 _ensure(db)
-            elif not db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='today_plans'"
-            ).fetchone():
-                if existing_only:
-                    return None
-                has_plan_table = False
-            state = _load(db, day) if has_plan_table else _State()
-            if edit:
-                from .live import edit_item
-
-                edit_item(db, now, state.revision, edit)
-            if change:
+                state = _load(db, day)
                 updated = _change(db, day, now, state, change)
                 if updated is not state:
                     _save(db, day, updated)
                 state = updated
-            if has_plan_table:
-                view = _view(db, day, now, state)
             else:
-                view = Day(
-                    date=day.isoformat(),
-                    today=now.date().isoformat(),
-                    now=now.strftime("%H:%M"),
-                    revision=0,
-                )
+                state = _state(db, day)
+                if existing_only and state is None:
+                    return None
+            view = _view(db, day, now, state)
+            if edit:
+                from .live import change_schedule
+
+                change_schedule(db, view, edit)
+                # Calendar changes may have made a plan stale.
+                view = _view(db, day, now, state)
             if overview and day == now.date():
                 from .live import overview_for
 
@@ -273,6 +296,8 @@ def access(
                 )
                 return view.model_copy(update={"suggestion": suggestion})
             return view
+    except placement.Conflict as exc:
+        raise Conflict(str(exc)) from exc
     except (sqlite3.Error, OSError, ValidationError) as exc:
         raise Unavailable(
             "I couldn’t verify your saved day. Please try again."

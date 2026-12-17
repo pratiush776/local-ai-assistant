@@ -1227,7 +1227,10 @@ def describe_models(*, purpose: str, timeout: float = 5.0) -> list[dict]:
                 model=name,
                 timeout=timeout,
             )
-        if os.environ.get("ASSISTANT_OFFLINE") == "1" and any(
+        if (
+            os.environ.get("ASSISTANT_OFFLINE") == "1"
+            or os.environ.get("ASSISTANT_LOCAL_MODELS_ONLY") == "1"
+        ) and any(
             item.get("remote_model") or item.get("remote_host")
             for item in (listed, shown)
         ):

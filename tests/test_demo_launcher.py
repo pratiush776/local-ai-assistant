@@ -1,19 +1,31 @@
 """Exercise the demo startup contract without Ollama, a browser or any account."""
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, Mock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def script(name):
+    path = ROOT / "experiments" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    return launcher
 
 
 @pytest.fixture
 def demo(monkeypatch, tmp_path):
-    path = Path(__file__).resolve().parents[1] / "experiments/splash_demo.py"
-    spec = importlib.util.spec_from_file_location("splash_demo", path)
-    launcher = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(launcher)
+    launcher = script("splash_demo")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for key in ("HF_HOME", "HF_HUB_CACHE", "ASSISTANT_MACHINE"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(launcher, "ROOT", tmp_path)
     monkeypatch.setattr(launcher.socket, "socket", MagicMock())
     monkeypatch.setattr(launcher, "local_json", Mock())
@@ -68,11 +80,14 @@ def test_server_and_model_must_be_available_locally(demo):
     demo.subprocess.Popen.assert_not_called()
 
 
-@pytest.mark.parametrize("count", [0, 1, 2])
+@pytest.mark.parametrize(
+    ("count", "port"), [(0, 8091), (1, 8091), (2, 8091), (2, 8094)]
+)
 def test_disposable_session_opens_only_when_both_suggestions_are_ready(
-    demo, monkeypatch, count, morning
+    demo, monkeypatch, count, port, morning
 ):
-    monkeypatch.setattr(sys, "argv", ["demo", "--model", "example"])
+    extra = ["--port", str(port)] if port != 8091 else []
+    monkeypatch.setattr(sys, "argv", ["demo", "--model", "example", *extra])
     monkeypatch.setenv("ASSISTANT_DB_PATH", "unused")
     morning["ideas"] = morning["ideas"][:count]
     demo.local_json.side_effect = [
@@ -90,7 +105,7 @@ def test_disposable_session_opens_only_when_both_suggestions_are_ready(
     if count == 2:
         demo.main()
         demo.subprocess.run.assert_called_once_with(
-            ["/usr/bin/open", demo.URL], check=False
+            ["/usr/bin/open", f"http://127.0.0.1:{port}/today"], check=False
         )
     else:
         with pytest.raises(SystemExit, match="both demo activities"):
@@ -98,16 +113,109 @@ def test_disposable_session_opens_only_when_both_suggestions_are_ready(
         demo.subprocess.run.assert_not_called()
         server.terminate.assert_called_once()
     first, second = demo.subprocess.Popen.call_args_list
-    assert first.kwargs == second.kwargs
-    assert "ASSISTANT_DB_PATH" not in first.kwargs["env"]
     scratch = first.kwargs["cwd"]
-    assert first.kwargs["env"]["HOME"] == str(scratch)
+    for call in (first, second):
+        assert call.kwargs["cwd"] == scratch
+        assert call.kwargs["env"]["HOME"] == str(scratch)
+        assert "ASSISTANT_DB_PATH" not in call.kwargs["env"]
+    demo.socket.socket.return_value.__enter__.return_value.bind.assert_called_once_with(
+        ("127.0.0.1", port)
+    )
+    assert [call.args[0] for call in demo.local_json.call_args_list[-2:]] == [
+        port,
+        port,
+    ]
     assert str(scratch / "profile") in first.args[0]
     assert "--product" in second.args[0]
     assert first.args[0][:-1] == second.args[0][:-2]
     assert first.args[0][-1] == "--prepare"
-    assert second.args[0][-2:] == ["--port", "8091"]
+    assert second.args[0][-2:] == ["--port", str(port)]
     assert not scratch.exists()
+
+
+@pytest.mark.parametrize(
+    ("custom", "direct"), [(False, False), (True, False), (False, True)]
+)
+def test_sample_profile_uses_installed_engines_without_personal_settings(
+    demo, tmp_path, monkeypatch, custom, direct
+):
+    mira = script("mira_morning")
+    scratch = tmp_path / "profile"
+    hub = tmp_path / ".cache/huggingface/hub"
+    machine = tmp_path / "Library/Application Support/Splash/machine.toml"
+    if custom:
+        hub = tmp_path / "weights"
+        machine = tmp_path / "custom.toml"
+        monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+        monkeypatch.setenv("ASSISTANT_MACHINE", str(machine))
+    hub.mkdir(parents=True)
+    machine.parent.mkdir(parents=True, exist_ok=True)
+    machine.write_bytes((ROOT / "docs/machine.example.toml").read_bytes())
+    for key in (
+        "GOOGLE_TOKEN",
+        "HF_TOKEN",
+        "ASSISTANT_CONNECTIONS",
+        "ASSISTANT_DB_PATH",
+    ):
+        monkeypatch.setenv(key, "private")
+    monkeypatch.setattr(demo.shutil, "which", lambda cmd: "/tools/bin/ffmpeg")
+    audit = Mock()
+    monkeypatch.setattr(sys, "addaudithook", audit)
+    with demo.child(["python", "--product"], scratch):
+        env = demo.subprocess.Popen.call_args.kwargs["env"]
+    assert "private" not in env.values()
+    assert env["HF_HUB_CACHE"] == str(hub.resolve())
+    assert {"/opt/homebrew/bin", "/tools/bin"} <= set(env["PATH"].split(os.pathsep))
+    with patch.dict(os.environ, {} if direct else env, clear=not direct):
+        args = SimpleNamespace(product=True, prepare=False, week=True)
+        mira.configure_profile(
+            args, scratch / "data/assistant.db", scratch / "connections.json"
+        )
+        assert os.environ["HOME"] == str(scratch)
+        assert "private" not in os.environ.values()
+        assert os.environ["HF_HUB_CACHE"] == str(hub.resolve())
+        assert os.environ["ASSISTANT_MACHINE"] == str(machine.resolve())
+        assert os.environ["ASSISTANT_CONNECTIONS"] == str(scratch / "connections.json")
+        assert os.environ["ASSISTANT_DB_PATH"] == str(scratch / "data/assistant.db")
+        assert os.environ["PYTHON_KEYRING_BACKEND"] == "keyring.backends.fail.Keyring"
+        assert os.environ["HF_HUB_OFFLINE"] == "1"
+        assert os.environ["ASSISTANT_LOCAL_MODELS_ONLY"] == "1"
+        assert "ASSISTANT_OFFLINE" not in os.environ
+        audit.assert_not_called()
+        installed = mira.product_machine("chosen")
+        assert installed.chat.default == "chosen"
+        assert installed.voice and installed.video and installed.pictures
+
+
+@pytest.mark.parametrize(
+    ("product", "prepare"), [(True, True), (False, True), (False, False)]
+)
+def test_only_serving_the_product_can_go_online(
+    demo, tmp_path, monkeypatch, product, prepare
+):
+    mira = script("mira_morning")
+    audit = Mock()
+    monkeypatch.setattr(sys, "addaudithook", audit)
+    monkeypatch.setenv("ASSISTANT_MACHINE", str(tmp_path / "machine.toml"))
+    command = [
+        "python",
+        *(["--product"] if product else []),
+        *(["--prepare"] if prepare else []),
+    ]
+    with demo.child(command, tmp_path):
+        env = demo.subprocess.Popen.call_args.kwargs["env"]
+    assert "ASSISTANT_MACHINE" not in env
+    with patch.dict(os.environ, env, clear=True):
+        args = SimpleNamespace(product=product, prepare=prepare, week=True)
+        mira.configure_profile(
+            args, tmp_path / "data/assistant.db", tmp_path / "connections.json"
+        )
+        assert os.environ["ASSISTANT_OFFLINE"] == "1"
+        audit.assert_called_once()
+        guard = audit.call_args.args[0]
+        guard("socket.connect", (None, ("127.0.0.1", 11434)))
+        with pytest.raises(PermissionError):
+            guard("socket.getaddrinfo", ("example.com", 443))
 
 
 @pytest.mark.parametrize(

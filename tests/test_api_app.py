@@ -549,6 +549,10 @@ def test_product_demo_keeps_real_chat_and_today_together(
         assert not model_server.chats[0].json.get("tools")
         model_server.script(reply("I'll check."))
         whole_turn(client, thread, "Hi, what's next on my calendar?", "second")
+        prompt = model_server.chats[-1].json["messages"][0]["content"]
+        assert "Web searches send queries externally." in prompt
+        assert "web_search" in prompt and "web_fetch" in prompt
+        assert "web access is off" not in prompt
         offered = {t["function"]["name"] for t in model_server.chats[-1].json["tools"]}
         assert {
             "read_today",
@@ -2309,6 +2313,7 @@ def test_the_sweeps_run_while_the_app_is_up(db, start, model_server, names, ran)
             name: (job.func, job.trigger.interval) for name, job in jobs.items()
         } == {
             "conversation-retirement": (api._retire_idle, every),
+            "today-calendar": (api._prepare_calendar, timedelta(hours=1)),
             "conversation-harvest": (api._harvest_retired, every),
             "mail-sync": (api._sync_mail, timedelta(minutes=api.MAIL_SYNC_MINUTES)),
             "reminder-alerts": (

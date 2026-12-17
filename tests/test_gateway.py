@@ -1362,6 +1362,33 @@ def test_embeddings_and_the_model_list(model_server):
 
 
 @pytest.mark.parametrize(
+    "flag", ["ASSISTANT_OFFLINE", "ASSISTANT_LOCAL_MODELS_ONLY", None]
+)
+def test_local_only_model_picker_filters_cloud_tags_and_details(
+    model_server, monkeypatch, flag
+):
+    def route(request):
+        completion = {"capabilities": ["completion"]}
+        if request.url.path == "/api/tags":
+            models = [
+                {"name": SPARK, **completion},
+                {"name": "hosted", "remote_host": "example.com", **completion},
+                {"name": "remote"},
+            ]
+            return httpx.Response(200, json={"models": models})
+        assert request.url.path == "/api/show"
+        return httpx.Response(200, json={"remote_model": "cloud", **completion})
+
+    for key in ("ASSISTANT_OFFLINE", "ASSISTANT_LOCAL_MODELS_ONLY"):
+        monkeypatch.delenv(key, raising=False)
+    if flag:
+        monkeypatch.setenv(flag, "1")
+    gateway.use_transport(httpx.MockTransport(route))
+    names = [item["name"] for item in gateway.describe_models(purpose="list_models")]
+    assert names == ([SPARK] if flag else [SPARK, "hosted", "remote"])
+
+
+@pytest.mark.parametrize(
     ("name", "label"),
     [
         (SPARK, "Spark"),

@@ -22,9 +22,70 @@ cached exercise is independent of that server. Stop with Control-C.
 import argparse
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def product_machine(model):
+    from assistant import machine
+
+    installed = machine.load_or_exit()
+    if model:
+        return replace(installed, chat=replace(installed.chat, default=model))
+    return installed
+
+
+def configure_profile(args, db, connections):
+    """Choose profile storage and network policy before importing the app."""
+    serving_product = args.product and not args.prepare
+    if serving_product:
+        # Direct --product runs must have the same isolated home and credentials
+        # as runs through the launcher. Python -I omits the script directory.
+        sys.path.insert(0, str(ROOT / "experiments"))
+        try:
+            from splash_demo import profile_environment
+        finally:
+            sys.path.pop(0)
+        env = profile_environment(connections.parent, serving_product=True)
+        os.environ.clear()
+        os.environ.update(env)
+        # Explicit web tools may go online, but keep inference on this Mac.
+        os.environ["ASSISTANT_LOCAL_MODELS_ONLY"] = "1"
+    else:
+        for name in list(os.environ):
+            if name.startswith(
+                ("ASSISTANT_", "GOOGLE_", "AWS_", "OPENAI_", "ANTHROPIC_")
+            ):
+                del os.environ[name]
+        os.environ["ASSISTANT_OFFLINE"] = "1"
+    os.environ.update(
+        ASSISTANT_DB_PATH=str(db),
+        ASSISTANT_TODAY="2026-12-16",
+        ASSISTANT_CLOCK="us",
+        ASSISTANT_REMINDER_ALERTS="0",
+        ASSISTANT_CONNECTIONS=str(connections),
+        ASSISTANT_MODEL_SERVER_URL="http://127.0.0.1:11434",
+        PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring",
+        HF_HUB_OFFLINE="1",
+        NO_PROXY="*",
+    )
+
+    def local_only(event, fields):
+        if event in ("socket.connect", "socket.getaddrinfo"):
+            addr = fields[1] if event == "socket.connect" else fields
+            if (
+                not (args.prepare or args.week)
+                or addr[0] != "127.0.0.1"
+                or addr[1] != 11434
+            ):
+                raise PermissionError(
+                    "This morning preview has no outbound connections."
+                )
+
+    if not serving_product:
+        sys.addaudithook(local_only)
 
 
 def main():
@@ -117,39 +178,12 @@ def main():
         marker.touch(mode=0o600, exist_ok=False)
     if not marker.is_file():
         parser.error("Use --prepare with a new directory for this demo.")
-    os.chdir(work)
     db = work / "data/assistant.db"
-    if not db.resolve().is_relative_to(work) or (work / "connections.json").exists():
+    connections = work / "connections.json"
+    if not db.resolve().is_relative_to(work) or connections.exists():
         parser.error("Use an isolated demo profile with no connected accounts.")
-    for name in list(os.environ):
-        if name.startswith(("ASSISTANT_", "GOOGLE_", "AWS_", "OPENAI_", "ANTHROPIC_")):
-            del os.environ[name]
-    os.environ.update(
-        ASSISTANT_DB_PATH=str(db),
-        ASSISTANT_TODAY="2026-12-16",
-        ASSISTANT_CLOCK="us",
-        ASSISTANT_OFFLINE="1",
-        ASSISTANT_REMINDER_ALERTS="0",
-        ASSISTANT_CONNECTIONS=str(work / "connections.json"),
-        ASSISTANT_MODEL_SERVER_URL="http://127.0.0.1:11434",
-        PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring",
-        HF_HUB_OFFLINE="1",
-        NO_PROXY="*",
-    )
-
-    def local_only(event, fields):
-        if event in ("socket.connect", "socket.getaddrinfo"):
-            addr = fields[1] if event == "socket.connect" else fields
-            if (
-                not (args.prepare or args.week)
-                or addr[0] != "127.0.0.1"
-                or addr[1] != 11434
-            ):
-                raise PermissionError(
-                    "This morning preview has no outbound connections."
-                )
-
-    sys.addaudithook(local_only)
+    configure_profile(args, db, connections)
+    os.chdir(work)
     sys.path.insert(0, str(ROOT / "src"))
     from datetime import datetime
 
@@ -271,9 +305,7 @@ def main():
     api = app.create_app(
         db_path=db,
         web_dist=web,
-        machine=machine.Machine(chat=machine.Chat(default=args.model))
-        if args.product and args.model
-        else machine.Machine(),
+        machine=product_machine(args.model) if args.product else machine.Machine(),
         morning_demo=True,
         product_demo=args.product,
         decision_answer=reply if args.decision else None,

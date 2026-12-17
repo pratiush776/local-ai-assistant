@@ -106,13 +106,13 @@ class Correction(Record):
 
 
 class ScheduleChange(Record):
-    """Local calendar timestamps from one verified reschedule notice."""
+    """Compared local times. Only a verified reschedule notice has a receipt time."""
 
     title: str
     previous_start: str
     start: str
     end: str
-    received: str
+    received: str | None
 
 
 class Finding(Record):

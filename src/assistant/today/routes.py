@@ -7,12 +7,13 @@ from starlette.exceptions import HTTPException
 
 from assistant.tools import store
 
+from . import morning
 from .contract import Change, Day, Problem
 from .morning import ChangeMorning, MorningDay
 from .service import Conflict, Unavailable, access
 
 
-def install(app: FastAPI, prefix: str, path: Path) -> None:
+def install(app: FastAPI, prefix: str, path: Path, *, product: bool = False) -> None:
     def handle(
         response: Response,
         offset: int = 0,
@@ -22,10 +23,17 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
     ) -> MorningDay | Day:
         response.headers["Cache-Control"] = "no-store"
         try:
+            if product and overview and offset == 0:
+                return morning.access(path, edit, product=True)
             if overview and path.resolve() == Path(store.DB_PATH).resolve():
                 store.ensure_ready()
             day = access(
-                path, offset=offset, change=change, overview=overview, edit=edit
+                path,
+                offset=offset,
+                change=change,
+                overview=overview,
+                edit=edit,
+                sample_clock=product,
             )
             assert day is not None
             return day
@@ -41,7 +49,7 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
 
     @app.get(f"{prefix}/day")
     def get_day(
-        response: Response, offset: int = 0, overview: bool = False
+        response: Response, offset: int = 0, overview: bool = product
     ) -> MorningDay | Day:
         return handle(response, offset, overview=overview)
 
@@ -51,6 +59,6 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
 
     @app.post(f"{prefix}/day/schedule")
     def edit_today(body: ChangeMorning, response: Response) -> MorningDay | Day:
-        if body.action != "edit_item":
-            raise HTTPException(422, "Choose an entry in today’s schedule to edit.")
+        if body.action not in ("edit_item", "place", "remove", "complete"):
+            raise HTTPException(422, "Choose a schedule entry or a suggested activity.")
         return handle(response, edit=body, overview=True)

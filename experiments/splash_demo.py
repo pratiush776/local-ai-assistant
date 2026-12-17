@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -17,8 +18,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "127.0.0.1"
 PORT = 8091
-URL = f"http://{HOST}:{PORT}/today"
 DEFAULT_MODEL = "maternion/spark-x2.6:4b"
+
+
+def demo_url(port):
+    return f"http://{HOST}:{port}/today"
 
 
 def local_json(port, path, payload=None):
@@ -39,7 +43,7 @@ def local_json(port, path, payload=None):
         conn.close()
 
 
-def preflight(model):
+def preflight(model, port=PORT):
     if not (ROOT / "web/dist/index.html").is_file():
         raise SystemExit(
             "Build the web app first. Run (cd web && npm ci && npm run build)."
@@ -47,10 +51,10 @@ def preflight(model):
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            probe.bind((HOST, PORT))
+            probe.bind((HOST, port))
         except OSError:
             raise SystemExit(
-                f"Port {PORT} is in use. If this is your demo, open {URL}. Otherwise free the port first."
+                f"Port {port} is in use. If this is your demo, open {demo_url(port)}. Otherwise use --port to choose another port."
             ) from None
     try:
         models = {
@@ -81,16 +85,35 @@ def preflight(model):
         ) from None
 
 
-@contextmanager
-def child(args, scratch):
-    # Keep personal settings and credentials out of both preparation and serving.
+def profile_environment(scratch, *, serving_product):
+    # Share local model weights, never the user's token store or profile.
     env = {"HOME": str(scratch), "PATH": os.defpath, "LANG": "en_US.UTF-8"}
-    # The offline document reader needs its installed tokenizer and PDF models.
-    # Reuse the model cache only. Keep the token store and settings isolated.
-    hub = Path.home() / ".cache/huggingface/hub"
+    hf_home = Path(os.environ.get("HF_HOME", Path.home() / ".cache/huggingface"))
+    hub = Path(os.environ.get("HF_HUB_CACHE", hf_home / "hub")).expanduser().resolve()
     if hub.is_dir():
         env["HF_HUB_CACHE"] = str(hub)
-        env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    if serving_product:
+        # Same installed capabilities as the app. Leave profile settings behind.
+        override = os.environ.get("ASSISTANT_MACHINE")
+        machine = Path.home() / "Library/Application Support/Splash/machine.toml"
+        if override or machine.is_file():
+            env["ASSISTANT_MACHINE"] = str(
+                Path(override or machine).expanduser().resolve()
+            )
+        paths = [*os.defpath.split(os.pathsep), "/opt/homebrew/bin", "/usr/local/bin"]
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            paths.append(str(Path(ffmpeg).absolute().parent))
+        env["PATH"] = os.pathsep.join(dict.fromkeys(paths))
+    return env
+
+
+@contextmanager
+def child(args, scratch):
+    env = profile_environment(
+        scratch, serving_product="--product" in args and "--prepare" not in args
+    )
     process = subprocess.Popen(args, cwd=scratch, env=env)
     try:
         yield process
@@ -122,12 +145,12 @@ def ready(morning):
     )
 
 
-def wait_ready(server):
+def wait_ready(server, port=PORT):
     deadline = time.monotonic() + 150
     while server.poll() is None and time.monotonic() < deadline:
         try:
-            morning = local_json(PORT, "/v0/day")["morning"]
-            status = local_json(PORT, "/v0/status")
+            morning = local_json(port, "/v0/day")["morning"]
+            status = local_json(port, "/v0/status")
         except (OSError, HTTPException):
             time.sleep(0.25)
             continue
@@ -158,10 +181,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Installed Ollama model")
     parser.add_argument(
+        "--port", type=int, default=PORT, help="Local demo port (default 8091)"
+    )
+    parser.add_argument(
         "--no-open", action="store_true", help="Print the URL without opening a browser"
     )
     args = parser.parse_args()
-    preflight(args.model)
+    if not 1 <= args.port <= 65535:
+        parser.error("Choose a port between 1 and 65535.")
+    preflight(args.model, args.port)
+    url = demo_url(args.port)
     with tempfile.TemporaryDirectory(prefix="splash-ren-") as folder:
         scratch = Path(folder)
         command = [
@@ -182,13 +211,16 @@ def main():
                 raise SystemExit(
                     "Preparation failed. Check the messages above and verify the local model is running."
                 )
-        with child([*command, "--port", str(PORT)], scratch) as server:
-            wait_ready(server)
+        with child([*command, "--port", str(args.port)], scratch) as server:
+            wait_ready(server, args.port)
             print(
-                f"Ready at {URL}. Keep this window open. Control-C stops the demo and discards this session."
+                "Web search and page reading are live. Mail stays in the sample profile."
+            )
+            print(
+                f"Ready at {url}. Keep this window open. Control-C stops the demo and discards this session."
             )
             if not args.no_open:
-                subprocess.run(["/usr/bin/open", URL], check=False)
+                subprocess.run(["/usr/bin/open", url], check=False)
             return server.wait()
 
 

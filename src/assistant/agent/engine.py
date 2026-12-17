@@ -176,26 +176,20 @@ _REPLY = (
 
 INSTRUCTIONS = _IDENTITY + _ACCOUNT + _ACTIONS + _DAY + _EVIDENCE + _WEB + _REPLY
 
-# Only the disconnected demo replaces the normal account and web instructions.
+# The same tools handle both profiles. Sample identity and mail come from
+# the temporary profile. Public searches always leave the machine.
 _LOCAL_TODAY = INSTRUCTIONS.replace(
     _DAY,
-    "For today's schedule or available time, call read_today. It combines local "
-    "calendar entries, reminders and accepted plan blocks. Other days require both "
-    "list_events and list_reminders. A plan is not a booking. Never infer completion.\n\n",
+    "For today's schedule, available time, activity ideas or follow-ups, call read_today. "
+    "It combines calendar, reminders, accepted plan blocks and prepared ideas. "
+    "For other days check both list_events and list_reminders. A plan is not a booking. "
+    "Only offer an activity when invited. Use suggested_now, its duration and why it fits, "
+    "or say if none fits. Quote free_minutes, free_until, finish_at and minutes_left_after "
+    "only as given. Finishing assumes starting now. Never infer progress or later availability.\n\n",
 )
-_WITH_TODAY = (
-    _IDENTITY
-    + "When asked for the user's name, check read_today. Mail is local and live web access is off.\n\n"
-    + _ACTIONS
-    + "When the user has time to fill, wants ideas, asks about their day or follows "
-    "up on a suggestion, call read_today. It checks their schedule, reminders and "
-    "prepared ideas together. If asked for an idea, offer suggested_now, its duration and why it fits. "
-    "Quote free_minutes, free_until, finish_at and minutes_left_after as given. "
-    "Finishing is conditional on starting now. Don't infer completion or later availability. "
-    "If no idea fits, say so. When asked why or how, "
-    "read_today again for evidence or steps. Never guess progress. Only suggest an activity when invited.\n\n"
-    + _EVIDENCE
-    + _REPLY
+_WITH_TODAY = _LOCAL_TODAY.replace(
+    "If the user's name is unknown, ask.",
+    "Check read_today for the user's name. Mail uses a local sample inbox.",
 )
 
 

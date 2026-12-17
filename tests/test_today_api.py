@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from assistant import clock
 from assistant.api import app
-from assistant.today import chat_context
+from assistant.today import calendar_watch, chat_context
 from assistant.tools import store
 
 INTENT = {
@@ -372,3 +372,124 @@ def test_skip_no_seed_clear_and_no_implicit_revival(profile):
     day = read(web, 1)
     declined = change(web, change(web, day, "prepare", intent=day["seed"]), "dismiss")
     assert not declined["seed"] and not read(web, 1)["proposal"]
+
+
+def test_next_step_reaches_today_without_inventing_a_deadline(profile):
+    web = client(profile)
+    db, now = profile
+    saved = accepted(web)
+    now[0] = datetime(2026, 12, 15, 20)
+    change(
+        web,
+        saved,
+        "review",
+        review={"status": "partial", "next_step": "Finish the oak"},
+    )
+    now[0] = datetime(2026, 12, 16, 7)
+    view = overview(web)
+    assert not view["items"]
+    (idea,) = view["ideas"]
+    assert view["suggested_id"] == idea["id"]
+    assert idea["steps"][0] == "Finish the oak"
+    context = json.loads(chat_context.tool(db, live=True).run())
+    assert context["free_minutes"] is None
+    assert context["suggested_now"]["fits_now"] is None
+    assert "finish_at" not in context["suggested_now"]
+    assert "Finish the oak" in str(context["suggested_now"])
+    state = read(web)
+    change(
+        web,
+        change(web, state, "prepare", intent=state["seed"], from_seed=True),
+        "dismiss",
+    )
+    assert not overview(web)["ideas"]
+    assert (
+        web.post(
+            "/v0/day/schedule",
+            json={
+                "revision": view["revision"],
+                "action": "place",
+                "idea_id": idea["id"],
+                "time": "10:00",
+            },
+        ).status_code
+        == 409
+    )
+
+
+def test_personal_starters_follow_reminder_changes_and_never_check_it_off(profile):
+    web = client(profile)
+    db, now = profile
+    overview(web)
+    with store.connect() as conn:
+        conn.execute("""INSERT INTO reminders (text,date,time,done,note)
+                        VALUES ('Send invoice','2026-12-15',NULL,0,'Private detail')""")
+    initial = overview(web)
+    (idea,) = initial["ideas"]
+    assert idea["minutes"] == 5 and idea["can_start"]
+    assert "Private detail" not in chat_context.tool(db, live=True).run()
+
+    def edit(action, **fields):
+        return web.post(
+            "/v0/day/schedule",
+            json=dict(
+                action=action,
+                revision=initial["revision"],
+                idea_id=idea["id"],
+                **fields,
+            ),
+        )
+
+    placed = edit("place", time="08:00").raise_for_status().json()["morning"]
+    assert placed["items"][0]["idea_id"] == idea["id"]
+    assert placed["ideas"][0]["scheduled_at"].endswith("08:00:00")
+    assert edit("place", time="09:00").status_code == 409
+    now[0] = datetime(2026, 12, 15, 7, 58)
+    assert overview(web)["minutes_free"] == 2
+    assert not edit("remove").raise_for_status().json()["morning"]["items"]
+    assert (
+        edit("complete").raise_for_status().json()["morning"]["ideas"][0]["completed"]
+    )
+    assert edit("complete").status_code == 409
+    assert overview(client(profile))["suggested_id"] is None
+    with store.connect() as conn:
+        assert not conn.execute("SELECT done FROM reminders").fetchone()[0]
+        conn.execute("UPDATE reminders SET text='Recheck invoice'")
+    assert overview(web)["suggested_id"] != idea["id"]
+    assert edit("place", time="09:00").status_code == 409
+
+
+def test_morning_calendar_comparison_survives_sleep_and_expires(profile):
+    web = client(profile)
+    db, now = profile
+    overview(web)
+    with store.connect() as conn:
+        conn.execute("""INSERT INTO events(id,title,start,end,description,origin)
+            VALUES('1','Studio','2026-12-16T10:15','2026-12-16T10:45','Private note','local')""")
+    calendar_watch.prepare(db, now[0])
+    with store.connect() as conn:
+        conn.execute("UPDATE events SET start='2026-12-16T10:05'")
+        assert "Studio" not in str(
+            [tuple(r) for r in conn.execute("SELECT * FROM today_event_times")]
+        )
+    now[0] = datetime(2026, 12, 16, 7)
+    calendar_watch.prepare(db, now[0])
+    view = overview(web)
+    (finding,) = view["findings"]
+    assert finding["kind"] == "update"
+    assert finding["schedule_change"]["received"] is None
+    assert finding["schedule_change"]["previous_start"].endswith("10:15:00")
+    assert finding["schedule_change"]["start"].endswith("10:05:00")
+    ref = chat_context.Selection(
+        app="today", view=view["view_id"], kind="finding", indices=[0]
+    )
+    selected = chat_context.selected(db, ref, live=True)
+    assert "10:05" in selected and "Private note" not in selected
+    with store.connect() as conn:
+        conn.execute("UPDATE events SET start='2026-12-16T10:15'")
+    assert not overview(web)["findings"]
+    assert chat_context.selected(db, ref, live=True) is None
+    with store.connect() as conn:
+        conn.execute("UPDATE events SET start='2026-12-16T10:00'")
+    now[0] = datetime(2026, 12, 16, 11)
+    assert not overview(web)["findings"]

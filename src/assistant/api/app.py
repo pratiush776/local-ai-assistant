@@ -139,7 +139,7 @@ from assistant.media import jobs as media_jobs
 from assistant.media.keeper import Keeper
 from assistant.models import gateway
 from assistant.storage import APP_DB_PATH
-from assistant.today import chat_context
+from assistant.today import calendar_watch, chat_context
 from assistant.today import routes as day_routes
 from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
@@ -811,6 +811,11 @@ def _harvest_retired(
         harvesting.release()
 
 
+def _prepare_calendar(db_path: Path, keeper: Keeper) -> None:
+    if control.jobs_enabled() and keeper.away() is None:
+        calendar_watch.prepare(db_path, clock.local_now())
+
+
 def _sweeps(
     db_path: Path,
     distill: harvest.Distill,
@@ -823,6 +828,17 @@ def _sweeps(
     every `MAIL_SYNC_MINUTES` (`_sync_mail`). Check reminders on startup and at
     short intervals, coalescing ticks missed in sleep into one check."""
     sweeps = build_scheduler()
+    sweeps.add_job(
+        _prepare_calendar,
+        "interval",
+        hours=1,
+        args=[db_path, keeper],
+        id="today-calendar",
+        next_run_time=datetime.now(UTC),
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=None,
+    )
     sweeps.add_job(
         _retire_idle,
         "interval",
@@ -1430,7 +1446,7 @@ def create_app(
         # Only the explicitly launched fictional profile has a demo clock.
         from assistant.today import morning
 
-        morning.install(app, API, db_path)
+        morning.install(app, API, db_path, product=product_demo)
     else:
         day_routes.install(app, API, db_path)
 

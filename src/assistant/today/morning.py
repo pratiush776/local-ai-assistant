@@ -26,13 +26,14 @@ from . import (
     practical,
     recall,
     research,
+    service,
     task_report,
     task_updates,
     update_review,
     week,
     week_reply,
 )
-from .contract import Day, Label, Record, Time
+from .contract import Day, Label, Problem, Record, Time
 from .findings import fingerprint
 
 MOMENTS = (week.OPENING.strftime("%H:%M"), "09:18", "09:46", "13:15")
@@ -208,7 +209,9 @@ class MorningDay(Day):
     morning: Morning
 
 
-def _facts(db: sqlite3.Connection, row: sqlite3.Row, at: datetime, data: dict) -> dict:
+def _facts(
+    db: sqlite3.Connection, row: sqlite3.Row, at: datetime, data: dict, day: Day
+) -> dict:
     # Calendar edits and completed reminders are reflected immediately. The
     # scenario supplies only dated evidence outside those live tool tables.
     if row["mail_available"]:
@@ -230,6 +233,22 @@ def _facts(db: sqlite3.Connection, row: sqlite3.Row, at: datetime, data: dict) -
         }
         for r, token in placement.rows(db, at, "event")
     ]
+    if day.accepted:
+        from .live import planned_entries
+
+        # Reserve the same windows for the brief, open slots and activities.
+        # A plan block has no calendar write token or fictional travel evidence.
+        events = [(event["start"], event["end"]) for event in data["calendar"]]
+        for i, entry in enumerate(planned_entries(day, events)):
+            data["calendar"].append(
+                {
+                    "id": f"plan-{i}",
+                    "title": entry.title,
+                    "start": entry.start,
+                    "end": entry.end,
+                    "description": entry.note,
+                }
+            )
     data["reminders"] = [
         {
             "id": str(r["id"]),
@@ -348,15 +367,43 @@ def _choices(
     return options
 
 
-def _view(db: sqlite3.Connection, row: sqlite3.Row, progress: _Progress) -> MorningDay:
+def _instant(context: dict, progress: _Progress) -> datetime:
+    day = date.fromisoformat(context["local_date"]) + timedelta(days=progress.offset)
+    return datetime.fromisoformat(f"{day}T{MOMENTS[progress.moment]}")
+
+
+def sample_now(db: sqlite3.Connection) -> datetime:
+    """Use the same sample instant for a plan write and its freshness check."""
+    row = db.execute("SELECT context, progress FROM morning_demo WHERE id=1").fetchone()
+    try:
+        return _instant(
+            json.loads(row["context"]), _Progress.model_validate_json(row["progress"])
+        )
+    except (ValueError, TypeError, KeyError) as exc:
+        raise service.Unavailable("I couldn’t verify the current sample day.") from exc
+
+
+def _view(
+    db: sqlite3.Connection,
+    row: sqlite3.Row,
+    progress: _Progress,
+    *,
+    product: bool = False,
+) -> MorningDay:
     context = json.loads(row["context"])
+    at = _instant(context, progress)
+    context["local_date"] = at.date().isoformat()
     day = (
-        date.fromisoformat(context["local_date"]) + timedelta(days=progress.offset)
-    ).isoformat()
-    context["local_date"] = day
-    now = MOMENTS[progress.moment]
-    at = datetime.fromisoformat(f"{day}T{now}")
-    facts = _facts(db, row, at, context)
+        service.plan_for(db, at)
+        if product
+        else Day(
+            date=context["local_date"],
+            today=context["local_date"],
+            now=MOMENTS[progress.moment],
+            revision=0,
+        )
+    )
+    facts = _facts(db, row, at, context, day)
     passages = mira.authorized_notes(db, row, at)
     items = json.loads(row["exercise"]) if passages and row["exercise"] else []
     ready = bool(items and recall.valid(items, passages))
@@ -481,11 +528,13 @@ def _view(db: sqlite3.Connection, row: sqlite3.Row, progress: _Progress) -> Morn
             source=current["source"] if revealed else None,
             feedback=current["feedback"] if revealed else None,
         )
-    return MorningDay(
-        date=day,
-        today=day,
-        now=now,
-        revision=0,
+    if product:
+        from .live import date_reminders
+
+        if reminders := date_reminders(db, at):
+            facts["findings"] = [*reminders, *(facts.get("findings") or ())]
+    result = MorningDay(
+        **day.model_dump(),
         morning=Morning(
             # External edits need not advance the simulated clock. Bind screen
             # positions to this exact ordered set of visible entries as well.
@@ -515,13 +564,31 @@ def _view(db: sqlite3.Connection, row: sqlite3.Row, progress: _Progress) -> Morn
             **facts,
         ),
     )
+    if product:
+        from . import personal_day
+
+        return personal_day.enrich(db, result)
+    return result
 
 
 def _transition(
-    db: sqlite3.Connection, p: _Progress, m: Morning, change: ChangeMorning, path: Path
+    db: sqlite3.Connection,
+    p: _Progress,
+    current: MorningDay,
+    change: ChangeMorning,
+    path: Path,
+    *,
+    product: bool,
 ) -> _Progress:
+    m = current.morning
     if change.revision != m.revision:
         raise HTTPException(409, "This morning changed. Review the latest step.")
+    if product:
+        from . import personal_day
+
+        if personal_day.owns(change):
+            personal_day.change(db, current, change)
+            return p
     action = change.action
     if action in ("keep_update", "undo_update"):
         item = next(
@@ -738,7 +805,11 @@ def _remember_invite(db, morning: Morning):
 
 
 def access(
-    path: Path, change: ChangeMorning | None = None, *, after_prepare: int | None = None
+    path: Path,
+    change: ChangeMorning | None = None,
+    *,
+    after_prepare: int | None = None,
+    product: bool = False,
 ) -> MorningDay:
     try:
         with closing(sqlite3.connect(path, timeout=5)) as db, db:
@@ -750,12 +821,12 @@ def access(
             if not row:
                 raise ValueError("Missing demo")
             p = _Progress.model_validate_json(row["progress"])
-            view = _view(db, row, p)
+            view = _view(db, row, p, product=product)
             if change is None:
                 if after_prepare == view.morning.revision:
                     _remember_invite(db, view.morning)
                 return view
-            p = _transition(db, p, view.morning, change, path)
+            p = _transition(db, p, view, change, path, product=product)
             if (
                 change.action in ("next_day", "reset")
                 and (
@@ -774,11 +845,15 @@ def access(
                 "UPDATE morning_demo SET progress=?,revision=revision+1 WHERE id=1 RETURNING *",
                 (p.model_dump_json(),),
             ).fetchone()
-            result = _view(db, updated, p)
+            result = _view(db, updated, p, product=product)
             _remember_invite(db, result.morning)
             return result
-    except placement.Conflict as exc:
+    except (placement.Conflict, service.Conflict) as exc:
         raise HTTPException(409, str(exc)) from exc
+    except service.Unavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except Problem as exc:
+        raise HTTPException(422, str(exc)) from exc
     except (
         sqlite3.Error,
         ValidationError,
@@ -810,19 +885,25 @@ def decision_answer(path: Path, text: str, *, model: str | None = None) -> str:
     return reply.answer
 
 
-def install(app: FastAPI, prefix: str, path: Path) -> None:
-    @app.get(f"{prefix}/day")
-    def read_morning(response: Response, offset: int = 0) -> MorningDay:
-        if offset != 0:
-            raise HTTPException(422, "This demo covers one morning.")
-        response.headers["Cache-Control"] = "no-store"
-        return access(path)
+def install(app: FastAPI, prefix: str, path: Path, *, product: bool = False) -> None:
+    if product:
+        from . import routes
+
+        routes.install(app, prefix, path, product=True)
+    else:
+
+        @app.get(f"{prefix}/day")
+        def read_morning(response: Response, offset: int = 0) -> MorningDay:
+            if offset != 0:
+                raise HTTPException(422, "This demo covers one morning.")
+            response.headers["Cache-Control"] = "no-store"
+            return access(path)
 
     @app.post(f"{prefix}/day/morning")
     def change_morning(response: Response, body: ChangeMorning) -> MorningDay:
         response.headers["Cache-Control"] = "no-store"
         if body.action == "next_day":
-            current = access(path).morning
+            current = access(path, product=product).morning
             if (
                 current.next_date
                 and current.revision == body.revision
@@ -833,7 +914,7 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
                     date.fromisoformat(current.next_date),
                     model=getattr(app.state, "week_model", None),
                 )
-        result = access(path, body)
+        result = access(path, body, product=product)
         opening = body.action in ("next_day", "reset")
         if (opening or body.action == "advance") and hasattr(app.state, "pin_morning"):
             app.state.pin_morning(result.morning.at)
@@ -852,14 +933,16 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
                     datetime.fromisoformat(result.morning.at),
                     model=getattr(app.state, "week_model", None),
                 )
-            result = access(path, after_prepare=result.morning.revision)
+            result = access(
+                path, after_prepare=result.morning.revision, product=product
+            )
         if (opening or body.action == "advance") and getattr(
             app.state, "local_project", False
         ):
             investigation.prepare(
                 path, model=getattr(app.state, "week_model", None), publish_local=True
             )
-            result = access(path)
+            result = access(path, product=product)
         return result
 
     @app.post(f"{prefix}/day/ask")
@@ -867,7 +950,7 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
         response.headers["Cache-Control"] = "no-store"
 
         def resolve():
-            current = access(path).morning
+            current = access(path, product=product).morning
             if current.revision == body.revision:
                 for item in current.findings or []:
                     if (item.id, item.version) == (body.id, body.version):

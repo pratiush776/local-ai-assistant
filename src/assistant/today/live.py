@@ -5,9 +5,10 @@ An accepted plan can reserve a window without creating a calendar event.
 """
 
 import sqlite3
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta
 
-from . import brief, placement
+from . import brief, personal_day, placement
 from .contract import Day, Problem
 from .findings import Finding, Source, fingerprint
 from .morning import ChangeMorning, Morning, MorningDay, _Item
@@ -59,33 +60,37 @@ def _entries(db: sqlite3.Connection, at: datetime) -> list[_Item]:
     return items
 
 
-def _plan(day: Day, items: list[_Item]) -> None:
+def planned_entries(
+    day: Day, events: Iterable[tuple[str, str | None]]
+) -> Iterator[_Item]:
+    """Reserve active plan blocks without duplicating actual calendar events."""
     plan = day.accepted
     if not plan or day.accepted_stale or (day.review and day.review.status == "done"):
         return
+    booked = {(brief._local(a), brief._local(b)) for a, b in events if b}
+    manual = {(b.start, b.end) for b in plan.intent.fixed}
     for block in plan.blocks:
         if block.kind == "open":
             continue
         start, end = (f"{day.date}T{t}:00" for t in (block.start, block.end))
-        if block.kind == "fixed" and any(
-            i.start == start and i.end == end for i in items
+        if block.kind == "fixed" and (
+            (block.start, block.end) not in manual
+            or (brief._local(start), brief._local(end)) in booked
         ):
             continue
-        items.append(
-            _Item(
-                kind="event",
-                title="Plan · " + block.label,
-                start=start,
-                end=end,
-                location=None,
-                leave_at=None,
-                update=None,
-                note=plan.intent.first_step if block.kind == "work" else None,
-            )
+        yield _Item(
+            kind="event",
+            title="Plan · " + block.label,
+            start=start,
+            end=end,
+            location=None,
+            leave_at=None,
+            update=None,
+            note=plan.intent.first_step if block.kind == "work" else None,
         )
 
 
-def _untimed(db: sqlite3.Connection, at: datetime) -> list[Finding]:
+def date_reminders(db: sqlite3.Connection, at: datetime) -> list[Finding]:
     # A date-only reminder belongs in the brief, never at a fabricated hour.
     return [
         Finding(
@@ -106,9 +111,9 @@ def _untimed(db: sqlite3.Connection, at: datetime) -> list[Finding]:
 def overview_for(db: sqlite3.Connection, day: Day) -> MorningDay:
     at = datetime.fromisoformat(f"{day.date}T{day.now}")
     items = _entries(db, at)
-    _plan(day, items)
+    items.extend(planned_entries(day, [(i.start, i.end) for i in items]))
     items.sort(key=lambda item: item.start)
-    findings = _untimed(db, at)
+    findings = date_reminders(db, at)
     stops = [
         datetime.fromisoformat(item.start)
         for item in items
@@ -125,7 +130,7 @@ def overview_for(db: sqlite3.Connection, day: Day) -> MorningDay:
             [(f.id, f.version) for f in findings],
         ]
     )
-    return MorningDay(
+    result = MorningDay(
         **day.model_dump(),
         morning=Morning(
             live=True,
@@ -146,28 +151,27 @@ def overview_for(db: sqlite3.Connection, day: Day) -> MorningDay:
             exercise=None,
         ),
     )
+    return personal_day.enrich(db, result)
 
 
-def edit_item(
-    db: sqlite3.Connection, now: datetime, revision: int, edit: ChangeMorning
-) -> None:
-    if edit.action != "edit_item" or not edit.item_id or not edit.time:
+def change_schedule(db: sqlite3.Connection, day: Day, edit: ChangeMorning) -> None:
+    current = overview_for(db, day)
+    if edit.action != "edit_item":
+        personal_day.change(db, current, edit)
+        return
+    if not edit.item_id or not edit.time:
         raise Problem("Choose an entry in today’s schedule to edit.")
-    at = now.replace(tzinfo=None)
-    entries = _entries(db, at)
+    entries = current.morning.items
     entry = next((item for item in entries if item.item_id == edit.item_id), None)
-    if not entry or revision != edit.revision:
+    if not entry or current.morning.revision != edit.revision:
         raise Conflict("This item changed. Check today’s schedule.")
-    try:
-        placement.edit(
-            db,
-            item=entry.model_dump(),
-            title=edit.title,
-            start=edit.time,
-            minutes=edit.minutes,
-            now=at,
-            items=[i.model_dump() for i in entries],
-            allow_due_start=True,
-        )
-    except placement.Conflict as exc:
-        raise Conflict(str(exc)) from exc
+    placement.edit(
+        db,
+        item=entry.model_dump(),
+        title=edit.title,
+        start=edit.time,
+        minutes=edit.minutes,
+        now=datetime.fromisoformat(current.morning.at),
+        items=[i.model_dump() for i in entries],
+        allow_due_start=True,
+    )

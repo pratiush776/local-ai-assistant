@@ -47,12 +47,14 @@ def tool(db_path: Path, *, live: bool = False) -> Tool:
         name="read_today",
         source="local_today" if live else "today",
         description=(
-            "Read today's local calendar, reminders, accepted plan and current open time. "
-            "Only timed commitments bound an opening. Planned blocks are not calendar bookings."
+            "Read today's local calendar, reminders, accepted plan, open time and optional "
+            "activity suggestions. Recheck for steps and reasons. If free_minutes is null, "
+            "a suggested starter doesn't guarantee free time. Plan blocks aren't calendar bookings."
             if live
-            else "Check Today for the user's name, morning brief, schedule, free time, "
+            else "Check Today for the user's name, morning brief, schedule, accepted plan, free time, "
             "what to do now, and why. Recheck for follow-ups about the current "
-            "suggestion, its steps or supporting evidence. Suggestions are optional. "
+            "suggestion, its steps or supporting evidence. Plan blocks aren't calendar bookings. "
+            "Suggestions are optional and don't guarantee free time. "
             "Quote finish_at and minutes_left_after as given for a possible start now."
         ),
         parameters={
@@ -97,11 +99,12 @@ def _slot(item: morning._Item, now: str) -> dict:
     return slot
 
 
-def _activity(idea: morning._Idea, finding: Finding | None) -> dict:
+def _activity(idea: morning._Idea, finding: Finding | None, free: int | None) -> dict:
     result = {
         "activity": _text(idea.title, 100),
         "minutes": idea.minutes,
-        "fits_now": idea.can_start,
+        # A starter can be offered without a known end to the opening.
+        "fits_now": None if idea.can_start and free is None else idea.can_start,
         "why": _text(idea.reason, 230),
         "steps": [_text(step, 110) for step in idea.steps[:3]],
     }
@@ -150,8 +153,17 @@ def _project(day: morning.Morning) -> str | None:
         quiet or day.suggestions_paused or day.night_status in ("partial", "missed")
     )
     selected = None
-    if not paused and day.minutes_free is not None:
-        ready = [i for i in choices if i.can_start and i.minutes <= day.minutes_free]
+    if not paused:
+        ready = [
+            i
+            for i in choices
+            if i.can_start
+            and (
+                i.id == day.suggested_id
+                if day.minutes_free is None
+                else i.minutes <= day.minutes_free
+            )
+        ]
         target = day.suggested_id if day.continuity else day.nudge
         if day.phase == "paused":
             selected = next(
@@ -184,7 +196,7 @@ def _project(day: morning.Morning) -> str | None:
         "mail_available_to_brief": day.mail_available,
         "brief": [],
         "background_notes": [],
-        "suggested_now": _activity(selected, findings.get(selected.id))
+        "suggested_now": _activity(selected, findings.get(selected.id), free)
         if selected
         else None,
         "other_unscheduled": [],
@@ -215,7 +227,7 @@ def _project(day: morning.Morning) -> str | None:
     for item in remaining[:4]:
         include("schedule", _slot(item, day.at))
     for f in findings.values():
-        if not f.personal and (not quiet or f.kind == "update"):
+        if not f.personal and (not quiet or f.kind in ("update", "reminder")):
             # Evidence for follow-ups isn't a new headline in the morning brief.
             primary = f.initiative.surface == "brief" if f.initiative else not f.carried
             if f.kind == "update" or (primary and f.record != "answer"):
@@ -227,7 +239,9 @@ def _project(day: morning.Morning) -> str | None:
     if not paused:
         for idea in choices:
             if idea != selected:
-                include("other_unscheduled", _activity(idea, findings.get(idea.id)))
+                include(
+                    "other_unscheduled", _activity(idea, findings.get(idea.id), free)
+                )
     for item in day.items:
         if item.kind != "upcoming" and (
             item.end <= day.at if item.end else item.start < day.at
@@ -325,7 +339,7 @@ def _selected(day: morning.Morning, ref: Selection) -> dict | None:
             ),
             None,
         )
-        return _activity(idea, source)
+        return _activity(idea, source, day.minutes_free)
     item = day.items[index]
     if ref.kind == "item":
         slot = _slot(item, day.at)
@@ -388,6 +402,6 @@ def _read(db_path: Path) -> morning.Morning | None:
                 return None
             row = db.execute("SELECT * FROM morning_demo WHERE id=1").fetchone()
             progress = morning._Progress.model_validate_json(row["progress"])
-            return morning._view(db, row, progress).morning
+            return morning._view(db, row, progress, product=True).morning
     except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, IndexError):
         return None
