@@ -373,14 +373,14 @@ test.describe('in a wide window', () => {
     await page.goto(`/c/${id}`)
     const selected = panel(page).locator('.chat-row', { has: page.locator(`a[href="/c/${id}"]`) })
     const row = panel(page).locator('.chat-row', { has: page.locator(`a[href="/c/${other}"]`) })
-    const newChat = panel(page).getByRole('button', { name: 'New chat' })
+    const today = panel(page).getByRole('link', { name: 'Today' })
     const apps = panel(page).getByRole('button', { name: 'Apps' })
     await expect(selected).toBeVisible()
     const tint = await background(selected)
     expect(tint).not.toBe(CLEAR)
 
     for (const [name, item] of [
-      ['New chat', newChat],
+      ['Today', today],
       ['Apps', apps],
       ['a chat', row],
     ] as const) {

@@ -58,7 +58,7 @@ describe('Practical Today', () => {
     expect(html).not.toContain(source.summary)
     expect(html).not.toContain('More to explore')
     expect(html).not.toContain('grid-cols-2')
-    expect(html).toContain('overflow-y-auto')
+    expect(html).not.toContain('min-h-0 overflow-y-auto')
   })
 
   it('does not fill a deliberate gap in Overview or guess a replacement for a withdrawn option', () => {

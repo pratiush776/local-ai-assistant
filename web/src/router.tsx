@@ -1,18 +1,16 @@
 import { createBrowserRouter, Navigate } from 'react-router'
 import { Shell } from './components/Shell'
 import { Conversation } from './routes/Conversation'
-import { NewChat } from './routes/NewChat'
-import { Today } from './routes/Today'
+import { Home } from './routes/Home'
 
 export const router = createBrowserRouter([
   {
     element: <Shell />,
     children: [
-      { index: true, element: <NewChat /> },
-      { path: 'today', element: <Today /> },
+      { path: 'today', element: <Home /> },
+      { path: 'history/:period', element: <Home /> },
       { path: 'c/:threadId', element: <Conversation /> },
-      // An unknown address goes back to a new chat.
-      { path: '*', element: <Navigate to="/" replace /> },
+      { path: '*', element: <Navigate to="/today" replace /> },
     ],
   },
 ])

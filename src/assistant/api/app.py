@@ -1822,8 +1822,9 @@ def create_app(
         """The chats for the page's list: a chat with no message from the user in it
         (a new chat, or one where only an app was opened) is not one yet, though it is
         read like any chat (`get_thread`)."""
-        threads = conversations.list_threads(with_message=True, db_path=db_path)
-        stored = conversations.memory_states(threads, db_path=db_path)
+        threads = conversations.list_threads(
+            with_message=True, limit=None, db_path=db_path
+        )
         return {
             "threads": [
                 {
@@ -1832,7 +1833,7 @@ def create_app(
                     "last_message_at": thread.last_message_at,
                     "running": live.running(thread.thread_id),
                     "naming": live.naming(thread.thread_id),
-                    **memory(thread, stored[thread.thread_id]),
+                    **memory(thread, conversations.memory_with_message(thread)),
                     "deleting": live.deleting(thread.thread_id),
                 }
                 for thread in threads
@@ -2452,9 +2453,8 @@ def create_app(
 
     @app.post(f"{API}/prepare", status_code=204)
     def prepare() -> None:
-        """The new-chat screen is open: have the model read, while nobody waits, what
-        a new chat begins with, so its first word comes sooner. Not while a turn runs:
-        the model answers one thing at a time."""
+        """When Today opens, have the model read ahead for a new chat.
+        Skip this while the model is already answering."""
         if not scoped_chat and not live.any_running():
             _read_ahead(None, db_path, keeper)
 

@@ -1,19 +1,23 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../core/api'
 import { appName, fitsContent } from '../core/apps'
 import type { Finding, Morning, MorningAction } from '../core/day'
 import { appendExchange, keepUpdate, priorReport, recoverReport, type Exchange, type KeepUpdate } from '../core/findingChat'
+import { NEW_CHAT } from '../core/looks'
 import type { Screen } from '../core/types'
-import { useServices } from '../services'
+import { useLook, useServices } from '../services'
 import { useIsland } from '../theme/island'
+import { handFocusTo } from '../theme/panel'
 import { ChatApp } from './ChatApp'
 import { FindingSources } from './FindingSources'
 import { CloseIcon, SendIcon } from './Icons'
 import { Island, IslandScroll } from './Island'
+import { useIslandDismiss } from './islandDismiss'
+import { MESSAGE_FIELD_ID } from './Composer'
 import { Splash } from './Splash'
-import { DayControls, useDayIsland, TODAY_PLACE, dayPrompt, seen, promptKey, rememberPrompt, type DayPanelState, type DayReceipt } from './dayNotices'
+import { DayControls, useDayIsland, dayPrompt, seen, promptKey, rememberPrompt, type DayPanelState, type DayReceipt } from './dayNotices'
 
 type Change = (action: MorningAction, recover?: (current?: Morning | null) => boolean) => void
 
@@ -51,6 +55,10 @@ function useNotice({ morning, receipt, change, suspended, disabled, onView }: {
   // suppressed nudge must never remove a card on a later visit.
   if (!morning || suspended || (!note && (!show || !offer || visited === 'spent'))) return {}
   return {
+    dismissNotice: () => {
+      if (note) setFinished(note)
+      else setVisited('spent')
+    },
     offeredId: morning.practical && !note ? offer?.id : undefined,
     notice: (
       <div className="flex min-h-11 flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 py-1.5">
@@ -79,19 +87,23 @@ function useNotice({ morning, receipt, change, suspended, disabled, onView }: {
 /** A card keeps its selection in Today and renders into the same slot as
  * invitations and questions. No copy of the evidence lives in the Island.
  * A refresh that withdraws the selection also unmounts the whole panel. */
-export function DayPanel({ title, label, close, back = false, children }: {
-  title: string; label: DayPanelState['label']; close: () => void; back?: boolean; children: ReactNode
+export function DayPanel({ title, label, close, back, children }: {
+  title: string; label: DayPanelState['label']; close: () => void; back?: () => void; children: ReactNode
 }) {
   const { panelSlot, showPanel, setPanel, panelActive } = useDayIsland()
   const standalone = useRef<HTMLElement>(null)
   const source = useRef<Element | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  // Keep the current selection's close action without registering a new
+  // panel (or moving focus) on every refresh.
+  const latestClose = useRef(close)
+  useLayoutEffect(() => { latestClose.current = close }, [close])
 
   useLayoutEffect(() => {
     source.current = document.activeElement
     showPanel?.()
-    setPanel?.({ label })
+    setPanel?.({ label, close: () => latestClose.current() })
     return () => setPanel?.(null)
   }, [label, setPanel, showPanel])
 
@@ -110,10 +122,11 @@ export function DayPanel({ title, label, close, back = false, children }: {
   }, [panelActive, panelSlot])
 
   function dismiss() {
-    if (back || !setPanel) return close()
+    if (back) return back()
+    if (!setPanel) return close()
     // A closing Island is inert. Give focus back before the fold starts.
     if (source.current instanceof HTMLElement) source.current.focus({ preventScroll: true })
-    setPanel({ label, dismiss: close })
+    setPanel({ label, close, closing: true })
   }
 
   const panel = (
@@ -278,8 +291,7 @@ function FindingChat({ finding, morning, close, disabled, active, change }: {
   }
 
   return (
-    <div className="flex min-h-0 w-measure max-w-full flex-col px-4 py-3 wrap-anywhere"
-      onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) close() }}>
+    <div className="flex min-h-0 w-measure max-w-full flex-col px-4 py-3 wrap-anywhere">
       <div className="flex shrink-0 items-center justify-between gap-2">
         <h2 className="font-display text-title">Ask Splash</h2>
         <button className={plain} type="button" aria-label="Close question" onClick={close}><CloseIcon /></button>
@@ -320,12 +332,12 @@ function FindingChat({ finding, morning, close, disabled, active, change }: {
 
 const TODAY_PANEL = { app: 'today' } as const
 
-export function DayIsland({ morning, receipt, disabled, unavailable, change, children }: {
+export function DayIsland({ morning, receipt, disabled, unavailable, change, children, screenRef }: {
+  screenRef?: RefObject<(() => Screen | null) | null>
   morning?: Morning | null; receipt: DayReceipt | null; disabled: boolean; unavailable?: boolean
   change: Change; children: ReactNode
 }) {
-  const { looks } = useServices()
-  const look = useSyncExternalStore(looks?.subscribe, () => looks.get(TODAY_PLACE), () => null)
+  const look = useLook(NEW_CHAT)
   const home = useRef<HTMLElement>(null)
   const screen = useRef<(() => Screen | null) | null>(null)
   const opener = useRef<HTMLElement | null>(null)
@@ -338,18 +350,18 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
   const [panel, setPanel] = useState<DayPanelState | null>(null)
   const showPanel = useCallback(() => {
     setSelected(null)
-    setPanel(current => current?.dismiss ? { label: current.label } : current)
+    setPanel(current => current?.closing ? { ...current, closing: false } : current)
   }, [])
   const [opened, setOpened] = useState<string[]>([])
   const topic = morning?.findings?.find(f => findingKey(f, morning.revision) === selected)
-  const { notice, offeredId } = useNotice({
+  const { notice, offeredId, dismissNotice } = useNotice({
     morning, receipt, change, disabled, onView: setViewRequest,
     suspended: busy || !!topic || !!panel || !!look || !!unavailable,
   })
 
   // One surface grows from Splash. Changing between the day and an app uses
   // the same fold as switching apps. A day panel stays mounted under the app.
-  const day = !unavailable && (topic || (panel && !panel.dismiss) || notice)
+  const day = !unavailable && !panel?.closing && (topic || panel || notice)
   const { island, phase, shown, folded, unfolding } = useIsland(look ?? (day ? TODAY_PANEL : null), home)
   const away = phase !== 'closed'
   const app = !away || shown?.app === 'today' ? null : shown
@@ -358,9 +370,11 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
 
   // Only an explicit close waits for the fade. Revoked evidence and changed
   // selections unmount immediately, as they do without an animation.
+  const finished = panel?.closing && (!away || covered)
+  if (finished && selected) setSelected(null)
   useLayoutEffect(() => {
-    if (!away || covered) panel?.dismiss?.()
-  }, [away, covered, panel])
+    if (finished) panel.close()
+  }, [finished, panel])
   const ask = (finding: Finding, trigger?: HTMLElement) => {
     if (!morning) return
     opener.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
@@ -372,6 +386,17 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
     returning.current = true
     showPanel()
   }
+  // ChatApp owns the listener while it covers Today. An outside press folds
+  // the whole day panel. Escape backs out one level inside a question or edit.
+  useIslandDismiss(island, covered ? 'closed' : phase, focus => {
+    if (focus && topic) return close()
+    if (panel) setPanel({ ...panel, closing: true })
+    else if (topic) setSelected(null)
+    else {
+      dismissNotice?.()
+      if (focus) handFocusTo(focus)
+    }
+  })
   // A second Escape can arrive before the next animation frame. Restore the
   // trigger once the panel is visible, even if the hidden chat still has focus.
   useLayoutEffect(() => {
@@ -388,21 +413,15 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
       setPanel, panelActive: active && !topic,
     }}>
       {morning?.practical && <div ref={setDockSlot} inert={covered} hidden={covered}
-        className="absolute end-[calc(var(--spacing-side)+3.25rem)] top-4 z-15 wide:end-1 wide:top-0" />}
-      {/* The resting face alone reserves space. Notices, details and the composer
-          share a layer that never changes the page height or scroll origin. */}
-      {morning && <div className="relative z-10 h-11 shrink-0" inert={covered}>
-        <div className="absolute start-1/2 top-0 z-0 -translate-x-1/2 [&_.splash]:static">
-          <Splash ref={home} place="home" away={away} working={false} fieldId="day-question" />
-        </div>
-      </div>}
+        className="absolute end-(--spacing-side) top-4 z-15 wide:end-1 wide:top-0" />}
+      <Splash ref={home} away={away} working={false} fieldId={MESSAGE_FIELD_ID} />
       {(away || opened.length > 0) && (
-        <div data-day-overlay="" className="pointer-events-none absolute inset-0 top-[4.75rem] z-20 wide:top-0" hidden={!away}>
+        <div data-day-overlay="" className="pointer-events-none absolute inset-0 z-20" hidden={!away}>
           <Island ref={island} phase={phase} unfolding={unfolding} folded={folded}
             label={app ? appName(app.app) : topic ? 'Ask Splash' : panel?.label ?? 'Today'}
             fits={!app || fitsContent(app.app)} day={!app}>
-            {app && <ChatApp place={TODAY_PLACE} threadId={null} look={app} island={island}
-              phase={phase} screenRef={screen} />}
+            {app && <ChatApp place={NEW_CHAT} threadId={null} look={app} island={island}
+              phase={phase} screenRef={screenRef ?? screen} />}
             {!app && notice}
             <div ref={setPanelSlot} hidden={!!app || !!topic || unavailable} className="flex min-h-0 flex-col" />
             {morning?.findings?.map(finding => {

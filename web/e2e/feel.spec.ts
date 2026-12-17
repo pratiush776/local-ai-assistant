@@ -4,9 +4,9 @@ import { expect, test } from './fixtures'
 
 // How Splash island feels, against the stand-in backend (mock/server.mjs): Splash at rest
 // in the page's own colours, and the island growing out of it as one shape that takes its
-// own colours as it grows and gives them back as it comes home; the new-chat screen's
-// every way of closing an app, each running the same motion; a list fading at its edges
-// instead of a line; the quieter filters. Then a few screenshots for the PM, in
+// own colours as it grows and gives them back as it comes home. Check each way of
+// closing an app on Today, the list fading at its edges and the quieter filters.
+// Then a few screenshots for the PM, in
 // test-results/apps-island-feel. A search of Mail for "Garden Weekly" finds 30 emails.
 
 const HEIGHT = 820
@@ -23,10 +23,11 @@ async function openNewChat(page: Page) {
   await expect(page.getByLabel('Message Splash')).toBeVisible()
 }
 
-/** The new-chat screen, with nothing open over it. */
-async function welcome(page: Page) {
-  await page.goto('/')
+/** Today with no island open. */
+async function openToday(page: Page) {
+  await page.goto('/today')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+  await still(page)
 }
 
 /** An app from the Apps menu: of the docked panel, or, where it is not docked, of the chats sheet. */
@@ -115,14 +116,12 @@ interface Drawn {
   rule: string
   ink: string
   island: string
-  /** Splash at home, and beside the greeting: its fill, edge and eye. */
+  /** Splash at the top of the screen. */
   home: { fill: string; edge: string; eye: string; opacity: number } | null
-  greeter: { fill: string; opacity: number } | null
   /** The island's surface (its face), its edge and its eyes, and how visible it is. */
   face: string | null
   edge: string | null
   eyes: string | null
-  shown: number
 }
 
 function drawn(page: Page): Promise<Drawn> {
@@ -145,9 +144,7 @@ function drawn(page: Page): Promise<Drawn> {
       for (let at = element; at; at = at.parentElement) seen *= Number(getComputedStyle(at).opacity)
       return seen
     }
-    const home = document.querySelector('.splash:not([data-place])')
-    const greeter = document.querySelector('.splash[data-place="greeting"]')
-    const wrap = document.querySelector('.island-wrap')
+    const home = document.querySelector('.splash')
     return {
       paper: probe('var(--color-paper)'),
       rule: probe('var(--color-rule)'),
@@ -161,65 +158,38 @@ function drawn(page: Page): Promise<Drawn> {
             opacity: opacity(home),
           }
         : null,
-      greeter: greeter ? { fill: background('.splash-fill', greeter)!, opacity: opacity(greeter) } : null,
       face: background('.island-face'),
       edge: background('.island'),
       eyes: background('.island-eyes .splash-eye'),
-      shown: wrap ? opacity(wrap) : 0,
     }
   })
 }
 
-/** The contrast between two colours drawn as `rgb(…)`. */
-function contrast(a: string, b: string): number {
-  const luminance = (rgb: string) => {
-    const [r, g, b] = (rgb.match(/[\d.]+/g) ?? []).slice(0, 3).map((part) => {
-      const c = Number(part) / 255
-      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
-    })
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
-  }
-  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x)
-  return (light + 0.05) / (dark + 0.05)
-}
-
-/** What moves as the island closes on the new-chat screen, read as it starts. */
-function closingMotion(page: Page) {
+/** Sample the day and message field while the island is opening or closing. */
+function anchors(page: Page) {
   return page.evaluate(() => {
-    const section = document.querySelector('.island')!
-    const layers = [section, ...section.querySelectorAll('.island-face, .island-content, .island-eyes')]
-    const transitions = layers
-      .flatMap((layer) => layer.getAnimations())
-      .filter((animation) => animation instanceof CSSTransition)
-      .map((animation) => `${(animation as CSSTransition).transitionProperty}`)
-      .sort()
-    const box = document.getElementById('message')!.closest('.max-w-column > *')!
-    const greeter = document.querySelector('.splash[data-place="greeting"]')!.parentElement!
-    const suggestions = [...document.querySelectorAll('button')].find((button) => button.textContent === 'Any unread mail?')!
-      .parentElement!
-    const steps = [document.querySelector('h1')!, greeter, suggestions]
-    const length = (element: Element) =>
-      element.getAnimations().map((animation) => Math.round(Number(animation.effect?.getComputedTiming().duration)))
+    const greeting = document.querySelector('[data-day-scroll] h1')!
+    const form = document.getElementById('message')!.closest('form')!
+    const splash = document.querySelector('.splash')!.getBoundingClientRect()
     return {
-      transitions,
-      box: length(box),
-      steps: steps.map(length),
-      fade: length(section.parentElement!),
+      heading: greeting.getBoundingClientRect().top,
+      composer: form.getBoundingClientRect().top,
+      splash: splash.top + splash.height / 2,
     }
   })
 }
 
 test.describe('Splash and the island', () => {
   for (const scheme of ['light', 'dark'] as const) {
-    test(`at rest Splash is drawn in the page's paper, rule and ink, at home and beside the greeting (${scheme})`, async ({ page }) => {
+    test(`at rest Splash is drawn in the page's paper, rule and ink, on Today and in a conversation (${scheme})`, async ({ page }) => {
       await page.emulateMedia({ colorScheme: scheme })
       await openNewChat(page)
       const chat = await drawn(page)
       expect(chat.home).toMatchObject({ fill: chat.paper, edge: chat.rule, eye: chat.ink, opacity: 1 })
       expect(chat.paper).not.toBe(chat.island)
-      await welcome(page)
-      const greeting = await drawn(page)
-      expect(greeting.greeter).toMatchObject({ fill: greeting.paper, opacity: 1 })
+      await openToday(page)
+      await expect(page.locator('.splash')).toHaveCount(1)
+      expect((await drawn(page)).home).toEqual(chat.home)
     })
   }
 
@@ -261,61 +231,53 @@ test.describe('Splash and the island', () => {
     expect((await drawn(page)).home?.opacity).toBe(1)
   })
 
-  test('on the new-chat screen the island is never dark while Splash beside the greeting is in sight', async ({ page }) => {
+  test('Today shows one shape throughout the morph while the greeting and composer stay put', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: HEIGHT })
-    await welcome(page)
-    await openApp(page, 'Mail')
-    await holdMorph(page, 'open')
-    const check = async (at: number) => {
-      await seek(page, at)
-      const frame = await drawn(page)
-      if ((frame.greeter?.opacity ?? 0) > 0.1 && frame.shown > 0.1) {
-        expect(contrast(frame.face!, frame.paper), `${at}ms: greeter ${frame.greeter?.opacity}`).toBeLessThan(1.25)
+    await openToday(page)
+    const before = await anchors(page)
+    const checkMorph = async (phase: 'open' | 'closing', duration: number) => {
+      await holdMorph(page, phase)
+      for (const fraction of [0, 0.25, 0.5, 0.75]) {
+        await seek(page, duration * fraction)
+        expect((await drawn(page)).home?.opacity).toBe(0)
+        expect(await anchors(page)).toEqual(before)
       }
+      await letGo(page)
     }
-    for (let at = 0; at <= OPEN_MS; at += 20) await check(at)
-    await letGo(page)
+    await openApp(page, 'Mail')
+    await checkMorph('open', OPEN_MS)
     await grown(page)
     await page.mouse.click(1240, 600)
-    await holdMorph(page, 'closing')
-    for (let at = 0; at <= CLOSE_MS; at += 20) await check(at)
-    await letGo(page)
+    await checkMorph('closing', CLOSE_MS)
     await expect(page.locator('.island-wrap')).toHaveCount(0)
+    expect((await drawn(page)).home?.opacity).toBe(1)
+    expect(await anchors(page)).toEqual(before)
   })
-})
 
-test.describe('closing an app on the new-chat screen', () => {
-  test('a press outside, Escape and the close control each run the same motion: the island folds home and the screen moves back', async ({ page }) => {
+  test('outside, Escape and the close button fold an app back into Splash the same way on Today', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: HEIGHT })
+    await openToday(page)
+    const closeButton = island(page, 'Mail').getByRole('button', { name: 'Close Mail' })
     const ways = {
       outside: () => page.mouse.click(1240, 600),
-      escape: async () => {
-        await island(page, 'Mail').getByRole('button', { name: 'Close Mail' }).focus()
-        await page.keyboard.press('Escape')
-      },
-      control: () => island(page, 'Mail').getByRole('button', { name: 'Close Mail' }).click(),
+      escape: () => closeButton.press('Escape'),
+      control: () => closeButton.click(),
     }
-    const seen: Record<string, Awaited<ReturnType<typeof closingMotion>>> = {}
     for (const [name, close] of Object.entries(ways)) {
-      await welcome(page)
       await openApp(page, 'Mail')
       await grown(page)
       await close()
       await holdMorph(page, 'closing')
-      seen[name] = await closingMotion(page)
+      const transitions = await page.locator('.island').evaluate((section) =>
+        Object.fromEntries(section.getAnimations()
+          .filter((animation): animation is CSSTransition => animation instanceof CSSTransition)
+          .map((animation) => [animation.transitionProperty, Math.round(Number(animation.effect!.getTiming().duration))])),
+      )
+      expect(transitions, name).toMatchObject({ 'clip-path': CLOSE_MS, transform: CLOSE_MS })
       await letGo(page)
       await expect(page.locator('.island-wrap')).toHaveCount(0)
+      if (name !== 'outside') await expect(page.getByLabel('Message Splash')).toBeFocused()
     }
-    const outside = seen.outside
-    // The island folds (its clip, its place, its colour), its app fades, its eyes come back.
-    expect(outside.transitions).toEqual(expect.arrayContaining(['background-color', 'clip-path', 'opacity', 'transform']))
-    // The box glides back over the whole closing; the greeting, Splash beside it and the
-    // suggestions come back; the island fades out as it comes home.
-    expect(outside.box).toEqual([CLOSE_MS])
-    expect(outside.steps.map((step) => step.length)).toEqual([1, 1, 1])
-    expect(outside.fade).toEqual([CLOSE_MS])
-    expect(seen.escape).toEqual(outside)
-    expect(seen.control).toEqual(outside)
   })
 })
 

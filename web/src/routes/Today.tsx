@@ -1,14 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link, useLocation } from 'react-router'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckIn, DAY_PAPER, DAY_PRIMARY, DAY_QUIET, DayFields } from '../components/DayFields'
 import { DayPlan } from '../components/DayPlan'
 import { DayIsland } from '../components/DayIsland'
 import { resetPrompts, receiptFor, type DayReceipt } from '../components/dayNotices'
-import { BackIcon } from '../components/Icons'
 import { MorningView } from '../components/MorningView'
 import { ApiError } from '../core/api'
 import { blankIntent, dateName, dayChange, type Day, type DayAction, type DayChange, type Morning, type MorningAction } from '../core/day'
+import type { Screen } from '../core/types'
 import { syncDemoClock, useServices } from '../services'
 
 function explanation(error: unknown) {
@@ -21,10 +20,9 @@ function explanation(error: unknown) {
 
 type Mode = 'view' | 'edit' | 'fresh' | 'review' | 'clear'
 
-export function Today() {
+export function Today({ screen }: { screen: RefObject<(() => Screen | null) | null> }) {
   const { api } = useServices()
   const client = useQueryClient()
-  const thread = useLocation().state?.threadId
   const [offset, setOffset] = useState<0 | 1>(0)
   const [mode, setMode] = useState<Mode>('view')
   const [issue, setIssue] = useState<string | null>(null)
@@ -133,15 +131,9 @@ export function Today() {
 
   const failure = error ? explanation(error) ?? 'Couldn’t load this day.' : issue
   const practical = morning?.practical && morning.phase !== 'active'
-  const width = !morning ? 'max-w-[56rem]' : practical ? 'max-w-[54rem]' : 'max-w-measure'
-  const back = typeof thread === 'string' && (
-    <Link className="inline-flex min-h-11 items-center gap-2 text-row font-semibold hover:text-ink-muted"
-      to={`/c/${encodeURIComponent(thread)}`}>
-      <BackIcon /> Back to chat
-    </Link>
-  )
+  const width = !morning ? 'max-w-[56rem]' : practical ? 'max-w-column' : 'max-w-measure'
   const content = (
-    <div ref={pane} data-day-scroll className="min-h-0 flex-1 overflow-y-auto px-side wide:pt-5">
+    <div ref={pane} data-day-scroll className="min-h-0 flex-1 overflow-y-auto px-side wide:pt-3 [@media(max-height:44rem)]:pt-0">
       <div className={`@container mx-auto w-full wrap-anywhere ${width} ${practical ? 'h-full pb-2' : 'pb-12'}`}>
         {!morning && (day || error) && <div className="mb-6 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 @min-[48rem]:mb-10">
           <div className="flex gap-1 rounded-full bg-paper p-1" role="group" aria-label="Choose a day">
@@ -167,18 +159,17 @@ export function Today() {
         </div>
         {!day && !error && <p role="status">Opening your day…</p>}
         {morning ? !error && (
-          <MorningView morning={morning} disabled={busy} change={change} back={back} />
+          <MorningView morning={morning} disabled={busy} change={change} />
         ) : day && (
           <DayView key={`${offset}-${version}`} day={day} disabled={busy || !!error}
             mode={mode} show={show} change={change} tomorrow={() => open(1)} latest={() => open(offset)} />
         )}
-        {back && !practical && <div className="mt-4">{back}</div>}
       </div>
     </div>
   )
   return (
     <DayIsland key={date ? date + '/' + version : 'planner'}
-      morning={morning} receipt={receipt} unavailable={!!error} disabled={busy} change={change}>
+      screenRef={screen} morning={morning} receipt={receipt} unavailable={!!error} disabled={busy} change={change}>
       {content}
     </DayIsland>
   )

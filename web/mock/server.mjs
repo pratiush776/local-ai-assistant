@@ -3934,6 +3934,22 @@ async function handle(req, res) {
     return json(res, 404, { error: 'not_found' })
   }
 
+  if (collection === 'day' && !id && method === 'GET') {
+    const date = '2026-12-16'
+    return json(res, 200, {
+      date, today: date, now: '08:48', revision: 1, seed: null, review: null,
+      proposal: null, accepted: null, proposal_stale: false, accepted_stale: false,
+      morning: {
+        practical: true, name: 'Mira', at: date + 'T08:48:00', revision: 1, phase: 'brief',
+        ideas: [], exercise: null, nudge: null, next_time: null, can_start: false, minutes_free: 72,
+        mail_available: true, night_status: 'ready',
+        items: [{
+          kind: 'event', title: 'Open studio', start: date + 'T10:00:00', end: date + 'T11:00:00',
+          location: 'Workshop 2', leave_at: null, update: null,
+        }],
+      },
+    })
+  }
   if (collection === 'status' && !id && method === 'GET') {
     return json(res, 200, {
       model: Date.now() < wakingUntil ? 'waking' : 'ready',

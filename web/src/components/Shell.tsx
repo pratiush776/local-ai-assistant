@@ -19,7 +19,6 @@ import {
 import { afterTransitions, slideFrom } from '../theme/motion'
 import { currentPanel, subscribePanel } from '../theme/panel'
 import { ChatsPanel } from './ChatsPanel'
-import { TODAY_PLACE } from './dayNotices'
 import { SettingsDoor } from './Settings'
 import { TopBar } from './TopBar'
 
@@ -38,7 +37,6 @@ export function Shell() {
   const queryClient = useQueryClient()
   const listHash = hashKey(threadsQuery(api).queryKey)
   const threadId = useMatch('/c/:threadId')?.params.threadId
-  const today = useMatch('/today')
   const { thread, latest } = useLatestThread(threadId)
   const pending = usePendingMessage(threadId)
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
@@ -48,13 +46,12 @@ export function Shell() {
 
   /**
    * An app, from an Apps menu: it opens in the island of the screen (the open chat's, or
-   * the new-chat screen's own, over it), at its first tab; where another app is open, it
+   * the one shared by Today and history), at its first tab; where another app is open, it
    * takes that one's place; where it is open already, nothing changes. No chat is made
    * and nothing is sent.
    */
   function openApp(app: AppId) {
-    // Today keeps its own island. Opening an app leaves the day and any draft in place.
-    const place = today ? TODAY_PLACE : (threadId ?? NEW_CHAT)
+    const place = threadId ?? NEW_CHAT
     if (looks.get(place)?.app === app) return
     looks.set(place, openLook(app, apps?.find((info) => info.app === app)))
   }

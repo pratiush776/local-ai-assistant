@@ -249,13 +249,12 @@ there is no uppercase and no letter-spaced label.
 - **Chats panel:** a paper panel at the left, `clamp(15rem, 24vw * var(--ui-scale), 17.5rem)` wide, the full
   height. It can be closed and opened again (see Chats panel). In a narrow window it is a
   full-screen sheet opened from the top-left button.
-- **Conversation:** one centred column, 45rem at most. Your bubbles align right and take
+- **Conversation:** one centred column, 54rem at most. Your bubbles align right and take
   at most 78% of it (84% in a narrow window); answers align left at a 40rem measure.
 - **Rhythm:** 2rem between turns; 0.875rem between an answer and its source tags.
-- **Composer:** the same 45rem column, pinned to the bottom.
-- **New chat:** the greeting, the composer and three suggestions sit together, centred
-  vertically, so the first thing on the screen is where to type. The greeting, its line,
-  the composer's outer edge and the first suggestion share **one left edge**.
+- **Composer:** the same 54rem column, pinned to the bottom of Today, history and each conversation.
+- **Today** opens at launch. The brief, suggested activity and next commitment share the composer’s edges. The day scrolls above the composer. Sending the first message opens a conversation.
+- **Splash** stays at the top centre, follows the message field and shows when a turn is running. The island takes this same position for day details, questions and apps. An outside click or tap closes it. Typing in the composer keeps it open.
 - **Density:** low in the conversation, compact in the list (2.75rem rows, 3rem in a
   narrow window).
 
@@ -297,8 +296,8 @@ at least 16px to avoid zooming the page when the field takes focus.
 
 | Window | Chats panel | Top bar |
 |---|---|---|
-| under 56rem (a phone, half of a split screen, a small window) | a full-screen sheet | Chats button, the chat's title, chat details, new chat |
-| 56rem and wider | docked at the left; can be closed | when the panel is closed: Chats button and new chat at the left, then the title, chat details |
+| under 56rem (a phone, half of a split screen, a small window) | a full-screen sheet | Chats button, Splash, chat details and a Today shortcut from other screens. The chat title sits below. |
+| 56rem and wider | docked at the left; can be closed | chat title on the left, Splash in the centre, chat details at right. When the panel is closed, Chats and Today are in reach. |
 
 - The conversation column is fluid up to 45rem, with side padding `clamp(1rem, 4vw * var(--ui-scale), 2rem)`.
 - The greeting scales by its own rule (`display`), from 2rem to 2.75rem.
@@ -373,19 +372,11 @@ Top to bottom, each part with room around it:
 
 1. **The head:** the wordmark, and at its right one ghost circle that closes the panel
    (the sheet: its close button). Nothing else.
-2. **New chat:** a row of its own, 1rem under the head, drawn exactly as a chat's row is
-   (same height, padding, corner, type) with a plus glyph before the words "New chat".
-3. **The groups** ("Today", "This week", "Earlier"): 1.25rem under the new-chat row, and
-   1.5rem between one group and the next. A group's `label` heading sits 0.375rem above
-   its first row. The selected row sits on `tint` at weight 600.
-4. **The foot:** a lock and "Private, on this Mac" on the left, the theme switch on the right.
+2. **Today** stays at the top while the conversations scroll. Its name opens Today, and the adjacent arrow collapses or expands the indented threads.
+3. **Yesterday, This week, Last week and Earlier** appear when they have conversations. The last message determines the local date, with weeks starting Monday and Yesterday shown separately. A heading opens a recap with the dated threads and outstanding questions. Each group starts expanded and remembers its own setting on this device.
+4. **Apps** stays above the privacy label and Settings.
 
-**Closing it.** In a wide window the panel is docked and can be closed: the conversation
-then takes the whole width. The Chats button and the new-chat button stack, one under
-the other with 0.75rem between them, at the top-left corner; the chat's title never
-starts closer than 4rem from the window's edge, so it stays clear of them. The Chats button opens the panel again
-(docked in a wide window, the sheet in a narrow one). The choice is remembered on the
-device.
+Closing the dock leaves Chats at the top left to reopen it and a shortcut to Today on the right. On a narrow screen Chats opens the full sheet.
 
 ### A chat's row
 A title and, at its right end, one ghost circle with three dots: the chat's menu (name
@@ -641,8 +632,7 @@ as it turns.
 ### The island's state is the page's
 Which app is open in a chat's island, its tab or search words, the email open, and each
 chat's last look are the page's alone, kept in memory: leaving a chat keeps its look, and
-coming back draws it as it was, with no motion. The new-chat screen has an island of its
-own; its first message takes the open app with it into the new chat. A reload loses all of
+coming back draws it as it was, with no motion. Today and history share an island. The first message takes its open app into the conversation. A reload loses all of
 it (every island is closed), as it loses messages waiting for a video. Opening an app
 shows the rows the page kept at once, then reads them again in place.
 
@@ -769,13 +759,8 @@ waits for the video", and a message sent then waits in a stack above the message
 `paper` box with a `rule` hairline and `card` corners, a `meta` heading in `ink-muted`
 ("Sent when the video is done", or "3 messages, sent when the video is done"), and one row
 per message, its text on one line with an ellipsis and an × (2.75rem, "Remove: …") that
-takes it out. The stack sits 2.5rem above the box, so Splash stays on the box's edge in
-between. When the video is done, failed or is cancelled, the messages are sent in order,
+takes it out. The stack scrolls independently just above the box. When the video is done, failed or is cancelled, the messages are sent in order,
 each once the answer before it has ended. The page alone keeps them: a reload loses them.
-
-### Suggestions (new chat)
-Three, and each is always a fair thing to ask of this person's own data: "What's on my
-calendar today?", "Any unread mail?", "What's due this week?". No made-up names.
 
 ### The moments of a turn (the words are part of the design)
 

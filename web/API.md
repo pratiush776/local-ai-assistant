@@ -17,15 +17,16 @@ to the backend (the page still calls its own origin).
 ## Calls
 
 The full-product demo adds `demo_at` to `GET /v0/status`, a local ISO date and time
-such as `2026-12-16T08:48:00`. The Clock and the new-chat greeting follow the same
-time as Today. Ordinary profiles omit this field and use the device clock.
+such as `2026-12-16T08:48:00`. The Clock and the greeting on Today both follow
+this time. Ordinary profiles omit this field and use the device clock. Chat history
+always groups activity by the device's local date, even during a demo.
 
 | Call | Does | Returns |
 |---|---|---|
 | `GET /v0/day?offset=0` | Read today (0) or tomorrow (1) on this Mac. | A [Day](#today) |
 | `POST /v0/day` | Preview or change one local plan. | The updated [Day](#today) |
 | `GET /v0/status` | Is the model ready, and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>", "reminder_alerts": boolean, "away": null \| {"job_id", "thread_id", "kind": "video" \| "picture"}}` |
-| `GET /v0/threads` | The chats, newest first (at most 100). Threads started by background jobs are not listed. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
+| `GET /v0/threads` | All chats with a user message, pinned first and then by most recent activity. Excludes background jobs. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
 | `POST /v0/threads` | A fresh, empty chat. | `201` `{"thread_id"}` |
 | `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
 | `DELETE /v0/threads/{id}?unsaved=save\|discard` | Deletes a chat (see "Deleting a chat"). | `204` deleted; `202` `{"memory": "saving"}` it is being saved to memory and is deleted after; `409` `{"error": "not_saved" \| "saving" \| "busy"}`; `404` no such chat; `422` `{"error": "unsaved"}` when `unsaved` is anything else; `500` `{"error": "leftovers"}` deleted, but not everything of it could be erased |
@@ -39,7 +40,7 @@ time as Today. Ordinary profiles omit this field and use the device clock.
 | `GET /v0/jobs/{job_id}` | One picture job (see "Making a picture"). | a Job; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/cancel` | Cancels a picture job that is waiting or being drawn; one that has ended is left as it is. No body. | the Job as it is afterwards; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/speech` | What Splash says of a job that ended (its `said`), read aloud, once (see "Making a picture"). It first waits, at most 60 s, for the voice put away while the job was made to be loaded again. No body. | A speech stream (below). `404` when there is no such job, it has nothing said, or this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded; `409` `{"error": "busy"}` while a turn runs in its chat or that chat's answer is still being spoken; `409` `{"error": "spoken"}` once it was read aloud |
-| `POST /v0/prepare` | The new-chat screen is open. The backend has the model read, while nobody waits, what every new chat begins with, so the first word comes sooner. Nothing is done while a turn runs. | `204` |
+| `POST /v0/prepare` | Today is open. The backend has the model read, while nobody waits, what every new chat begins with, so the first word comes sooner. Nothing is done while a turn runs. | `204` |
 | `GET /v0/apps` | The apps the island holds, their tabs (see "The island's apps"). | `{"apps": [AppInfo]}` |
 | `GET /v0/apps/{app}/items?tab=&q=&cursor=` | One batch of an app's list. | `{"rows": [Row], "next", "what"}`; refusals below |
 | `GET /v0/apps/{app}/items/{id}` | One item, open (Mail's email or draft, a Knowledge item). | an open item; refusals below |

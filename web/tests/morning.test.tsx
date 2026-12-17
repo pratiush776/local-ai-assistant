@@ -46,7 +46,7 @@ function draw(changes: Partial<Morning> | null = {}) {
   return renderToStaticMarkup(
     <MemoryRouter initialEntries={['/today']}>
       <ServicesContext value={{ api } as Services}>
-        <QueryClientProvider client={client}><Today /></QueryClientProvider>
+        <QueryClientProvider client={client}><Today screen={{ current: null }} /></QueryClientProvider>
       </ServicesContext>
     </MemoryRouter>,
   )

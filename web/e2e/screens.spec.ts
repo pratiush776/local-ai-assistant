@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 // Screenshots for the PM, against the stand-in backend (mock/server.mjs): Splash island and
-// Splash in both themes, and the new-chat screen changing layout, frame by frame. They are
+// Splash in both themes, and Today changing layout, frame by frame. They are
 // written beside the web app's other screenshots, in test-results/apps-island-grey.
 
 const WIDTHS = [640, 390, 1280]
@@ -66,7 +66,7 @@ async function still(page: Page) {
   })
 }
 
-/** The new-chat screen with no app open over it. */
+/** Today with no app open over it. */
 async function welcome(page: Page) {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
@@ -77,7 +77,7 @@ async function welcome(page: Page) {
   }
 }
 
-test('screenshots: Splash island’s apps, the switch pill, Splash at rest and the new-chat screen, at 640, 390 and 1280, light and dark', async ({ page }) => {
+test('screenshots: Splash island’s apps, the switch pill, Splash at rest and Today, at 640, 390 and 1280, light and dark', async ({ page }) => {
   test.setTimeout(400_000)
 
   // Each state is made in a chat of its own as it is shot: a chat read back after a reload
@@ -148,20 +148,16 @@ test('screenshots: Splash island’s apps, the switch pill, Splash at rest and t
       await motion.send('Animation.setPlaybackRate', { playbackRate: 1 })
       await motion.detach()
 
-      // Splash at rest above the message box, and close up: its eyes back in the middle
+      // Splash at rest in the header, and close up: its eyes back in the middle
       // once nothing has been done for a few seconds.
       await openNewChat(page)
       await expect(page.locator('.splash')).toBeVisible()
       await still(page)
       await page.waitForTimeout(3200)
       await page.screenshot({ path: next('splash-at-rest') })
-      const form = (await page.getByLabel('Message Splash').locator('xpath=ancestor::form').boundingBox())!
-      await page.screenshot({
-        path: next('splash-at-rest-close'),
-        clip: { x: Math.max(form.x - 16, 0), y: form.y - 64, width: Math.min(form.width + 32, width), height: form.height + 80 },
-      })
+      await page.locator('.splash').screenshot({ path: next('splash-at-rest-close') })
 
-      // The new-chat screen, then with an app open over it.
+      // Today, then with an app open over it.
       await welcome(page)
       await still(page)
       await page.screenshot({ path: next('welcome') })
@@ -175,14 +171,14 @@ test('screenshots: Splash island’s apps, the switch pill, Splash at rest and t
   }
 })
 
-test('screenshots: the new-chat screen opening and closing an app, eight frames each at equal steps, at 1280, light and dark', async ({ page }) => {
+test('screenshots: Today opening and closing an app, eight frames each at equal steps, at 1280, light and dark', async ({ page }) => {
   test.setTimeout(240_000)
   const client = await page.context().newCDPSession(page)
   await client.send('Animation.enable')
-  /** The message box's own glide, read on the page: how far it is, in ms. */
-  const boxAt = () =>
+  /** The island's clip transition: how far it is, in ms. */
+  const islandAt = () =>
     page.evaluate(() => {
-      const [move] = document.getElementById('message')!.closest('.max-w-column > *')!.getAnimations()
+      const move = document.querySelector('.island')?.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'clip-path')
       return move ? Number(move.currentTime) : null
     })
 
@@ -208,15 +204,15 @@ test('screenshots: the new-chat screen opening and closing an app, eight frames 
         await page.getByRole('button', { name: 'Close Mail' }).click()
       }
       await page.waitForFunction(() =>
-        document.getElementById('message')!.closest('.max-w-column > *')!.getAnimations().length > 0,
+        document.querySelector('.island')?.getAnimations().some(a => a instanceof CSSTransition && a.transitionProperty === 'clip-path'),
       )
       for (let frame = 0; frame < 8; frame++) {
         const at = (duration * frame) / 7
         if (frame < 7) await page.waitForFunction((time) => {
-          const [move] = document.getElementById('message')!.closest('.max-w-column > *')!.getAnimations()
+          const move = document.querySelector('.island')?.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'clip-path')
           return !move || Number(move.currentTime) >= time
         }, at)
-        else await expect.poll(boxAt).toBeNull()
+        else await expect.poll(islandAt).toBeNull()
         await page.screenshot({
           path: join(screens(), `frames-${scheme}-${step}-${frame + 1}-${Math.round(at)}ms.png`),
         })

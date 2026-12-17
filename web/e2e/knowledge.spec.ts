@@ -134,7 +134,7 @@ async function sidewaysScrollers(page: Page): Promise<string[]> {
   })
 }
 
-test('on the new-chat screen Knowledge opens from Apps on All; a search answers as typing pauses, the box keeps the focus; emptied, All is back; nothing is sent', async ({ page }) => {
+test('on Today Knowledge opens from Apps on All; a search answers as typing pauses, the box keeps the focus; emptied, All is back; nothing is sent', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
   const sent = writesSent(page)
@@ -165,7 +165,7 @@ test('on the new-chat screen Knowledge opens from Apps on All; a search answers 
   await scroller(page).evaluate((list) => list.scrollTo({ top: list.scrollHeight }))
   await expect(rows(page)).toHaveCount(50)
 
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL('/today')
   expect(sent).toEqual([])
 })
 

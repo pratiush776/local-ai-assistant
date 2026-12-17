@@ -13,6 +13,7 @@ import importlib.metadata
 import json
 import logging
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -364,6 +365,28 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
         "Hello there.",
         None,
     )
+
+
+def test_chat_list_can_exceed_sqlites_parameter_limit(client, db, monkeypatch):
+    ids = [f"chat-{i}" for i in range(101)]
+    for i, thread_id in enumerate(ids):
+        stamp = datetime.fromisoformat(EARLIER) + timedelta(minutes=i)
+        said(db, thread_id, now=stamp.isoformat())
+    assert len(conversations.list_threads(db_path=db)) == 100
+
+    # Model a history longer than SQLite's parameter limit on this connection.
+    connect = conversations.connect
+
+    @contextmanager
+    def limited(path):
+        with connect(path) as conn:
+            conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 100)
+            yield conn
+
+    monkeypatch.setattr(conversations, "connect", limited)
+    threads = client.get("/v0/threads").json()["threads"]
+    assert [thread["thread_id"] for thread in threads] == ids[::-1]
+    assert all(thread["memory"] == "pending" for thread in threads)
 
 
 def test_job_threads_are_not_listed(client, db):

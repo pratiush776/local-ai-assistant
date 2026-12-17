@@ -10,7 +10,7 @@ const button =
 
 interface Props {
   thread: ThreadSummary
-  /** The chat is the one on the screen: deleting it goes to the new-chat screen. */
+  /** The chat is the one on the screen: deleting it returns to Today. */
   isOpen: boolean
   /** Whether the dialog shows; the chat's menu opens it. */
   open: boolean
@@ -54,7 +54,7 @@ export function DeleteChat({ thread, isOpen, open, onOpenChange, returnFocus }: 
       case 'deleted':
       case 'missing':
         onOpenChange(false)
-        if (isOpen) navigate('/')
+        if (isOpen) navigate('/today')
         chatDeleted(queryClient, api, looks, id)
         void readList()
         break
@@ -68,7 +68,7 @@ export function DeleteChat({ thread, isOpen, open, onOpenChange, returnFocus }: 
         )
         saves.watch(id, 'delete')
         onOpenChange(false)
-        if (isOpen) navigate('/')
+        if (isOpen) navigate('/today')
         chatDeleted(queryClient, api, looks, id)
         void readList()
         break

@@ -76,16 +76,16 @@ function useDip() {
 }
 
 interface Props {
-  /** The row's height and type, shared with the new-chat row. */
+  /** The row's height and type, shared with the Today row. */
   size: string
   /** The menu is in the chats sheet, where there is no room beside the panel. */
   sheet: boolean
-  /** Opens the app in the open chat's island, or, on the new-chat screen, over it. */
+  /** Opens the app in the open chat's island, or over Today or a recap. */
   onOpenApp: (app: AppId) => void
 }
 
 /**
- * The Apps button of the chats panel, drawn as the new-chat row is, and its menu: the apps
+ * The Apps button of the chats panel, drawn as the Today row is, and its menu: the apps
  * that open in the chat's island (Mail, Reminders, Calendar, Clock). The menu opens beside
  * the panel; in the sheet, under the button.
  */

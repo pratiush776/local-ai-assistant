@@ -1,10 +1,12 @@
-import { Link } from 'react-router'
+import { useNavigate } from 'react-router'
+import { MESSAGE_FIELD_ID } from './Composer'
 import type { Finding, MorningAction } from '../core/day'
 import { ChevronIcon } from './Icons'
 import { FindingSources } from './FindingSources'
 
 /** Every row retains the source's own delay, including scores that can't answer the question. */
 export function EvidenceComparison({ finding, change }: { finding: Finding; change: (action: MorningAction) => void }) {
+  const navigate = useNavigate()
   const result = finding.comparison
   if (!result) return null
   return (
@@ -40,7 +42,11 @@ export function EvidenceComparison({ finding, change }: { finding: Finding; chan
         </details>
         <FindingSources sources={finding.sources} />
         <div className="flex flex-wrap items-center gap-x-5 text-meta font-semibold">
-          <Link to="/" state={finding.initiative ? { findingId: finding.id } : undefined} className="inline-flex min-h-11 items-center underline decoration-rule underline-offset-4">Discuss in new chat</Link>
+          <button type="button" className="min-h-11 cursor-pointer underline decoration-rule underline-offset-4"
+            onClick={() => {
+              if (finding.initiative) void navigate('/today', { replace: true, state: { findingId: finding.id } })
+              document.getElementById(MESSAGE_FIELD_ID)?.focus()
+            }}>Discuss in chat</button>
           <button type="button" className="min-h-11 cursor-pointer text-ink-muted hover:text-ink"
             onClick={() => change({ action: 'dismiss_finding', finding_id: finding.id, version: finding.version })}>Dismiss comparison</button>
         </div>

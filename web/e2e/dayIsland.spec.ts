@@ -1,9 +1,9 @@
 import type { Page } from '@playwright/test'
-import type { Day } from '../src/core/day'
+import type { Day, Morning } from '../src/core/day'
 import { expect, test } from './fixtures'
 
 // The stand-in supplies Apps. Give Today a single upcoming event in the practical overview.
-async function openToday(page: Page) {
+async function openToday(page: Page, overrides: Partial<Morning> = {}) {
   const date = '2026-12-16'
   const day: Day = {
     date, today: date, now: '08:48', revision: 1, seed: null, review: null,
@@ -13,9 +13,10 @@ async function openToday(page: Page) {
       ideas: [], exercise: null, nudge: null, next_time: null, can_start: false, minutes_free: 72,
       mail_available: true, night_status: 'ready',
       items: [{
-        kind: 'event', title: 'Open studio', start: date + 'T10:00:00', end: date + 'T11:00:00',
+        kind: 'event', item_id: 'studio', title: 'Open studio', start: date + 'T10:00:00', end: date + 'T11:00:00',
         location: 'Workshop 2', leave_at: null, update: null,
       }],
+      ...overrides,
     },
   }
   await page.route('**/v0/day?offset=0', (route) => route.fulfill({ json: day }))
@@ -29,6 +30,103 @@ async function openClock(page: Page) {
   await page.getByRole('button', { name: 'Apps' }).click()
   await page.getByRole('menuitem', { name: 'Clock' }).click()
 }
+
+const ideas = [{
+  id: 'notes', title: 'Study notes', minutes: 7, summary: 'Short review', reason: 'For the workshop.',
+  slots: ['09:05'], steps: [], scheduled_at: null, completed: false, can_start: true,
+}]
+
+const outside = { position: { x: 5, y: 100 } }
+
+test('an outside press folds Today details, nested edits and the time picker without saving', async ({ page }) => {
+  const card = await openToday(page, { ideas })
+  const day = page.locator('[data-day-scroll]')
+  const wrap = page.locator('.island-wrap')
+  const composer = page.getByRole('textbox', { name: 'Message Splash' })
+  await card.click()
+  await expect(wrap).toHaveAttribute('data-grown', '')
+  await composer.click()
+  await composer.fill('A draft')
+  await expect(wrap).toHaveAttribute('data-grown', '')
+  await day.click(outside)
+  await expect(wrap).toHaveCount(0)
+  await expect(composer).toHaveValue('A draft')
+
+  await card.click()
+  const edit = page.getByRole('button', { name: 'Edit', exact: true })
+  await edit.click()
+  const title = page.getByRole('textbox', { name: 'Title' })
+  await title.fill('Unsaved')
+  await title.press('Escape')
+  await expect(edit).toBeFocused()
+  await edit.click()
+  await expect(title).toHaveValue('Open studio')
+  await day.click(outside)
+  await expect(wrap).toHaveCount(0)
+
+  await page.getByRole('button', { name: /Study notes/ }).click()
+  await page.getByRole('button', { name: 'Add to calendar' }).click()
+  await page.getByLabel('Start time').click()
+  await expect(page.getByRole('button', { name: 'Close time picker' })).toBeVisible()
+  await day.click(outside)
+  await expect(wrap).toHaveCount(0)
+})
+
+test('Escape returns to details from a question, an outside press folds both', async ({ page }) => {
+  await openToday(page, { findings: [{
+    id: 'guide', kind: 'study', idea_id: null, summary: 'Compare two methods.',
+    expires_at: '2026-12-18T09:00:00', version: 'v3', sources: [],
+  }] })
+  await page.getByRole('button', { name: /Compare two methods/ }).click()
+  const ask = page.getByRole('button', { name: 'Ask Splash', exact: true })
+  const field = page.getByRole('textbox', { name: 'Ask about this finding' })
+  await ask.click()
+  await field.fill('Draft')
+  await field.press('Escape')
+  await expect(ask).toBeFocused()
+  await ask.click()
+  await expect(field).toHaveValue('Draft')
+  await page.locator('[data-day-scroll]').click(outside)
+  await expect(page.locator('.splash')).not.toHaveAttribute('data-away', '')
+  await expect(ask).toBeHidden()
+})
+
+test.describe('touch dismissal', () => {
+  test.use({ hasTouch: true })
+  test('opening Apps from the narrow chats sheet preserves the day panel underneath', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 760 })
+    const card = await openToday(page)
+    await card.tap()
+    const wrap = page.locator('.island-wrap')
+    await expect(wrap).toHaveAttribute('data-grown', '')
+    await page.getByRole('button', { name: 'Chats', exact: true }).tap()
+    await page.getByRole('button', { name: 'Apps', exact: true }).tap()
+    await page.getByRole('menuitem', { name: 'Clock' }).tap()
+    const close = page.getByRole('button', { name: 'Close Clock' })
+    await expect(close).toBeVisible()
+    await expect(wrap).toHaveAttribute('data-grown', '')
+    await close.tap()
+    await expect(page.getByRole('heading', { name: 'Open studio' })).toBeFocused()
+  })
+
+  test('a tap outside dismisses a notice and a day panel, a touch that scrolls does not', async ({ page }) => {
+    const card = await openToday(page, { phase: 'offer', nudge: 'notes', can_start: true, ideas })
+    const day = page.locator('[data-day-scroll]')
+    const wrap = page.locator('.island-wrap')
+    await expect(wrap).toHaveAttribute('data-grown', '')
+    await day.tap(outside)
+    await expect(wrap).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /Study notes/ })).toBeVisible()
+    await card.tap()
+    await expect(wrap).toHaveAttribute('data-grown', '')
+    await day.dispatchEvent('pointerdown', { pointerType: 'touch' })
+    await day.dispatchEvent('pointercancel', { pointerType: 'touch' })
+    await day.dispatchEvent('click')
+    await expect(wrap).toHaveAttribute('data-grown', '')
+    await day.tap(outside)
+    await expect(wrap).toHaveCount(0)
+  })
+})
 
 test('Today, Splash and the open Island share the compact scale', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })

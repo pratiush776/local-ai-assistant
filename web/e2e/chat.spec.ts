@@ -16,10 +16,10 @@ async function startChat(page: Page, message: string) {
 
 const main = (page: Page) => page.getByRole('main')
 
-test('a new chat: greeting with no line under it, send, the look-up, the streamed answer, listed under Today', async ({ page }) => {
+test('a new chat from Today, send, the look-up, the streamed answer, listed under Today', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-    /^Good (morning|afternoon|evening)\.$/,
+    /^Good morning, Mira\.$/,
   )
   await expect(page.getByText('Ask about your mail, calendar, reminders or files.')).toHaveCount(0)
   const field = page.getByLabel('Message Splash')
@@ -129,11 +129,18 @@ test('a reload during a slow turn carries the same turn on to its end, with no d
   await expect(main(page).locator('.answer p')).toHaveCount(8)
 })
 
-test('a suggestion sends itself', async ({ page }) => {
+test('an unavailable day can be retried without losing a draft or blocking chat', async ({ page }) => {
+  await page.route('**/v0/day?offset=0', route => route.fulfill({ status: 503 }))
   await page.goto('/')
-  await page.getByRole('button', { name: 'Any unread mail?' }).click()
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Hello from Today')
+  await expect(page.getByRole('alert')).toContainText('Couldn’t load this day.')
+  await page.unroute('**/v0/day?offset=0')
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible()
+  await expect(field).toHaveValue('Hello from Today')
+  await field.press('Enter')
   await expect(page).toHaveURL(/\/c\/[^/]+$/)
-  await expect(main(page).locator('p').getByText('Any unread mail?', { exact: true })).toBeVisible()
   await expect(main(page).locator('.answer')).toContainText('short answer from the stand-in')
 })
 
@@ -183,9 +190,9 @@ test('a failed chat refresh keeps the message being written through retry', asyn
 
 test('an unknown chat, or an unknown address, goes back to a new chat', async ({ page }) => {
   await page.goto('/c/no-such-chat')
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL('/today')
   await page.goto('/somewhere/else')
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL('/today')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
 })
 
@@ -218,7 +225,7 @@ test('when the backend is not there the page says so, keeps the message, and rec
   await field.press('Enter')
   await expect(line).toBeVisible()
   await expect(field).toHaveValue('are you there?')
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL('/today')
 
   await page.unroute('**/v0/**')
   await expect(line).toHaveCount(0, { timeout: 15_000 })

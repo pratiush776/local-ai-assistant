@@ -95,7 +95,7 @@ export function useAnswering(threadId: string): boolean {
 /** The island of `place` (a chat's id, or `NEW_CHAT`), redrawn as it changes; `null` while no app is open there. */
 export function useLook(place: string): Look | null {
   const { looks } = useServices()
-  return useSyncExternalStore(looks.subscribe, () => looks.get(place))
+  return useSyncExternalStore(looks?.subscribe, () => looks.get(place), () => null)
 }
 
 /** The message a chat's live turn is answering, if it has one. */

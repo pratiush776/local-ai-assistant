@@ -1,10 +1,10 @@
 import { createContext, useContext } from 'react'
 import { clock, type Finding, type Morning, type MorningAction } from '../core/day'
 
-export const TODAY_PLACE = '/today'
 export interface DayPanelState {
   label: 'Details' | 'Add to calendar'
-  dismiss?: () => void
+  close: () => void
+  closing?: boolean
 }
 export const DayControls = createContext<{
   ask: (finding: Finding, trigger?: HTMLElement) => void

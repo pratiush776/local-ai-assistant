@@ -578,7 +578,7 @@ test('a message sent while the island is the pill says the app being opened, its
   await expect(island(page, 'Reminders')).toBeVisible()
 })
 
-test('on the new-chat screen its app switches through the pill too', async ({ page }) => {
+test('on Today its app switches through the pill too', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
   await openApp(page, 'Mail')
@@ -595,7 +595,7 @@ test('on the new-chat screen its app switches through the pill too', async ({ pa
   await expect(island(page, 'Clock').locator('p.font-display')).toBeVisible()
   await grown(page)
   expect(phases).toEqual(['pill', 'open'])
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL('/today')
 })
 
 const WIDTHS = [640, 390, 1280]

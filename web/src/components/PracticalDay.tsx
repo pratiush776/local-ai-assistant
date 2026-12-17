@@ -110,7 +110,7 @@ function Brief({ morning, remaining, open }: { morning: Morning; remaining: Morn
       return (
         <li key={entryKey(entry)}>
           <button type="button" onClick={() => open(entry)}
-            className="group flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-row py-2 pe-1 text-start text-message hover:bg-paper focus-visible:-outline-offset-2 @min-[34rem]:gap-3 @min-[34rem]:py-2.5 @min-[34rem]:text-body">
+            className="group flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-row py-1 pe-1 text-start text-message hover:bg-paper focus-visible:-outline-offset-2 @min-[34rem]:gap-3 @min-[34rem]:py-2.5 @min-[34rem]:text-body">
             <span className="min-w-0 max-w-measure flex-1 text-pretty [&_time]:whitespace-nowrap [&_time]:font-semibold">
               {line}
             </span>
@@ -121,10 +121,10 @@ function Brief({ morning, remaining, open }: { morning: Morning; remaining: Morn
     })}</ul>
   }
   return (
-    <section aria-label={heading} className="flex min-h-36 min-w-0 flex-1 flex-col">
+    <section aria-label={heading} className="flex min-w-0 grow shrink-0 flex-col">
       <h2 className="mb-1.5 font-display text-title @min-[34rem]:text-panel-title">{heading}</h2>
-      {/* Let short briefs flow. Reserve room for the next commitment on a busy day. */}
-      <div className="min-h-0 overflow-y-auto">
+      {/* A long brief scrolls with the cards, leaving the composer in reach. */}
+      <div>
         {status === 'missed' && <p className="py-1 text-row">I missed last night’s check. Here’s what I can still verify.</p>}
         {status === 'partial' && <p className="py-1 text-row">I couldn’t finish every check. Here’s what I verified.</p>}
         {visible.length ? rows(visible) : status === 'ready' && (morning.continuity || morning.mail_available) && <p className="py-1 text-row text-ink-muted">{quietBrief(morning)}</p>}
@@ -164,8 +164,8 @@ function Card({ label, icon, entry, timing, line, open, available }: {
   const idea = 'minutes' in entry
   return (
     <button type="button" onClick={() => open(entry)}
-      className={`group flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-card p-4 text-start focus-visible:-outline-offset-2 @min-[36rem]:gap-4 @min-[36rem]:p-5 ${idea ? 'bg-ink/5 hover:bg-ink/10' : 'bg-paper hover:bg-paper/75'}`}>
-      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-2 @min-[36rem]:flex-nowrap @min-[36rem]:gap-5">
+      className={`group flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-card p-3 text-start focus-visible:-outline-offset-2 @min-[36rem]:gap-4 @min-[36rem]:p-5 ${idea ? 'bg-ink/5 hover:bg-ink/10' : 'bg-paper hover:bg-paper/75'}`}>
+      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1 @min-[36rem]:flex-nowrap @min-[36rem]:gap-5">
         <span className="flex items-center gap-2 text-chip font-semibold text-ink-muted @min-[36rem]:w-28 @min-[36rem]:shrink-0 @min-[36rem]:text-row">
           <AppIcon app={icon} />{label}
         </span>
@@ -288,7 +288,7 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
           </button>)}
         </div>
       </header>
-      <div role="tabpanel" id={id} aria-labelledby={id + tab} className="mt-4 flex min-h-0 min-w-0 flex-1 flex-col gap-4 @min-[34rem]:mt-7 @min-[34rem]:gap-5">
+      <div role="tabpanel" id={id} aria-labelledby={id + tab} className="mt-3 flex min-h-0 min-w-0 flex-1 flex-col gap-3 @min-[34rem]:mt-7 @min-[34rem]:gap-5 [@media(max-height:44rem)]:mt-3 [@media(max-height:44rem)]:gap-3">
         {tab === 'Overview' ? <Overview morning={morning} open={open} /> :
           <DayAgenda onDrag={setBusy} morning={morning} disabled={disabled} change={change} openDetail={open} />}
         {footer}

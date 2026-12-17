@@ -215,7 +215,7 @@ def list_threads(
     statuses: tuple[str, ...] = ("active", "retired", "extracting"),
     jobs: bool = False,
     with_message: bool = False,
-    limit: int = 100,
+    limit: int | None = 100,
     db_path: Path = APP_DB_PATH,
 ) -> list[Thread]:
     """Chats for the history rail, most-recently-active first. Pinned threads float
@@ -223,7 +223,7 @@ def list_threads(
     With `jobs`, the threads background jobs started instead, newest first by their
     last activity. With `with_message`, only the threads whose record holds a message
     from the user (a reply, or what code recorded for a click on the screen, is not
-    one), before the `limit` is applied."""
+    one), before the `limit` is applied. Pass None to list all matches."""
     placeholders = ",".join("?" * len(statuses))
     which, order = (
         ("job_id IS NOT NULL", "last_message_at DESC")
@@ -239,7 +239,7 @@ def list_threads(
         rows = db.execute(
             _THREAD_SELECT + f"WHERE status IN ({placeholders}) "
             f"AND {which} ORDER BY {order} LIMIT ?",
-            (*statuses, limit),
+            (*statuses, -1 if limit is None else limit),
         ).fetchall()
         return [_thread(r) for r in rows]
 
@@ -280,6 +280,11 @@ def _memory(status: str, extracted_at: str | None, said: bool) -> str:
     if extracted_at is not None:
         return "saved"
     return "pending" if said else "none"
+
+
+def memory_with_message(thread: Thread) -> str:
+    """The list already checked for a user message, so it needs no second query."""
+    return _memory(thread.status, thread.extracted_at, said=True)
 
 
 def memory_states(

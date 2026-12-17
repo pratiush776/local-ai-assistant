@@ -32,11 +32,10 @@ export function WaitingStack({ threadId }: { threadId: string }) {
   }
 
   return (
-    // Clear of Splash, which sits on the message box's top edge under it.
     <section
       aria-labelledby={headId}
       data-waiting={headId}
-      className="mb-10 flex flex-col rounded-card border border-rule bg-paper py-1 pr-1 pl-4"
+      className="mb-3 flex max-h-[25dvh] flex-col overflow-y-auto rounded-card border border-rule bg-paper py-1 pr-1 pl-4"
     >
       <h2 id={headId} className="pt-2 text-meta text-ink-muted">
         {heading}

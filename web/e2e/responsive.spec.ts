@@ -171,7 +171,7 @@ test('at 1440 the panel closes, stays closed after a reload, and docks again', a
   await page.getByRole('button', { name: 'Close chats' }).click()
   await expect(panel).toHaveCount(0)
   await expect(chats).toBeVisible()
-  await expect(page.getByRole('banner').getByRole('button', { name: 'New chat' })).toBeVisible()
+  await expect(page.getByRole('banner').getByRole('link', { name: 'Today' })).toBeVisible()
   expect(await answerLeft()).toBeLessThan(before)
   expect(await columnLeft()).toBeLessThan(bubbleBefore)
 

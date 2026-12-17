@@ -560,7 +560,7 @@ const listedIds = async (page: Page) =>
 
 const panel = (page: Page) => page.getByRole('navigation', { name: 'Conversations' })
 
-test('on the new-chat screen an app opens, changes tab, opens an email, goes back, closes and switches with no chat made and nothing sent', async ({ page }) => {
+test('on Today an app opens, changes tab, opens an email, goes back, closes and switches with no chat made and nothing sent', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
   const sent = writesSent(page)
@@ -579,7 +579,7 @@ test('on the new-chat screen an app opens, changes tab, opens an email, goes bac
   await page.getByRole('menuitemradio', { name: 'Calendar' }).click()
   await expect(island(page, 'Calendar').getByRole('listitem').first()).toBeVisible()
 
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL('/today')
   expect(sent).toEqual([])
 })
 
@@ -606,7 +606,7 @@ const seen = (locator: ReturnType<Page['locator']>) =>
 /** The message box's form. */
 const messageBox = (page: Page) => page.getByLabel('Message Splash').locator('xpath=ancestor::form')
 
-test('with an app open on the new-chat screen the message box is in view where a chat has it, at 640, 390 and 1280; a press on it keeps the app open, and the message typed and sent makes the chat, the app coming along', async ({ page }) => {
+test('with an app open on Today the message box is in view where a chat has it, at 640, 390 and 1280; a press on it keeps the app open, and the message typed and sent makes the chat, the app coming along', async ({ page }) => {
   test.setTimeout(90_000)
   const made = chatsMade(page)
   for (const [index, width] of WIDTHS.entries()) {
@@ -625,7 +625,7 @@ test('with an app open on the new-chat screen the message box is in view where a
     const box = (await messageBox(page).boundingBox())!
     expect(box.y, `at ${width}`).toBeGreaterThan(shownBottom)
     expect(box.y + box.height, `at ${width}`).toBeLessThanOrEqual(HEIGHT)
-    await expect.poll(() => seen(heading)).toBe(0)
+    await expect.poll(() => seen(heading)).toBe(1)
 
     // A press on it lands on it (nothing covers it): the field takes the focus, the app
     // stays open, and so does the chat's layout.
@@ -633,7 +633,7 @@ test('with an app open on the new-chat screen the message box is in view where a
     await expect(page.getByLabel('Message Splash')).toBeFocused()
     await page.keyboard.type('Summarize the second one')
     await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
-    expect(await seen(heading), `at ${width}`).toBe(0)
+    expect(await seen(heading), `at ${width}`).toBe(1)
     expect(Math.abs((await messageBox(page).boundingBox())!.y - box.y), `at ${width}`).toBeLessThan(1)
     // Sent by its button, it makes the chat, and the app comes along into it.
     await page.getByRole('button', { name: 'Send' }).click()
@@ -645,7 +645,7 @@ test('with an app open on the new-chat screen the message box is in view where a
     await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
     await expect(island(page, 'Mail')).toBeVisible()
 
-    // The chat's message box is exactly where the new-chat screen had it under the app.
+    // The chat's message box is exactly where Today had it under the app.
     const there = (await messageBox(page).boundingBox())!
     for (const side of ['x', 'y', 'width'] as const) {
       expect(Math.abs(there[side] - box[side]), `${side} at ${width}`).toBeLessThan(1)
@@ -653,38 +653,27 @@ test('with an app open on the new-chat screen the message box is in view where a
   }
 })
 
-test('while an app is open on the new-chat screen the greeting and the suggestions step out of the way; closed, the screen is centred again', async ({ page }) => {
+test('opening and closing Mail on Today leaves the brief, draft and composer in place', async ({ page }) => {
   await page.goto('/')
   const heading = page.getByRole('heading', { level: 1 })
   await expect(heading).toHaveText(/^Good /)
-  // By its text: stepped away, it is out of reach for presses, the keyboard and the roles.
-  const suggestion = page.locator('button', { hasText: "What's due this week?" })
-  const centred = (await messageBox(page).boundingBox())!
+  const field = page.getByLabel('Message Splash')
+  await field.fill('A draft')
+  const before = await messageBox(page).boundingBox()
   const made = chatsMade(page)
   await openApp(page, 'Mail')
   await grown(page)
-  for (const part of [heading, suggestion]) {
-    await expect.poll(() => seen(part)).toBe(0)
-    await expect(part.locator('xpath=ancestor::*[@inert]')).toHaveCount(1)
-  }
-  expect((await messageBox(page).boundingBox())!.y).toBeGreaterThan(centred.y + 100)
-
+  await expect(heading).toBeVisible()
+  expect(await messageBox(page).boundingBox()).toEqual(before)
   await island(page, 'Mail').getByRole('button', { name: 'Close Mail' }).click()
   await expect(page.locator('.island-wrap')).toHaveCount(0)
-  for (const part of [heading, suggestion]) {
-    await expect.poll(() => seen(part)).toBe(1)
-    await expect(part.locator('xpath=ancestor::*[@inert]')).toHaveCount(0)
-  }
-  await expect.poll(async () => Math.abs((await messageBox(page).boundingBox())!.y - centred.y)).toBeLessThan(1)
-  // And a suggestion is pressed as before: its message makes the chat.
+  await expect(field).toBeFocused()
+  await expect(field).toHaveValue('A draft')
+  expect(await messageBox(page).boundingBox()).toEqual(before)
   expect(made).toHaveLength(0)
-  await page.getByRole('button', { name: "What's due this week?" }).click()
-  await expect.poll(() => made.length).toBe(1)
-  await expect(page).toHaveURL(new RegExp(`/c/${await made[0]}$`))
-  await expect(page.locator('main').getByText("What's due this week?")).toBeVisible()
 })
 
-test('a first message typed from the keyboard with an app open makes the chat, and the app comes along into it; the new-chat screen is then clean', async ({ page }) => {
+test('a first message typed from the keyboard with an app open makes the chat, and the app comes along into it; Today is then clean', async ({ page }) => {
   await page.goto('/')
   const made = chatsMade(page)
   await openApp(page, 'Mail')
@@ -704,10 +693,10 @@ test('a first message typed from the keyboard with an app open makes the chat, a
   await expect(panel(page).locator(`a[href="/c/${chat}"]`)).toBeVisible()
   expect(await listedIds(page)).toContain(chat)
 
-  // The next visit to the new-chat screen starts clean, and an app opened there makes no chat.
-  await panel(page).getByRole('button', { name: 'New chat' }).focus()
+  // The next visit to Today starts clean, and an app opened there makes no chat.
+  await panel(page).getByRole('link', { name: 'Today' }).focus()
   await page.keyboard.press('Enter')
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL('/today')
   await expect(page.locator('.island-wrap')).toHaveCount(0)
   await openApp(page, 'Clock')
   await grown(page)
@@ -814,7 +803,7 @@ test('screenshots: each app at 640, 390 and 1280, with nothing scrolling sideway
   }
 })
 
-test('screenshots: an app open on the new-chat screen, and the menu under its name open, at 640, 390 and 1280', async ({ page }) => {
+test('screenshots: an app open on Today, and the menu under its name open, at 640, 390 and 1280', async ({ page }) => {
   test.setTimeout(120_000)
   // Beside the other screenshots of the web app, not in this run's own output folder.
   const screens = join(test.info().project.testDir, '..', 'test-results', 'apps-switcher')

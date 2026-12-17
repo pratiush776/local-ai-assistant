@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react'
 import { clock, dateName, type Exercise, type Finding, type Morning, type MorningAction } from '../core/day'
+import { greeting } from '../core/time'
 import { DAY_PAPER, DAY_PRIMARY, DAY_QUIET } from './DayFields'
 import { ChevronIcon, RetryIcon, RowChevronIcon, TodayIcon } from './Icons'
 import { DayAgenda } from './DayAgenda'
@@ -189,25 +189,25 @@ function DemoClock({ morning, change }: { morning: Morning; change: Change }) {
 }
 
 
-export function MorningView({ morning, disabled, change, back }: { morning: Morning; disabled: boolean; change: Change; back?: ReactNode }) {
+export function MorningView({ morning, disabled, change }: { morning: Morning; disabled: boolean; change: Change }) {
   const { setBusy } = useDayIsland()
   const { at, exercise, name, phase } = morning
   const active = phase === 'active' && exercise?.prompt
-  const morningTime = at.slice(11, 16) < '12:00'
+  const welcome = greeting(new Date(at), name)
   const heading = (
     <div>
       <p className="flex flex-wrap items-center gap-x-2 text-row text-ink-muted">
         <TodayIcon />
         <time dateTime={at}>{dateName(at.slice(0, 10))} · {clock(at.slice(11, 16))}</time>
       </p>
-      <h1 tabIndex={-1} className="mt-1.5 text-balance font-display text-display">{active ? exercise.title : `Good ${morningTime ? 'morning' : 'afternoon'}, ${name}.`}</h1>
+      <h1 tabIndex={-1} className="mt-1.5 text-balance font-display text-display">{active ? exercise.title : welcome}</h1>
       {!active && !morning.practical && <Brief morning={morning} change={change} />}
     </div>
   )
   if (morning.practical && !active) return (
     <fieldset disabled={disabled} className="h-full min-w-0 pt-3 @min-[34rem]:pt-5">
       <PracticalDay key={at.slice(0, 10)} heading={heading} morning={morning} disabled={disabled} change={change}
-        footer={<DemoDock morning={morning} disabled={disabled} change={change} back={back} />} />
+        footer={<DemoDock morning={morning} disabled={disabled} change={change} />} />
     </fieldset>
   )
   return (

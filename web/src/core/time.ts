@@ -1,16 +1,25 @@
 import type { ThreadSummary } from './types'
 
-/** The greeting on the new-chat screen, by the device's hour. */
-export function greeting(now: Date): string {
+/** The greeting for the local hour of the displayed day. */
+export function greeting(now: Date, name?: string): string {
   const hour = now.getHours()
-  if (hour >= 5 && hour <= 11) return 'Good morning.'
-  if (hour >= 12 && hour <= 17) return 'Good afternoon.'
-  return 'Good evening.'
+  const part = hour >= 5 && hour < 12 ? 'morning' : hour >= 12 && hour < 18 ? 'afternoon' : 'evening'
+  return `Good ${part}${name ? ', ' + name : ''}.`
 }
 
-export type GroupLabel = 'Today' | 'This week' | 'Earlier'
+export const PERIOD_LABELS = {
+  today: 'Today',
+  yesterday: 'Yesterday',
+  'this-week': 'This week',
+  'last-week': 'Last week',
+  earlier: 'Earlier',
+} as const
+
+export type ChatPeriod = keyof typeof PERIOD_LABELS
+export type GroupLabel = (typeof PERIOD_LABELS)[ChatPeriod]
 
 export interface ChatGroup {
+  period: ChatPeriod
   label: GroupLabel
   threads: ThreadSummary[]
 }
@@ -28,21 +37,25 @@ function daysBefore(now: Date, then: Date): number {
 }
 
 /**
- * Groups chats by `last_message_at` in the device's time zone: "Today", "This week" (the
- * six days before today), "Earlier". Order inside a group is kept; empty groups are left out.
+ * The sidebar and summaries use the last message's local date. Weeks begin on Monday,
+ * with yesterday always shown separately. Today is also home, even before the first chat.
  */
 export function groupThreads(threads: ThreadSummary[], now: Date): ChatGroup[] {
-  const groups: ChatGroup[] = [
-    { label: 'Today', threads: [] },
-    { label: 'This week', threads: [] },
-    { label: 'Earlier', threads: [] },
-  ]
+  const groups: Record<ChatPeriod, ThreadSummary[]> = {
+    today: [], yesterday: [], 'this-week': [], 'last-week': [], earlier: [],
+  }
+  const daysSinceMonday = (now.getDay() + 6) % 7
   for (const thread of threads) {
     const days = daysBefore(now, new Date(thread.last_message_at))
-    const group = days <= 0 ? groups[0] : days <= 6 ? groups[1] : groups[2]
-    group.threads.push(thread)
+    if (days <= 0) groups.today.push(thread)
+    else if (days === 1) groups.yesterday.push(thread)
+    else if (days <= daysSinceMonday) groups['this-week'].push(thread)
+    else if (days <= daysSinceMonday + 7) groups['last-week'].push(thread)
+    else groups.earlier.push(thread)
   }
-  return groups.filter((group) => group.threads.length > 0)
+  return (Object.keys(PERIOD_LABELS) as ChatPeriod[])
+    .filter((period) => period === 'today' || groups[period].length > 0)
+    .map((period) => ({ period, label: PERIOD_LABELS[period], threads: groups[period] }))
 }
 
 /**
@@ -91,5 +104,5 @@ const TITLE_CHARS = 60
  * is there from the first moment and does not change when the backend's arrives.
  */
 export function chatTitle(title: string, pending?: string): string {
-  return title || (pending ?? '').slice(0, TITLE_CHARS).trim() || 'New chat'
+  return title || (pending ?? '').slice(0, TITLE_CHARS).trim() || 'Untitled chat'
 }

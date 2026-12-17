@@ -1,4 +1,4 @@
-import { useId, useRef, type ReactNode } from 'react'
+import { useId, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { clock, dateName, type Morning, type MorningAction } from '../core/day'
 import { AppIcon, RetryIcon, RowChevronIcon } from './Icons'
@@ -8,8 +8,8 @@ const control = 'flex min-h-11 w-full cursor-pointer items-center justify-betwee
 
 /** A lab control alongside the shell, outside the user's timeline and scroll pane.
  * Native popovers supply light dismissal, Escape and focus return. */
-export function DemoDock({ morning, disabled, change, back }: {
-  morning: Morning; disabled: boolean; change: (action: MorningAction) => void; back?: ReactNode
+export function DemoDock({ morning, disabled, change }: {
+  morning: Morning; disabled: boolean; change: (action: MorningAction) => void
 }) {
   const { dockSlot } = useDayIsland()
   const menu = useRef<HTMLDivElement>(null)
@@ -35,7 +35,6 @@ export function DemoDock({ morning, disabled, change, back }: {
           Next day <RowChevronIcon />
         </button>}
         <button type="button" className={control} onClick={() => run('reset')}>Reset demo <RetryIcon /></button>
-        {back && <div className="px-3">{back}</div>}
       </div>
     </fieldset>
   )

@@ -1,0 +1,180 @@
+import { useEffect, useRef, type RefObject } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useLocation, useNavigate } from 'react-router'
+import { Composer, type MessageOptions } from './Composer'
+import type { Finding } from '../core/day'
+import { NEW_CHAT } from '../core/looks'
+import type { Screen } from '../core/types'
+import {
+  AWAY_PLACEHOLDER,
+  createChat,
+  refusedAsAway,
+  statusQuery,
+  useMessagesWait,
+  threadsQuery,
+  useReplyVoice,
+  useServices,
+} from '../services'
+
+const COMPARISON_QUESTIONS = [
+  'Which method looks better?',
+  'What were my scores?',
+  'How could I test this fairly?',
+]
+
+function todayQuestions(topics: Finding[], selected?: Finding) {
+  const calendar = 'What’s on my calendar today?'
+  if (!topics.length) return ['What’s next?', calendar]
+
+  const questions: string[] = []
+  if (selected?.comparison) {
+    questions.push('What were my scores?', 'What about the comparison?')
+  } else {
+    questions.push('What did you find overnight?')
+    const decision = topics.find(f => f.logistics)?.logistics
+    if (decision) questions.push('What about the ' + decision.subject + '?')
+    else if (topics.some(f => f.comparison)) questions.push('What were my scores?')
+  }
+  const personal = topics.find(f => f.personal)?.personal
+  if (personal) questions.push('What about ' + personal.title.replace(/^(An?|The) /, article => article.toLowerCase()) + '?')
+  const discovery = topics.find(f => f.research)?.summary.split(' · ')[0]
+  if (topics.some(f => f.web)) questions.push('What did you find on the web?')
+  else if (discovery) questions.push('What about ' + discovery + '?')
+  return [...questions, calendar]
+}
+
+/**
+ * The first message uses the same composer and delivery path as a running conversation.
+ * Keep this outside the keyed day panels so a refresh never discards a draft or upload.
+ */
+export function FirstMessage({ screen }: { screen: RefObject<(() => Screen | null) | null> }) {
+  const { api, live, looks, voice, waiting } = useServices()
+  const status = useQuery(statusQuery(api)).data
+  const scoped = status?.decision_chat
+  const initiative = status?.initiative_chat
+  const focus = useLocation().state?.findingId
+  const day = useQuery({
+    queryKey: ['day', 0],
+    queryFn: ({ signal }) => api.day(0, signal),
+    select: day => day.morning?.findings ?? [],
+    enabled: !!(scoped || initiative),
+    refetchInterval: initiative ? 30_000 : false,
+    retry: false,
+    gcTime: 0,
+  })
+  // A failed refresh cannot vouch for the last selection or its title.
+  const topics = day.isSuccess ? day.data : undefined
+  const hasFindings = !!topics?.length
+  const available = topics?.some(f => f.comparison)
+  const selected = initiative ? topics?.find(f => f.id === focus) : undefined
+  const starters = initiative ? todayQuestions(topics ?? [], selected) : scoped && available ? COMPARISON_QUESTIONS : []
+  const placeholder = initiative
+    ? (hasFindings ? 'Ask about today’s schedule or a finding' : 'Ask about today’s schedule')
+    : scoped ? 'Ask about the comparison in Today' : undefined
+  const replyVoice = useReplyVoice()
+  const messagesWait = useMessagesWait()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const starting = useRef(false)
+  // The chat the pictures attached here go to, made with the first; the message then goes there too.
+  const pictureChat = useRef<Promise<string> | null>(null)
+
+  // Speed: while you type, the backend reads what every new chat begins with. If it can
+  // not be told, the first word is only slower.
+  useEffect(() => {
+    api.prepare().catch(() => {})
+  }, [api])
+
+  // A new chat starts in silence: what was still being said stops.
+  useEffect(() => voice.stopSpeaking(), [voice])
+
+  /**
+   * The chat the pictures attached here are uploaded to: made with the first, and the same
+   * one for the rest and for the message. One that could not be made is asked for again.
+   */
+  function chatForPictures(): Promise<string> {
+    const made = (pictureChat.current ??= createChat(api, queryClient))
+    made.catch(() => {
+      if (pictureChat.current === made) pictureChat.current = null
+    })
+    return made
+  }
+
+  async function start(text: string, options?: MessageOptions): Promise<boolean> {
+    if (starting.current) return true // a second press while the chat is being made
+    starting.current = true
+    try {
+      const id = await (pictureChat.current ?? createChat(api, queryClient))
+      // The assistant is told what is on the screen as it is sent: the open app, its list
+      // and the rows in sight.
+      const onScreen = looks.get(NEW_CHAT) === null ? null : (screen.current?.() ?? null)
+      // An app open on Today comes along with the first message.
+      looks.move(NEW_CHAT, id)
+      pictureChat.current = null
+      navigate(`/c/${encodeURIComponent(id)}`)
+      // Splash is away making a video, or messages wait already: this one waits after them,
+      // above the new chat's message box.
+      if (messagesWait.waits) {
+        waiting.add(id, text, { ...options, screen: onScreen })
+        return true
+      }
+      // A new chat, where nothing has been said: it can be neither busy nor missing.
+      // Refused as away, it waits in line. An answer read aloud (Settings' spoken replies)
+      // is read in the chat it opens.
+      void live
+        .send(id, text, 0, {
+          ...replyVoice(id, options?.speak === true),
+          attachments: options?.attachments,
+          screen: onScreen,
+        })
+        .then((result) => {
+          if (result !== 'away') return
+          waiting.add(id, text, { ...options, screen: onScreen })
+          refusedAsAway(queryClient, api, waiting)
+        })
+      return true
+    } catch (error) {
+      // The chat could not be made. Asking for the chats again is how the page finds out,
+      // and says, that the backend is not there (Shell).
+      void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
+      throw error
+    } finally {
+      starting.current = false
+    }
+  }
+
+  return (
+    <div className="composer-dock">
+      <div className="mx-auto w-full max-w-column">
+        {(initiative || scoped) && (
+          <div className="mb-3 flex max-h-[24dvh] flex-wrap gap-2 overflow-y-auto">
+            {scoped && <p className="w-full pb-1 text-row text-ink-muted">
+              {available ? 'This demo uses the current study comparison from Today. Earlier messages stay in this chat.'
+                : available === false ? 'There’s no current comparison to discuss. Check Today for what’s available.'
+                : 'This demo answers questions about the current study comparison in Today.'}
+            </p>}
+            {initiative && <p className="w-full pb-1 text-row text-ink-muted">
+              {selected ? selected.summary + ' ' : ''}Earlier messages stay in this chat.
+            </p>}
+            {starters.map((suggestion) => (
+              <button
+                key={suggestion}
+                type="button"
+                onClick={() => void start(suggestion).catch(() => {})}
+                className="min-h-11 cursor-pointer rounded-full border border-rule px-4.5 text-row font-medium text-ink"
+              >
+                {suggestion}
+              </button>
+            ))}
+          </div>
+        )}
+        <Composer
+          running={false}
+          placeholder={messagesWait.away ? AWAY_PLACEHOLDER : placeholder}
+          chat={chatForPictures}
+          onSend={start}
+        />
+      </div>
+    </div>
+  )
+}

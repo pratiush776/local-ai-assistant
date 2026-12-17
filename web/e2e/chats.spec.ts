@@ -50,7 +50,7 @@ test.describe('in a wide window', () => {
     await page.goto('/')
     const saved = rowByTitle(page, "Ideas for Maya's birthday")
 
-    // Open it, so deleting it leaves for the new-chat screen.
+    // Open it, so deleting it leaves for Today.
     await saved.getByRole('link').click()
     await expect(page.getByRole('banner').getByRole('heading', { level: 1 })).toHaveText("Ideas for Maya's birthday")
 
@@ -76,7 +76,7 @@ test.describe('in a wide window', () => {
     await (await openMenu(page, saved)).getByRole('menuitem', { name: 'Delete' }).click()
     await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(saved).toHaveCount(0)
-    await expect(page).toHaveURL(/\/$/)
+    await expect(page).toHaveURL('/today')
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
   })
 
@@ -100,7 +100,7 @@ test.describe('in a wide window', () => {
 
     await dialog.getByRole('button', { name: 'Save to memory, then delete' }).click()
     await expect(dialog).toHaveCount(0)
-    await expect(page).toHaveURL(/\/$/) // it was the open chat
+    await expect(page).toHaveURL('/today') // it was the open chat
     const options = row.getByRole('button', { name: 'Chat options' })
     await expect(options).toBeDisabled()
     await expect(options).toHaveAttribute('title', 'Saving this chat to memory')

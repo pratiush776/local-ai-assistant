@@ -527,11 +527,10 @@ describe('the island', () => {
 })
 
 describe('Splash', () => {
-  function splash(options: { place?: 'home' | 'greeting'; away?: boolean; working?: boolean } = {}) {
+  function splash(options: { away?: boolean; working?: boolean } = {}) {
     return renderToStaticMarkup(
       <Splash
         ref={createRef()}
-        place={options.place ?? 'home'}
         away={options.away ?? false}
         working={options.working ?? false}
         fieldId="message"
@@ -585,12 +584,9 @@ describe('Splash', () => {
     expect(css).toMatch(/\.splash-home \.working-dot \{\s*display: none;/)
   })
 
-  it('greets on the new-chat screen at twice its size, drawn larger (not scaled), with the same material', () => {
-    expect(splash({ place: 'greeting' })).toMatch(/^<div aria-hidden="true" data-state="rest" data-place="greeting" class="splash">/)
-    expect(splash()).not.toContain('data-place')
-    expect(rule(".splash[data-place='greeting'] .splash-body")).toMatch(/width: 4\.2rem;\s*height: 4\.2rem;/)
+  it('rests at the top centre at the same size on every screen', () => {
+    expect(rule('.splash')).toContain('left: 50%;')
     expect(rule('.splash-body')).toMatch(/width: 2\.1rem;\s*height: 2\.1rem;/)
-    expect(css).not.toMatch(/\.splash\[data-place='greeting'\][^{]*\{[^}]*scale/)
   })
 
   it('and the island and its app only fade where motion is reduced, in the layer that stills every transition', () => {

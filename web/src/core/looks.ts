@@ -28,8 +28,8 @@ export interface Look {
   open: { ref: Ref; pos: number | null; trail?: Crumb[] } | null
 }
 
-/** The place of the new-chat screen among the chats' places: it has an island of its own. */
-export const NEW_CHAT = 'new'
+/** Today and the conversation summaries share one island until a message starts a thread. */
+export const NEW_CHAT = '/today'
 
 /** The most rows a message says are on the screen. */
 export const MOST_ROWS = 20
@@ -137,7 +137,7 @@ export function screenOf(look: Look, info: AppInfo | undefined, rows: readonly R
 }
 
 /**
- * The island of each place (a chat, by its id, or the new-chat screen, `NEW_CHAT`) as it
+ * The island of each place (a chat, by its id, or the shared home, `NEW_CHAT`) as it
  * last looked, and the chat in view. Kept by the page alone: a reload loses it. Each look
  * is the same object until it changes, so it can be compared as drawn.
  */
@@ -169,7 +169,7 @@ export class Looks {
     this.emit()
   }
 
-  /** The island of `from` becomes the island of `to` (the first message from the new-chat screen). */
+  /** The island of `from` becomes the island of `to` (the first message from Today or a recap). */
   move(from: string, to: string): void {
     const look = this.looks.get(from)
     this.looks.delete(from)

@@ -113,7 +113,7 @@ function ConversationView({ threadId }: { threadId: string }) {
   }, [looks, threadId])
 
   useEffect(() => {
-    if (missing) navigate('/', { replace: true })
+    if (missing) navigate('/today', { replace: true })
   }, [missing, navigate])
 
   // A spoken answer plays only while its chat is on screen: leaving the chat stops it.
@@ -169,6 +169,7 @@ function ConversationView({ threadId }: { threadId: string }) {
   if (!thread) {
     return (
       <div className="flex flex-1 items-center justify-center">
+        <Splash ref={splash} away={false} working={false} fieldId={MESSAGE_FIELD_ID} />
         {readError ?? <p role="status" className="text-meta text-ink-muted">Opening chat…</p>}
       </div>
     )
@@ -216,7 +217,7 @@ function ConversationView({ threadId }: { threadId: string }) {
       refusedAsAway(queryClient, api, waiting)
       return true
     }
-    if (result === 'missing') navigate('/', { replace: true })
+    if (result === 'missing') navigate('/today', { replace: true })
     if (result === 'busy') {
       // Another turn runs here: reading the chat again joins it.
       void queryClient.invalidateQueries({ queryKey: threadQuery(api, threadId).queryKey })
@@ -255,7 +256,7 @@ function ConversationView({ threadId }: { threadId: string }) {
     setPressed(requestId)
     voice.stopSpeaking()
     void live.answer(threadId, requestId, choice, base, turn).then((result) => {
-      if (result === 'missing') navigate('/', { replace: true })
+      if (result === 'missing') navigate('/today', { replace: true })
       // Splash is away making a video: the card stays as it was, to be answered once it is back.
       if (result === 'away') refusedAsAway(queryClient, api, waiting)
       if (result === 'busy') {
@@ -269,6 +270,7 @@ function ConversationView({ threadId }: { threadId: string }) {
 
   return (
     <>
+      <Splash ref={splash} away={phase !== 'closed'} working={running} fieldId={MESSAGE_FIELD_ID} />
       {readError}
       <div
         ref={scroller}
@@ -284,12 +286,10 @@ function ConversationView({ threadId }: { threadId: string }) {
           phase === 'closed' ? 'splash-home' : ''
         }`}
       >
-        {/* The conversation sits on the message box, so the newest reply stays in sight
-            under the island. The room at the bottom keeps the last answer and its copy
-            button clear of Splash, on the message box's top edge. */}
+        {/* The newest reply stays just above the composer. */}
         <div
           ref={column}
-          className="mx-auto mt-auto flex w-full max-w-column flex-col gap-turn pt-4 pb-13 wide:pt-6"
+          className="mx-auto mt-auto flex w-full max-w-column flex-col gap-turn pt-4 pb-5 wide:pt-6"
         >
           {recorded.map((turn, index) => {
             const last = !entry && index === recorded.length - 1
@@ -336,19 +336,9 @@ function ConversationView({ threadId }: { threadId: string }) {
         </div>
       </div>
 
-      <div className="mt-2 mb-4 px-side wide:mb-3">
+      <div className="composer-dock">
         <div className="mx-auto w-full max-w-column">
           <WaitingStack threadId={threadId} />
-        </div>
-        {/* `relative`: Splash's home is placed against the message box. */}
-        <div className="relative mx-auto w-full max-w-column">
-          <Splash
-            ref={splash}
-            place="home"
-            away={phase !== 'closed'}
-            working={running}
-            fieldId={MESSAGE_FIELD_ID}
-          />
           <Composer
             ref={composer}
             running={running}

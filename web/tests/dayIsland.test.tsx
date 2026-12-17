@@ -4,7 +4,7 @@ import { DayDetails } from '../src/components/DayDetails'
 import { DemoDock } from '../src/components/DemoDock'
 import { DayIsland } from '../src/components/DayIsland'
 import { PickTime } from '../src/components/ScheduleActivity'
-import { dayPrompt, promptKey, rememberPrompt, resetPrompts, seen, receiptFor, TODAY_PLACE, type DayReceipt } from '../src/components/dayNotices'
+import { dayPrompt, promptKey, rememberPrompt, resetPrompts, seen, receiptFor, type DayReceipt } from '../src/components/dayNotices'
 import { createApi } from '../src/core/api'
 import { clock, type Activity, type Finding, type Morning } from '../src/core/day'
 import { recoverReport } from '../src/core/findingChat'
@@ -54,13 +54,12 @@ describe('Splash Island on Today', () => {
     expect(seen(key)).toBe(false)
   })
 
-  it('has its own app slot without touching the new-chat screen', () => {
+  it('passes the open app into the first chat and leaves Today ready for another', () => {
     const looks = new Looks()
-    looks.set(NEW_CHAT, openLook('reminders', undefined))
-    looks.set(TODAY_PLACE, openLook('calendar', undefined))
-    expect(looks.get(TODAY_PLACE)?.app).toBe('calendar')
-    looks.set(TODAY_PLACE, null)
-    expect(looks.get(NEW_CHAT)?.app).toBe('reminders')
+    looks.set(NEW_CHAT, openLook('calendar', undefined))
+    looks.move(NEW_CHAT, 'thread')
+    expect(looks.get('thread')?.app).toBe('calendar')
+    expect(looks.get(NEW_CHAT)).toBeNull()
   })
 
   it('offers one eligible suggestion in the Island and keeps the day in place', () => {
@@ -135,7 +134,8 @@ describe('Day overlays', () => {
   it('keeps the dock and compact Island out of the scrolling day', () => {
     const host = draw({ ...day, practical: true })
     expect(host).toMatch(/data-day-overlay="" class="[^"]*absolute/)
-    expect(host).toMatch(/relative z-10 h-11 shrink-0/)
+    expect(host).toMatch(/class="splash".*data-day-overlay=.*Day underneath/)
+    expect(host.match(/class="splash"/g)).toHaveLength(1)
     const dock = renderToStaticMarkup(<DemoDock disabled={false} change={() => {}}
       morning={{ ...day, next_time: '16:00', next_date: '2026-12-17' }} />)
     expect(dock).toContain('aria-label="Demo clock"')

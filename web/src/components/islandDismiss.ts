@@ -12,7 +12,7 @@ import { MESSAGE_FIELD_ID } from './Composer'
 export const TRANSCRIPT = 'data-transcript'
 
 /**
- * Closes a chat's island (`close`, with where the focus goes, `null` to leave it where it
+ * Closes the current island (`close`, with where the focus goes, `null` to leave it where it
  * is) while it is open or the pill: on Escape while the focus is inside the island (the
  * focus then goes to the message field), and on a press anywhere outside the island, the
  * message box, the chat's turns, a source's panel (`TRANSCRIPT`) and the Apps menus (the
@@ -54,17 +54,21 @@ export function useIslandDismiss(
       if (tapping && outside(event.target)) latestClose.current(null)
       tapping = false
     }
+    const onCancel = () => { tapping = false }
     const onKey = (event: KeyboardEvent) => {
       // Inside the island only: Escape in the Apps menu closes the menu alone.
-      if (event.key === 'Escape' && event.target instanceof Node && island.current?.contains(event.target)) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing &&
+          event.target instanceof Node && island.current?.contains(event.target)) {
         latestClose.current(MESSAGE_FIELD_ID)
       }
     }
     document.addEventListener('pointerdown', onPress, true)
+    document.addEventListener('pointercancel', onCancel, true)
     document.addEventListener('click', onClick, true)
     document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('pointerdown', onPress, true)
+      document.removeEventListener('pointercancel', onCancel, true)
       document.removeEventListener('click', onClick, true)
       document.removeEventListener('keydown', onKey)
     }

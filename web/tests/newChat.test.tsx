@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { createApi } from '../src/core/api'
-import { NewChat } from '../src/routes/NewChat'
+import { FirstMessage } from '../src/components/FirstMessage'
 import { ServicesContext, syncDemoClock, type Services } from '../src/services'
 
 // The composer and open-app subscriptions require browser state.
@@ -22,7 +22,7 @@ function render(client: QueryClient, mode: 'initiative' | 'decision' | 'normal' 
   return renderToStaticMarkup(
     <MemoryRouter initialEntries={[{ pathname: '/', state: { findingId: 'focus' } }]}>
       <ServicesContext value={{ api: createApi('') } as Services}>
-        <QueryClientProvider client={client}><NewChat /></QueryClientProvider>
+        <QueryClientProvider client={client}><FirstMessage screen={{ current: null }} /></QueryClientProvider>
       </ServicesContext>
     </MemoryRouter>,
   )
@@ -41,12 +41,12 @@ describe('new chat suggestions', () => {
     client.setQueryData(['item', 'knowledge', 'a'], 'Old note')
     client.setQueryData(['threads'], ['Existing chat'])
     const html = render(client, 'demo')
-    expect(html).toContain('Good morning.')
-    expect(html).toContain('Any unread mail?')
+    expect(html).toContain('<textarea')
+    expect(html).not.toContain('Any unread mail?')
     expect(html).not.toContain('Ask about today')
     const at = '2026-12-16T14:18:00'
     await syncDemoClock(client, at)
-    expect(render(client, 'demo')).toContain('Good afternoon.')
+    expect(client.getQueryData(['status'])).toEqual({ ...status, demo_at: at })
     expect(client.getQueryData(['away'])).toEqual({ ...status, demo_at: at })
     expect(client.getQueryData(['items', 'calendar', { tab: 'today' }])).toBeUndefined()
     expect(client.getQueryData(['item', 'knowledge', 'a'])).toBeUndefined()
@@ -92,6 +92,6 @@ describe('new chat suggestions', () => {
     client.setQueryData(day, { morning: { findings: [{ comparison: {} }] } })
     expect(render(client, 'decision')).toContain('Which method looks better?')
     expect(render(client, 'decision')).not.toContain(calendar)
-    expect(render(client, 'normal')).toContain('Any unread mail?')
+    expect(render(client, 'normal')).not.toContain('<button')
   })
 })

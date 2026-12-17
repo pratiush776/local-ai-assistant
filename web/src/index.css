@@ -52,7 +52,7 @@
   --radius-tail: 0.375rem;
   --radius-row: 0.75rem;
 
-  --container-column: 45rem;
+  --container-column: 54rem;
   --container-measure: 40rem;
   --container-panel: clamp(15rem, 24vw * var(--ui-scale), 17.5rem);
   /* A source's panel beside the chat (SourcePanel). */
@@ -93,8 +93,7 @@
      it folds in its place into its own title (`island-fold`), eases to the next app's
      (`island-hold`) and opens out of it (`island-unfold`), all on `ease-in-out-expo`
      (easings.co's easeInOutExpo): slow to start, fast through the middle, slow to settle.
-     Splash travels home from the greeting on `ease-drawer` too. A reminder's tick fills and
-     its strike is drawn in `tick`; Splash cheers on the island for `cheer`. */
+     A reminder's tick fills and its strike is drawn in `tick`; Splash cheers on the island for `cheer`. */
   --ease-*: initial;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
@@ -109,7 +108,6 @@
   --motion-island-fold: 400ms;
   --motion-island-hold: 120ms;
   --motion-island-unfold: 560ms;
-  --motion-travel: 560ms;
   --motion-tick: 180ms;
   --motion-cheer: 700ms;
 
@@ -166,6 +164,7 @@
       --root-min: 1rem;
       --text-mark: calc(0.75rem / var(--ui-scale));
       --spacing-11: calc(2.75rem / var(--ui-scale));
+      --spacing-12: calc(3rem / var(--ui-scale));
     }
   }
 
@@ -527,17 +526,15 @@
    * Splash, the character (Splash.tsx): a small blob of the page's own material, paper
    * inside a hairline edge, with two ink eyes, in the page's set; the island grows out of
    * it in these colours and takes its own as it grows. Two uneven shapes turn slowly; each is drawn
-   * twice, its edge under both fills, so the hairline runs round the two as one. Its home
-   * is on the message box's top edge, at its left end; on the new-chat screen it sits beside
-   * the greeting (`data-place`), twice as large. Its state (`data-state`: rest,
-   * typing, working) sets its size and is drawn here; while it is the island (`data-away`)
-   * it is not drawn. The box is 2.75rem, the character 2.1rem inside it.
+   * twice, its edge under both fills. It shares the centre of the top bar
+   * with the island on Today, in history and throughout a conversation.
    */
   .splash {
     position: absolute;
-    top: -2.175rem;
-    left: 0.8rem;
-    z-index: 30;
+    top: 1rem;
+    left: 50%;
+    translate: -50% 0;
+    z-index: 10;
     display: grid;
     place-items: center;
     width: 2.75rem;
@@ -557,26 +554,17 @@
     opacity: 0;
     pointer-events: none;
   }
-  /* Beside the new-chat screen's greeting Splash is twice its size, in the greeting's line:
-     its body and eyes are drawn larger (not scaled), so the hairline stays one line. */
-  .splash[data-place='greeting'] {
-    position: relative;
-    top: auto;
-    left: auto;
+  .composer-dock {
     flex-shrink: 0;
-    width: 5.5rem;
-    height: 5.5rem;
+    padding: 0.5rem var(--spacing-side) max(1rem, env(safe-area-inset-bottom));
   }
-  .splash[data-place='greeting'] .splash-body {
-    width: 4.2rem;
-    height: 4.2rem;
-  }
-  .splash[data-place='greeting'] .splash-eyes {
-    gap: 0.625rem;
-  }
-  .splash[data-place='greeting'] .splash-eye {
-    width: 0.6875rem;
-    height: 0.9375rem;
+  @media (width >= 56rem) {
+    .splash {
+      top: 0;
+    }
+    .composer-dock {
+      padding-bottom: 0.75rem;
+    }
   }
   .splash-body {
     position: relative;
@@ -762,9 +750,19 @@
     /* Grown to the taller cap at once: the clip eases from where it was. */
     --island-drop: 0s;
   }
+  /* Leave the Chats trigger accessible on a phone, including when switching
+     a Today detail to an app. Keep the bottom composer outside the clip. */
+  @media (width < 56rem) {
+    .island-wrap {
+      top: calc(1.5rem + var(--spacing-11));
+      --island-tall: min(80dvh, 100dvh - 12rem);
+    }
+    .island-wrap[data-day] {
+      --island-cap: min(72dvh, 100dvh - 12rem);
+    }
+  }
   @media (width < 32.5rem) {
     .island-wrap {
-      top: 0.5rem;
       inset-inline: 0.5rem;
     }
   }
@@ -842,16 +840,6 @@
     transition:
       background-color var(--island-home-colour),
       scale 300ms var(--ease-out);
-  }
-  /* On the new-chat screen the Splash in sight is the one beside the greeting, which steps
-     out over the start of the opening and back over the end of the closing (NewChat): the
-     island takes its own colours once that Splash is out of sight, and gives them back
-     before it returns, so a light and a dark Splash are never seen together. */
-  .island-wrap[data-welcome] {
-    --island-own-colour: calc(var(--motion-island-open) / 3) var(--ease-out)
-      calc(var(--motion-island-open) / 5);
-    --island-home-colour: calc(var(--motion-island-close) / 3) var(--ease-in-out)
-      calc(var(--motion-island-close) * 0.15);
   }
   /* Open, or folded into the pill: the island's own colours. Growing out of Splash, it
      takes them over the first third of the opening, the eyes too, before they fade. */
