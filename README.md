@@ -1,5 +1,7 @@
 # Splash
 
+**Local demo** · [Run the fictional morning and review the branch workflow](docs/branches.md).
+
 **A private AI assistant that runs on your Mac.** You talk or type to it; it looks things up in your own mail, calendar, reminders and files; it changes nothing until you say yes; and it remembers you across chats. The model is a 4B one running on the laptop. Claude is used only when you explicitly hand it a question.
 
 Every capability ships with a measured number and the command that reproduces it.
