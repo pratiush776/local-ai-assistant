@@ -64,8 +64,17 @@ def _text(value: str, limit: int = 160) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _slot(item: morning._Item) -> dict:
+def _slot(item: morning._Item, now: str) -> dict:
     slot = {"title": _text(item.title, 90), "kind": item.kind, "start": item.start[:16]}
+    # A past time says nothing about whether the person actually did the task.
+    if item.start > now:
+        slot["status"] = "upcoming"
+        delta = datetime.fromisoformat(item.start) - datetime.fromisoformat(now)
+        slot["minutes_until_start"] = int(delta.total_seconds() // 60)
+    elif item.end:
+        slot["status"] = "scheduled now" if now < item.end else "past time slot"
+    else:
+        slot["status"] = "due now" if now == item.start else "past due"
     if item.end:
         slot["end"] = item.end[:16]
     if item.leave_at:
@@ -180,12 +189,12 @@ def _project(day: morning.Morning) -> str | None:
             data["partial_view"] = True
 
     for item in remaining[:4]:
-        include("schedule", _slot(item))
+        include("schedule", _slot(item, day.at))
     for f in findings.values():
         if not f.personal and (not quiet or f.kind == "update"):
             include("brief", _brief(f))
     for item in remaining[4:]:
-        include("schedule", _slot(item))
+        include("schedule", _slot(item, day.at))
     if not paused:
         for idea in choices:
             if idea != selected:
@@ -194,7 +203,7 @@ def _project(day: morning.Morning) -> str | None:
         if item.kind != "upcoming" and (
             item.end <= day.at if item.end else item.start < day.at
         ):
-            include("earlier_today", _slot(item))
+            include("earlier_today", _slot(item, day.at))
     result = _encode(data)
     return result if len(result) <= MAX_CHARS else None
 

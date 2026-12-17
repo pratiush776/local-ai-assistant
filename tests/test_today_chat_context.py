@@ -51,9 +51,20 @@ def test_current_proposal_reason_and_updated_opening(owner):
     changed = read(owner)
     assert changed["now"].endswith("09:18") and changed["free_minutes"] == 14
     assert changed["schedule"][0]["start"].endswith("09:32")
+    assert changed["schedule"][0]["status"] == "upcoming"
+    assert changed["schedule"][0]["minutes_until_start"] == 14
+    assert changed["free_until"] == changed["schedule"][0]["start"]
     assert changed["suggested_now"]["minutes"] == 7
     assert changed["other_unscheduled"][0]["fits_now"] is False
     assert conversation_intents.discover.call_count == 1
+
+
+def test_scheduled_time_passage_is_not_proof_of_completion(owner):
+    ren.prepare(owner)
+    event = ren.day(owner).items[0]
+    assert event.end
+    assert chat_context._slot(event, event.start)["status"] == "scheduled now"
+    assert chat_context._slot(event, event.end)["status"] == "past time slot"
 
 
 def test_permission_withdrawal_has_no_cached_fallback(owner):
