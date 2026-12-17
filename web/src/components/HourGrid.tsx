@@ -195,7 +195,7 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
           {hours.map(min => <div key={min} data-hour={hhmm(min)} aria-hidden="true"
             className="pointer-events-none absolute inset-x-0 h-24 text-meta leading-tight tabular-nums text-ink-muted" style={{ top: offset(min) }}>
             <span className={gutter + ' border-t border-ink/10'} />
-            <span className="absolute w-[4.125rem] -translate-y-1/2 text-end @min-[28rem]:w-[4.875rem]">
+            <span className="absolute w-14 -translate-y-1/2 text-end @min-[28rem]:w-17">
               {stamp(min)}
             </span>
           </div>)}
@@ -219,7 +219,7 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
             </ol>
           </div>
           <div ref={marker} data-now-line="" aria-hidden="true" style={{ top: offset(now) }}
-            className={gutter + ' pointer-events-none z-2 text-now-line opacity-35'} />
+            className={gutter + ' pointer-events-none z-2 -ms-[0.8rem] text-now-line opacity-35 @min-[28rem]:-ms-[1.2rem]'} />
           {drag && preview && <div data-preview={hhmm(preview.start)}
             className={gutter + ' pointer-events-none z-10 flex min-h-10 items-start gap-2 rounded-row bg-paper px-3 py-2 text-chip shadow-sm ring-1 ' +
               (preview.error ? 'text-danger ring-danger' : 'ring-ink-muted')}

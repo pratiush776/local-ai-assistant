@@ -82,7 +82,18 @@ test('the current minute crosses a clickable event above the card without replac
   await expect(line).toHaveCSS('pointer-events', 'none')
   await expect(line).toBeEmpty()
   await expect(pane).not.toContainText('9:04')
-  await expect(pane.locator('[data-hour="09:00"] span').last()).toBeInViewport()
+  const hour = pane.locator('[data-hour="09:00"] span')
+  await expect(hour.last()).toBeInViewport()
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 812 })
+    const marker = (await line.boundingBox())!
+    const rule = (await hour.first().boundingBox())!
+    const label = (await hour.last().boundingBox())!
+    const spacing = await line.evaluate(el => parseFloat(getComputedStyle(el).backgroundSize))
+    expect((rule.x - marker.x) / spacing).toBeCloseTo(width === 375 ? 2 : 3, 1)
+    expect(marker.x + marker.width).toBeCloseTo(rule.x + rule.width, 1)
+    expect(label.x + label.width).toBeLessThan(marker.x)
+  }
   const card = pane.locator('[data-appointment="08:30"]')
   const layer = await card.evaluate(el => Number(getComputedStyle(el.closest('li')!).zIndex))
   expect(await line.evaluate(el => Number(getComputedStyle(el).zIndex))).toBeGreaterThan(layer)
