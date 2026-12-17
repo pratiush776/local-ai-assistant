@@ -53,6 +53,7 @@ test('summary links and independent disclosure choices survive a reload and a ch
   await nav.getByRole('button', { name: 'Expand Yesterday' }).click()
   await expect(nav.getByRole('link', { name: rows[2].title })).toHaveAttribute('aria-current', 'page')
   await nav.getByRole('link', { name: 'Last week' }).click()
+  await expect(page.getByRole('dialog', { name: 'Chats' })).toBeHidden()
   await expect(main.getByRole('heading', { level: 1 })).toHaveText('Last week')
   await expect(main).toContainText('1 conversation')
   await page.getByRole('banner').getByRole('link', { name: 'Today' }).click()
