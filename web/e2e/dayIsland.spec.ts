@@ -75,7 +75,7 @@ test('an outside press folds Today details, nested edits and the time picker wit
 test('Escape returns to details from a question, an outside press folds both', async ({ page }) => {
   await openToday(page, { findings: [{
     id: 'guide', kind: 'study', idea_id: null, summary: 'Compare two methods.',
-    expires_at: '2026-12-18T09:00:00', version: 'v3', sources: [],
+    expires_at: '2026-12-18T09:00:00', version: 'v3', sources: [{ title: 'Class handout', text: 'Contrast the options in your notes.' }],
   }] })
   await page.getByRole('button', { name: /Compare two methods/ }).click()
   const ask = page.getByRole('button', { name: 'Ask Splash', exact: true })
@@ -222,7 +222,7 @@ test('Apps switches the open Today island to Clock and back to the same details'
 
 test('brief and related rows have a padded translucent hover without changing the type or layout', async ({ page }) => {
   const finding = {
-    kind: 'study' as const, idea_id: null, expires_at: '2026-12-18T09:00:00', version: 'v3', sources: [],
+    kind: 'study' as const, idea_id: null, expires_at: '2026-12-18T09:00:00', version: 'v3', sources: [{ title: 'Class handout', text: 'Contrast the options in your notes.' }],
   }
   await openToday(page, { findings: [
     { ...finding, id: 'notes', summary: 'Review your notes.' },
@@ -265,11 +265,41 @@ test('Today keeps the short heading and card timing readable on a phone', async 
   }
 })
 
+test.describe('Today on a touch phone', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 750 } })
+
+  test('Today keeps the greeting and tabs clear of Apps, including after rotating', async ({ page }) => {
+    await openToday(page)
+    const greeting = page.getByRole('heading', { level: 1 })
+    const switcher = page.getByRole('tablist', { name: 'Today' })
+    const schedule = switcher.getByRole('tab', { name: 'Schedule' })
+    // The visual pill is smaller than its touch targets.
+    expect((await switcher.boundingBox())!.height).toBeLessThan(40)
+    expect((await schedule.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await page.getByRole('button', { name: 'Open apps' }).tap()
+    await expect(page.locator('.island-wrap')).toHaveAttribute('data-grown', '')
+    for (const viewport of [{ width: 375, height: 750 }, { width: 812, height: 375 }]) {
+      await page.setViewportSize(viewport)
+      await expect.poll(async () => {
+        const drawer = (await page.locator('.island-content').boundingBox())!
+        const name = (await greeting.boundingBox())!
+        const tab = (await schedule.boundingBox())!
+        const pane = (await page.locator('[data-day-scroll]').boundingBox())!
+        return Math.min(name.y, tab.y) > drawer.y + drawer.height &&
+          Math.max(name.y + name.height, tab.y + tab.height) < pane.y + pane.height
+      }).toBe(true)
+    }
+    await schedule.tap()
+    await expect(schedule).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('.island-wrap')).toHaveCount(0)
+  })
+})
+
 test('the Today pill slides beside the greeting and switches the content directly below', async ({ page }) => {
   await openToday(page, {
     ideas, mail_available: false, findings: [{
       id: 'guide', kind: 'study', idea_id: null, summary: 'Compare two methods.', carried: true,
-      expires_at: '2026-12-18T09:00:00', version: 'v3', sources: [],
+      expires_at: '2026-12-18T09:00:00', version: 'v3', sources: [{ title: 'Class handout', text: 'Contrast the options in your notes.' }],
     }],
   })
   const toggle = page.getByRole('tablist', { name: 'Today' })
@@ -281,9 +311,12 @@ test('the Today pill slides beside the greeting and switches the content directl
   expect(tabs!.x).toBeGreaterThanOrEqual(greeting!.x + greeting!.width)
   expect(tabs!.y).toBeLessThan(greeting!.y + greeting!.height)
   expect(tabs!.y + tabs!.height).toBeGreaterThan(greeting!.y)
-  const gap = (await brief.boundingBox())!.y - (tabs!.y + tabs!.height)
-  expect(gap).toBeGreaterThanOrEqual(0)
-  expect(gap).toBeLessThan(tabs!.height)
+  const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
+  expect(tabs!.height).toBeLessThan(2.25 * rem)
+  const header = (await page.locator('[data-day-scroll] header').first().boundingBox())!
+  const gap = (await brief.boundingBox())!.y - (header.y + header.height)
+  expect(gap).toBeGreaterThanOrEqual(2 * rem)
+  expect(gap).toBeLessThan(3 * rem)
   await expect(toggle).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   const indicator = toggle.locator('span[aria-hidden="true"]')
   const center = (part: typeof toggle) => part.evaluate(el => {
@@ -317,4 +350,60 @@ test('the Today pill slides beside the greeting and switches the content directl
   expect(suggestion!.y).toBeGreaterThan(next!.y + next!.height)
   await page.getByRole('button', { name: /Compare two methods/ }).click()
   await expect(page.getByRole('button', { name: 'Close details' })).toBeVisible()
+})
+
+test('calendar brief reveals the reason, navigates to the relevant hour and returns to Now', async ({ page }) => {
+  const day = '2026-12-16T'
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await openToday(page, {
+    items: [
+      { kind: 'event', title: 'Open studio', start: day + '10:00:00', end: day + '11:00:00', location: 'Workshop 2', leave_at: null, update: null },
+      { kind: 'event', title: 'Rehearsal', start: day + '11:30:00', end: day + '12:30:00', location: 'Theatre', leave_at: null, update: null },
+      { kind: 'reminder', title: 'Return keys', start: day + '17:00:00', end: null, location: null, leave_at: null, update: null },
+    ],
+    ideas: [...ideas, { ...ideas[0], id: 'later', minutes: 80, title: 'Studio cleanup', can_start: false, slots: ['13:30'] }],
+  })
+  const brief = page.getByRole('region', { name: 'Morning brief' })
+  await brief.getByRole('button', { name: /get from Workshop 2 to Theatre/ }).click()
+  await expect(page.getByRole('heading', { name: 'Time between locations' })).toBeVisible()
+  await expect(page.getByText('Rehearsal', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Travel time isn’t/)).toBeVisible()
+  await page.getByRole('button', { name: 'Close details' }).click()
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await brief.getByRole('button', { name: /longest gap/ }).click()
+  await expect(page.getByRole('heading', { name: 'Open time today' })).toBeVisible()
+  await expect(page.getByText(/Before reminder · Return keys/)).toBeVisible()
+  await page.getByRole('button', { name: 'Show in Schedule' }).click()
+  await expect(page.getByRole('tab', { name: 'Schedule' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await expect(page.locator('[data-hour="13:00"]')).toBeInViewport()
+  await expect(page.locator('[data-hour="09:00"]')).not.toBeInViewport()
+  await page.getByRole('button', { name: 'Now', exact: true }).click()
+  await expect(page.locator('[data-hour="09:00"]')).toBeInViewport()
+  const activities = page.getByRole('list', { name: 'Proposed activities' })
+  await expect(activities.getByRole('button', { name: /Study notes.*Fits now/ })).toBeInViewport()
+  await expect(activities.getByRole('button', { name: /Studio cleanup.*Later/ })).toBeInViewport()
+  await expect(page.getByRole('button', { name: 'Next activity' })).toHaveCount(0)
+  await page.locator('[data-appointment="10:00"]').click()
+  await expect(page.getByRole('heading', { name: 'Open studio' })).toBeVisible()
+})
+
+test('a reschedule shows what changed and summary-only findings have no empty Island', async ({ page }) => {
+  const day = '2026-12-16T'
+  const base = { idea_id: null, expires_at: day + '11:00:00', version: '1', sources: [] }
+  await openToday(page, { findings: [
+    { ...base, kind: 'study', id: 'note', summary: 'Bring a notebook.' },
+    { ...base, kind: 'update', id: 'move', summary: 'Start time changed.', schedule_change: {
+      title: 'Class', previous_start: day + '10:15:00', start: day + '10:00:00', end: day + '11:00:00', received: day + '08:40:00',
+    } },
+  ] })
+  const brief = page.getByRole('region', { name: 'Morning brief' })
+  await expect(brief.getByText('Bring a notebook.')).toBeVisible()
+  await expect(brief.getByRole('button', { name: /Bring a notebook/ })).toHaveCount(0)
+  await brief.getByRole('button', { name: /Class moved 15 min earlier/ }).click()
+  await expect(page.getByText(/Previously/)).toContainText('10:15 AM')
+  await expect(page.getByText(/Calendar updated at/)).toContainText('8:40 AM')
+  await expect(page.getByText('Starts in 1 h 12 min.')).toBeVisible()
+  await page.getByRole('button', { name: 'Show in Schedule' }).click()
+  await expect(page.locator('[data-appointment="10:00"]')).toBeInViewport()
 })

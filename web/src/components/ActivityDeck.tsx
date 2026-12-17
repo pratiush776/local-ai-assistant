@@ -17,6 +17,8 @@ export function ActivityDeck({ ideas, locked, children }: Props) {
   const multiple = ideas.length > 1
   const [edges, setEdges] = useState({ above: false, below: multiple })
 
+  const overflowing = multiple && (edges.above || edges.below)
+
   useLayoutEffect(() => {
     const view = list.current
     const marker = thumb.current
@@ -78,10 +80,10 @@ export function ActivityDeck({ ideas, locked, children }: Props) {
         event.preventDefault()
         move(event.key)
       }}>
-      <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2">
+      <div className="mb-2 flex min-h-8 flex-wrap items-center justify-between gap-x-2">
         <h2 className="me-auto font-display text-title @min-[34rem]:text-panel-title" id="suggestions">Proposed activities</h2>
         <span className="hidden text-meta text-ink-muted @min-[30rem]:pointer-fine:inline">Drag to schedule</span>
-        {multiple && <div className="flex items-center">
+        {overflowing && <div className="-my-1.5 flex items-center">
           <button type="button" className={control} aria-label="Previous activity" aria-controls={id}
             aria-disabled={locked || !edges.above} onClick={() => move('ArrowUp')}>
             <span className="rotate-180"><ChevronIcon /></span>
@@ -92,14 +94,14 @@ export function ActivityDeck({ ideas, locked, children }: Props) {
           </button>
         </div>}
       </div>
-      <div className={multiple ? 'relative pe-3' : ''}>
+      <div className={overflowing ? 'relative pe-3' : ''}>
         <div className="relative">
           <ul id={id} ref={list} data-activity-scroll role="list" aria-labelledby="suggestions"
-            className={multiple ? `relative grid max-h-36 gap-2 [scrollbar-width:none] scroll-pt-5 scroll-pb-8 @min-[26rem]:max-h-33 ${locked ? 'overflow-hidden' : 'overflow-y-auto'}` : undefined}>
+            className={multiple ? `relative grid gap-2 [scrollbar-width:none] scroll-pt-5 scroll-pb-8 ${ideas.length > 2 ? 'max-h-42' : ''} ${locked ? 'overflow-hidden' : 'overflow-y-auto'}` : undefined}>
             {ideas.map(idea => <li key={idea.id} className="min-w-0">{children(idea)}</li>)}
           </ul>
-          {multiple && edges.above && <div aria-hidden="true" className={`${edge} top-0 h-5`} />}
-          {multiple && edges.below && <div aria-hidden="true" className={`${edge} bottom-0 h-8 rotate-180`} />}
+          {overflowing && edges.above && <div aria-hidden="true" className={`${edge} top-0 h-5`} />}
+          {overflowing && edges.below && <div aria-hidden="true" className={`${edge} bottom-0 h-8 rotate-180`} />}
         </div>
         {multiple && <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 end-0 w-1 rounded-full bg-ink/10" hidden={!edges.above && !edges.below}>
           <div ref={thumb} data-activity-thumb className="rounded-full bg-ink-muted/70 forced-colors:bg-[CanvasText]" />

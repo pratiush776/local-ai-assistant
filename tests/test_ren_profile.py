@@ -76,7 +76,8 @@ def test_possible_actions_are_grounded_in_available_notes(
     assert personal_match.can_highlight(goal, note_text[material], note_text[guide])
 
 
-def test_delivery_change_preserves_the_next_day_commitments(tmp_path, monkeypatch):
+@pytest.fixture
+def ren_db(tmp_path, monkeypatch):
     db_path = tmp_path / "ren.db"
     monkeypatch.setattr(store, "DB_PATH", db_path)
     monkeypatch.setattr(store, "_db_ready", False)
@@ -84,6 +85,11 @@ def test_delivery_change_preserves_the_next_day_commitments(tmp_path, monkeypatc
     mira.seed(profile=PROFILE)
     week.seed(db_path, deeper=True)
     continuity.seed(db_path, OPENING, discovery=True)
+    return db_path
+
+
+def test_delivery_change_preserves_the_next_day_commitments(ren_db):
+    db_path = ren_db
     d = morning.access(db_path).morning
     assert d.name == "Ren" and d.minutes_free == 97 and d.nudge is None
     with store.connect() as db:
@@ -99,3 +105,34 @@ def test_delivery_change_preserves_the_next_day_commitments(tmp_path, monkeypatc
         "Moonrise backdrop rehearsal",
         "Harbour puppet show",
     ]
+
+
+def test_calendar_change_is_current_and_versioned_even_with_the_same_copy(ren_db):
+    def changes(day):
+        return [f for f in day.findings or [] if f.schedule_change]
+
+    before = morning.access(ren_db).morning
+    assert not changes(before)
+    day = morning.access(
+        ren_db, morning.ChangeMorning(action="advance", revision=before.revision)
+    ).morning
+    (notice,) = changes(day)
+    assert notice.kind == "update"
+    assert notice.model_dump()["schedule_change"] == {
+        "title": "Dress form delivery",
+        "previous_start": "2026-12-16T10:25:00",
+        "start": "2026-12-16T09:32:00",
+        "end": "2026-12-16T09:45:00",
+        "received": "2026-12-16T09:12:00",
+    }
+    # Seconds are absent from both the short summary and the evidence labels.
+    with store.connect() as db:
+        db.execute("UPDATE demo_changes SET received='2026-12-16T09:12:30'")
+    (revised,) = changes(morning.access(ren_db).morning)
+    assert revised.summary == notice.summary and revised.sources == notice.sources
+    assert revised.version != notice.version
+
+    after = morning.access(
+        ren_db, morning.ChangeMorning(action="advance", revision=day.revision)
+    ).morning
+    assert not changes(after)

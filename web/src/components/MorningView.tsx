@@ -219,7 +219,7 @@ export function MorningView({ morning, disabled, change }: { morning: Morning; d
     </div>
   )
   if (overview) return (
-    <fieldset disabled={disabled} className="h-full min-w-0 pt-2 @min-[34rem]:pt-3">
+    <fieldset disabled={disabled} className="h-full min-w-0 pt-2.5 @min-[34rem]:pt-4 [@media(max-height:44rem)]:pt-2">
       <PracticalDay key={at.slice(0, 10)} heading={heading} morning={morning} disabled={disabled} change={change}
         footer={<DemoDock morning={morning} disabled={disabled} change={change} />} />
     </fieldset>

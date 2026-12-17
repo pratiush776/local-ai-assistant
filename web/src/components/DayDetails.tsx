@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { Activity, Finding, Morning, MorningAction, MorningItem } from '../core/day'
+import { duration } from '../core/dayAgenda'
+import { minutesAt } from '../core/hourGrid'
 import { ActivityDetail, Time } from './DayAgenda'
 import { DAY_PRIMARY, DAY_QUIET } from './DayFields'
 import { EvidenceComparison } from './EvidenceComparison'
@@ -23,6 +25,7 @@ function findingTitle(finding: Finding) {
   if (subject) return subject[0].toUpperCase() + subject.slice(1)
   if (finding.kind === 'study') return 'Study guide'
   if (finding.kind === 'comparison') return 'Comparing your results'
+  if (finding.schedule_change) return finding.schedule_change.title
   if (finding.kind === 'update') return 'Schedule change'
   return finding.summary.split(' · ')[0]
 }
@@ -72,6 +75,15 @@ function FindingBrief({ finding, title }: { finding: Finding; title: string }) {
       </div>
     </details>
   </>
+  // A bare finding needs to reveal its supporting evidence immediately.
+  // Rich findings already have their own decision, limits or next step.
+  if (finding.kind !== 'investigation' && !logistics && !research && !web && !question && !finding.comparison) {
+    const proof = finding.sources.find(s => s.text && s.text !== summary)
+    if (proof) return <section>
+      <h3 className={eyebrow}>{proof.title}{proof.published && <> · <EvidenceDate date={proof.published} /></>}</h3>
+      <blockquote className="whitespace-pre-wrap">{proof.text}</blockquote>
+    </section>
+  }
   return <>
     {finding.kind === 'investigation'
       ? <div><h3 className={eyebrow}>Why I looked</h3><blockquote>“{finding.sources[0]?.text}”</blockquote></div>
@@ -89,7 +101,20 @@ function FindingBrief({ finding, title }: { finding: Finding; title: string }) {
   </>
 }
 
-export function DayDetails({ entry, update, morning, change, close, pick }: {
+function TimeChange({ change, at }: { change: NonNullable<Finding['schedule_change']>; at: string }) {
+  const until = Math.ceil((Date.parse(change.start + 'Z') - Date.parse(at + 'Z')) / 60000)
+  return <>
+    <section className="grid gap-1 rounded-row bg-tint px-4 py-3">
+      <p className="text-row text-ink-muted">Previously <Time at={change.previous_start} /></p>
+      <p className="font-semibold"><Time at={change.start} /> – <Time at={change.end} /></p>
+      <p className="text-chip text-ink-muted">Calendar updated at <Time at={change.received} /></p>
+    </section>
+    <p>{until > 0 ? `Starts in ${duration(until)}.` : 'Already in progress.'}</p>
+  </>
+}
+
+export function DayDetails({ entry, update, morning, change, close, pick, showTime }: {
+  showTime?: (minute: number) => void
   entry: DayEntry; update?: Finding; morning: Morning; change: Change; close: () => void; pick: (id: string) => void
 }) {
   const { ask } = useDayIsland()
@@ -108,9 +133,10 @@ export function DayDetails({ entry, update, morning, change, close, pick }: {
   }
   const event = 'start' in entry ? entry : undefined
   const idea = 'minutes' in entry ? entry : morning.ideas.find(i => i.id === event?.idea_id)
-  const linked = idea && morning.findings?.find(f => f.idea_id === idea.id && (f.kind === 'personal' || f.kind === 'study'))
+  const linked = idea && morning.findings?.find(f => f.expires_at > morning.at && f.idea_id === idea.id && (f.kind === 'personal' || f.kind === 'study'))
   const finding = 'version' in entry ? entry : linked ?? update
   const context = finding && progressContext(finding)
+  const moved = finding?.schedule_change
   const title = 'title' in entry ? entry.title : findingTitle(entry)
   const location = event?.update?.location || event?.location
   const research = finding?.research
@@ -126,9 +152,11 @@ export function DayDetails({ entry, update, morning, change, close, pick }: {
     </DayPanel>
   )
   const actions = <>
+    {moved && showTime && <button type="button" className={DAY_PRIMARY}
+      onClick={() => showTime(minutesAt(moved.start.slice(11, 16)))}>Show in Schedule</button>}
     {event?.item_id && <button ref={editButton} type="button" className={DAY_QUIET} onClick={() => setEditing(true)}>Edit</button>}
     {finding && <>
-      <button type="button" className={linked || event?.item_id ? DAY_QUIET : DAY_PRIMARY} onClick={e => ask(finding, e.currentTarget)}>
+      <button type="button" className={linked || event?.item_id || moved ? DAY_QUIET : DAY_PRIMARY} onClick={e => ask(finding, e.currentTarget)}>
         {finding.initiative?.question || finding.logistics?.question ? 'Reply' : 'Ask Splash'}
       </button>
       {finding.record && finding.correction && <button type="button" className={DAY_QUIET}
@@ -151,7 +179,8 @@ export function DayDetails({ entry, update, morning, change, close, pick }: {
         {event.update && event.location && event.location !== location &&
           <p className="text-row text-ink-muted">Your calendar still shows {event.location}.</p>}
       </div>}
-      {!event && !linked && finding && <FindingBrief finding={finding} title={title} />}
+      {moved ? <TimeChange change={moved} at={morning.at} /> :
+        !event && !linked && finding && <FindingBrief finding={finding} title={title} />}
       {idea && <div>
         {!event && <p className={eyebrow}>{idea.minutes} min</p>}
         <ActivityDetail idea={idea} morning={morning} change={act} pick={() => { close(); pick(idea.id) }} actions={actions} />

@@ -213,7 +213,7 @@ describe('Practical Today', () => {
     expect(partial).toMatch(/couldn’t finish every check.*I didn’t check Mail overnight\./)
     expect(partial).not.toContain('Brief sources')
     expect(draw()).not.toContain('Brief sources')
-    expect(draw({ findings: [] })).toContain(reminder.title)
+    expect(draw({ findings: [] })).toContain('longest gap')
     expect(draw({ findings: [], items: [] })).toContain('No new findings')
   })
 
@@ -236,7 +236,7 @@ describe('Practical Today', () => {
     expect(html).not.toMatch(/Timed|Finished|Long session/)
   })
 
-  it('summarizes later commitments without quoting a diary or duplicating the next card', () => {
+  it('compares openings and surfaces conflicts without reciting the agenda or quoting a diary', () => {
     const progress: Finding = {
       ...update, kind: 'investigation', record: 'answer', summary: 'Travel kit · “I packed the blue bag.”',
       initiative: { surface: 'context', reason: 'A note.', question: null },
@@ -248,17 +248,18 @@ describe('Practical Today', () => {
     const base = { continuity: true, findings: [progress], items: [later, train, event], mail_available: false }
     const html = draw(base)
     const [lead, background] = html.split('aria-label="Related items"')
-    expect(lead).toMatch(/Renew membership.*11:50 AM.*50 minutes.*Train home at Central.*1:25 PM.*2:20 PM.*Leave by.*1:10 PM/)
+    expect(lead).toMatch(/longest gap.*1 h 19 min.*11:51 AM.*1:10 PM/)
+    expect(lead).not.toMatch(/Renew membership|Train home at Central|1:25 PM|2:20 PM/)
     expect(lead).not.toMatch(/Travel kit|Trip diary|Open studio|Workshop 4/)
     expect(background).toMatch(/Travel kit.*Trip diary.*Up next.*Open studio/)
     expect(html).not.toMatch(/packed the blue bag|<details|More to explore/)
     expect(details(progress)).toContain('I packed the blue bag.')
     const changed = draw({ ...base, items: [{ ...event, end: day + '11:55:00' }, later] })
-    expect(changed).toContain('Renew membership')
+    expect(changed).toMatch(/Renew membership is due.*11:50 AM.*before Open studio ends/)
     expect(changed).not.toContain('minutes after')
     expect(draw({ ...base, at: day + '11:30:00' })).not.toMatch(/Open studio|minutes after/)
     const meal = { ...train, leave_at: null, title: 'Dinner', start: day + '14:55:00', end: day + '15:30:00' }
-    expect(draw({ ...base, items: [event, train, meal] })).toContain('35 minutes after Train home ends')
+    expect(draw({ ...base, items: [event, train, { ...meal, location: 'Bistro' }] })).toMatch(/35 min.*get from Central to Bistro/)
   })
 
   it('offers just the topic for optional items on quiet, missed and partial days', () => {

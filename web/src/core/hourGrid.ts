@@ -1,5 +1,5 @@
 import type { MorningItem } from './day'
-import { deadline, timeline, type Segment } from './dayAgenda'
+import { deadline, timeline, type Opening, type Segment } from './dayAgenda'
 
 type Entry = Exclude<Segment, { kind: 'opening' }>
 export type Appointment = Entry & { top: number; bottom: number; column: number; columns: number }
@@ -28,6 +28,23 @@ export function appointments(segments: Segment[]): Appointment[] {
     for (const other of group) other.columns = ends.length
   }
   return entries
+}
+
+// Short appointments have larger hit targets than their real durations.
+// Report actual clock times, but centre the label in the visible room
+// within the first hour so jumping to a long opening reveals its label.
+export function openingLabel(gap: Opening, entries: Appointment[]) {
+  const start = gap.start + Number(gap.afterReminder)
+  const end = gap.end
+  if (end === 1440 || end - start < 20) return
+  let top = start
+  let bottom = end
+  for (const entry of entries) {
+    if (entry.end <= gap.start) top = Math.max(top, entry.bottom)
+    if (entry.start >= end) bottom = Math.min(bottom, entry.top)
+  }
+  if (bottom - top < 20) return
+  return { start, end, center: Math.min((top + bottom) / 2, top + 30) }
 }
 
 export function minutesAt(value: string) {

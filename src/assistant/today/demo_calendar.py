@@ -7,6 +7,7 @@ and its reset no longer own that event. Never write to a connected calendar.
 from datetime import datetime
 
 from . import decision_notes
+from .findings import ScheduleChange
 
 
 def seed(db, changes):
@@ -83,7 +84,13 @@ def notices(db, at):
         yield (
             key,
             f"{title} moved from {clock(previous)} to {clock(revised)}.",
-            end,
+            ScheduleChange(
+                title=title,
+                previous_start=previous,
+                start=revised,
+                end=end,
+                received=received,
+            ),
             [
                 (
                     "Calendar change",

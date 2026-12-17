@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { clock, type Activity, type Morning, type MorningAction, type MorningItem } from '../core/day'
 import { deadline, dropTime, duration, hhmm, timeline, type Opening } from '../core/dayAgenda'
+import { conflict, minutesAt } from '../core/hourGrid'
 import { ActivityDeck } from './ActivityDeck'
 import { DAY_PRIMARY, DAY_QUIET } from './DayFields'
 import { ChevronIcon, RowChevronIcon } from './Icons'
@@ -10,6 +11,7 @@ import { PickTime } from './ScheduleActivity'
 type Change = (action: MorningAction) => void
 type Props = {
   morning: Morning; disabled: boolean; change: Change; onDrag: (busy: boolean) => void
+  initialMinute?: number
   openDetail?: (entry: MorningItem | Activity) => void
 }
 type Selection = { mode: 'drag' | 'pick'; id: string; revision: number; date: string }
@@ -108,12 +110,12 @@ function Row({ title, line, timing, children, drag, onEnd, open }: {
 }) {
   const trigger = {
     draggable: !!drag, onDragStart: drag, onDragEnd: onEnd,
-    className: `flex min-h-11 list-none items-center gap-2 @min-[30rem]:gap-3 [&::-webkit-details-marker]:hidden ${open ? 'py-3 @min-[26rem]:py-4 hover:bg-paper/75' : 'py-2.5 hover:text-ink-muted'} ${drag ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}`,
+    className: `flex min-h-11 list-none items-center gap-2 @min-[30rem]:gap-3 [&::-webkit-details-marker]:hidden ${open ? 'py-2.5 pointer-fine:hover:bg-paper/70' : 'py-2.5 hover:text-ink-muted'} ${drag ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}`,
   }
   const face = <>
     {drag && <Grip />}
     <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
-      <span className="min-w-0 text-message font-semibold text-balance">{title}</span>
+      <span className="min-w-0 text-message font-semibold text-pretty">{title}</span>
       {timing && <span className="whitespace-nowrap text-chip tabular-nums text-ink-muted @min-[26rem]:row-span-2 @min-[26rem]:text-row">{timing}</span>}
       <span className="col-span-2 text-chip text-ink-muted @min-[26rem]:col-span-1 @min-[26rem]:col-start-1 @min-[26rem]:text-row">{line}</span>
     </span>
@@ -210,10 +212,24 @@ function scrollAtEdges(pane: HTMLElement) {
   }
 }
 
-export function DayAgenda({ morning, disabled, change, onDrag, openDetail }: Props) {
+// Use the same confirmed start and candidate times as the activity detail
+// and picker. A candidate is a preview, never a scheduled calendar entry.
+function activityTiming(morning: Morning, idea: Activity) {
+  const { at, items, minutes_free: free } = morning
+  const now = minutesAt(at.slice(11, 16))
+  const fits = (start: number) => !conflict(at, items, start, idea.minutes, idea.expires_at)
+  if (idea.can_start && free != null && free >= idea.minutes && fits(now)) {
+    return <>Fits now · Finish at {clock(hhmm(now + idea.minutes))}</>
+  }
+  const slot = idea.slots.map(minutesAt).find(start => start > now && fits(start))
+  if (slot != null) return <>Later · {clock(hhmm(slot))} – {clock(hhmm(slot + idea.minutes))}</>
+  return idea.summary
+}
+
+export function DayAgenda({ morning, disabled, change, onDrag, openDetail, initialMinute }: Props) {
   const schedule = useRef<HTMLElement>(null)
   const [selection, setSelection] = useState<Selection>()
-  const free = morning.ideas.filter(i => !i.scheduled_at && !i.completed)
+  const free = morning.ideas.filter(i => !i.scheduled_at && !i.completed && (!i.expires_at || i.expires_at > morning.at))
   const date = morning.at.slice(0, 10)
   const selected = !disabled && selection?.revision === morning.revision && selection.date === date
     ? free.find(i => i.id === selection.id) : undefined
@@ -249,7 +265,7 @@ export function DayAgenda({ morning, disabled, change, onDrag, openDetail }: Pro
     return <Row title={idea.title} timing={idea.minutes + ' min'}
       open={openDetail && (() => openDetail(idea))}
       line={idea.id === 'bridge' && morning.phase === 'paused' && morning.exercise
-        ? `Paused on question ${morning.exercise.index + 1} of ${morning.exercise.total}` : idea.summary}
+        ? `Paused on question ${morning.exercise.index + 1} of ${morning.exercise.total}` : openDetail ? activityTiming(morning, idea) : idea.summary}
       drag={e => {
         if (disabled) { e.preventDefault(); return }
         e.dataTransfer.setData('application/x-splash-activity', idea.id)
@@ -261,7 +277,7 @@ export function DayAgenda({ morning, disabled, change, onDrag, openDetail }: Pro
     </Row>
   }
   return <>
-    {openDetail ? <HourGrid pane={schedule} morning={morning} drag={drag} place={place} open={openDetail} /> :
+    {openDetail ? <HourGrid initialMinute={initialMinute} pane={schedule} morning={morning} drag={drag} place={place} open={openDetail} /> :
     <section ref={schedule} data-day-timeline aria-labelledby="schedule">
       <h2 className="font-display text-title" id="schedule">Schedule</h2>
       <ol className="relative before:absolute before:start-[4.875rem] before:top-4 before:bottom-5 before:border-s before:border-ink-muted/35 @min-[26rem]:before:start-[5.75rem] mt-2">

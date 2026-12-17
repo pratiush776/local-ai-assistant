@@ -105,7 +105,20 @@ class Correction(Record):
     at: str
 
 
+class ScheduleChange(Record):
+    """Local calendar timestamps from one verified reschedule notice."""
+
+    title: str
+    previous_start: str
+    start: str
+    end: str
+    received: str
+
+
 class Finding(Record):
+    schedule_change: ScheduleChange | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     progress_question: bool = Field(default=False, exclude=True)
     linked_key: str | None = Field(default=None, exclude=True)
     correction: Correction | None = Field(default=None, exclude_if=lambda v: v is None)

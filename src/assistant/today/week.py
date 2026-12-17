@@ -24,7 +24,7 @@ from . import (
     public_study,
     research,
 )
-from .findings import Finding, Source, fingerprint
+from .findings import Finding, ScheduleChange, Source, fingerprint
 
 FIRST = date(2026, 12, 16)
 OPENING = time(8, 48)
@@ -212,11 +212,16 @@ def _finding(
     *,
     idea: str | None = None,
     revision: str = "",
+    schedule_change: ScheduleChange | None = None,
 ) -> Finding:
+    inputs: list[object] = [revision, summary, expiry, evidence]
+    if schedule_change:
+        inputs.append(schedule_change.model_dump())
     return Finding(
         kind=kind,
         id=key,
-        version=fingerprint([revision, summary, expiry, evidence]),
+        version=fingerprint(inputs),
+        schedule_change=schedule_change,
         summary=summary,
         expires_at=expiry,
         idea_id=idea,
@@ -279,8 +284,15 @@ def project(db, at: datetime, facts: dict, ready: bool, *, quiet: bool = False) 
     if not enabled(db):
         return {}
     findings = [
-        _finding("update", "rescheduled-" + key, summary, end, evidence)
-        for key, summary, end, evidence in demo_calendar.notices(db, at)
+        _finding(
+            "update",
+            "rescheduled-" + key,
+            summary,
+            change.end,
+            evidence,
+            schedule_change=change,
+        )
+        for key, summary, change, evidence in demo_calendar.notices(db, at)
     ]
     for event in facts["items"]:
         if (change := event.get("update")) and event["end"] > at.isoformat():

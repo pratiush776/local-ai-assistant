@@ -748,8 +748,13 @@ test('The Apps drawer grows from Splash and hands off to Mail without moving the
   await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await grown(page)
   const header = page.locator('[data-day-scroll] header').first()
-  await expect(header).toHaveAttribute('inert', '')
-  await expect(header).toHaveCSS('opacity', '0')
+  await expect(header).not.toHaveAttribute('inert', '')
+  await expect(header).toHaveCSS('opacity', '1')
+  const drawer = (await page.locator('.island-content').boundingBox())!
+  const welcome = (await header.getByRole('heading', { level: 1 }).boundingBox())!
+  const tabs = (await header.getByRole('tablist').boundingBox())!
+  expect(welcome.x + welcome.width).toBeLessThan(drawer.x)
+  expect(tabs.x).toBeGreaterThan(drawer.x + drawer.width)
   const from = await origin.jsonValue()
   expect(from.x).toBeCloseTo(start.splashX, 0)
   expect(from.y).toBeCloseTo(start.splashY, 0)
