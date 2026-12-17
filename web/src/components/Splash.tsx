@@ -40,10 +40,10 @@ export function Splash({ ref, away, working, fieldId }: Props) {
       aria-label="Open apps"
       title="Apps"
       aria-haspopup="menu"
-      aria-expanded={!!drawer.source}
+      aria-expanded={drawer.open}
       aria-hidden={away || undefined}
       tabIndex={away ? -1 : 0}
-      onClick={event => drawer.toggle('splash', event.currentTarget)}
+      onClick={event => drawer.toggle(event.currentTarget)}
       onPointerDown={press}
       data-state={state}
       data-away={away ? '' : undefined}

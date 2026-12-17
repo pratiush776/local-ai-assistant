@@ -102,8 +102,8 @@ describe('Practical Today', () => {
   it('opens on Overview with two tabs and explains a change without repeating the next card', () => {
     const html = draw()
     expect(html.match(/role="tab"/g)).toHaveLength(2)
-    expect(html).toMatch(/aria-selected="true"[^>]*>Overview</)
-    expect(html).toMatch(/aria-selected="false"[^>]*>Schedule</)
+    expect(html).toMatch(/aria-selected="true"[^>]*><svg[^>]*>.*?<\/svg>Overview</)
+    expect(html).toMatch(/aria-selected="false"[^>]*><svg[^>]*>.*?<\/svg>Schedule</)
     expect(html).toContain('Leave by')
     expect(html).toContain(finding.summary)
     expect(html).toContain('changed rooms')

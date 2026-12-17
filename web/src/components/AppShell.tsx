@@ -1,5 +1,5 @@
 import { useState, type RefObject } from 'react'
-import { APP_CLOSE_ID, APP_SWITCHER_ID, appName } from '../core/apps'
+import { APP_SWITCHER_ID } from '../core/apps'
 import type { EventFields } from '../core/calendar'
 import type { ChangeOutcome } from '../core/hand'
 import { emptyLine, tabAfterSearch, type TrailStop } from '../core/knowledge'
@@ -9,6 +9,7 @@ import { NEW_SPACE_ID, SPACES_HEADING, SPACES_TAB } from '../core/spaces'
 import { handFocusTo } from '../theme/panel'
 import type { ReminderFields } from '../core/reminders'
 import type {
+  AppId,
   AppTab,
   CalendarRow,
   DraftRow,
@@ -23,10 +24,9 @@ import type {
   Status,
 } from '../core/types'
 import { AppList, type ListFeed } from './AppList'
-import { AppSwitcher } from './AppsMenu'
+import { AppHeader } from './AppsMenu'
 import { CalendarRows } from './CalendarApp'
 import { ClockFace } from './ClockApp'
-import { CollapseIcon } from './Icons'
 import { KnowledgeLead, KnowledgeRows } from './KnowledgeApp'
 import { KnowledgeOpen, NewSpaceFromTab } from './KnowledgePage'
 import { MailOpen, MailRows, MailSearch } from './MailApp'
@@ -118,6 +118,7 @@ interface Props {
   onBack: () => void
   onTab: (tab: string) => void
   onSearch: (query: string) => void
+  onSwitch: (app: AppId) => void
   onClose: () => void
 }
 
@@ -164,6 +165,7 @@ export function AppShell({
   onBack,
   onTab,
   onSearch,
+  onSwitch,
   onClose,
 }: Props) {
   const list = { app: look.app, name, rows, tabs, chosen, more, failure, feed, onTab }
@@ -342,21 +344,7 @@ export function AppShell({
 
   return (
     <>
-      {/* The name sits in the middle column, between two of the close button's width. */}
-      <div className="grid shrink-0 grid-cols-[var(--spacing-11)_minmax(0,1fr)_var(--spacing-11)] items-center px-2 pt-2.5 @max-[32rem]:px-0.5 @max-[32rem]:pt-2">
-        <h2 className="col-start-2 flex justify-self-center">
-          <AppSwitcher app={look.app} />
-        </h2>
-        <button
-          type="button"
-          id={APP_CLOSE_ID}
-          aria-label={`Close ${appName(look.app)}`}
-          onClick={onClose}
-          className="col-start-3 flex size-11 cursor-pointer items-center justify-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
-        >
-          <CollapseIcon />
-        </button>
-      </div>
+      <AppHeader app={look.app} onSwitch={onSwitch} onClose={onClose} />
       {body}
       {/* Said as a file's reading ends, wherever Knowledge is in the island. */}
       {look.app === 'knowledge' && (

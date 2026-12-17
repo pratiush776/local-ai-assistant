@@ -153,6 +153,7 @@ function shell(app: string, options: Drawn = {}) {
       onBack={noop}
       onTab={noop}
       onSearch={noop}
+      onSwitch={noop}
       onClose={noop}
     />,
   )
@@ -203,7 +204,7 @@ describe('the shell', () => {
       expect(head).toContain('grid-cols-[var(--spacing-11)_minmax(0,1fr)_var(--spacing-11)]')
       expect(head).toMatch(
         new RegExp(
-          `<h2 class="col-start-2 [^"]*justify-self-center[^"]*"><button type="button"[^>]*aria-label="Switch app, current: ${name}"[^>]*aria-haspopup="menu".*${name}<svg.*</button></h2>`,
+          `<h2 class="col-start-2 [^"]*justify-self-center[^"]*"><button type="button"[^>]*aria-haspopup="menu"[^>]*aria-label="Switch app, current: ${name}".*${name}<svg.*</button></h2>`,
         ),
       )
       expect(head).toContain(`id="${APP_CLOSE_ID}" aria-label="Close ${name}"`)

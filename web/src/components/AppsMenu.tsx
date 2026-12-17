@@ -1,21 +1,27 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
-import { APP_SWITCHER_ID, APPS, appName } from '../core/apps'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react'
+import { Menu } from '@base-ui/react/menu'
+import { APP_CLOSE_ID, APP_SWITCHER_ID, APPS, appName } from '../core/apps'
 import type { AppId } from '../core/types'
 import { useShell } from '../services'
 import type { IslandPhase } from '../theme/island'
+import { POPUP_MOTION } from '../theme/motion'
 import { ROW_HOVER } from '../theme/panel'
+import { rem } from '../theme/rem'
+import { MENU_ITEM } from './ChatMenu'
 import { AppIcon, ChevronIcon, CollapseIcon, GridIcon, TickIcon } from './Icons'
 import { IslandScroll } from './Island'
-import { useIslandDismiss } from './islandDismiss'
+import { APPS_MENU, useIslandDismiss } from './islandDismiss'
 import { useDrawer } from './useDrawer'
+
+const marked = { [APPS_MENU]: '' }
 
 export function AppsButton({ size, onChoose }: { size: string; onChoose?: () => void }) {
   const drawer = useDrawer()
   return (
-    <button type="button" data-apps-menu="" aria-haspopup="menu" aria-expanded={!!drawer.source}
-      className={`flex cursor-pointer items-center gap-2 rounded-row px-3 text-start font-medium hover:text-ink-muted ${ROW_HOVER} aria-expanded:bg-tint pointer-fine:active:bg-tint ${size}`}
+    <button type="button" {...marked} aria-haspopup="menu" aria-expanded={drawer.open}
+      className={`flex cursor-pointer items-center gap-2 rounded-row px-3 text-start font-medium hover:text-ink-muted ${ROW_HOVER} pointer-fine:active:bg-tint ${size}`}
       onClick={event => {
-        drawer.toggle('sidebar', event.currentTarget)
+        drawer.toggle(event.currentTarget)
         onChoose?.()
       }}>
       <GridIcon />Apps
@@ -23,72 +29,169 @@ export function AppsButton({ size, onChoose }: { size: string; onChoose?: () => 
   )
 }
 
-export function AppSwitcher({ app }: { app: AppId }) {
-  const drawer = useDrawer()
-  const name = appName(app)
+/** How long a press dips a menu's button at least, in ms: the press motion's own (`--motion-press`). */
+const PRESS_MS = 100
+
+/**
+ * The press of a button that opens a menu, as every other button gives under a press: the
+ * menu opens as the press starts, which takes the button's `:active` away at once, so the
+ * press is drawn from the press itself (`data-dipped`, src/index.css). A pointer dips it
+ * until it is lifted, and for `PRESS_MS` at least, so a quick click shows it too; Enter or
+ * Space dips it once, for `PRESS_MS`.
+ */
+function useDip() {
+  const [dipped, setDipped] = useState(false)
+  // Ends the press drawn now.
+  const lift = useRef<(() => void) | null>(null)
+  useEffect(() => () => lift.current?.(), [])
+
+  function dip(untilUp: boolean) {
+    lift.current?.()
+    let held = untilUp
+    let shown = false
+    const end = () => {
+      clearTimeout(timer)
+      window.removeEventListener('pointerup', up, true)
+      window.removeEventListener('pointercancel', up, true)
+      lift.current = null
+      setDipped(false)
+    }
+    const up = () => {
+      held = false
+      if (shown) end()
+    }
+    const timer = window.setTimeout(() => {
+      shown = true
+      if (!held) end()
+    }, PRESS_MS)
+    if (untilUp) {
+      window.addEventListener('pointerup', up, true)
+      window.addEventListener('pointercancel', up, true)
+    }
+    lift.current = end
+    setDipped(true)
+  }
+
+  return {
+    'data-dipped': dipped ? '' : undefined,
+    onPointerDown: (event: PointerEvent) => {
+      if (event.button === 0) dip(true)
+    },
+    onKeyDown: (event: KeyboardEvent) => {
+      if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) dip(false)
+    },
+  }
+}
+
+type SwitcherProps = { app: AppId; onSwitch: (app: AppId) => void }
+type HeaderProps = { onClose: () => void } & (SwitcherProps | { app?: never; onSwitch?: never })
+
+/** The drawer uses the same title, close control and fold geometry as every app.
+ * Only an open app has a switcher. */
+export function AppHeader({ app, onSwitch, onClose }: HeaderProps) {
+  const press = useDip()
+  const title = (
+    <span data-island-title="" className={`flex min-h-8 items-center gap-2 rounded-full bg-ink ps-3 text-chip font-semibold text-paper outline-offset-2 outline-ink group-focus-visible:outline-2 @max-[32rem]:min-h-7 @max-[32rem]:text-meta ${app ? 'pe-2.5' : 'pe-3'}`}>
+      {app ? <><AppIcon app={app} />{appName(app)}<ChevronIcon /></> : <><GridIcon />Apps</>}
+    </span>
+  )
   return (
-    <button type="button" id={APP_SWITCHER_ID} aria-label={`Switch app, current: ${name}`}
-      aria-haspopup="menu" aria-expanded={!!drawer.source}
-      onClick={event => drawer.toggle('switch', event.currentTarget)}
-      className="group flex min-h-11 cursor-pointer items-center rounded-full outline-none">
-      <span data-island-title="" className="flex min-h-8 items-center gap-2 rounded-full bg-ink ps-3 pe-2.5 text-chip font-semibold text-paper outline-offset-2 outline-ink group-focus-visible:outline-2 @max-[32rem]:min-h-7 @max-[32rem]:text-meta">
-        <AppIcon app={app} />{name}<ChevronIcon />
-      </span>
-    </button>
+    <div className="grid shrink-0 grid-cols-[var(--spacing-11)_minmax(0,1fr)_var(--spacing-11)] items-center px-2 pt-2.5 @max-[32rem]:px-0.5 @max-[32rem]:pt-2">
+      <h2 className="col-start-2 flex justify-self-center">
+        {app ? (
+          <Menu.Root>
+            <Menu.Trigger {...press} id={APP_SWITCHER_ID} aria-label={`Switch app, current: ${appName(app)}`}
+              className="group flex min-h-11 cursor-pointer items-center rounded-full outline-none">
+              {title}
+            </Menu.Trigger>
+            {/* The menu and its dismissal layer belong to this Island. An outside
+                press closes the menu first, keeping the current app in place. */}
+            <Menu.Portal {...marked}>
+              <AppChoices app={app} onSwitch={onSwitch} />
+            </Menu.Portal>
+          </Menu.Root>
+        ) : title}
+      </h2>
+      <button type="button" id={app ? APP_CLOSE_ID : undefined}
+        aria-label={app ? `Close ${appName(app)}` : 'Close apps'} onClick={onClose}
+        className="col-start-3 flex size-11 cursor-pointer items-center justify-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink">
+        <CollapseIcon />
+      </button>
+    </div>
   )
 }
 
-/** Three columns, with the second row centred. Keep a single tab stop and
- * let arrows move between tiles. Enter and Space use native button clicks. */
+// Measure the page's current rem only while the popup is mounted.
+function AppChoices({ app, onSwitch }: SwitcherProps) {
+  return (
+    <Menu.Positioner side="bottom" align="center" sideOffset={() => rem(0.25)} collisionPadding={rem(0.75)}>
+      <Menu.Popup {...marked} className={`flex max-h-(--available-height) w-44 flex-col overflow-y-auto rounded-row border border-rule bg-paper py-1 text-ink ${POPUP_MOTION}`}>
+        <Menu.RadioGroup value={app} onValueChange={(chosen: AppId) => {
+          if (chosen !== app) onSwitch(chosen)
+        }}>
+          <Menu.GroupLabel className="px-4 pt-1.5 pb-1 text-label text-ink-muted">Apps</Menu.GroupLabel>
+          {APPS.map(item => (
+            <Menu.RadioItem key={item.id} value={item.id} closeOnClick className={MENU_ITEM}>
+              <AppIcon app={item.id} />
+              {item.name}
+              <Menu.RadioItemIndicator className="ms-auto flex"><TickIcon /></Menu.RadioItemIndicator>
+            </Menu.RadioItem>
+          ))}
+        </Menu.RadioGroup>
+      </Menu.Popup>
+    </Menu.Positioner>
+  )
+}
+
+/** The launcher has no selected app. A single tab stop follows keyboard focus.
+ * Use the actual tile positions so arrow navigation follows the responsive grid. */
 export function AppGrid({ current, onChoose, phase }: {
   current?: AppId
   onChoose: (app: AppId) => void
   phase: IslandPhase
 }) {
   const drawer = useDrawer()
-  const switching = drawer.source === 'switch'
   const menu = useRef<HTMLDivElement>(null)
-  const initial = switching ? Math.max(0, APPS.findIndex(app => app.id === current)) : 0
-  const [focused, setFocused] = useState(initial)
+  const [focused, setFocused] = useState(0)
   useLayoutEffect(() => {
-    if (phase !== 'open') return
-    menu.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus({ preventScroll: true })
+    if (phase === 'open') menu.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus({ preventScroll: true })
   }, [phase])
 
-  function navigate(event: KeyboardEvent, index: number) {
-    const count = APPS.length
+  function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const items = Array.from(menu.current?.querySelectorAll('button') ?? [])
+    const count = items.length
+    if (!count) return
+    const secondRow = items.findIndex(item => item.offsetTop !== items[0].offsetTop)
+    const previous = (index + count - 1) % count
+    const next = (index + 1) % count
+    // In two rows either vertical direction crosses to the other row.
+    const across = index < secondRow ? Math.min(index + secondRow, count - 1) : index - secondRow
     const target = {
       Home: 0, End: count - 1,
-      ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count,
-      ArrowDown: index < 3 ? Math.min(index + 3, count - 1) : index - 3,
-      ArrowUp: index >= 3 ? index - 3 : Math.min(index + 3, count - 1),
+      ArrowLeft: previous, ArrowRight: next,
+      ArrowUp: secondRow === -1 ? previous : across,
+      ArrowDown: secondRow === -1 ? next : across,
     }[event.key]
     if (target === undefined) return
     event.preventDefault()
-    menu.current?.querySelectorAll('button')[target]?.focus()
+    items[target].focus()
   }
   return (
     <>
-      <div className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center px-2 pt-2">
-        <h2 data-island-title="" className="col-start-2 flex items-center gap-2 rounded-full px-3 py-1.5 font-display text-title"><GridIcon />Apps</h2>
-        <button type="button" className="flex size-11 cursor-pointer items-center justify-center justify-self-end rounded-full text-ink-muted hover:bg-tint hover:text-ink"
-          aria-label="Close apps" onClick={() => drawer.close(true)}><CollapseIcon /></button>
-      </div>
+      <AppHeader onClose={() => drawer.close(true)} />
       <IslandScroll className="overscroll-contain">
-        <div ref={menu} role="menu" aria-label="Apps" className="grid grid-cols-6 gap-y-1 px-2 pt-1 pb-2 @min-[24rem]:px-5">
+        <div ref={menu} role="menu" aria-label="Apps" className="grid grid-cols-6 gap-y-1 px-2 pt-1 pb-1 @min-[30rem]:grid-cols-5 @min-[30rem]:px-3">
           {APPS.map(({ id, name }, index) => (
-            <button key={id} type="button" role={switching ? 'menuitemradio' : 'menuitem'}
-              aria-checked={switching ? current === id : undefined}
+            <button key={id} type="button" role="menuitem"
               tabIndex={focused === index ? 0 : -1} onFocus={() => setFocused(index)}
               onKeyDown={event => navigate(event, index)}
               onClick={() => {
                 drawer.close(current === id)
                 if (current !== id) onChoose(id)
               }}
-              className={`group col-span-2 flex min-w-0 cursor-pointer flex-col items-center justify-center gap-2 rounded-card py-3 text-chip font-semibold hover:bg-ink/10 focus-visible:-outline-offset-2 @min-[24rem]:text-row ${index === 3 ? 'col-start-2' : ''}`}>
-              <span className="relative grid size-13 place-items-center rounded-[1.1rem] bg-ink text-paper motion-safe:transition-transform motion-safe:group-hover:-translate-y-0.5 [&>svg]:size-6 @min-[24rem]:size-15 @min-[24rem]:[&>svg]:size-7">
+              className="group col-span-2 flex min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-row py-2 text-meta font-medium transition-colors hover:bg-tint focus-visible:-outline-offset-2 @max-[30rem]:nth-4:col-start-2 @min-[30rem]:col-span-1">
+              <span className="grid size-9 place-items-center rounded-row bg-ink/10 text-ink motion-safe:transition-colors group-hover:bg-ink group-hover:text-paper [&>svg]:size-4.5">
                 <AppIcon app={id} />
-                {id === current && <span className="absolute -end-1 -bottom-1 grid size-5 place-items-center rounded-full border-2 border-ink bg-paper text-ink"><TickIcon /></span>}
               </span>
               {name}
             </button>

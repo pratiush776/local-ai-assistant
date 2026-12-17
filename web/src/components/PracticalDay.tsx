@@ -6,6 +6,7 @@ import { DayDetails, EventTime, type DayEntry } from './DayDetails'
 import { AppIcon, RowChevronIcon } from './Icons'
 import { PickTime } from './ScheduleActivity'
 import { dayPrompt, useDayIsland } from './dayNotices'
+import { useDrawer } from './useDrawer'
 
 type Props = { heading: ReactNode; footer: ReactNode; morning: Morning; disabled: boolean; change: (action: MorningAction) => void }
 type Open = (entry: DayEntry) => void
@@ -252,6 +253,7 @@ function entryKey(entry: DayEntry) {
 
 export function PracticalDay({ heading, footer, morning, disabled, change }: Props) {
   const { setBusy, viewRequest, showPanel, recordChatOpen } = useDayIsland()
+  const drawer = useDrawer()
   const id = useId()
   const [tab, setTab] = useState<typeof tabs[number]>('Overview')
   const [selection, select] = useState<{ revision: number; key: string; mode: 'detail' | 'pick' }>()
@@ -294,12 +296,16 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
   }
   return (
     <div className="flex h-full min-w-0 flex-col wrap-anywhere">
-      <header className="flex shrink-0 flex-col items-center gap-3 text-center @min-[34rem]:gap-5 [@media(max-height:44rem)]:gap-3">
+      {/* The launcher covers the welcome and part of the tabs. Keep their
+          space so the brief stays still, and skip covered controls on Tab. */}
+      <header inert={drawer.open} className="flex shrink-0 flex-col items-center gap-3 text-center inert:opacity-0 motion-safe:transition-opacity motion-safe:duration-(--motion-fast) @min-[34rem]:gap-4 [@media(max-height:44rem)]:gap-3">
         {heading}
-        <div role="tablist" aria-label="Today" className="grid max-w-full grid-cols-2 gap-1 rounded-full bg-ink/[.065] p-1">
+        <div role="tablist" aria-label="Today" className="relative isolate grid max-w-full grid-cols-2">
+          <span aria-hidden="true"
+            className={`pointer-events-none absolute inset-y-1 start-0 -z-10 w-1/2 rounded-full bg-ink motion-safe:transition-transform motion-safe:duration-(--motion-base) motion-safe:ease-out ${tab === 'Schedule' ? 'translate-x-full' : ''}`} />
           {tabs.map(name => <button type="button" role="tab" key={name} id={id + name}
             aria-controls={id} aria-selected={tab === name} tabIndex={tab === name ? 0 : -1}
-            className="min-h-11 min-w-0 cursor-pointer rounded-full px-5 text-row font-semibold text-ink-muted hover:text-ink aria-selected:bg-(--segment) aria-selected:text-ink aria-selected:inset-ring aria-selected:inset-ring-ink/5 @min-[34rem]:px-7"
+            className="flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3.5 text-chip font-semibold text-ink-muted hover:text-ink aria-selected:text-paper motion-safe:transition-colors motion-safe:duration-(--motion-fast) @min-[34rem]:px-4"
             onClick={() => changeTab(name)} onKeyDown={event => {
               const { key } = event
               if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(key)) return
@@ -308,6 +314,11 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
               changeTab(target)
               document.getElementById(id + target)?.focus()
             }}>
+            {name === 'Overview' ? (
+              <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                <path d="M2.5 3.5h11M2.5 8h11M2.5 12.5h6.5" />
+              </svg>
+            ) : <AppIcon app="calendar" />}
             {name}
           </button>)}
         </div>

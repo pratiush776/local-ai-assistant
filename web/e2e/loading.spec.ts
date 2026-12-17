@@ -129,7 +129,7 @@ async function pressDown(page: Page, button: Locator) {
   await page.mouse.down()
 }
 
-test.describe('Apps drawer controls', () => {
+test.describe('Apps drawer and title switcher controls', () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: HEIGHT })
   })
@@ -168,9 +168,10 @@ test.describe('Apps drawer controls', () => {
     await openMail(page)
     const switcher = island(page).getByRole('button', { name: 'Switch app, current: Mail' })
     await pressDown(page, switcher)
+    await expect(page.getByRole('menuitemradio', { name: 'Mail' })).toBeVisible()
     await expect.poll(() => scaleOf(switcher)).toBe('0.97')
     await page.mouse.up()
-    await expect(page.getByRole('menuitemradio', { name: 'Mail' })).toBeFocused()
+    await expect(page.getByRole('menuitemradio', { name: 'Mail' })).toBeChecked()
     await page.keyboard.press('Escape')
     await expect(switcher).toBeFocused()
     await expect.poll(() => scaleOf(switcher)).toBe('none')
@@ -191,18 +192,22 @@ test.describe('Apps drawer controls', () => {
     expect(after.y).toBeCloseTo(before.y, 0)
   })
 
-  test('where motion is reduced, neither drawer trigger animates its press', async ({ page }) => {
+  test('reduced motion removes press animations and keeps the switcher at full size', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await openMail(page)
-    for (const button of [
-      page.getByRole('button', { name: 'Apps', exact: true }),
-      island(page).getByRole('button', { name: 'Switch app, current: Mail' }),
-    ]) {
+    const triggers = [
+      [page.getByRole('button', { name: 'Apps', exact: true }), 'menuitem'],
+      [island(page).getByRole('button', { name: 'Switch app, current: Mail' }), 'menuitemradio'],
+    ] as const
+    for (const [button, role] of triggers) {
       await pressDown(page, button)
       await expect(button).toHaveCSS('transition-duration', '0s')
+      if (role === 'menuitemradio') {
+        await expect(page.getByRole('menuitemradio', { name: 'Mail' })).toBeVisible()
+        expect(await scaleOf(button)).toBe('none')
+      }
       await page.mouse.up()
-      await expect(page.getByRole('menu', { name: 'Apps' })).toBeVisible()
-      await expect(page.getByRole('menu').locator('[tabindex="0"]')).toBeFocused()
+      await expect(page.getByRole('menu').getByRole(role, { name: 'Mail' })).toBeVisible()
       await page.keyboard.press('Escape')
       await expect(page.getByRole('menu')).toHaveCount(0)
       await expect(button).toBeFocused()

@@ -86,13 +86,6 @@
   color-scheme: dark;
 }
 
-:root {
-  --segment: var(--paper);
-}
-[data-theme='dark'] {
-  --segment: var(--island);
-}
-
 /* Tailwind's own palette is cleared, so only these eleven names exist as colour utilities. */
 @theme inline {
   --color-*: initial;

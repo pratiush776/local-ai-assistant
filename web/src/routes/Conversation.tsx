@@ -93,7 +93,7 @@ function ConversationView({ threadId }: { threadId: string }) {
   const splash = useRef<HTMLElement>(null)
   // What is on the screen, for a message (ChatApp); `null` while no app is drawn.
   const screen = useRef<(() => Screen | null) | null>(null)
-  const { phase, shown, folded, unfolding, island } = useIsland(look ?? (drawer.source ? DRAWER : null), splash)
+  const { phase, shown, folded, unfolding, island } = useIsland(look ?? (drawer.open ? DRAWER : null), splash)
 
   // Open pressed on a turn's line, or in a source's panel: once the island is open on what
   // it opened, the focus is on the app's name there, so a screen reader says the island and
@@ -369,7 +369,7 @@ function ConversationView({ threadId }: { threadId: string }) {
           phase={phase}
           unfolding={unfolding}
           folded={folded}
-          drawer={shown.app === 'drawer' || (!!drawer.source && phase === 'open')}
+          drawer={shown.app === 'drawer' || (drawer.open && phase === 'open')}
           label={shown.app === 'drawer' ? 'Apps' : appName(shown.app)}
           fits={fitsContent(shown.app)}
         >

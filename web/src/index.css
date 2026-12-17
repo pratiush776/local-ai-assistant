@@ -190,6 +190,12 @@
   .chat-row:has(> a:active) {
     scale: 0.97;
   }
+  /* The app menu opens on pointer down, before :active can paint. */
+  @media (prefers-reduced-motion: no-preference) {
+    button[data-dipped] {
+      scale: 0.97;
+    }
+  }
   /* A hover colour eases in. Only the element under the pointer takes it, so switching the
      theme still changes every colour at once. */
   @media (hover: hover) {
@@ -734,7 +740,7 @@
     }
   }
   .island-wrap[data-drawer] {
-    --island-inset: max(0rem, 50% - 15rem);
+    --island-inset: max(0rem, 50% - 16.5rem);
     --island-floor: 0rem;
     --island-cap: min(72dvh, 100dvh - 11rem);
   }

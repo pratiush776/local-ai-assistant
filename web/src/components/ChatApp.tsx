@@ -8,7 +8,7 @@ import { loadedLine } from '../core/lists'
 import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../core/looks'
 import { MAIL_BACK_ID, DraftAnswers, mailRowId, type Leaving } from '../core/mail'
 import { doneChanging } from '../core/reminders'
-import type { KnowledgeRow, OpenDraft, OpenEmail, OpenItem, Ref, Row, Screen } from '../core/types'
+import type { AppId, KnowledgeRow, OpenDraft, OpenEmail, OpenItem, Ref, Row, Screen } from '../core/types'
 import { appsQuery, awayQuery, itemQuery, itemsQuery, rowsOf, useLiveTurn, useServices, useShell, waitingQuery } from '../services'
 import type { IslandPhase } from '../theme/island'
 import { handFocusTo } from '../theme/panel'
@@ -341,8 +341,17 @@ export function ChatApp({
       appName(look.app),
   )
 
+  // Both the title menu and the launcher must ask before leaving a changed draft.
+  function switchApp(app: AppId) {
+    const go = () => {
+      refocus.current = true
+      openApp(app)
+    }
+    if (!leavingRef.current?.(go)) go()
+  }
+
   const drawer = useDrawer()
-  const choosing = !!drawer.source && phase === 'open'
+  const choosing = drawer.open && phase === 'open'
   useIslandDismiss(island, phase, focus => {
     if (choosing) drawer.close(focus !== null)
     else show(null, focus)
@@ -351,15 +360,7 @@ export function ChatApp({
   return (
     // Gmail's own question about a draft's send is answered from the draft's foot (MailDrafts).
     <DraftAnswers.Provider value={(draft, answer) => changeDraft(draft, 'send_answer', undefined, answer)}>
-      {choosing && <AppGrid current={look.app} phase={phase}
-        onChoose={(app) => {
-          const go = () => {
-            refocus.current = true
-            openApp(app)
-          }
-          if (!leavingRef.current?.(go)) go()
-        }}
-      />}
+      {choosing && <AppGrid current={look.app} phase={phase} onChoose={switchApp} />}
       {/* Retain edits, selection and scroll position when dismissing the drawer. */}
       <div className="contents" hidden={choosing}>
         <AppShell
@@ -412,6 +413,7 @@ export function ChatApp({
             const from = 'tab' in look.list ? look.list.tab : 'q' in look.list ? look.list.from : null
             show({ ...look, list: { q, from }, open: null }, null)
           }}
+          onSwitch={switchApp}
           onClose={() => show(null, MESSAGE_FIELD_ID)}
         />
       </div>

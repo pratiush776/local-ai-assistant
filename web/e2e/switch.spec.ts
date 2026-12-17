@@ -25,7 +25,7 @@ async function openApp(page: Page, name: string) {
   await page.getByRole('menuitem', { name }).click()
 }
 
-/** Another app from the drawer opened by the current app's name, by mouse. */
+/** Another app from the popup under the current app's name, by mouse. */
 async function switchTo(page: Page, from: string, to: string) {
   await island(page, from).getByRole('button', { name: `Switch app, current: ${from}` }).click()
   await page.getByRole('menuitemradio', { name: to }).click()
@@ -494,7 +494,7 @@ test.describe('on a phone', () => {
   })
 })
 
-test('reduced motion fades through Splash’s eyes and snaps between app and drawer sizes', async ({ page }) => {
+test('reduced motion switches directly between app sizes through a fade with Splash’s eyes', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await frameTools(page)
   await openNewChat(page)
@@ -505,7 +505,7 @@ test('reduced motion fades through Splash’s eyes and snaps between app and dra
   await recordFrames(page)
   await island(page, 'Mail').getByRole('button', { name: 'Switch app, current: Mail' }).click()
   await settled(page)
-  const drawer = await islandBox(page)
+  sameBox(await islandBox(page), mail, 'the title popup leaves the app in place')
   await page.getByRole('menuitemradio', { name: 'Reminders' }).click()
   await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
   const fading = await timings(page)
@@ -518,25 +518,25 @@ test('reduced motion fades through Splash’s eyes and snaps between app and dra
   const frames = (await framesOf(page)).filter((frame): frame is Frame => frame !== null)
   // In between, a frame of the eyes alone: the app gone, Splash's eyes shown.
   expect(frames.some((frame) => frame.phase === 'pill' && frame.content === 0 && frame.eyes > 0)).toBe(true)
-  // Each of the three views has its own size. There is no movement between those sizes.
+  // Only the two apps contribute sizes. The compact popup never resizes the island.
   const reminders = await islandBox(page)
   expect(frames.some((frame) => frame.clipping)).toBe(false)
   for (const side of ['width', 'height'] as const) {
     const sizes = (boxes: Array<Frame | Box>) => new Set(boxes.map((box) => Math.round(box[side])))
-    expect(sizes(frames), side).toEqual(sizes([mail, drawer, reminders]))
+    expect(sizes(frames), side).toEqual(sizes([mail, reminders]))
   }
 })
 
-test('chosen by keyboard from the app drawer, the focus is on the new app’s name once it has opened', async ({ page }) => {
+test('chosen by keyboard from the popup under the app’s name, the focus is on the new app’s name once it has opened', async ({ page }) => {
   await openNewChat(page)
   await openApp(page, 'Mail')
   await grown(page)
   await island(page, 'Mail').getByRole('button', { name: 'Switch app, current: Mail' }).focus()
   await page.keyboard.press('Enter')
-  const menu = wrap(page).getByRole('menu', { name: 'Apps' })
+  const menu = page.getByRole('menu')
   await expect(menu.getByRole('menuitemradio')).toHaveCount(5)
   await expect(menu.getByRole('menuitemradio', { name: 'Mail' })).toBeFocused()
-  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowDown')
   await expect(page.getByRole('menuitemradio', { name: 'Reminders' })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')

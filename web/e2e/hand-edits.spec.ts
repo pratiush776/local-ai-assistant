@@ -425,12 +425,19 @@ test('leaving a draft with changes not saved asks once: Keep editing stays, Disc
   await page.keyboard.press('Escape')
   await expect(field(page, 'Body')).toHaveValue('Changed my mind.')
 
-  // Choosing another app from the drawer asks before dropping the edit.
-  await button(page, 'Switch app, current: Mail').click()
-  await page.getByRole('menuitemradio', { name: 'Clock' }).click()
-  await expect(button(page, 'Keep editing')).toBeFocused()
-  await button(page, 'Keep editing').click()
-  await expect(field(page, 'Body')).toHaveValue('Changed my mind.')
+  // Either way of switching apps asks before dropping the edit.
+  for (const source of ['title', 'sidebar']) {
+    if (source === 'title') {
+      await button(page, 'Switch app, current: Mail').click()
+      await page.getByRole('menuitemradio', { name: 'Clock' }).click()
+    } else {
+      await page.getByRole('button', { name: 'Apps', exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Clock' }).click()
+    }
+    await expect(button(page, 'Keep editing')).toBeFocused()
+    await button(page, 'Keep editing').click()
+    await expect(field(page, 'Body')).toHaveValue('Changed my mind.')
+  }
 
   await back(page).click()
   await button(page, 'Discard').click()

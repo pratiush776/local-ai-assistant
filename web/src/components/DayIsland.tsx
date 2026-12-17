@@ -359,16 +359,16 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
   const topic = morning?.findings?.find(f => findingKey(f, morning.revision) === selected)
   const { notice, offeredId, dismissNotice } = useNotice({
     morning, receipt, change, disabled, onView: setViewRequest,
-    suspended: busy || !!topic || !!panel || !!drawer.source || !!look || !!unavailable,
+    suspended: busy || !!topic || !!panel || drawer.open || !!look || !!unavailable,
   })
 
   // One surface grows from Splash. Changing between the day and an app uses
   // the same fold as switching apps. A day panel stays mounted under the app.
   const day = !unavailable && !panel?.closing && (topic || panel || notice)
-  const { island, phase, shown, folded, unfolding } = useIsland(look ?? (drawer.source ? DRAWER : day ? TODAY_PANEL : null), home)
+  const { island, phase, shown, folded, unfolding } = useIsland(look ?? (drawer.open ? DRAWER : day ? TODAY_PANEL : null), home)
   const away = phase !== 'closed'
   const app = !away || shown?.app === 'today' ? null : shown
-  const covered = !!look || !!app || !!drawer.source || !!unavailable
+  const covered = !!look || !!app || drawer.open || !!unavailable
   const active = !covered && phase === 'open'
 
   // Only an explicit close waits for the fade. Revoked evidence and changed
@@ -421,7 +421,7 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
       {(away || opened.length > 0) && (
         <div data-day-overlay="" className="pointer-events-none absolute inset-0 z-20" hidden={!away}>
           <Island ref={island} phase={phase} unfolding={unfolding} folded={folded}
-            drawer={app?.app === 'drawer' || (!!app && !!drawer.source && phase === 'open')}
+            drawer={app?.app === 'drawer' || (!!app && drawer.open && phase === 'open')}
             label={app?.app === 'drawer' ? 'Apps' : app ? appName(app.app) : topic ? 'Ask Splash' : panel?.label ?? 'Today'}
             fits={!app || fitsContent(app.app)} day={!app}>
             {app?.app === 'drawer' && <DrawerIsland island={island} phase={phase} />}

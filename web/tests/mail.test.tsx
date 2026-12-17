@@ -92,6 +92,7 @@ function mail(options: Drawn = {}) {
       onBack={noop}
       onTab={noop}
       onSearch={noop}
+      onSwitch={noop}
       onClose={noop}
     />,
   )

@@ -452,11 +452,7 @@ async function framesOfNextMenu(page: Page, open: () => Promise<void>) {
   return page.evaluate(() => (window as unknown as { frames: { opacity: number; scale: number }[] }).frames)
 }
 
-test('chat options grow and fade from the button, with a simple fade where motion is reduced', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: HEIGHT })
-  const open = () => page.getByRole('navigation', { name: 'Conversations' })
-    .getByRole('button', { name: 'Chat options' }).first().click()
-  await openNewChat(page)
+async function checkPopupMotion(page: Page, open: () => Promise<void>) {
   const frames = await framesOfNextMenu(page, open)
   expect(frames[0]!.opacity).toBeLessThan(0.5)
   expect(frames[0]!.scale).toBeLessThan(0.99)
@@ -471,6 +467,23 @@ test('chat options grow and fade from the button, with a simple fade where motio
   expect(reduced[0]!.opacity).toBeLessThan(0.5)
   expect(reduced.some((frame) => frame.opacity > 0.05 && frame.opacity < 0.95)).toBe(true)
   expect(reduced.at(-1)!.opacity).toBe(1)
+}
+
+test('chat options grow and fade from the button, with a simple fade where motion is reduced', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: HEIGHT })
+  await openNewChat(page)
+  await checkPopupMotion(page, () =>
+    page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: 'Chat options' }).first().click(),
+  )
+})
+
+test('the switcher popup grows from the app title and only fades with reduced motion', async ({ page }) => {
+  await openNewChat(page)
+  await openApp(page, 'Mail')
+  await grown(page)
+  await checkPopupMotion(page, () =>
+    island(page, 'Mail').getByRole('button', { name: 'Switch app, current: Mail' }).click(),
+  )
 })
 
 test('screenshots: long lists, the end of a list, the sidebar hovered, the Apps menu opening, at 640, 390 and 1280', async ({ page }) => {

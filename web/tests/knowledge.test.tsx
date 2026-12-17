@@ -135,6 +135,7 @@ function front(rows: KnowledgeRow[], list: ListName = { tab: 'all' }) {
       onBack={noop}
       onTab={noop}
       onSearch={noop}
+      onSwitch={noop}
       onClose={noop}
     />,
   )

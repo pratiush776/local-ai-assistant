@@ -2,13 +2,11 @@ import { createContext, useContext, useState } from 'react'
 import { useLocation } from 'react-router'
 
 export const DRAWER = { app: 'drawer' } as const
-type Source = 'sidebar' | 'splash' | 'switch'
-type Trigger = { source: Source; button: HTMLElement }
 export const DrawerContext = createContext<{
-  source?: Source
-  toggle: (source: Source, button: HTMLElement) => void
+  open: boolean
+  toggle: (button: HTMLElement) => void
   close: (restore: boolean) => void
-}>({ toggle() {}, close() {} })
+}>({ open: false, toggle() {}, close() {} })
 
 export const useDrawer = () => useContext(DrawerContext)
 
@@ -16,7 +14,7 @@ export const useDrawer = () => useContext(DrawerContext)
  * Keep its state local to this visit, including when a message opens a new chat. */
 export function useAppDrawer() {
   const { key } = useLocation()
-  const [trigger, setTrigger] = useState<(Trigger & { key: string }) | null>(null)
+  const [trigger, setTrigger] = useState<{ button: HTMLElement; key: string } | null>(null)
   if (trigger && trigger.key !== key) setTrigger(null)
   function close(restore: boolean) {
     setTrigger(null)
@@ -28,9 +26,9 @@ export function useAppDrawer() {
       })
     }
   }
-  function toggle(source: Source, button: HTMLElement) {
+  function toggle(button: HTMLElement) {
     if (trigger) close(false)
-    else setTrigger({ source, button, key })
+    else setTrigger({ button, key })
   }
-  return { source: trigger?.source, toggle, close }
+  return { open: !!trigger, toggle, close }
 }

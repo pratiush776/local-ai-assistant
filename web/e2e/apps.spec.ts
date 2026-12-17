@@ -200,7 +200,27 @@ test('the sidebar drawer switches apps in the same island and preserves the curr
   await expect(page.locator('.splash')).toHaveAttribute('data-away', '')
   const done = reminders.getByRole('button', { name: 'Done', exact: true })
   await done.click()
-  await openApp(page, 'Reminders')
+
+  // The grid is always a launcher. Only the app title's popup marks the current app.
+  const titleStyle = () => page.locator('.island [data-island-title]:visible').evaluate((title) => {
+    const style = getComputedStyle(title)
+    return [style.fontFamily, style.fontSize, style.fontWeight, style.color, style.backgroundColor]
+  })
+  const remindersTitle = await titleStyle()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
+  const drawer = page.locator('.island-wrap').getByRole('menu', { name: 'Apps' })
+  const tiles = drawer.getByRole('menuitem')
+  await expect(tiles).toHaveCount(5)
+  const tops = await tiles.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().top))
+  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1)
+  await expect(drawer.locator('[aria-checked], [aria-current], [aria-pressed], [aria-selected]')).toHaveCount(0)
+  await expect(tiles.locator('svg')).toHaveCount(5)
+  const icon = await tiles.first().locator('svg').boundingBox()
+  expect(icon!.width).toBeLessThanOrEqual(20)
+  expect((await tiles.first().boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  await expect(page.locator('.island-wrap').getByRole('heading', { name: 'Apps' })).toBeVisible()
+  expect(await titleStyle()).toEqual(remindersTitle)
+  await drawer.getByRole('menuitem', { name: 'Reminders' }).click()
   await expect(done).toHaveAttribute('aria-pressed', 'true')
   expect(await shell!.evaluate(element => element.isConnected)).toBe(true)
   const phases = await phasesSeen(page)
@@ -222,7 +242,7 @@ test('the narrow Apps grid follows its visual rows and columns from the keyboard
     return { left, right, top, width, height }
   }))
   const columns = boxes.findIndex(box => box.top > boxes[0].top + 1)
-  expect(columns).toBeGreaterThan(1)
+  expect(columns).toBe(3)
   for (const box of boxes) {
     expect(box.left).toBeGreaterThanOrEqual(0)
     expect(box.right).toBeLessThanOrEqual(375)
@@ -494,8 +514,17 @@ test('the app’s name switches app: its menu lists the five, the open one ticke
   await grown(page)
   await watchPhases(page)
 
-  await switcher(page, 'Mail').click()
-  const items = page.locator('.island-wrap').getByRole('menu', { name: 'Apps' }).getByRole('menuitemradio')
+  const title = switcher(page, 'Mail')
+  const button = (await title.boundingBox())!
+  await title.click()
+  const popup = page.getByRole('menu')
+  const items = popup.getByRole('menuitemradio')
+  await expect(popup).toHaveCSS('opacity', '1')
+  const menu = (await popup.boundingBox())!
+  expect(menu.y).toBeGreaterThanOrEqual(button.y + button.height - 1)
+  expect(Math.abs(menu.x + menu.width / 2 - button.x - button.width / 2)).toBeLessThan(2)
+  await expect(page.locator('.island-wrap [role="menu"]')).toHaveCount(0)
+  await expect(page.getByRole('menuitem')).toHaveCount(0)
   await expect(items).toHaveText(['Mail', 'Reminders', 'Calendar', 'Clock', 'Knowledge'])
   expect(await items.evaluateAll((all) => all.map((item) => item.getAttribute('aria-checked')))).toEqual([
     'true',
@@ -510,8 +539,7 @@ test('the app’s name switches app: its menu lists the five, the open one ticke
   await expect(switcher(page, 'Mail')).toBeFocused()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
 
-  // Another: as the chats panel's Apps menu opens one, with no close; the island folds
-  // into the pill and opens out of it with the new app.
+  // A different choice folds the existing island into its title and opens the next app.
   await switcher(page, 'Mail').click()
   await page.getByRole('menuitemradio', { name: 'Reminders' }).click()
   await expect(island(page, 'Reminders').getByText('Call the dentist', { exact: true })).toBeVisible()
@@ -521,19 +549,28 @@ test('the app’s name switches app: its menu lists the five, the open one ticke
   expect(sent).toEqual([])
 })
 
-test('outside the switcher the first press restores the same app and the second closes the island', async ({ page }) => {
+test('outside the switcher the first press keeps the same app and the second closes the island', async ({ page }) => {
   await openNewChat(page)
   await openApp(page, 'Mail')
   await grown(page)
+  // The first press on an underlying row dismisses the popup without opening the message.
+  const row = island(page, 'Mail').getByRole('button', { name: /Mark Davies/ })
+  const box = (await row.boundingBox())!
+  await switcher(page, 'Mail').click()
+  await expect(page.getByRole('menuitemradio')).toHaveCount(5)
+  await page.mouse.click(box.x + 16, box.y + 16)
+  await expect(page.getByRole('menuitemradio')).toHaveCount(0)
+  await expect(row).toBeVisible()
+  await expect(page.locator('#mail-back')).toHaveCount(0)
+
   const tab = island(page, 'Mail').getByRole('button', { name: 'Starred', exact: true })
   await tab.click()
   await switcher(page, 'Mail').click()
-  const drawer = page.locator('.island-wrap').getByRole('menu', { name: 'Apps' })
-  await page.locator('.island-wrap').getByRole('heading', { name: 'Apps' }).click()
-  await expect(drawer.getByRole('menuitemradio')).toHaveCount(5)
-  await expect(page.locator('.island-wrap')).toHaveCount(1)
+  const popup = page.getByRole('menu')
+  await popup.getByText('Apps', { exact: true }).click()
+  await expect(popup.getByRole('menuitemradio')).toHaveCount(5)
   await page.mouse.click(700, 560)
-  await expect(drawer).toBeHidden()
+  await expect(popup).toBeHidden()
   await expect(tab).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('#mail-back')).toHaveCount(0)
   await page.mouse.click(700, 560)
@@ -552,7 +589,7 @@ test('Escape closes the switcher’s menu first and the island second, by mouse 
       await page.keyboard.press('Enter')
     }
     await expect(page.getByRole('menuitemradio')).toHaveCount(5)
-    await expect(page.getByRole('menuitemradio', { name: 'Mail' })).toBeFocused()
+    if (how === 'keyboard') await expect(page.getByRole('menuitemradio', { name: 'Mail' })).toBeFocused()
 
     await page.keyboard.press('Escape')
     await expect(page.getByRole('menuitemradio')).toHaveCount(0)
@@ -829,7 +866,7 @@ test('screenshots: each app at 640, 390 and 1280, with nothing scrolling sideway
   }
 })
 
-test('screenshots: an app open on Today, and the app drawer opened by its name, at 640, 390 and 1280', async ({ page }) => {
+test('screenshots: an app open on Today, and the popup below its name, at 640, 390 and 1280', async ({ page }) => {
   test.setTimeout(120_000)
   // Beside the other screenshots of the web app, not in this run's own output folder.
   const screens = join(test.info().project.testDir, '..', 'test-results', 'apps-switcher')
@@ -853,7 +890,7 @@ test('screenshots: an app open on Today, and the app drawer opened by its name, 
 
     await switcher(page, 'Mail').click()
     await expect(page.getByRole('menuitemradio', { name: 'Clock' })).toBeVisible()
-    await expect(page.locator('.island-wrap').getByRole('menu', { name: 'Apps' })).toBeVisible()
+    await expect(page.getByRole('menu')).toHaveCSS('opacity', '1')
     await still(page)
     await page.screenshot({ path: join(screens, `${index + 1}-switcher-menu-${width}.png`) })
     await page.keyboard.press('Escape')
