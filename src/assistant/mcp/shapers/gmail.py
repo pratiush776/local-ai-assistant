@@ -756,6 +756,21 @@ class _Gmail:
                 "details": _details(found),
                 "shown": shown,
             }
+            # Keep the same preview already shown in details available as
+            # fields. No extra fetch, message body, ID or header parsing.
+            if (
+                len(found) == 1
+                and found[0].get("messageCount") == 1
+                and not found[0].get("omittedContent")
+                and not kept
+                and not page.get("nextPageToken")
+            ):
+                message = _newest(found[0])
+                data["mail_preview"] = {
+                    "sender": _sender(message),
+                    "subject": _subject(message),
+                    "text": html.unescape(str(message.get("snippet") or "")),
+                }
             return ToolResult(said, data=data)
         if held:  # all of it held back: not "no emails", which would contradict it
             return ToolResult("\n".join(held), data={"shown": shown})

@@ -32,6 +32,9 @@ message, which is exactly what the model needs to correct itself.
 
 import ipaddress
 import socket
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import ClassVar
@@ -86,6 +89,25 @@ def _provider_search(query: str, k: int) -> list[dict]:
     ]
 
 
+_fetch_checks: ContextVar[tuple[Callable[[str], bool], ...]] = ContextVar(
+    "fetch_checks", default=()
+)
+
+
+@contextmanager
+def restrict_fetch(allowed: Callable[[str], bool]) -> Iterator[None]:
+    """Narrow a synchronous page read to the caller's current permission.
+
+    Kept out of the model's arguments. Each check stays local to this task
+    and applies to the initial request and every resolved redirect target.
+    """
+    token = _fetch_checks.set((*_fetch_checks.get(), allowed))
+    try:
+        yield
+    finally:
+        _fetch_checks.reset(token)
+
+
 def _validated_get(url: str, client: httpx.Client) -> bytes:
     """GET `url`, re-vetting and PINNING every hop: each request is dialed to a freshly
     validated public IP (carrying the original Host header, and TLS SNI for https), and
@@ -95,6 +117,10 @@ def _validated_get(url: str, client: httpx.Client) -> bytes:
     rebinding window. Returns the body bytes (capped); raises ValueError on an unsafe hop or
     too many hops. `client` must have follow_redirects=False."""
     for hop in range(_MAX_REDIRECTS + 1):
+        # Check the full destination before resolving even its host.
+        for allowed in _fetch_checks.get():
+            if not allowed(url):
+                raise ValueError("page outside the current research scope")
         pin, reason = _resolve_pin(url)
         if pin is None:
             # hop 0 is the initial URL (web_fetch already messaged it); hop > 0 is a redirect
@@ -266,13 +292,35 @@ def _ip_netloc(ip: str, port: int | None) -> str:
 
 
 def _has_address(url: str) -> bool:
-    """Whether `url` is a page address web_fetch can be given: an absolute http(s) URL
-    with a host (not a bare path such as "/go/v1/...")."""
+    """A usable provider link, without credentials or a local address.
+
+    Check syntax without opening the link or resolving a host. An actual
+    web_fetch still performs its own per-hop validation.
+    """
+    if (
+        not isinstance(url, str)
+        or not url.isprintable()
+        or any(c.isspace() or c in '<>"\\\\' for c in url)
+    ):
+        return False
     try:
         p = urlparse(url)
-        return p.scheme in ("http", "https") and bool(p.hostname)
+        host = (p.hostname or "").rstrip(".")
+        if (
+            p.scheme not in ("http", "https")
+            or p.username is not None
+            or not host
+            or host == "localhost"
+            or host.endswith((".localhost", ".local"))
+            or p.port == 0
+        ):
+            return False
     except ValueError:
         return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return True  # A domain name, not a literal address.
 
 
 # Failed web_fetch calls of each chat's latest turn that had one, as {thread_id:

@@ -85,8 +85,29 @@ from pathlib import Path
 import httpx
 
 from assistant import app_view, apps, clock
-from assistant.agent import between_turns, honesty, security, snapshot
+from assistant.agent import (
+    availability,
+    between_turns,
+    chat_intent,
+    day_coach,
+    day_proposal,
+    draft_evidence,
+    file_citation,
+    honesty,
+    minute_budget,
+    reliability,
+    reminder_action,
+    reminder_dates,
+    reminder_followup,
+    reply_proposal,
+    reply_target,
+    security,
+    snapshot,
+    time_check,
+)
+from assistant.agent import task_guides as guides
 from assistant.context import builder
+from assistant.context.history import date_comparison, day_hints
 from assistant.conversations import attachments as files
 from assistant.conversations import record
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE, Event
@@ -95,8 +116,9 @@ from assistant.media import jobs
 from assistant.models import gateway
 from assistant.models.local import sampling_for
 from assistant.storage import APP_DB_PATH
+from assistant.today import chat as today_chat
+from assistant.tools import approval_guard, registry, spaces
 from assistant.tools import pictures as picture_tools
-from assistant.tools import registry
 from assistant.tools import screen as screen_tool
 from assistant.tools import videos as video_tools
 from assistant.tools.tool import ToolResult, in_turn
@@ -113,7 +135,7 @@ INSTRUCTIONS = (
     # ("Who are you?" 0 of 48 -> 18 of 18 saying Splash; "tmr" 0 of 48 -> 18 of 18).
     # A longer version that also explained the screen cost the bank look-up (4 of 15).
     "You are Splash, a private assistant that runs on this Mac for one person, the "
-    "user. Everything stays on this Mac. If you are not told the user's name, you do "
+    "user. Web searches send queries externally. If you are not told the user's name, you do "
     "not know it: ask them.\n\n"
     "A change to the user's mail, reminders, calendar or people is shown to them as a "
     "card and happens only if they say yes. You write email drafts, but you cannot "
@@ -158,21 +180,28 @@ INSTRUCTIONS = (
 )
 
 
-def instructions_for(model: str) -> str:
-    """The instruction text a turn on `model` starts with: `INSTRUCTIONS`, then the
+def instructions_for(model: str, *, core: str | None = None) -> str:
+    """The default instructions or an opt-in task guide core, followed by the
     model's own end block when its facts give one (`machine.Model.instructions_end`),
     then today's date line. A turn and a read-ahead both build it here, so the
-    read-ahead primes the server with the text the turn sends."""
+    read-ahead primes the default instructions. Guides apply only to the turn."""
+    core = INSTRUCTIONS if core is None else core
     end = gateway.model_facts(model).instructions_end
     if end is None:
-        return f"{INSTRUCTIONS}\n\n{clock.date_line()}"
-    return f"{INSTRUCTIONS}\n\n{end}\n\n{clock.date_line()}"
+        return f"{core}\n\n{clock.date_line()}"
+    return f"{core}\n\n{end}\n\n{clock.date_line()}"
 
 
 # ---------- what a request that did not run is answered with ----------
 
 NOT_AVAILABLE = "Tool '{name}' is not available in this run."
 DECLINED = "The user declined to run '{name}'."
+_DECLINED_CHANGE = {
+    "add_reminder": "I didn't add that reminder.",
+    "draft_email": "I didn't save that draft.",
+    "update_draft": "I didn't change that draft.",
+    "delete_draft": "I didn't delete that draft.",
+}
 NOT_RUN_OUT_OF_STEPS = "Not run: this turn is out of steps."
 NOT_RUN_REPEAT = "Not run: the turn stopped because a request was repeated."
 NOT_RUN_CANCELLED = "Not run: the user stopped the turn."
@@ -220,7 +249,7 @@ SHOWN_SEPARATOR = "\n\n"
 
 # A change the user said yes to, once made, is confirmed by its settled question (the
 # receipt). When every request of its reply is done and none was declined or failed,
-# the model is asked once more, and its reply is held back until it ends (`_Turn.held`):
+# the model is usually asked once more. Its reply is held back until it ends (`_Turn.held`):
 # one that asks for a tool the repeat guard would let run is shown and the turn goes on
 # as any turn; one in words alone that says more than a short sentence or asks a
 # question is shown as the turn's answer (`_says_more`); any other is dropped unseen,
@@ -307,6 +336,11 @@ class Settings:
     turn reads it from there, so the settings a continuation is given do not change
     it. `lane` is the gateway lane of the turn's answering calls: "foreground" when
     someone waits on the answer, "background" when nobody does.
+
+    task_guides opts into the experimental short instructions. Use "compact"
+    for the core alone, "auto" to select by request, "day" for a separately
+    opted-in planning experiment on direct requests, or a tuple of guide IDs
+    for controlled evaluations. None keeps the ordinary prompt.
     """
 
     max_steps: int = 8
@@ -317,8 +351,10 @@ class Settings:
     context: builder.Settings | None = None
     tools: tuple[str, ...] | None = None
     lane: gateway.Lane = "foreground"
+    task_guides: guides.Mode = None
 
     def __post_init__(self) -> None:
+        guides.validate(self.task_guides)
         if self.tools is not None:
             object.__setattr__(self, "tools", tuple(self.tools))
         if self.lane not in gateway.LANES:
@@ -656,6 +692,19 @@ class _Turn:
     # tool the repeat guard would let run, or says more in words (`_Held`,
     # `_shown_after_step`)
     screen_line: str | None = None
+    # An unresolved conflict with the user's words ends the step before approval.
+    clarification: str | None = None
+    # A direct availability check reads only the requested calendars or lists.
+    availability_check: availability.Check | None = None
+    day_check: day_proposal.Check | None = None
+    # At most one corrected proposal for excess details, before any approval.
+    retrying_draft: bool = False
+    file_draft: bool = False
+    named_reply: bool = False
+    mail_question: bool = False
+    reply_review: bool = False
+    required_draft_version: str | None = None
+    file_question: file_citation.Check | None = None
     # the snapshots rendered in full in this part, by id (`snapshot.render`), so its
     # later requests begin the same; and what the latest request built carried of text
     # written by others (`snapshot.texts`)
@@ -699,7 +748,19 @@ class _Turn:
             ),
             None,
         )
-        return registry.menu(scope)
+        menu = registry.menu(scope)
+        if self.named_reply or (
+            self.file_draft and any(p["kind"] == "file" for p in self.sources)
+        ):
+            # Only this part, before review. The schema and permissions stay fixed.
+            for entry in menu:
+                if entry["function"]["name"] == "draft_email":
+                    entry["function"]["description"] = (
+                        draft_evidence.REPLY_REVIEW
+                        if self.named_reply
+                        else draft_evidence.AFTER_READING
+                    )
+        return menu
 
     def takes(self) -> list[str]:
         """The kinds of attachment the turn's model takes (`gateway.takes`), asked once
@@ -723,6 +784,7 @@ class _Turn:
             profile="",  # the always-present profile is a later workstream (D11)
             settings=self.context,
             snapshots=self.snapshots(entries),
+            day_hints=day_hints(entries, current_turn=self.turn_id),
             pictures=_pictures(self.thread_id, self.db_path, entries, self.takes),
             result_lines=self.pictures_shown(entries),
         )
@@ -769,6 +831,7 @@ class _Turn:
             profile="",
             settings=self.context,
             snapshots=self.snapshots(entries),
+            day_hints=day_hints(entries, current_turn=self.turn_id),
             pictures=_pictures(self.thread_id, self.db_path, entries, self.takes),
             result_lines=self.pictures_shown(entries),
         )
@@ -979,13 +1042,148 @@ def run_turn(
         )
         if shown is not None:
             snapshot.record(thread_id, turn.turn_id, shown, db_path=db_path)
-        if settings.tools is not None:
-            turn.note("scope", {"tools": list(settings.tools)})
+        scope = settings.tools
+        mail_reads = None
+        local = not first_step and (
+            chat_intent.chat_only(text)
+            or (
+                not attachments
+                and chat_intent.next_step(text, turn.entries, turn.turn_id)
+            )
+        )
+        if local:
+            # Remove the menu and enforce the same boundary on unsolicited calls.
+            scope = ()
+            turn.instructions = instructions_for(turn.model, core=chat_intent.CHAT_ONLY)
+        elif not first_step and not attachments:
+            scope = chat_intent.proposal_scope(text, scope)
+            scope = chat_intent.calendar_scope(text, scope)
+            mail_reads = chat_intent.mail_read_scope(text, scope)
+            if mail_reads is not None:
+                scope = mail_reads
+            scope = draft_evidence.source_scope(text, scope)
+            turn.file_draft = draft_evidence.addressed_file_draft(text)
+        if scope is not None:
+            turn.note("scope", {"tools": list(scope)})
+        if not local and settings.task_guides is not None:
+            selection = guides.choose(settings.task_guides, text, shown)
+            if selection is not None:
+                turn.note(guides.NOTE, selection)
+                turn.instructions = instructions_for(
+                    turn.model, core=guides.render(selection)
+                )
+        if mail_reads:
+            turn.mail_question = True
+            turn.instructions += chat_intent.MAIL_ANSWER
         # The trust list as the turn begins. The send floors read this snapshot, so a
         # contact added mid-turn (a tainted "add me, then send to me") can not be used to
         # launder a send in the same turn. Written once, before any tool runs, and read
         # back across an approval pause (even in another process).
         turn.note("trust_eligible", {"addresses": sorted(security.known_contacts())})
+        if not first_step and not attachments:
+            if settings.tools is None:
+                if chat_intent.decline(text):
+                    return turn, _coded_answer(turn, "Understood. I’ll leave it there.")
+                if surface == "web" and not local:
+                    day_reply = today_chat.lookup(text, db_path)
+                    if isinstance(day_reply, str):
+                        return turn, _coded_answer(turn, day_reply)
+                    if day_reply is not None:
+                        return turn, _today_start(turn, day_reply, text)
+                answer = (
+                    reliability.product_answer(text)
+                    or time_check.answer(text)
+                    or minute_budget.answer(text)
+                    or date_comparison(text, turn.entries, turn.turn_id)
+                )
+                if answer is not None:
+                    return turn, _coded_answer(turn, answer)
+            available = set(registry.names())
+            if scope is not None:
+                available.intersection_update(scope)
+            if reminder_followup.relevant(text):
+                next_step = reminder_followup.plan(
+                    text, turn.entries(), turn.turn_id, available
+                )
+                if isinstance(next_step, str):
+                    return turn, _coded_answer(turn, next_step)
+                if next_step is not None:
+                    if "question" in next_step:
+                        question = next_step.pop("question")
+                        turn.note(reminder_followup.NOTE, next_step)
+                        return turn, _coded_answer(turn, question)
+                    # A single calculated add has no work left after approval.
+                    # Keep that fact across a restart, as for the time itself.
+                    turn.note(reminder_followup.PLANNED, {})
+                    return turn, _advance(turn, planned=next_step)
+            check = availability.plan(text, available=available)
+            if isinstance(check, str):
+                return turn, _coded_answer(turn, check)
+            if check is not None:
+                turn.availability_check = check
+                return turn, _first_step(
+                    turn, _checked_first_step(check.requests, scope)
+                )
+            proposal = day_proposal.prepare(
+                text,
+                entries=turn.entries,
+                current_turn=turn.turn_id,
+                available=available,
+                note=turn.note,
+            )
+            if isinstance(proposal, str):
+                return turn, _coded_answer(turn, proposal)
+            if proposal is not None:
+                turn.day_check = proposal
+                if not proposal.requests:
+                    return turn, _day_answer(turn, proposal, failed=False)
+                return turn, _first_step(
+                    turn, _checked_first_step(proposal.requests, scope)
+                )
+            # Establish all required permissions before reading anything. Never
+            # silently drop the requested file or fall back to a different tool.
+            if draft_evidence.reply_complete(text) and (
+                lookups := draft_evidence.reply_lookups(
+                    text, {"find_emails", "draft_email", "search_knowledge"}
+                )
+            ):
+                required = {"draft_email", *(item["name"] for item in lookups)}
+                if not required.issubset(available):
+                    return turn, _coded_answer(
+                        turn,
+                        "I don’t have the access needed to prepare that reply here.",
+                    )
+                turn.named_reply = turn.reply_review = True
+                return turn, _first_step(turn, _checked_first_step(lookups, scope))
+            if lookups := draft_evidence.reply_lookups(text, available):
+                turn.named_reply = True
+                # A chat-only sample cannot be reviewed and saved in Mail.
+                turn.instructions += (
+                    "\n\nFor this reply, use draft_email to show a review card. "
+                    "Do not write the draft in chat. If the source or recipient "
+                    "is unclear, ask one question instead."
+                )
+                return turn, _first_step(turn, _checked_first_step(lookups, scope))
+            if question := file_citation.plan(text, available):
+                turn.file_question = question
+                return turn, _first_step(
+                    turn, _checked_first_step(question.requests, scope)
+                )
+            if reliability.plan_close(text, shown) and "screen" in available:
+                return turn, _advance(
+                    turn, planned={"name": "screen", "arguments": {"action": "close"}}
+                )
+            if reliability.source_reply(text):
+                follow = reliability.resume_lookup(
+                    turn.entries(),
+                    turn.turn_id,
+                    available=available,
+                )
+                if isinstance(follow, str):
+                    return turn, _coded_answer(turn, follow)
+                if follow is not None:
+                    turn.note(reliability.SOURCE_SELECTED, {"tool": follow["name"]})
+                    return turn, _advance(turn, planned=follow)
         body = _first_step(turn, first_step) if first_step else _advance(turn)
         if files.pictures(attachments):
             body = _if_it_sees(turn, body)
@@ -1101,6 +1299,9 @@ def resolve_approval(
     def begin(part: _Part) -> tuple[_Turn, Generator[Event, None, bool]]:
         waiting = _waiting_for_approval(thread_id, request_id, db_path)
         turn = _Turn(thread_id, waiting.turn_id, settings, db_path, part)
+        # The selection belongs to the original turn, including across process restarts.
+        if (core := guides.restore(turn.own_entries())) is not None:
+            turn.instructions = instructions_for(turn.model, core=core)
         decision = "approval_granted" if approved else "approval_denied"
         try:
             turn.note(decision, {"request_id": request_id})
@@ -1109,6 +1310,48 @@ def resolve_approval(
         return turn, _resume(turn, waiting, approved)
 
     return _hold_thread(thread_id, settings, begin)
+
+
+def run_scoped_answer(
+    thread_id: str,
+    text: str,
+    answer: Callable[[str, str], str],
+    *,
+    db_path: Path,
+) -> Iterator[Event]:
+    """Run a read-only web answer against evidence provided by the caller.
+
+    Keep the normal thread hold, history and terminal events. The resolver
+    receives the thread id and current question. No general retrieval, tools or summaries.
+    """
+    settings = Settings(tools=())
+
+    def respond(turn: _Turn) -> Generator[Event, None, bool]:
+        # Let the worker deliver a stop requested before we acquired the hold.
+        yield Event("status")
+        if stopped := turn.running.interruption():
+            return (yield from _end(turn, stopped))
+        try:
+            reply = answer(thread_id, text)
+        except Exception:  # noqa: BLE001 — resolver errors may include private evidence
+            # A failure is terminal. Never feed the question to the general agent.
+            return (yield from _end(turn, turn.running.interruption() or "model_error"))
+        if stopped := turn.running.interruption():
+            return (yield from _end(turn, stopped))
+        if not isinstance(reply, str) or not reply.strip():
+            return (yield from _end(turn, "empty"))
+        return (yield from _coded_answer(turn, reply))
+
+    def begin(part: _Part) -> tuple[_Turn, Generator[Event, None, bool]]:
+        between_turns.settle_earlier(thread_id, db_path)
+        turn = _Turn(thread_id, record.new_turn_id(), settings, db_path, part)
+        record.append_user(
+            thread_id, turn.turn_id, text, surface="web", db_path=db_path
+        )
+        turn.note("scope", {"tools": []})
+        return turn, respond(turn)
+
+    return _hold_thread(thread_id, settings, begin, summarize=False)
 
 
 def add_exchange(
@@ -1485,6 +1728,8 @@ def _hold_thread(
     thread_id: str,
     settings: Settings,
     begin: Callable[[_Part], tuple[_Turn, Generator[Event, None, bool]]],
+    *,
+    summarize: bool = True,
 ) -> Iterator[Event]:
     """Run one part of a turn while it holds its thread (H1), and then, if the turn
     ended, the summaries that are due (outside the hold: nobody waits on them).
@@ -1507,7 +1752,7 @@ def _hold_thread(
             raise
     finally:
         part.end()
-    if ended:
+    if ended and summarize:
         yield from _after_turn(turn)
 
 
@@ -1579,14 +1824,41 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
         db_path=turn.db_path,
     )
     turn.coded = turn.screen_line = None
-    outcome = yield from _resolve(
-        turn, entry.payload["requests"], menu=registry.names()
+    # Only caller-supplied first steps have their own scope. Internal reads
+    # must pass both selection and execution under the turn's tool scope.
+    menu = (
+        registry.names()
+        if turn.availability_check is None
+        and turn.day_check is None
+        and not turn.named_reply
+        and turn.file_question is None
+        else None
     )
-    if outcome == "paused":
-        return False
+    outcome = yield from _resolve(turn, entry.payload["requests"], menu=menu)
     if outcome != "done":
-        return (yield from _end(turn, outcome))
-    if not _failed(turn, entry.payload["requests"]):
+        return (yield from _finish_step(turn, outcome))
+    if (answer := _search_reply(turn, entry.payload["requests"])) is not None:
+        return (yield from _coded_answer(turn, answer))
+    failed = _failed(turn, entry.payload["requests"])
+    if turn.file_question is not None:
+        return (
+            yield from _coded_answer(
+                turn, turn.file_question.answer(turn.sources, failed=failed)
+            )
+        )
+    if turn.reply_review:
+        return (
+            yield from _prepare_reply(turn, entry.payload["requests"][0], failed=failed)
+        )
+    if turn.day_check is not None:
+        return (yield from _day_answer(turn, turn.day_check, failed=failed))
+    if turn.availability_check is not None:
+        return (
+            yield from _coded_answer(
+                turn, turn.availability_check.answer(failed=failed)
+            )
+        )
+    if not failed:
         if turn.coded is not None:
             return (yield from _coded_answer(turn, turn.coded))
         if turn.screen_line is not None:
@@ -1594,7 +1866,269 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
     return (yield from _advance(turn))
 
 
-def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None, bool]:
+def _read_choice(
+    turn: _Turn, stream: gateway.ChatStream
+) -> Generator[Event, None, gateway.ChatResult | None]:
+    """Run a bounded selector. Keep its usage, never display its raw output."""
+    turn.running.attach(stream)
+    started = time.perf_counter()
+    result = None
+    try:
+        for _ in stream:
+            pass
+        result = stream.result
+    except (gateway.ContextOverflow, gateway.Preempted, httpx.HTTPError):
+        # The caller has already prepared a safe local option.
+        pass
+    finally:
+        turn.running.detach()
+        stream.close()
+        turn.model_ms += round((time.perf_counter() - started) * 1000)
+    if call := stream.record:
+        turn.unrecorded.append(
+            {
+                "input_tokens": call["prompt_tokens"] or 0,
+                "output_tokens": call["output_tokens"] or 0,
+            }
+        )
+        yield Event("model_call", data=call)
+    return result if result and result.stop_reason == "stop" else None
+
+
+_CHANGED_REPLY = (
+    "The email changed while I was checking it. Which message should I reply to?"
+)
+
+
+def _reply_choice(
+    turn: _Turn, plan: reply_proposal.Proposal
+) -> Generator[Event, None, reply_proposal.Reply]:
+    """A choice of phrasing only. No mailbox, tool menu or write capability."""
+    if not plan.warm:
+        return plan.fallback()
+    facts = gateway.model_facts(turn.model)
+    as_tool = facts.structured == "tool_call"
+    selector = {
+        "type": "function",
+        "function": {
+            "name": "choose_reply",
+            "description": "Choose the natural wording and its supplied source number.",
+            "parameters": plan.schema,
+        },
+    }
+    stream = gateway.stream_chat(
+        plan.messages,
+        model=turn.model,
+        purpose="reply_choice",
+        lane=turn.settings.lane,
+        turn_id=turn.turn_id,
+        tools=[selector] if as_tool else None,
+        format_schema=None if as_tool else plan.schema,
+        think=facts.structured_think,
+        options={
+            "temperature": 0,
+            "num_predict": min(turn.settings.output_cap, 96),
+            **{k: v for k, v in facts.sampling.items() if k in ("top_p", "top_k")},
+        },
+        timeout=MODEL_CALL_TIMEOUT,
+    )
+    result = yield from _read_choice(turn, stream)
+    if result is None:
+        return plan.fallback()
+    calls = result.message.get("tool_calls") or []
+    if as_tool:
+        match calls:
+            case [{"function": {"name": "choose_reply", "arguments": dict() as args}}]:
+                return plan.resolve(args)
+        return plan.fallback()
+    if not calls:
+        try:
+            raw = json.loads(result.content)
+        except (ValueError, TypeError, RecursionError):
+            return plan.fallback()
+        if isinstance(raw, dict):
+            return plan.resolve(raw)
+    return plan.fallback()
+
+
+def _prepare_reply(
+    turn: _Turn, lookup: dict, *, failed: bool
+) -> Generator[Event, None, bool]:
+    """One verified reply reaches the normal approval boundary or ends here."""
+    if stop := turn.running.interruption():
+        return (yield from _end(turn, stop))
+    if failed:
+        return (
+            yield from _coded_answer(
+                turn, "I couldn’t check the sources for that reply. Please try again."
+            )
+        )
+    own = turn.own_entries()
+    target = reply_target.resolve(own, lookup)
+    if isinstance(target, str):
+        return (yield from _coded_answer(turn, target))
+    plan = reply_proposal.prepare(_user_text(own), turn.sources)
+    if isinstance(plan, str):
+        return (yield from _coded_answer(turn, plan))
+    choice = yield from _reply_choice(turn, plan)
+    if stop := turn.running.interruption():
+        return (yield from _end(turn, stop))
+    if reply_target.resolve(turn.own_entries(), lookup) != target:
+        return (yield from _coded_answer(turn, _CHANGED_REPLY))
+    args = {
+        "to": target.to,
+        "subject": target.subject,
+        "body": choice.body,
+        "reply_to": target.reply_to,
+    }
+    if not registry.asks("draft_email", args):
+        return (yield from _coded_answer(turn, "I couldn't open a draft for review."))
+    turn.required_draft_version = approval_guard.fingerprint(
+        "draft_email", None, target.to, target.subject, choice.body, target.reply_to
+    )
+    if choice.cited:
+        turn.note("reply_evidence", {"sources": list(choice.cited)})
+    entry = record.append_assistant(
+        turn.thread_id,
+        turn.turn_id,
+        "",
+        requests=[{"name": "draft_email", "arguments": args}],
+        stop_reason=None,
+        db_path=turn.db_path,
+    )
+    outcome = yield from _resolve(turn, entry.payload["requests"])
+    if outcome != "done":
+        return (yield from _finish_step(turn, outcome))
+    return (
+        yield from _coded_answer(
+            turn,
+            "I couldn't prepare this reply for review. Please check the email in Mail.",
+        )
+    )
+
+
+def _today_start(
+    turn: _Turn, request: today_chat.Start, text: str
+) -> Generator[Event, None, bool]:
+    """Allow only a bounded choice. Recheck the day after waiting for the model."""
+    if stop := turn.running.interruption():
+        return (yield from _end(turn, stop))
+    stream = gateway.stream_chat(
+        [
+            {"role": "system", "content": day_coach.INSTRUCTIONS},
+            {"role": "user", "content": request.prompt},
+        ],
+        purpose="day_start",
+        model=turn.model,
+        lane=turn.settings.lane,
+        turn_id=turn.turn_id,
+        think=False,
+        options={"temperature": 0, "num_predict": min(turn.settings.output_cap, 8)},
+        timeout=MODEL_CALL_TIMEOUT,
+    )
+    result = yield from _read_choice(turn, stream)
+    if stop := turn.running.interruption():
+        return (yield from _end(turn, stop))
+    if today_chat.lookup(text, turn.db_path) != request:
+        return (
+            yield from _coded_answer(
+                turn, "Your plan changed. Open Today to check the latest step."
+            )
+        )
+    line = result.content if result and not result.message.get("tool_calls") else None
+    return (yield from _coded_answer(turn, request.answer(line)))
+
+
+def _day_answer(
+    turn: _Turn, check: day_proposal.Check, *, failed: bool
+) -> Generator[Event, None, bool]:
+    """Only the optional choice of a first action can reach the model.
+    All timing, tool access, copy and deferrals stay under application control.
+    """
+    if stop := turn.running.interruption():
+        return (yield from _end(turn, stop))
+    proposal = check.resolve(failed=failed)
+    if isinstance(proposal, str):
+        if proposal == day_proposal.FAILED:
+            turn.note(
+                day_proposal.NOTE,
+                {
+                    "day": check.plan.day.isoformat(),
+                    "kind": "offline",
+                    "read": False,
+                    "coach": check.coach,
+                },
+            )
+        return (yield from _coded_answer(turn, proposal))
+
+    choice = None
+    if (
+        turn.settings.task_guides == "day"
+        and proposal.activity
+        and guides.restore(turn.own_entries()) is not None
+        and (prompt := day_coach.prompt(proposal.activity, proposal.plan.goal))
+    ):
+        # This call has no menu, history, snapshots or provider text. Its
+        # response is never streamed to the person or recorded as a reply.
+        stream = gateway.stream_chat(
+            [
+                {"role": "system", "content": day_coach.INSTRUCTIONS},
+                {"role": "user", "content": prompt},
+            ],
+            purpose="day_choice",
+            model=turn.model,
+            lane=turn.settings.lane,
+            turn_id=turn.turn_id,
+            think=False,
+            options={"temperature": 0, "num_predict": min(turn.settings.output_cap, 8)},
+            timeout=MODEL_CALL_TIMEOUT,
+        )
+        result = yield from _read_choice(turn, stream)
+        if result and not result.message.get("tool_calls"):
+            choice = result.content
+    if stop := turn.running.interruption():
+        return (yield from _end(turn, stop))
+    if limit := proposal.shorter():
+        turn.note(
+            day_proposal.NOTE,
+            {
+                "kind": "shorter",
+                "day": check.plan.day.isoformat(),
+                "read": check.read,
+                "coach": check.coach,
+                "minutes": limit,
+            },
+        )
+    return (yield from _coded_answer(turn, proposal.answer(choice)))
+
+
+def _search_reply(turn: _Turn, requests: list[dict]) -> str | None:
+    """End a plain lookup on its actual sources, including after choosing a source.
+
+    Mark the returned excerpts for the page only. The trusted answer includes
+    citation numbers, never text supplied by the search provider.
+    """
+    if not any(r["name"] == "web_search" for r in requests):
+        return None
+    own = turn.own_entries()
+    reply = reliability.search_answer(own, _kept_pieces(own) + turn.sources)
+    if reply is not None:
+        turn.note("search_results")
+    return reply
+
+
+def _follow_up(turn: _Turn) -> str | dict | None:
+    """An unfinished explicit instruction, judged only from this turn's record."""
+    return reliability.follow_up(
+        turn.own_entries(),
+        turn.turn_id,
+        available={schema["function"]["name"] for schema in turn.schemas()},
+    )
+
+
+def _advance(
+    turn: _Turn, *, held: _Held | None = None, planned: dict | None = None
+) -> Generator[Event, None, bool]:
     """D3 steps 3 to 7, from wherever the turn stands. Returns True when the turn
     ended (``done`` was emitted), False when it paused for approval.
 
@@ -1645,6 +2179,42 @@ def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None
             if turn.held is not None:
                 return (yield from _end(turn, None))
             turn.wrap_up("max_steps")
+        if (
+            (planned is not None or turn.held is not None)
+            and turn.with_tools
+            and turn.wrap_reason is None
+        ):
+            follow = planned if planned is not None else _follow_up(turn)
+            planned = None
+            if follow is not None:
+                if turn.held is not None:
+                    _release(turn)
+                if isinstance(follow, str):
+                    return (yield from _coded_answer(turn, follow))
+                # Record a requested second step like any other step. Keep the
+                # turn's tool scope, deadline, cancellation and approval checks.
+                entry = record.append_assistant(
+                    turn.thread_id,
+                    turn.turn_id,
+                    "",
+                    requests=[follow],
+                    stop_reason=None,
+                    db_path=turn.db_path,
+                )
+                turn.coded = turn.screen_line = None
+                outcome = yield from _resolve(turn, entry.payload["requests"])
+                if outcome != "done":
+                    return (yield from _finish_step(turn, outcome))
+                outcome_text = _search_reply(
+                    turn, entry.payload["requests"]
+                ) or _follow_up(turn)
+                if isinstance(outcome_text, str):
+                    return (yield from _coded_answer(turn, outcome_text))
+                if turn.screen_line is not None:
+                    return (yield from _coded_answer(turn, turn.screen_line))
+                turn.answer.clear()
+                retried = False
+                continue
         request = yield from _next_request(turn)
         if request is None:
             # A summary the user's cancel or the deadline stopped is that stop, not
@@ -1670,11 +2240,19 @@ def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None
             if turn.wrap_reason is None:
                 turn.coded = turn.screen_line = None
                 outcome = yield from _resolve(turn, reply.requests)
-                if outcome == "paused":
-                    return False
                 if outcome != "done":
-                    return (yield from _end(turn, outcome))
+                    return (yield from _finish_step(turn, outcome))
+                if (answer := _search_reply(turn, reply.requests)) is not None:
+                    return (yield from _coded_answer(turn, answer))
                 if not _failed(turn, reply.requests):
+                    if (
+                        len(reply.requests) == 1
+                        and reply.requests[0]["name"] == "list_reminders"
+                    ):
+                        own = turn.own_entries()
+                        question = reminder_action.after_list(_user_text(own), own)
+                        if question is not None:
+                            return (yield from _coded_answer(turn, question))
                     if turn.coded is not None:
                         return (yield from _coded_answer(turn, turn.coded))
                     if turn.screen_line is not None:
@@ -1739,6 +2317,8 @@ def _coded_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
     An empty `text` (a picture or a video started: its job is the answer) ends the turn
     with no reply and no words."""
     if text:
+        if text == reliability.SOURCE_QUESTION:
+            turn.note(reliability.SOURCE_CHOICE)
         _record_line(turn, text)
         yield from _show_line(turn, text)
     return (yield from _end(turn, None))
@@ -1951,7 +2531,25 @@ def _stream(
     options = {**sampling_for(turn.model), "num_predict": settings.output_cap + budget}
     # E2: an earlier reply of this turn (this part or one before an approval) showed
     # text, so this reply's first visible piece is set off from it by a blank line.
-    separate = bool(_shown_parts(turn.own_entries()))
+    own = turn.own_entries()
+    separate = bool(_shown_parts(own))
+    # Some models put a question or a success claim before the tool call in
+    # the same reply. A direct reminder request needs one verified answer.
+    user = _user_text(own)
+    check_reminder = turn.with_tools and reminder_action.direct_request(user)
+    pieces = _kept_pieces(own) + turn.sources
+    check_draft = draft_evidence.should_check(user, pieces)
+    check_search = reliability.search_only(user)
+    check_space = turn.with_tools and spaces.direct_name(user) is not None
+    check_calendar = turn.with_tools and chat_intent.calendar_list(user)
+    buffered = (
+        hold
+        or check_reminder
+        or check_draft
+        or check_search
+        or check_space
+        or check_calendar
+    )
     started = time.perf_counter()
     stream = gateway.stream_chat(
         request.messages,
@@ -1973,7 +2571,7 @@ def _stream(
         for chunk in stream:
             if chunk.content:
                 said = True
-                if not hold:
+                if not buffered:
                     if separate:
                         # not part of the reply's text, nor counted in
                         # `interrupted_after`
@@ -2070,6 +2668,24 @@ def _stream(
     waiting, written = _settling(turn) if settles else (None, None)
     with snapshot.settling(written):
         asked_for = [_request_of(made, waiting=waiting) for made in calls]
+    # A preamble can name a guessed Space or promise a list we never read.
+    if (check_search or check_space or check_calendar) and (cut_by or asked_for):
+        text = ""
+    elif check_search and not asked_for and text:
+        text = reliability.unverified_search(own) or text
+    # Do not show an invented value even briefly while the card is checked.
+    # A proposed draft is checked independently in _resolve, after schema validation.
+    if check_draft and text:
+        # A model can describe a different lookup than the one it requested.
+        # The actual tool events and reviewed proposal carry the progress.
+        if cut_by or asked_for:
+            text = ""
+        elif question := draft_evidence.question(
+            user, {"body": text}, pieces, narration=True
+        ):
+            text = question
+        elif turn.file_draft:
+            text = draft_evidence.unfinished(text)
     if hold and (
         cut_by or not _shown_after_step(turn, text, result.stop_reason, asked_for)
     ):
@@ -2081,6 +2697,47 @@ def _stream(
         )
         yield Event("model_call", data=call)
         return _Reply(text, [], result.stop_reason, cut_by, held=True)
+    if not cut_by and turn.wrap_reason is None:
+        if (
+            check_space
+            and len(asked_for) == 1
+            and asked_for[0]["name"] == spaces.NAME
+            and spaces.NAME in {s["function"]["name"] for s in turn.schemas()}
+            and (target := spaces.requested_name(user, asked_for[0]["arguments"]))
+        ):
+            asked_for[0]["arguments"] = {"name": target}
+        if (
+            check_reminder
+            and len(asked_for) == 1
+            and asked_for[0]["name"] == "update_reminder"
+            and {"update_reminder", "delete_reminder"}
+            <= {s["function"]["name"] for s in turn.schemas()}
+        ):
+            replacement = reminder_action.deletion_proposal(
+                _user_text(own), asked_for[0], own
+            )
+            if replacement is not None:
+                asked_for, text = [replacement], ""
+        additions = [r for r in asked_for if r["name"] == "add_reminder"]
+        if additions:
+            turn.clarification = _settle_reminder_date(own, additions)
+    if check_reminder:
+        writes = [
+            r["name"]
+            for r in asked_for
+            if r["name"] in ("add_reminder", "delete_reminder", "update_reminder")
+        ]
+        # Calendar arithmetic and the verified card own the date. A model
+        # may guess a different one in its narration before either tool runs.
+        if (
+            cut_by
+            or (asked_for and reminder_dates.offset_request(_user_text(own)))
+            or (
+                writes
+                and ("?" in text or honesty.claims_a_write(text, asked_for=writes))
+            )
+        ):
+            text = ""
     prompt_line = _prompt_line(turn, text, cut_by, asked_for)
     if prompt_line:
         text = prompt_line
@@ -2102,7 +2759,7 @@ def _stream(
     turn.answer.append(text)
     if hold:
         _release(turn)
-    if (hold and text) or prompt_line:
+    if (buffered and text) or prompt_line:
         if separate:
             yield Event("delta", text=SHOWN_SEPARATOR)
         yield Event("delta", text=text)
@@ -2179,6 +2836,27 @@ def _says_more(text: str) -> bool:
     return len(text.split()) > HELD_SHOWN_WORDS or HELD_SHOWN_MARK in text
 
 
+def _user_text(own: list[record.Entry]) -> str:
+    """Only the current message, never text retrieved by a tool or a past turn."""
+    return next((e.payload["text"] for e in own if e.kind == "user"), "")
+
+
+def _settle_reminder_date(own: list[record.Entry], additions: list[dict]) -> str | None:
+    """Fix an exact offset before recording the proposal, so a later yes, even
+    after a restart, uses the date the person saw. Never distribute one date
+    over multiple reminders the model proposed.
+    """
+    try:
+        day = reminder_dates.resolve(_user_text(own), today=clock.today())
+    except reminder_dates.UnclearDate:
+        return "What exact date should I use for the reminder?"
+    if day is not None:
+        if len(additions) != 1:
+            return "Which reminder should I set for that date?"
+        additions[0]["arguments"]["date"] = day
+    return None
+
+
 def _request_of(made: dict, *, waiting: dict | None) -> dict:
     """A tool call as the server sent it, as the record takes it. Arguments that
     arrive as JSON text are read; anything that is not an object becomes {} (the tool
@@ -2210,13 +2888,23 @@ def _repeated(turn: _Turn, request: dict) -> bool:
     return _signature(request) in turn.answered()
 
 
+def _finish_step(turn: _Turn, outcome: str) -> Generator[Event, None, bool]:
+    """Finish a step that stopped, paused or needs one question answered."""
+    if outcome == "paused":
+        return False
+    if turn.clarification and outcome == "clarify":
+        return (yield from _coded_answer(turn, turn.clarification))
+    return (yield from _end(turn, outcome))
+
+
 def _resolve(
     turn: _Turn, requests: list[dict], *, menu: Collection[str] | None = None
 ) -> Generator[Event, None, str]:
     """Give every request of one reply its result, in the order it asked. `menu` is
     the tools a request may name: the turn's (`_Turn.schemas`) unless given.
     Returns "done", "paused" (one needs approval: the rest stay unanswered in the
-    record until it is decided), or why the turn must stop ("repeat", "cancelled",
+    record until it is decided), "clarify" (a conflict with the user's request
+    needs an answer), or why the turn must stop ("repeat", "cancelled",
     "time"; the rest are answered "not run" first).
 
     A request is refused, before anybody is asked to approve it, when its tool is not
@@ -2250,13 +2938,57 @@ def _resolve(
             said = NOT_AVAILABLE.format(name=name)
             yield from _result(turn, request, said, is_error=True)
             continue
+        own = turn.own_entries()
         with snapshot.request(turn.thread_id, request["id"], turn.db_path):
             refused = registry.check(name, args)
+            if refused is None and not turn.clarification:
+                if name in ("web_search", "web_fetch"):
+                    turn.clarification = reliability.web_pause(own, name, args)
+                elif name in ("draft_email", "update_draft"):
+                    turn.clarification = draft_evidence.question(
+                        _user_text(own), args, _kept_pieces(own) + turn.sources
+                    )
+                    if (
+                        turn.clarification
+                        in (draft_evidence.EXTRA_DETAIL, draft_evidence.THRESHOLD)
+                        and name == "draft_email"
+                        and len(requests) == 1
+                        and not turn.retrying_draft
+                        and not turn.reply_review
+                    ):
+                        # Treat this like other validation failures. The replacement
+                        # still passes all checks and needs its own review card.
+                        refused = (
+                            draft_evidence.REPLY_RETRY
+                            if turn.named_reply
+                            and turn.clarification == draft_evidence.EXTRA_DETAIL
+                            else draft_evidence.RETRY
+                        )
+                        turn.retrying_draft = True
+                        turn.clarification = None
+                elif name in (
+                    "update_reminder",
+                    "delete_reminder",
+                ) and reminder_followup.misdirected(
+                    _user_text(own), args, turn.entries(), turn.turn_id
+                ):
+                    turn.clarification = (
+                        "Do you want to add a new reminder or change an existing one?"
+                    )
+                else:
+                    turn.clarification = reminder_action.clarification(
+                        _user_text(own), name, args
+                    )
+        if turn.clarification:
+            # Resolve every queued request as unexecuted. A fresh reply cannot
+            # leave a hidden change waiting for approval behind the question.
+            yield from _not_run(turn, requests[index:], turn.clarification)
+            return "clarify"
         if refused is not None:
             yield from _result(turn, request, refused, is_error=True)
             continue
         tool = registry.get(name)
-        read = _read_by(turn.own_entries())
+        read = _read_by(own)
         blocked = security.check_call(
             tool, args, tainted=bool(read), eligible=turn.trust_eligible()
         )
@@ -2266,8 +2998,20 @@ def _resolve(
         warning = security.taint_warning(tool, read=_read(read))
         if registry.asks(name, args) or warning is not None:
             yield from _ask_approval(turn, request)
+            if turn.clarification:
+                yield from _not_run(turn, requests[index:], turn.clarification)
+                return "clarify"
             return "paused"
-        yield from _run_tool(turn, request)
+        result = yield from _run_tool(turn, request)
+        if (
+            len(requests) == 1
+            and name == spaces.NAME
+            and result is not None
+            and result.failed
+            and (question := (result.data or {}).get("clarification"))
+        ):
+            turn.clarification = question
+            return "clarify"
     return "done"
 
 
@@ -2331,7 +3075,12 @@ def _run_tool(
         snapshot.request(turn.thread_id, request["id"], turn.db_path),
         in_turn(turn.thread_id, turn.turn_id, read_outside=tainted, number=turn.number),
     ):
-        result = registry.run(request["name"], request["arguments"])
+        if approved:
+            asked = _approval_note(request, turn.own_entries())
+            version = asked.payload["data"].get("target_version")
+            result = approval_guard.run(request["name"], request["arguments"], version)
+        else:
+            result = registry.run(request["name"], request["arguments"])
     ms = round((time.perf_counter() - started) * 1000)
     trusted = trusted and not result.outside_text
     data = result.data or {}
@@ -2345,7 +3094,12 @@ def _run_tool(
     if words is not None:
         words = words.of(shown.what)  # a tab's own words: Mail's drafts
     listed = (
-        words is not None
+        turn.availability_check is None
+        and turn.day_check is None
+        # A named reply needs a stable snapshot. Classifying it as a
+        # question about a list would replace the result with mail previews.
+        and not turn.reply_review
+        and words is not None
         and request["name"] == words.list_tool
         and bool(shown.rows)
         and isinstance(answer, str)
@@ -2355,10 +3109,22 @@ def _run_tool(
     asked = (
         listed
         and isinstance(details, str)
-        and asks_about_the_list(
-            turn.own_entries(), model=turn.model, turn_id=turn.turn_id
+        and (
+            turn.mail_question
+            or asks_about_the_list(
+                turn.own_entries(), model=turn.model, turn_id=turn.turn_id
+            )
         )
     )
+    if (
+        asked
+        and turn.mail_question
+        and request["name"] == "find_emails"
+        and len(shown.rows) == 1
+    ):
+        turn.coded = time_check.mail_interval(
+            _user_text(turn.own_entries()), data.get("mail_preview")
+        )
     text = details if asked else result
     _record_result(turn, request, text, trusted=trusted, ms=ms, is_error=result.failed)
     if shown is not None:
@@ -2507,14 +3273,25 @@ def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
     is made under the request (`snapshot.request`), so a number in it names the row
     of the snapshot its reply was written from; the card's ``refs`` are the items a
     yes acts on."""
-    with snapshot.request(turn.thread_id, request["id"], turn.db_path):
+    # Capture the row used to draw the card. The precondition survives a
+    # restart on the private note and is never accepted from the client.
+    with (
+        snapshot.request(turn.thread_id, request["id"], turn.db_path),
+        approval_guard.preview() as preview,
+    ):
         decision = _decision(request, turn.own_entries(), turn.entries())
+    if turn.required_draft_version is not None and (
+        preview.get("target_version") != turn.required_draft_version
+    ):
+        turn.clarification = _CHANGED_REPLY
+        return
     turn.note(
         "approval_requested",
         {
             "request_id": request["id"],
             "segment": turn.flush_part(),
             "decision": decision,
+            **preview,
         },
     )
     data = {
@@ -2546,18 +3323,23 @@ def _approval(
     }
 
 
-def _kept_decision(request: dict, entries: list[record.Entry]) -> dict:
-    """The question asked about `request`, as it was kept with its
-    ``approval_requested`` note among the thread's `entries`; one kept before its card
-    named the items it acts on has ``refs`` empty. A note kept without one has it made
-    now (`_decision`), from the turn as it was when it was asked."""
-    asked = next(
+def _approval_note(request: dict, entries: list[record.Entry]) -> record.Entry:
+    """The one private record of the question asked for this request."""
+    return next(
         e
         for e in entries
         if e.kind == "note"
         and e.payload["what"] == "approval_requested"
         and e.payload["data"].get("request_id") == request["id"]
     )
+
+
+def _kept_decision(request: dict, entries: list[record.Entry]) -> dict:
+    """The question asked about `request`, as it was kept with its
+    ``approval_requested`` note among the thread's `entries`; one kept before its card
+    named the items it acts on has ``refs`` empty. A note kept without one has it made
+    now (`_decision`), from the turn as it was when it was asked."""
+    asked = _approval_note(request, entries)
     kept = asked.payload["data"].get("decision")
     if kept is not None:
         return {**kept, "refs": kept.get("refs", [])}
@@ -2733,8 +3515,9 @@ def _resume(
 ) -> Generator[Event, None, bool]:
     """The body of `resolve_approval`, after its decision note: a new part of the
     same turn, with its own deadline (the user's time to decide is not the turn's
-    running time). Once the rest of its reply's requests are resolved, the model is
-    asked, as after any step; when the reply's requests were all changes the user said
+    running time). A final draft or reminder refusal or a single calendar offset confirmation
+    can end on the verified outcome alone. Otherwise, after resolving the rest of
+    the reply's requests, the model is asked as after any step; when the reply's requests were all changes the user said
     yes to and all made (none declined, failed or run without asking: `_confirmed`),
     its next reply is held back, and the turn ends on the changes unless that reply
     is shown (`_advance`, `_shown_after_step`; a turn that offers the model no tool
@@ -2743,6 +3526,7 @@ def _resume(
     that sentence instead (`_coded_answer`), when none of the reply's requests failed."""
     request = {"id": waiting.id, "name": waiting.name, "arguments": waiting.arguments}
     reply = None  # the sentence the change said yes to ends the turn with, if any
+    result = None
     if approved:
         result = yield from _run_tool(turn, request, approved=True)
         if result is not None and not result.failed:
@@ -2754,15 +3538,48 @@ def _resume(
         for r in record.unanswered_requests(turn.thread_id, db_path=turn.db_path)
         if r.still_open and r.entry_id == waiting.entry_id
     ]
+    if not approved and not rest and waiting.name in _DECLINED_CHANGE:
+        return (yield from _coded_answer(turn, _DECLINED_CHANGE[waiting.name]))
+    if (
+        result is not None
+        and result.failed
+        and (result.data or {}).get("stale_approval")
+    ):
+        # The rest of this plan could depend on a write that did not happen.
+        # Require a fresh instruction before offering any further changes.
+        yield from _not_run(turn, rest, str(result))
+        return (yield from _coded_answer(turn, str(result)))
     outcome = yield from _resolve(turn, rest)
-    if outcome == "paused":
-        return False
     if outcome != "done":
-        return (yield from _end(turn, outcome))
+        return (yield from _finish_step(turn, outcome))
     if isinstance(reply, str) and not _failed(turn, _requests_of(turn, waiting)):
         return (yield from _coded_answer(turn, reply))
     lines = _confirmed(turn, waiting.entry_id)
+    if lines is None:
+        # A refusal or failed change must never schedule an automatic action.
+        explanation = _follow_up(turn)
+        if isinstance(explanation, str):
+            return (yield from _coded_answer(turn, explanation))
     held = _Held(confirmed=lines) if lines is not None else None
+    if (
+        lines is not None
+        and len(lines) == 1
+        and waiting.name == "draft_email"
+        and draft_evidence.reply_complete(_user_text(turn.own_entries()))
+    ):
+        turn.held = held
+        return (yield from _end(turn, None))
+    if lines is not None and len(lines) == 1 and waiting.name == "add_reminder":
+        own = turn.own_entries()
+        calculated = any(
+            e.kind == "note" and e.payload["what"] == reminder_followup.PLANNED
+            for e in own
+        )
+        if calculated or reminder_dates.offset_request(
+            _user_text(own), standalone=True
+        ):
+            turn.held = held
+            return (yield from _end(turn, None))
     return (yield from _advance(turn, held=held))
 
 
@@ -2819,8 +3636,12 @@ def _end(
     # The turn's entries are read once here; `last` follows what is added after.
     own = turn.own_entries()
     last = own[-1]
-    corrected = (
-        sentence is None
+    # An unrelated successful write cannot establish that Splash sent
+    # mail or changed an original document.
+    correction_text = honesty.unsupported_claim(answer) if sentence is None else None
+    if (
+        not correction_text
+        and sentence is None
         and not turn.wrote
         and bool(answer.strip())
         and honesty.claims_a_write(
@@ -2832,12 +3653,14 @@ def _end(
                 for r in e.payload["requests"]
             ],
         )
-    )
-    if corrected:
+        and not honesty.verified_tab_reply(answer, own)
+    ):
+        correction_text = honesty.CORRECTION
+    if correction_text:
         last = record.append_assistant(
             turn.thread_id,
             turn.turn_id,
-            honesty.CORRECTION,
+            correction_text,
             stop_reason="stop",
             db_path=turn.db_path,
         )
@@ -2861,19 +3684,19 @@ def _end(
         data["stopped"] = stopped
     if error:
         data["error"] = error
-    if corrected:
+    if correction_text:
         data["corrected_claim"] = True
     if spoken is not None:
         data["spoken"] = spoken
     turn.part.end()
-    if corrected:
-        yield Event("delta", text=SHOWN_SEPARATOR + honesty.CORRECTION)
+    correction = SHOWN_SEPARATOR + correction_text if correction_text else ""
+    if correction:
+        yield Event("delta", text=correction)
     if tail:
         tagged = {"ending": True, "written": True} if written else {"ending": True}
         yield Event("delta", text=tail, data=tagged)
     if citations is not None:
         yield citations
-    correction = SHOWN_SEPARATOR + honesty.CORRECTION if corrected else ""
     yield Event("done", text=answer + correction + ending, data=data)
     return True
 
@@ -2920,7 +3743,12 @@ def _answer_sources(own: list[record.Entry]) -> list[dict]:
         [],
     )
     shown = SHOWN_SEPARATOR.join(_shown_parts(own))
-    return sources.of_answer(kept, shown)
+    answer = sources.of_answer(kept, shown)
+    if any(e.kind == "note" and e.payload["what"] == "search_results" for e in own):
+        for source in answer:
+            if source["kind"] == "web" and source["cited"]:
+                source["search_result"] = True
+    return answer
 
 
 def _kept_pieces(own: list[record.Entry]) -> list[dict]:
@@ -3078,6 +3906,7 @@ def _read_ahead(
         profile="",
         settings=settings.context or context_settings(model),
         snapshots=snapshot.texts(entries, snapshot.render)[0],
+        day_hints=day_hints(entries),
         pictures=(
             _pictures(
                 thread_id,
@@ -3340,6 +4169,8 @@ def asks_about_the_list(
         return False
     # its pictures as markers: the call reads text only
     message = files.plain(said.payload["text"], said.payload.get("attachments", []))
+    if chat_intent.calendar_list(message, part_of_day=True):
+        return True
     kind = show_or_question(message, model=model, turn_id=turn_id)
     return kind == "question"
 

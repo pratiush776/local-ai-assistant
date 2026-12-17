@@ -21,18 +21,34 @@ def preview(body: str) -> str:
     return first.replace("**", "").replace("__", "")[:200]
 
 
-def notify(title: str, body: str) -> None:
-    """Fire a desktop notification. macOS via osascript; a no-op (logged) elsewhere."""
-    if sys.platform != "darwin":
-        log.info("desktop notification (no-op on %s): %s", sys.platform, title)
-        return
+def supported() -> bool:
+    return sys.platform == "darwin"
+
+
+def post(title: str, body: str) -> bool:
+    """Whether osascript accepted the command. A timeout or signal leaves that unknown."""
+    if not supported():
+        return False
     shown = preview(body)
 
     def esc(s: str) -> str:
         return s.replace("\\", "\\\\").replace('"', '\\"')
 
     script = f'display notification "{esc(shown)}" with title "{esc(title)}"'
+    result = subprocess.run(["osascript", "-e", script], check=False, timeout=5)
+    # Termination by a signal can happen after macOS accepts the request.
+    # Report the same uncertainty as a timeout so polls cannot repeat it.
+    if result.returncode < 0:
+        raise subprocess.SubprocessError("Notification process interrupted")
+    return result.returncode == 0
+
+
+def notify(title: str, body: str) -> None:
+    """Best-effort notification for the existing background jobs."""
+    if not supported():
+        log.info("desktop notification (no-op on %s): %s", sys.platform, title)
+        return
     try:
-        subprocess.run(["osascript", "-e", script], check=False, timeout=5)
+        post(title, body)
     except Exception:
         log.exception("desktop notification failed")

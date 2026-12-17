@@ -427,19 +427,19 @@ describe('the screens of a choice', () => {
       { ref: { kind: 'space', id: 'space-3' }, kind: 'space', title: 'Old job', line: 'Archived · Nothing filed', archived: true },
     ])
     const html = drawn(
-      <SpacesFor thing={KNEE} ticked={[]} onTick={noop} spaces={spaces} onMake={noop} onClose={noop} />,
+      <SpacesFor start={[]} thing={KNEE} ticked={[]} onTick={noop} spaces={spaces} onMake={noop} onClose={noop} />,
       cache,
     )
     const said = words(html)
     expect(said).toEqual(['Spaces for this memory', 'Health', '5 things', 'Moving house', '2 things', 'New space…', 'Save', 'Cancel'])
     expect(html).toMatch(/aria-disabled="true" class="[^"]*">Save</)
     const changed = drawn(
-      <SpacesFor thing={KNEE} ticked={[HEALTH_REF]} onTick={noop} spaces={spaces} onMake={noop} onClose={noop} />,
+      <SpacesFor start={[]} thing={KNEE} ticked={[HEALTH_REF]} onTick={noop} spaces={spaces} onMake={noop} onClose={noop} />,
       cache,
     )
     expect(changed).toMatch(/<button type="button" class="[^"]*">Save</)
     expect(changed).toMatch(/aria-pressed="true"[\s\S]*?Health/)
-    expect(words(drawn(<SpacesFor thing={OKOYE} ticked={[]} onTick={noop} spaces={spaces} onMake={noop} onClose={noop} />, cache))[0]).toBe(
+    expect(words(drawn(<SpacesFor start={[]} thing={OKOYE} ticked={[]} onTick={noop} spaces={spaces} onMake={noop} onClose={noop} />, cache))[0]).toBe(
       'Spaces for Dr. Amara Okoye',
     )
   })

@@ -876,16 +876,17 @@ test.describe('at 1440 wide', () => {
     }
   })
 
-  test('About: everything stays on this Mac, then the version, model, voice, pictures and data folder', async ({
+  test('About explains local history and external requests alongside version, model, voice, pictures and data folder', async ({
     page,
   }) => {
     await page.goto('/')
     await open(page, 'About')
     const about = section(page, 'About')
-    await expect(about).toContainText('Everything stays on this Mac.')
-    await expect(about).toContainText(
-      'Your chats, mail and reminders are read and kept here. Nothing is sent to a cloud model.',
-    )
+    await expect(about).toContainText('Your chat history is stored on this Mac.')
+    await expect(about).toContainText('Splash sends web search terms to a search provider.')
+    await expect(about).toContainText('Opening a web page contacts that site.')
+    await expect(about).toContainText('When Gmail is connected, Splash communicates with Google')
+    await expect(about).not.toContainText('Everything stays on this Mac.')
     await expect(about.locator('dt')).toHaveText(['Version', 'Model', 'Voice', 'Pictures', 'Data'])
     await expect(about.locator('dd').nth(0)).toHaveText('stand-in')
     // The model by its label.
@@ -921,7 +922,7 @@ test('the sidebar keeps no theme switch, and its foot stays on one line at 1024'
   await page.goto('/')
   const panel = page.getByRole('navigation', { name: 'Conversations' })
   await expect(panel.getByRole('button', { name: /theme/i })).toHaveCount(0)
-  const foot = panel.getByText('Private, on this Mac')
+  const foot = panel.getByText('Chats on this Mac')
   const { height, line } = await foot.evaluate((element) => ({
     height: element.getBoundingClientRect().height,
     line: parseFloat(getComputedStyle(element).lineHeight),
@@ -963,7 +964,7 @@ test('in a narrow window Settings is one page of the six sections, scrolled as o
     }))
   expect((await scroll()).more).toBe(true)
   await section(page, 'About').scrollIntoViewIfNeeded()
-  await expect(section(page, 'About').getByText('Everything stays on this Mac.')).toBeInViewport()
+  await expect(section(page, 'About').getByText('Your chat history is stored on this Mac.')).toBeInViewport()
   expect((await scroll()).top).toBeGreaterThan(0)
 })
 

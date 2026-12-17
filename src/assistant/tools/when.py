@@ -9,7 +9,7 @@ December 10 at 4:00 PM').
 """
 
 import re
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 from assistant import clock
 from assistant.tools.tool import Failure
@@ -31,6 +31,35 @@ def day(value: object) -> date:
     raise Failure(
         f"{text!r} is not a date. Give it as YYYY-MM-DD, for example {clock.today()}."
     )
+
+
+WEEKDAYS = (
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+)
+
+
+def spoken_day(word: str) -> date:
+    """Resolve one explicit day for a local read or a dated preview only.
+
+    An unqualified weekday means its nearest occurrence in the next six days.
+    A repeat of today's name or a qualifier like "next" needs a date. Keep
+    tool arguments strict ISO, including those produced by a model.
+    """
+    today = day(clock.today())
+    word = word.casefold()
+    if word in ("today", "tomorrow"):
+        return today + timedelta(days=word == "tomorrow")
+    if word in WEEKDAYS:
+        ahead = (WEEKDAYS.index(word) - today.weekday()) % 7
+        if ahead:
+            return today + timedelta(days=ahead)
+    return day(word)
 
 
 def time_of_day(value: object) -> str:

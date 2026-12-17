@@ -1,0 +1,19 @@
+{
+  "goals": [
+    {"id":"chorus", "title":"That pause before the chorus", "available":"2026-12-15T19:10:00", "until":"2026-12-17T00:00:00","author":"owner","approved":true,
+     "text":"I want to get through the chorus on guitar without that gap every time I change chords. I need a way to practice the switch."},
+    {"id":"zine", "title":"Protecting the photo zine", "available":"2026-12-16T20:35:00","until":"2026-12-19T00:00:00","author":"owner","approved":true,
+     "text":"All the original photos for my zine live on one old laptop. I want a way to back them up so I won't lose the lot if the laptop goes."},
+    {"id":"voice", "title":"A recording for someone else","available":"2026-12-15T22:20:00","until":"2026-12-18T00:00:00","author":"friend","approved":true,
+     "text":"Need to fix sudden cuts in the audio for our show."}
+  ],
+  "notes":[
+    {"id":"riff-old","space":"Rehearsal notebook","series":"song","available":"2026-12-13T15:22:00","approved":true,"text":"I think the trouble spot in the chorus is the chord change from D to A."},
+    {"id":"riff","space":"Rehearsal notebook","series":"song","available":"2026-12-15T20:05:00","approved":true,"text":"Listened back. It's the switch from G to Em in the chorus that breaks the rhythm. Each chord sounds fine on its own."},
+    {"id":"metre","space":"Rehearsal notebook","series":"gear","available":"2026-12-15T21:25:00","approved":true,"text":"Found the little metronome in my guitar case."},
+    {"id":"version","space":"Print room","series":"images","available":"2026-12-16T21:10:00","approved":true,"text":"The bus window photos for my zine are in the Originals folder on my laptop. I have a spare external drive."},
+    {"id":"later","space":"Print room","series":"images","available":"2026-12-17T19:30:00","approved":true,"text":"I copied the Originals folder to the spare drive and checked the photos. One copy at home, the other at the studio."},
+    {"id":"voicemail","space":"Private recordings","series":"private","available":"2026-12-15T21:40:00","approved":false,"text":"My private rehearsal voice memo has a surprise guest on the chorus."},
+    {"id":"poster","space":"Print room","series":"poster","available":"2026-12-15T20:55:00","approved":true,"text":"Guitar club poster is ready for the print room. Pick up the proof later."}
+  ]
+}

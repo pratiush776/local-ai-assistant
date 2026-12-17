@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useLocation, useNavigate } from 'react-router'
 import { ChatApp } from '../components/ChatApp'
 import { Composer, MESSAGE_FIELD_ID, type MessageOptions } from '../components/Composer'
 import { Island } from '../components/Island'
 import { Splash } from '../components/Splash'
 import { appName, fitsContent } from '../core/apps'
+import type { Finding } from '../core/day'
 import { NEW_CHAT } from '../core/looks'
 import { greeting } from '../core/time'
 import type { Screen } from '../core/types'
@@ -13,6 +14,7 @@ import {
   AWAY_PLACEHOLDER,
   createChat,
   refusedAsAway,
+  statusQuery,
   useLook,
   useMessagesWait,
   threadsQuery,
@@ -28,6 +30,33 @@ const SUGGESTIONS = [
   'Any unread mail?',
   "What's due this week?",
 ]
+
+const COMPARISON_QUESTIONS = [
+  'Which method looks better?',
+  'What were my scores?',
+  'How could I test this fairly?',
+]
+
+function todayQuestions(topics: Finding[], selected?: Finding) {
+  const calendar = 'What’s on my calendar today?'
+  if (!topics.length) return ['What’s next?', calendar]
+
+  const questions: string[] = []
+  if (selected?.comparison) {
+    questions.push('What were my scores?', 'What about the comparison?')
+  } else {
+    questions.push('What did you find overnight?')
+    const decision = topics.find(f => f.logistics)?.logistics
+    if (decision) questions.push('What about the ' + decision.subject + '?')
+    else if (topics.some(f => f.comparison)) questions.push('What were my scores?')
+  }
+  const personal = topics.find(f => f.personal)?.personal
+  if (personal) questions.push('What about ' + personal.title.replace(/^(An?|The) /, article => article.toLowerCase()) + '?')
+  const discovery = topics.find(f => f.research)?.summary.split(' · ')[0]
+  if (topics.some(f => f.web)) questions.push('What did you find on the web?')
+  else if (discovery) questions.push('What about ' + discovery + '?')
+  return [...questions, calendar]
+}
 
 /**
  * `/`: the greeting with Splash beside it, the composer and three suggestions, centred
@@ -45,6 +74,28 @@ const SUGGESTIONS = [
  */
 export function NewChat() {
   const { api, live, looks, voice, waiting } = useServices()
+  const status = useQuery(statusQuery(api)).data
+  const scoped = status?.decision_chat
+  const initiative = status?.initiative_chat
+  const focus = useLocation().state?.findingId
+  const day = useQuery({
+    queryKey: ['day', 0],
+    queryFn: ({ signal }) => api.day(0, signal),
+    select: day => day.morning?.findings ?? [],
+    enabled: !!(scoped || initiative),
+    refetchInterval: initiative ? 30_000 : false,
+    retry: false,
+    gcTime: 0,
+  })
+  // A failed refresh cannot vouch for the last selection or its title.
+  const topics = day.isSuccess ? day.data : undefined
+  const hasFindings = !!topics?.length
+  const available = topics?.some(f => f.comparison)
+  const selected = initiative ? topics?.find(f => f.id === focus) : undefined
+  const starters = initiative ? todayQuestions(topics ?? [], selected) : scoped ? (available ? COMPARISON_QUESTIONS : []) : SUGGESTIONS
+  const placeholder = initiative
+    ? (hasFindings ? 'Ask about today’s schedule or a finding' : 'Ask about today’s schedule')
+    : scoped ? 'Ask about the comparison in Today' : undefined
   const replyVoice = useReplyVoice()
   const messagesWait = useMessagesWait()
   const navigate = useNavigate()
@@ -214,7 +265,7 @@ export function NewChat() {
               of the way: unseen, and they take no presses or focus. */}
           <div inert={chat} className="flex items-center gap-2">
             <h1 ref={words} className={`min-w-0 font-display text-display ${chat ? 'opacity-0' : ''}`}>
-              {hello}
+              {initiative ? 'Ask about today' : scoped && available ? 'Compare my study notes' : hello}
             </h1>
             <span ref={greeterPlace} className={`my-[-1.3rem] flex ${chat ? 'opacity-0' : ''}`}>
               <Splash
@@ -243,7 +294,7 @@ export function NewChat() {
                 message then goes too. */}
             <Composer
               running={false}
-              placeholder={messagesWait.away ? AWAY_PLACEHOLDER : undefined}
+              placeholder={messagesWait.away ? AWAY_PLACEHOLDER : placeholder}
               chat={chatForPictures}
               onSend={start}
             />
@@ -256,7 +307,15 @@ export function NewChat() {
             inert={chat}
             className={`flex flex-wrap gap-2 ${chat ? 'absolute inset-x-0 top-full mt-7 opacity-0' : ''}`}
           >
-            {SUGGESTIONS.map((suggestion) => (
+            {scoped && <p className="w-full pb-1 text-row text-ink-muted">
+              {available ? 'This demo uses the current study comparison from Today. Earlier messages stay in this chat.'
+                : available === false ? 'There’s no current comparison to discuss. Check Today for what’s available.'
+                : 'This demo answers questions about the current study comparison in Today.'}
+            </p>}
+            {initiative && <p className="w-full pb-1 text-row text-ink-muted">
+              {selected ? selected.summary + ' ' : ''}Earlier messages stay in this chat.
+            </p>}
+            {starters.map((suggestion) => (
               <button
                 key={suggestion}
                 type="button"

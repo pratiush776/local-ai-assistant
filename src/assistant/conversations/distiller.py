@@ -29,11 +29,12 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from ..agent import security
 from ..ingest import ingest_text
+from ..ingest.lifecycle import publication
 from ..memory import store as memory
 from ..models import gateway
 from ..models.local import structured_output
 from ..storage import APP_DB_PATH
-from . import people_harvest, record
+from . import harvest, people_harvest, record
 from .store import Message, Thread
 
 log = logging.getLogger(__name__)
@@ -204,7 +205,7 @@ def distill_thread(
     # output budget — which the gateway's one window (16k, the same for every caller) gives
     # it without the model being restarted for this call. The structured output is
     # occasionally flaky (a missing/stray call for qwen; a rare malformed roll for Spark),
-    # and a silent failure loses the whole thread's knowledge — so retry a few times. How
+    # so an automatic save retries on later sweeps. A manual save retries in place. How
     # each model reliably returns the report (a tool call or constrained JSON, thinking or
     # not) is one of the model's facts, not the distiller's job — see models/local.py.
     try:
@@ -224,7 +225,7 @@ def distill_thread(
             purpose="distill",
             lane="background",  # nobody is waiting on a harvest
             num_predict=4000,
-            attempts=DISTILL_ATTEMPTS,
+            attempts=1 if harvest.scheduled.get() else DISTILL_ATTEMPTS,
             timeout=600,
         )
     except (ValueError, ValidationError, gateway.ContextOverflow) as exc:
@@ -263,7 +264,14 @@ def distill_thread(
     # What the person erased from this thread stays erased: a takeaway near it (as a
     # fact about the user or about a person) is dropped, and the thread's write-up,
     # which would hold its words, is not filed.
-    erased = memory.has_erased(thread.thread_id, path=path)
+    erased = memory.last_erasure(thread.thread_id, path=path)
+
+    def check_source() -> None:
+        # A People note is outside memory's own insert check. Roll it back
+        # and retry the harvest against the new marks if the source changed.
+        if memory.last_erasure(thread.thread_id, path=path) != erased:
+            raise DistillationError("Memory changed while saving this chat.")
+
     near = memory.erased_near(
         thread.thread_id, [t.essence for t in dist.takeaways], path=path
     )
@@ -308,6 +316,7 @@ def distill_thread(
             evidence=t.evidence,
             can_ask=asked < people_harvest.ASK_CAP,
             db_path=path,
+            check_source=check_source,
         )
         if outcome == "fallback":
             actions.append(to_memory(t))
@@ -320,14 +329,19 @@ def distill_thread(
     if dist.reference and dist.reference.markdown.strip() and not erased:
         # file the write-up as a conversation document (supersedes any prior one for this
         # thread); the worker titles/chunks it and auto-writes its L2 pointer.
-        handle = ingest_text(
-            dist.reference.markdown,
-            display_name=f"Chat: {thread.title or 'conversation'}"[:80],
-            origin="conversation",
-            origin_ref=thread.thread_id,
-            detect=False,
-        )
-        doc_id = handle.doc_id
+        with publication(path):
+            # A mark may have arrived during memory reconciliation. If it
+            # arrives after this check the erase will see the new write-up.
+            if not memory.has_erased(thread.thread_id, path=path):
+                handle = ingest_text(
+                    dist.reference.markdown,
+                    display_name=f"Chat: {thread.title or 'conversation'}"[:80],
+                    origin="conversation",
+                    origin_ref=thread.thread_id,
+                    detect=False,
+                    db_path=path,
+                )
+                doc_id = handle.doc_id
 
     written = {
         "takeaways": actions.count("ADD") + actions.count("UPDATE"),

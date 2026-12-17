@@ -18,13 +18,18 @@ Google's answers).
 """
 
 import concurrent.futures
+import fcntl
+import hashlib
 import logging
 import re
 import secrets
 import sqlite3
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import ExitStack, contextmanager
+from contextvars import copy_context
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from assistant import app_view, mail_copy
@@ -68,6 +73,7 @@ EDIT = "edit"
 DELETE = "delete"
 SEND = "send"
 SEND_ANSWER = "send_answer"
+ACKNOWLEDGE_SEND = "acknowledge_send"
 # The Gmail call a send makes (`mcp/definitions/gmail.json`): only `_send` makes it.
 SEND_CALL = "send_message"
 DRAFT_FIELDS = ("to", "subject", "body")
@@ -163,7 +169,7 @@ class Provider:
     title = APP.title
     kinds = (KIND, DRAFT_KIND)
     search = True
-    actions = (EDIT, DELETE, SEND, SEND_ANSWER)
+    actions = (EDIT, DELETE, SEND, SEND_ANSWER, ACKNOWLEDGE_SEND)
     opens = True
 
     def __init__(self) -> None:
@@ -274,9 +280,14 @@ class Provider:
         (`BadRequest` "to"), an empty subject or text ("subject", "body"), the draft as
         it reads already ("unchanged"); `fields` that are not those three strings is
         "fields". Made, it moves the draft to the top of its list, as `update_draft`
-        does. Refused when the draft changed between its read here and the write
+        does. The page includes the original fields from the start of the edit
+        (before_to, before_subject, before_body) or delete confirmation (to,
+        subject, body). Refused if the draft changed since then or between
+        its read here and the write
         (`Conflict` "changed"); `NotFound` when it is gone; an edit or a delete while
-        a send of it runs or waits on the person's answer (`Conflict` "sending")."""
+        a send of it runs or waits on the person's answer (`Conflict` "sending").
+        After an uncertain send, "acknowledge_send" with the open draft's
+        "unconfirmed" attempt id in `text` releases that draft for manual action."""
         did = _draft_id(id)
         if action not in self.actions or did is None:
             raise app_view.BadRequest("action")
@@ -285,20 +296,38 @@ class Provider:
         row = _stored([id]).get(id)
         if row is None:
             raise app_view.NotFound(id)
+        if action == ACKNOWLEDGE_SEND:
+            return _acknowledge(row, text)
+        _check_available(row)
         if action == SEND:
             return _send(id, did, row, fields)
         with _SENDING_LOCK:
             if did in _SENDING:  # sent now, or waiting on the person's answer: held
                 raise app_view.Conflict("sending")
+        # Compare the values the person started with, not only the values
+        # on disk when Save arrived. Keep the check atomic through the write,
+        # even when two changes have the same timestamp.
+        stored = (row["recipient"], row["subject"], row["body"])
+        match = (
+            "WHERE id=? AND changed IS ? AND send_attempt IS NULL "
+            "AND recipient IS ? AND subject IS ? AND body IS ? AND reply_to IS ?"
+        )
+        target = (did, row["changed"], *stored, row["reply_to"])
         if action == DELETE:
+            if fields is not None and _draft_fields(fields) != stored:
+                raise app_view.Conflict("changed")
             with store.connect() as conn:
-                gone = conn.execute(
-                    "DELETE FROM drafts WHERE id=? AND changed IS ?",
-                    (did, row["changed"]),
-                ).rowcount
+                gone = conn.execute(f"DELETE FROM drafts {match}", target).rowcount
             if not gone:
                 _not_written(id)
             return [mail.draft_ref(did)]
+        if isinstance(fields, dict) and any(k.startswith("before_") for k in fields):
+            fields = fields.copy()
+            before = tuple(fields.pop("before_" + name, None) for name in DRAFT_FIELDS)
+            if None in before:
+                raise app_view.BadRequest("fields")
+            if before != stored:
+                raise app_view.Conflict("changed")
         to, subject, body = _draft_fields(fields)
         try:
             mail._address(to)
@@ -319,9 +348,8 @@ class Provider:
             columns["reply_to"] = kept_link(row["reply_to"], columns["subject"])
         with store.connect() as conn:
             written = conn.execute(
-                f"UPDATE drafts SET {', '.join(f'{c}=?' for c in columns)} "
-                "WHERE id=? AND changed IS ?",
-                [*columns.values(), did, row["changed"]],
+                f"UPDATE drafts SET {', '.join(f'{c}=?' for c in columns)} {match}",
+                [*columns.values(), *target],
             ).rowcount
         if not written:
             _not_written(id)
@@ -344,7 +372,8 @@ def reply_link(to: str, subject: str, given: str | None) -> str | None:
     copy of the mailbox alone; None for a new email, and outside a turn's request.
 
     `given` (the model's ``reply_to``) is taken when it is a conversation the copy
-    holds, or the number of an email on the list the reply was written from. Else the
+    holds, or a list number, only when the recipient sent a message there and
+    any explicit reply subject agrees. Otherwise the
     conversations in view are searched, group by group (the email open on the screen,
     the ones the turn opened, the rows of the list): the first group holding a
     conversation one of whose senders is `to`'s address decides. One there is the
@@ -357,24 +386,34 @@ def reply_link(to: str, subject: str, given: str | None) -> str | None:
     door = mail_copy.door()
     if door is None or not door.signed_in():
         return None
+    wanted = set(security.addresses(to))
+    if not wanted:
+        return None
+    about = _plain_subject(subject)
+
+    def matches(summary: dict) -> bool:
+        # A model-supplied id can be real but belong to a different conversation.
+        return bool(wanted & _senders(summary)) and (
+            not _SUBJECT_START.match(subject)
+            or _plain_subject(_subject_of(summary)) == about
+        )
+
     if given:
         if _LIST_NUMBER.fullmatch(given.strip()):
             ref = snapshot.resolve(snapshot.seen(), int(given), KIND)
             given = None if ref is None else ref.id
-        if given is not None and mail_copy.summaries(door, [given]):
-            return given
-    wanted = set(security.addresses(to))
-    if not wanted:
-        return None
+        if given is not None:
+            summary = mail_copy.summaries(door, [given]).get(given)
+            if summary and matches(summary):
+                return given
     for group in snapshot.in_view(KIND):
         held = mail_copy.summaries(door, [ref.id for ref in group])
         from_them = [
             (ref.id, held[ref.id])
             for ref in group
-            if ref.id in held and wanted & _senders(held[ref.id])
+            if ref.id in held and matches(held[ref.id])
         ]
         if len(from_them) > 1:
-            about = _plain_subject(subject)
             from_them = [
                 (id, summary)
                 for id, summary in from_them
@@ -417,18 +456,23 @@ def _subject_of(summary: dict) -> str:
     return str(messages[0].get("subject") or "") if messages else ""
 
 
+def reply_subject(subject: str) -> str:
+    """The conversation's subject without reply/forward prefixes, preserving case."""
+    return " ".join(_SUBJECT_START.sub("", subject).split())
+
+
 def _plain_subject(subject: str) -> str:
     """`subject` without its "Re:" and "Fwd:" starts, in one case, its spaces squeezed."""
-    return " ".join(_SUBJECT_START.sub("", subject).split()).casefold()
+    return reply_subject(subject).casefold()
 
 
 # The drafts being sent now: a second send of one is refused while the first runs.
 _SENDING: set[int] = set()
 # The sends waiting on the person's answer to Gmail's own confirmation, by draft id
 # (`_send`, `_answer_send`): the question, the send's `hub.HandCall`, its outcome, and
-# the draft as it was sent.
+# the draft and sign-in as they were when the person pressed Send.
 _ASKED: dict[
-    int, tuple[app_view.Asks, Any, concurrent.futures.Future, sqlite3.Row]
+    int, tuple[app_view.Asks, Any, concurrent.futures.Future, sqlite3.Row, str]
 ] = {}
 _SENDING_LOCK = threading.Lock()
 
@@ -438,6 +482,107 @@ UNASKED_NOTE = (
     "Sent. Gmail didn't ask to confirm this time, so Splash will ask you itself before "
     "the next send."
 )
+
+
+def _lease(attempt: str) -> Path:
+    """One empty file per live call, named without putting the token in paths."""
+    key = hashlib.sha256(attempt.encode()).hexdigest()
+    return store.DB_PATH.resolve().with_name(f".mail-send-{key}.lock")
+
+
+def _active(row: sqlite3.Row) -> bool:
+    """The reservation is durable, the OS lock is gone if its owner crashed."""
+    if store.in_memory():
+        return row["id"] in _SENDING
+    try:
+        with _lease(row["send_attempt"]).open("rb") as lease:
+            fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        pass  # a finished call with no definite answer
+    except OSError:
+        return True  # in use, or could not verify the owner stopped
+    return False
+
+
+def _check_available(row: sqlite3.Row) -> None:
+    if row["send_attempt"] is not None:
+        raise app_view.Conflict("sending" if _active(row) else "unconfirmed")
+
+
+def _release(did: int, attempt: str) -> None:
+    """Release this attempt alone, without editing the draft or sending anything."""
+    with store.connect() as conn:
+        released = conn.execute(
+            "UPDATE drafts SET send_attempt=NULL WHERE id=? AND send_attempt=?",
+            (did, attempt),
+        ).rowcount
+    if not released:
+        raise app_view.Conflict("changed")
+
+
+def _acknowledge(row: sqlite3.Row, attempt: str | None) -> list[app_view.Ref]:
+    if not attempt:
+        raise app_view.BadRequest("text")
+    if row["send_attempt"] is None:
+        raise app_view.Conflict("changed")
+    if _active(row):
+        raise app_view.Conflict("sending")
+    if row["send_attempt"] != attempt:
+        raise app_view.Conflict("changed")
+    _release(row["id"], attempt)
+    if not store.in_memory():
+        _lease(attempt).unlink(missing_ok=True)  # unlocked file left by a crash
+    return [mail.draft_ref(row["id"])]
+
+
+# Holding a send changes the draft's approval version. Use the same exact
+# fields at reservation, Gmail confirmation, and receipt, even if an edit
+# shared the original timestamp.
+_SEND_COLUMNS = ("id", "changed", "recipient", "subject", "body", "reply_to")
+_SEND_MATCH = " AND ".join(f"{column} IS ?" for column in _SEND_COLUMNS)
+
+
+def _send_version(row: sqlite3.Row) -> tuple:
+    return tuple(row[column] for column in _SEND_COLUMNS)
+
+
+@contextmanager
+def _reserve(row: sqlite3.Row) -> Iterator[str]:
+    """Commit a claim on the exact draft before either kind of Gmail handoff.
+
+    Each attempt owns a unique lock file so cleanup cannot unlink a newer lock.
+    Nothing holds SQLite's write lock during Gmail's call or confirmation. If the
+    call or the receipt is lost, the claim remains until a manual acknowledgement.
+    """
+    attempt = secrets.token_urlsafe(24)
+    with ExitStack() as live:
+        if not store.in_memory():
+            path = _lease(attempt)
+            lease = live.enter_context(path.open("xb"))
+            live.callback(path.unlink, missing_ok=True)
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with store.connect() as conn:
+            taken = conn.execute(
+                f"UPDATE drafts SET send_attempt=? WHERE send_attempt IS NULL AND {_SEND_MATCH}",
+                (attempt, *_send_version(row)),
+            ).rowcount
+        if not taken:
+            _not_written(mail.draft_ref(row["id"]).id)
+        yield attempt
+
+
+def _deliver(
+    door: mail_copy.Door, row: sqlite3.Row, arguments: dict, hand: Any, box: str
+) -> list:
+    with _reserve(row) as attempt:
+        try:
+            sent = door.call(SEND_CALL, arguments, expected_box=box)
+        except mail_copy.MailboxChanged:
+            _release(row["id"], attempt)
+            raise app_view.Conflict("mailbox_changed") from None
+        except Exception:  # noqa: BLE001 — unknown provider outcome, no transport details
+            raise app_view.Conflict("unconfirmed") from None
+        return _sent(door, row, sent, hand, attempt)
 
 
 def _send(
@@ -479,7 +624,9 @@ def _send(
         raise app_view.BadRequest("to")
     if not str(row["body"]).strip():
         raise app_view.BadRequest("body")
-    door = _door()
+    door = mail_copy.door()
+    if door is None or (box := door.box()) is None:
+        raise app_view.NotConnected(APP.name)
     try:
         granted = door.granted()
     except KeychainProblem:
@@ -497,7 +644,7 @@ def _send(
         now = _stored([id]).get(id)
         if now is None:
             raise app_view.NotFound(id)
-        if now["changed"] != row["changed"]:
+        if _send_version(now) != _send_version(row):
             raise app_view.Conflict("changed")
         arguments = {"to": to, "subject": row["subject"], "body": row["body"]}
         if row["reply_to"]:
@@ -509,12 +656,12 @@ def _send(
                 raise app_view.Unreachable(str(thread), detail=detail)
             arguments["replyThreadId"] = str(row["reply_to"])
         if not door.confirms(SEND_CALL):
-            return _sent(door, did, row, door.call(SEND_CALL, arguments), None)
+            return _deliver(door, row, arguments, None, box)
         hand = hub.HandCall(door.server, SEND_CALL, f"draft {did}")
         outcome: concurrent.futures.Future = concurrent.futures.Future()
         threading.Thread(
-            target=_sending,
-            args=(door, did, row, arguments, hand, outcome),
+            target=copy_context().run,
+            args=(_sending, door, did, row, arguments, hand, outcome, box),
             name=f"send-draft-{did}",
             daemon=True,
         ).start()
@@ -529,7 +676,7 @@ def _send(
                     _one_line(hand.question.result()),
                     None if hand.choices is None else tuple(hand.choices),
                 )
-                _ASKED[did] = (asks, hand, outcome, row)
+                _ASKED[did] = (asks, hand, outcome, row, box)
                 return asks
         return outcome.result()  # Gmail answered, or the call failed, before it asked
     finally:
@@ -545,6 +692,7 @@ def _sending(
     arguments: dict,
     hand: Any,
     outcome: concurrent.futures.Future,
+    box: str,
 ) -> None:
     """The call of a send whose Gmail asks its own confirmation, on a thread of its
     own, made on the person's press (`hub.by_hand`): the one plain confirmation Gmail
@@ -554,8 +702,8 @@ def _sending(
 
     try:
         with hub.by_hand(hand):
-            sent = door.call(SEND_CALL, arguments)
-        outcome.set_result(_sent(door, did, row, sent, hand))
+            sent = _deliver(door, row, arguments, hand, box)
+        outcome.set_result(sent)
     except Exception as exc:  # noqa: BLE001 — raised again where the outcome is read
         outcome.set_exception(exc)
     finally:
@@ -565,7 +713,7 @@ def _sending(
 
 
 def _sent(
-    door: mail_copy.Door, did: int, row: sqlite3.Row, sent: Any, hand: Any
+    door: mail_copy.Door, row: sqlite3.Row, sent: Any, hand: Any, attempt: str
 ) -> list:
     """What became of the send of the draft `did` (`row`) that Gmail answered with
     `sent`: sent, the draft is deleted (left when it changed meanwhile); else the
@@ -577,26 +725,46 @@ def _sent(
     (`UNASKED_NOTE`)."""
     from assistant.mcp import hub  # the door's own hub: not at import
 
+    did = row["id"]
     if isinstance(sent, ToolResult):
         if hand is not None and hand.unanswerable:
-            raise app_view.Conflict("unanswerable")
-        if hand is not None and hand.asked and hand.answer.cancelled():
-            raise app_view.Conflict("unanswered")
-        if hand is not None and hand.asked and hand.answer.result() is False:
-            raise app_view.Conflict("declined")
-        if hub.LIMITED in str(sent):
-            raise app_view.Conflict("limited")  # refused for its rate: not sent
-        # The words of a send whose outcome is not known are the hub's, never Gmail's.
-        if hub.may_have_run(door.server, sent):
-            raise app_view.Conflict("unconfirmed")
-        if hub.NOT_CONNECTED in str(sent):
-            raise app_view.NotConnected(APP.name)
-        raise app_view.Conflict("not_sent", detail=_gmail_said(did, door.server, sent))
+            error = app_view.Conflict("unanswerable")
+        elif hand is not None and hand.asked and hand.answer.cancelled():
+            error = app_view.Conflict("unanswered")
+        elif hand is not None and hand.asked and hand.answer.result() is False:
+            error = app_view.Conflict("declined")
+        elif hub.LIMITED in str(sent):
+            error = app_view.Conflict("limited")
+        elif hub.may_have_run(door.server, sent):
+            raise app_view.Conflict("unconfirmed")  # keep the reservation
+        elif hub.NOT_CONNECTED in str(sent):
+            error = app_view.NotConnected(APP.name)
+        else:
+            error = app_view.Conflict(
+                "not_sent", detail=_gmail_said(did, door.server, sent)
+            )
+        _release(did, attempt)
+        raise error
+    # The hub checks that structured content is a dictionary. An empty or
+    # malformed one is not a send receipt. Keep the reservation until the
+    # user checks Sent, exactly as for a lost response.
+    if (
+        not isinstance(sent, dict)
+        or not isinstance(sent.get("id"), str)
+        or not sent["id"].strip()
+    ):
+        raise app_view.Conflict("unconfirmed")
     with store.connect() as conn:
-        conn.execute(
-            "DELETE FROM drafts WHERE id=? AND changed IS ?",
-            (did, row["changed"]),
-        )
+        removed = conn.execute(
+            f"DELETE FROM drafts WHERE send_attempt=? AND {_SEND_MATCH}",
+            (attempt, *_send_version(row)),
+        ).rowcount
+        if not removed:
+            # Gmail accepted the send, but a newer draft must survive the receipt.
+            conn.execute(
+                "UPDATE drafts SET send_attempt=NULL WHERE id=? AND send_attempt=?",
+                (did, attempt),
+            )
     if hand is not None and not hand.asked:
         door.stopped_confirming(SEND_CALL)
         return app_view.Noted([mail.draft_ref(did)], UNASKED_NOTE)
@@ -619,7 +787,12 @@ def _answer_send(did: int, asked: str | None, fields: dict | None) -> list:
         raise app_view.BadRequest("answer")
     with _SENDING_LOCK:
         waiting = _ASKED.get(did)
-        if waiting is None or waiting[0].id != asked:
+        if waiting is None:
+            item = mail.draft_ref(did).id
+            if row := _stored([item]).get(item):
+                _check_available(row)
+            raise app_view.Conflict("unanswered")
+        if waiting[0].id != asked:
             raise app_view.Conflict("unanswered")
         choices = waiting[0].choices
         if choices is None:
@@ -630,9 +803,11 @@ def _answer_send(did: int, asked: str | None, fields: dict | None) -> list:
         if not taken:
             raise app_view.BadRequest("answer")  # the question still waits
         del _ASKED[did]  # answered once
-    _, hand, outcome, row = waiting
+    _, hand, outcome, row, box = waiting
     now = _stored([mail.draft_ref(did).id]).get(mail.draft_ref(did).id)
-    changed = now is None or now["changed"] != row["changed"]
+    current = mail_copy.door()
+    switched = current is None or current.box() != box
+    changed = now is None or _send_version(now) != _send_version(row) or switched
     said: bool | int = False
     if answer != "cancel" and not changed:
         said = True if choices is None else int(answer)
@@ -644,7 +819,9 @@ def _answer_send(did: int, asked: str | None, fields: dict | None) -> list:
         return outcome.result()
     except app_view.Conflict as refused:
         if answer != "cancel" and changed and refused.args[0] == "declined":
-            raise app_view.Conflict("changed") from None
+            raise app_view.Conflict(
+                "mailbox_changed" if switched else "changed"
+            ) from None
         raise
 
 
@@ -690,7 +867,7 @@ def _stored(ids: Sequence[str]) -> dict[str, sqlite3.Row]:
     store.ensure_ready()
     with store.connect() as conn:
         found = conn.execute(
-            "SELECT id,recipient,subject,body,reply_to,changed FROM drafts "
+            "SELECT id,recipient,subject,body,reply_to,changed,send_attempt FROM drafts "
             f"WHERE id IN ({','.join('?' * len(wanted))})",
             list(wanted.values()),
         ).fetchall()
@@ -816,7 +993,11 @@ def _draft_page(row) -> dict:
             "subject": _held_subject(email_id),
         }
     door = mail_copy.door()
+    status = {}
+    if attempt := row["send_attempt"]:
+        status = {"sending": True} if _active(row) else {"unconfirmed": attempt}
     return {
+        **status,
         "ref": mail.draft_ref(row["id"]).page(),
         "to": row["recipient"],
         "subject": row["subject"],
@@ -833,7 +1014,7 @@ def _answering(email_id: str) -> list[dict]:
     store.ensure_ready()
     with store.connect() as conn:
         rows = conn.execute(
-            "SELECT id,recipient,subject,body,reply_to,changed FROM drafts "
+            "SELECT id,recipient,subject,body,reply_to,changed,send_attempt FROM drafts "
             "WHERE reply_to=? ORDER BY id",
             (email_id,),
         ).fetchall()
@@ -879,8 +1060,10 @@ def _draft_fields(fields: dict[str, str] | None) -> tuple[str, str, str]:
 def _not_written(id: str) -> None:
     """A change by hand wrote nothing: the draft is gone (`NotFound`), or it changed
     since it was read here (`Conflict` "changed")."""
-    if not _stored([id]):
+    row = _stored([id]).get(id)
+    if row is None:
         raise app_view.NotFound(id)
+    _check_available(row)
     raise app_view.Conflict("changed")
 
 

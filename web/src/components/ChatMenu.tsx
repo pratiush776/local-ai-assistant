@@ -94,7 +94,14 @@ export function ChatMenu({ thread, isOpen, answering, sheet }: Props) {
                   onClick={() => void save()}
                   className={`${MENU_ITEM} data-disabled:text-ink-muted`}
                 >
-                  Save to memory
+                  {thread.memory_paused ? (
+                    <span className="flex flex-col py-2">
+                      Retry memory save
+                      <span className="text-meta font-normal text-ink-muted">Auto-retry paused</span>
+                    </span>
+                  ) : (
+                    'Save to memory'
+                  )}
                 </Menu.Item>
               ) : (
                 <Menu.Item disabled className={`${MENU_ITEM} text-ink-muted`}>

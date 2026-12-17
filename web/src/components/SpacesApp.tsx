@@ -17,8 +17,8 @@ export interface SpaceChanges {
   file: (thing: Ref, space: Ref, action: 'file' | 'unfile') => Promise<ChangeOutcome>
   /** The things `things` added to the space `space` at once. */
   add: (space: Ref, things: Ref[]) => Promise<ChangeOutcome>
-  /** The spaces the thing `thing` is in set to `spaces` at once. */
-  place: (thing: Ref, spaces: Ref[]) => Promise<ChangeOutcome>
+  /** Set membership to `spaces` if it still matches the original selection. */
+  place: (thing: Ref, spaces: Ref[], before: Ref[]) => Promise<ChangeOutcome>
   /** A space made of the person's fields, with its ref once made (`made`). */
   make: (fields: SpaceFields) => Promise<ChangeOutcome & { made?: Ref }>
 }

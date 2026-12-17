@@ -24,13 +24,14 @@ records, no bytes in the database file. What was saved to memory from it stays. 
 an older version left with status ``deleted`` reads everywhere as no thread.
 """
 
+import json
 import logging
 import sqlite3
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..media import jobs
@@ -58,6 +59,7 @@ class Thread:
     last_message_at: str
     retired_at: str | None
     job_id: str | None = None  # the background job that started it; None for a chat
+    memory_paused: bool = False  # the automatic retry budget is exhausted
 
 
 @dataclass
@@ -95,6 +97,23 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
                 last_message_at TEXT NOT NULL,
                 retired_at      TEXT,
                 job_id          TEXT
+            )
+        """)
+        # Retry budget for a claimed or failed chat. No transcript or error text.
+        # NULL means automatic attempts have paused until the input changes.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS harvest_retries (
+                thread_id TEXT PRIMARY KEY,
+                failures INTEGER NOT NULL,
+                retry_at REAL
+            )
+        """)
+        # No messages or media. The turn IDs let a retry find the model logs
+        # even after the conversation record has been erased.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS pending_chat_cleanup (
+                thread_id TEXT PRIMARY KEY,
+                turn_ids TEXT NOT NULL
             )
         """)
         # A single-row cursor naming the 'current' thread the live chat appends to.
@@ -138,6 +157,14 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+# Include the retry state in the same query for a chat and the whole chat list.
+_THREAD_SELECT = (
+    "SELECT conversations.*, "
+    "(r.thread_id IS NOT NULL AND r.retry_at IS NULL) AS memory_paused "
+    "FROM conversations LEFT JOIN harvest_retries r USING (thread_id) "
+)
+
+
 def _thread(r: sqlite3.Row) -> Thread:
     return Thread(
         thread_id=r["thread_id"],
@@ -149,6 +176,7 @@ def _thread(r: sqlite3.Row) -> Thread:
         last_message_at=r["last_message_at"],
         retired_at=r["retired_at"],
         job_id=r["job_id"],
+        memory_paused=bool(r["memory_paused"]),
     )
 
 
@@ -178,9 +206,7 @@ def create_thread(
 
 def get_thread(thread_id: str, *, db_path: Path = APP_DB_PATH) -> Thread | None:
     with connect(db_path) as db:
-        r = db.execute(
-            "SELECT * FROM conversations WHERE thread_id = ?", (thread_id,)
-        ).fetchone()
+        r = db.execute(_THREAD_SELECT + "WHERE thread_id = ?", (thread_id,)).fetchone()
         return _thread(r) if r else None
 
 
@@ -211,7 +237,7 @@ def list_threads(
         )
     with connect(db_path) as db:
         rows = db.execute(
-            f"SELECT * FROM conversations WHERE status IN ({placeholders}) "
+            _THREAD_SELECT + f"WHERE status IN ({placeholders}) "
             f"AND {which} ORDER BY {order} LIMIT ?",
             (*statuses, limit),
         ).fetchall()
@@ -288,8 +314,8 @@ def delete_chat(thread_id: str, *, discard: bool, db_path: Path = APP_DB_PATH) -
 
     A chat with no row at all is one already deleted: what may be left of it (by a
     delete whose erase failed) is erased again, and it is ``"missing"``. That finds its
-    files, its picture jobs and the turn records that carry its id; the model-call
-    records of its turns are found by the turn ids of its record, which is gone.
+    files, its picture jobs and the turn records that carry its id. A retry
+    finds its model-call records via the turn ids kept until cleanup succeeds.
 
     Returns ``"deleted"``; ``"leftovers"`` when the chat is deleted but something of it
     could not be erased (logged as an error); or why
@@ -331,6 +357,17 @@ def _erase(db: sqlite3.Connection, thread_id: str) -> set[str]:
             "SELECT DISTINCT turn_id FROM media_jobs WHERE thread_id = ?", (thread_id,)
         ).fetchall()
         turn_ids |= {row["turn_id"] for row in rows}
+    db.execute("DELETE FROM harvest_retries WHERE thread_id = ?", (thread_id,))
+    pending = db.execute(
+        "SELECT turn_ids FROM pending_chat_cleanup WHERE thread_id = ?", (thread_id,)
+    ).fetchone()
+    if pending is not None:
+        turn_ids.update(json.loads(pending["turn_ids"]))
+    if turn_ids:
+        db.execute(
+            "INSERT OR REPLACE INTO pending_chat_cleanup VALUES (?, ?)",
+            (thread_id, json.dumps(sorted(turn_ids))),
+        )
     db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
     if _has_table(db, "erased_memories"):
         db.execute("DELETE FROM erased_memories WHERE thread_id = ?", (thread_id,))
@@ -358,7 +395,6 @@ def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool
         ("the files", lambda: attachments.remove(thread_id, db_path=db_path)),
         ("the turn records", lambda: recorder.erase_chat(thread_id, turn_ids)),
         ("the model-call records", lambda: gateway.erase_calls(turn_ids)),
-        ("the write-ahead log", lambda: empty_write_ahead_log(db_path)),
     )
     erased = True
     for what, step in steps:
@@ -369,7 +405,34 @@ def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool
                 "%s of deleted thread %s could not be erased", what, thread_id
             )
             erased = False
+    try:
+        # Remove the last identifiers before emptying the log so neither
+        # SQLite file keeps a copy of them after a successful cleanup.
+        if erased and turn_ids:
+            with connect(db_path) as db:
+                db.execute(
+                    "DELETE FROM pending_chat_cleanup WHERE thread_id = ?", (thread_id,)
+                )
+        empty_write_ahead_log(db_path)
+    except Exception:
+        log.exception(
+            "the write-ahead log of deleted thread %s could not be erased", thread_id
+        )
+        erased = False
     return erased
+
+
+def retry_chat_cleanup(*, db_path: Path = APP_DB_PATH) -> None:
+    """Retry an interrupted erase at the regular deletion sweep, including jobs."""
+    with connect(db_path) as db:
+        pending = db.execute(
+            "SELECT thread_id, turn_ids FROM pending_chat_cleanup "
+            "WHERE thread_id NOT IN (SELECT thread_id FROM conversations)"
+        ).fetchall()
+    for row in pending:
+        _erase_remains(
+            row["thread_id"], set(json.loads(row["turn_ids"])), db_path=db_path
+        )
 
 
 def _delete_chat(
@@ -493,6 +556,9 @@ def message_added(
         "VALUES (?, '', ?, ?) ON CONFLICT(thread_id) DO NOTHING",
         (thread_id, stamp, stamp),
     )
+    # Reset the retry budget only when the transcript changes, in the same
+    # transaction as the new message. Renames and bookkeeping notes leave it alone.
+    db.execute("DELETE FROM harvest_retries WHERE thread_id = ?", (thread_id,))
     # SQLite evaluates each SET against the row's prior values, so these CASEs all
     # read the pre-update status.
     db.execute(
@@ -602,29 +668,88 @@ def harvestable_thread_ids(*, db_path: Path = APP_DB_PATH) -> list[str]:
         return [r["thread_id"] for r in rows]
 
 
-def claim_for_extraction(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
-    """Flip retired -> extracting, guarded, so a thread is harvested exactly once."""
+def claim_for_extraction(
+    thread_id: str, *, scheduled_at: datetime | None = None, db_path: Path = APP_DB_PATH
+) -> bool:
+    """Claim a retired thread. A manual save may retry even while a sweep must wait."""
+    at = scheduled_at.timestamp() if scheduled_at is not None else None
     with connect(db_path) as db:
         cur = db.execute(
             "UPDATE conversations SET status = 'extracting' "
-            "WHERE thread_id = ? AND status = 'retired' AND extracted_at IS NULL",
+            "WHERE thread_id = ? AND status = 'retired' AND extracted_at IS NULL "
+            "AND (? IS NULL OR NOT EXISTS ("
+            "  SELECT 1 FROM harvest_retries WHERE thread_id = conversations.thread_id "
+            "  AND (retry_at IS NULL OR retry_at > ?)))",
+            (thread_id, at, at),
+        )
+        if not cur.rowcount:
+            return False
+        # message_added deletes this row when the input changes, even if two
+        # messages have identical timestamps. Never replace a prior failure count.
+        db.execute(
+            "INSERT OR IGNORE INTO harvest_retries (thread_id, failures, retry_at) "
+            "VALUES (?, 0, 0)",
             (thread_id,),
         )
-        return cur.rowcount > 0
+        return True
+
+
+def _reopen_changed(db: sqlite3.Connection, thread_id: str) -> bool:
+    """Release an outdated claim without counting the old work against new input."""
+    return bool(
+        db.execute(
+            "UPDATE conversations SET status = 'active' "
+            "WHERE thread_id = ? AND status = 'extracting' AND NOT EXISTS "
+            "(SELECT 1 FROM harvest_retries WHERE thread_id = conversations.thread_id)",
+            (thread_id,),
+        ).rowcount
+    )
+
+
+def extraction_failed(
+    thread_id: str,
+    now: datetime,
+    delays: Sequence[timedelta],
+    *,
+    db_path: Path = APP_DB_PATH,
+) -> None:
+    """Release just this claim and persist its next retry in one transaction."""
+    with connect(db_path) as db:
+        if _reopen_changed(db, thread_id):
+            return
+        released = db.execute(
+            "UPDATE conversations SET status = 'retired' "
+            "WHERE thread_id = ? AND status = 'extracting'",
+            (thread_id,),
+        )
+        if not released.rowcount:
+            return
+        count = db.execute(
+            "SELECT failures FROM harvest_retries WHERE thread_id = ?", (thread_id,)
+        ).fetchone()["failures"]
+        retry_at = (now + delays[count]).timestamp() if count < len(delays) else None
+        db.execute(
+            "UPDATE harvest_retries SET failures = ?, retry_at = ? WHERE thread_id = ?",
+            (count + 1, retry_at, thread_id),
+        )
 
 
 def mark_extracted(
     thread_id: str, *, now: str | None = None, db_path: Path = APP_DB_PATH
-) -> None:
-    """Record that a thread's meaning has been harvested (extracting -> retired,
-    extracted_at set). Only now may the long-TTL delete ever touch its raw messages."""
+) -> bool:
+    """Mark a chat saved only if the claim still covers all its messages.
+    Only then can the long-TTL delete touch its raw messages."""
     stamp = now or _now()
     with connect(db_path) as db:
-        db.execute(
+        if _reopen_changed(db, thread_id):
+            return False
+        saved = db.execute(
             "UPDATE conversations SET status = 'retired', extracted_at = ? "
             "WHERE thread_id = ?",
             (stamp, thread_id),
         )
+        db.execute("DELETE FROM harvest_retries WHERE thread_id = ?", (thread_id,))
+        return saved.rowcount > 0
 
 
 def recover_extracting(*, db_path: Path = APP_DB_PATH) -> int:
@@ -642,6 +767,12 @@ def release_claim(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
     other thread's as it is: its harvest failed and a later one retries it. True when
     it held one."""
     with connect(db_path) as db:
+        if _reopen_changed(db, thread_id):
+            return True
+        db.execute(
+            "DELETE FROM harvest_retries WHERE thread_id = ? AND failures = 0",
+            (thread_id,),
+        )
         cur = db.execute(
             "UPDATE conversations SET status = 'retired' "
             "WHERE thread_id = ? AND status = 'extracting'",

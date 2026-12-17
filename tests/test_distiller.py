@@ -203,8 +203,18 @@ def test_distiller_routes_user_facts_to_memory_and_person_facts_to_the_floor(
     routed = []
 
     def fake_floor(
-        thread, messages, entries, *, subject, essence, evidence, can_ask, db_path
+        thread,
+        messages,
+        entries,
+        *,
+        subject,
+        essence,
+        evidence,
+        can_ask,
+        db_path,
+        check_source,
     ):
+        check_source()
         routed.append(subject)
         return "fallback" if subject == "Jenny" else "asked"
 

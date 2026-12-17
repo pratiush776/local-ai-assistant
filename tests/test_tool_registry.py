@@ -31,6 +31,8 @@ from assistant.tools.tool import (
 # ---------- what each tool is (the brief's table, as a literal) ----------
 
 ASKS = {
+    "draft_email",
+    "update_draft",
     "add_event",
     "update_event",
     "delete_event",
@@ -68,6 +70,7 @@ DESTROYS = {
 }
 # Every built-in tool that can be asked about writes its own card.
 CARDS = {
+    "draft_email",
     "add_event",
     "update_event",
     "delete_event",
@@ -92,9 +95,7 @@ NEITHER = {
     "current_time",
     "screen",
     "open_space",
-    "draft_email",
     "list_drafts",
-    "update_draft",
     "find_people",
     "recent_people_notes",
 }

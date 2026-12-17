@@ -204,6 +204,39 @@ test('a space made and opened as a page; things added on their own screen, one t
   await expect(app(page).locator('#knowledge-link-memory-memory-1')).toBeFocused()
 })
 
+test('two windows choosing spaces cannot silently undo each other', async ({ page, context }) => {
+  await openChat(page)
+  const other = await context.newPage()
+  await other.goto(page.url())
+  const choose = 'Change the spaces this memory is in'
+  for (const window of [page, other]) {
+    await openSpaces(window)
+    await row(window, 'Health').click()
+    await app(window).locator('#knowledge-link-memory-memory-1').click()
+    await button(window, choose).click()
+    await expect(tick(window, 'Health')).toHaveAttribute('aria-pressed', 'true')
+  }
+  await tick(page, 'Health').click()
+  await tick(other, 'Moving house').click()
+  await button(other, 'Save').click()
+  await expect(heading(other)).toHaveText(DENTIST)
+
+  // Reading the item again on focus must not replace the original set behind our ticks.
+  const refreshed = page.waitForResponse('**/v0/apps/knowledge/items/memory-1')
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+  await refreshed
+  await button(page, 'Save').click()
+  await expect(app(page).getByText('Spaces changed elsewhere. Review them and try again.')).toBeVisible()
+  await button(page, choose).click()
+  await expect(tick(page, 'Health')).toHaveAttribute('aria-pressed', 'true')
+  await expect(tick(page, 'Moving house')).toHaveAttribute('aria-pressed', 'true')
+  await tick(page, 'Health').click()
+  await button(page, 'Save').click()
+  await expect(heading(page)).toHaveText(DENTIST)
+  await expect(app(page).locator('#knowledge-link-space-space-1')).toHaveCount(0)
+  await expect(app(page).locator('#knowledge-link-space-space-2')).toContainText('Moving house')
+})
+
 test("a memory's spaces set on their screen, a space made there; a space edited, archived, brought back and deleted", async ({
   page,
 }) => {

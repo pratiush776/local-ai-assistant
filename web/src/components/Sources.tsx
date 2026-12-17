@@ -127,6 +127,36 @@ export function SourceTags({
   onSource?: OpenSource
 }) {
   const [open, setOpen] = useState(false)
+  if (sources.length > 0 && sources.every((s) => s.kind === 'web' && s.cited && s.search_result)) {
+    // Show the provider's words as plain text. Keep them out of the assistant's
+    // Markdown, spoken reply and trusted conversation history.
+    return (
+      <ol aria-label="Web search results" className="flex min-w-0 flex-col gap-2">
+        {sources.map((source, index) => {
+          const title = source.detail?.trim()
+          const prefix = title ? title + ' — ' : ''
+          const snippet = prefix && source.text.startsWith(prefix) ? source.text.slice(prefix.length) : source.text
+          return (
+            <li key={source.n} className="min-w-0">
+              <button
+                type="button"
+                aria-pressed={pressed === source.n}
+                onClick={onSource && ((event) => onSource(source, event.currentTarget))}
+                className="flex w-full min-w-0 cursor-pointer flex-col gap-1 rounded-row border border-rule px-4 py-3 text-left text-ink hover:border-ink-muted aria-pressed:border-ink"
+              >
+                <span className="flex max-w-full items-center gap-2 text-meta text-ink-muted">
+                  <span className="tabular-nums">{index + 1}</span>
+                  <bdi className="min-w-0 truncate">{source.name}</bdi>
+                </span>
+                {title && <bdi className="line-clamp-2 max-w-full font-semibold wrap-anywhere">{title}</bdi>}
+                {snippet && <bdi className="line-clamp-3 max-w-full text-passage wrap-anywhere">{snippet}</bdi>}
+              </button>
+            </li>
+          )
+        })}
+      </ol>
+    )
+  }
   return (
     <SourceTagRow
       sources={sources}

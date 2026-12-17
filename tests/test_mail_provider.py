@@ -72,7 +72,13 @@ def test_mail_is_offered_to_the_page():
         True,
     )
     assert list(PROVIDER.tabs) == ["all", "unread", "starred", "drafts"]
-    assert PROVIDER.actions == ("edit", "delete", "send", "send_answer")
+    assert PROVIDER.actions == (
+        "edit",
+        "delete",
+        "send",
+        "send_answer",
+        "acknowledge_send",
+    )
 
 
 def test_a_tab_is_read_from_the_copy_in_batches(synced):

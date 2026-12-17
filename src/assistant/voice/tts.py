@@ -118,7 +118,55 @@ _MONTHS = (
     "December",
 )
 _ISO_DATE = re.compile(r"\b\d{4}-(\d{2})-(\d{2})\b")
-_HHMM = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
+# Spell the separator between times. A speech engine can treat the dash as
+# subtraction or skip the end's minutes. The right side must look like a
+# clock, so dates, distances and bare numeric ranges keep their meaning.
+_CLOCK_RANGE = re.compile(
+    r"\b((?:[01]?\d|2[0-3])(?::[0-5]\d)?(?:[ \t]*[ap]\.?m\.?)?)"
+    r"(?:[ \t]*[–—-][ \t]*|[ \t]+to[ \t]+)"
+    r"((?:[01]?\d|2[0-3])(?::[0-5]\d)?)([ \t]*[ap]\.?m\b|(?<=:\d\d)\b)",
+    re.IGNORECASE,
+)
+
+
+def _say_range(m) -> str:
+    start, end, period = m.groups()
+    if period and re.fullmatch(r"0[1-9](?::[0-5]\d)?", start):
+        # A shared PM in "02:15–03:20 PM" rules out a 24-hour reading.
+        start = start[1:]
+    return f"{start} to {end}{period}"
+
+
+# Convert only an unambiguous 24-hour clock. A bare "2:15" can be the
+# start of "2:15 to 3:20 PM". Never give it an invented morning or append
+# another period to an explicit AM/PM, including zero-padded "02:15 PM".
+_HHMM = re.compile(
+    r"\b(0\d?|1[3-9]|2[0-3]):([0-5]\d)\b(?!\s*[ap]\.?m\b)", re.IGNORECASE
+)
+# Some speech engines drop ":05" in "12:05 p.m.". Spell out the short
+# minute only for a clock with a period, keeping durations and ratios intact.
+_SHORT_MINUTE = re.compile(
+    r"\b(0?[1-9]|1[0-2]):0([1-9])[ \t]*(?=[ap]\.?m\b)", re.IGNORECASE
+)
+_CLOCK_WORDS = [
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+]
+
+
+def _say_short_minute(m) -> str:
+    return f"{_CLOCK_WORDS[int(m[1])]} oh {_CLOCK_WORDS[int(m[2])]} "
 
 
 def _say_date(m) -> str:
@@ -129,6 +177,8 @@ def _say_date(m) -> str:
 def _say_time(m) -> str:
     h, mn = int(m[1]), int(m[2])
     period = "a.m." if h < 12 else "p.m."
+    if m.string.startswith(".", m.end()):
+        period = period[:-1]  # the sentence's own dot completes the abbreviation
     h12 = h % 12 or 12
     return f"{h12} {period}" if mn == 0 else f"{h12}:{mn:02d} {period}"
 
@@ -168,7 +218,9 @@ def clean_for_speech(text: str | None) -> str | None:
     t = _ANGLE.sub(lambda m: m.group(0) if m.group(0).lower() in KNOWN_TAGS else " ", t)
     t = _MD.sub(" ", t)
     t = _ISO_DATE.sub(_say_date, t)  # 2026-12-03 -> December 3
+    t = _CLOCK_RANGE.sub(_say_range, t)
     t = _HHMM.sub(_say_time, t)  # 17:00 -> 5 p.m.
+    t = _SHORT_MINUTE.sub(_say_short_minute, t)
     t = t.replace("—", ", ").replace(" · ", ", ").replace("·", " ")
     # "1. Otters" -> "1, Otters": the number is read and the item goes on
     t = _LIST_NUMBER.sub(r"\1, ", t)

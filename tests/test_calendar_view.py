@@ -1190,3 +1190,22 @@ def test_a_calendar_on_the_screen_with_no_rows_read_carries_no_warning(
     ask = events[-1]
     assert (ask.kind, ask.text) == ("approval_request", "delete_event")
     assert ask.data["decision"]["warning"] is None
+
+
+def test_part_of_day_is_a_question_even_if_the_list_covers_the_whole_day(
+    seeded, model_server, thread, db, monkeypatch
+):
+    monkeypatch.setattr(engine, "show_or_question", lambda *_, **kw: "show")
+    model_server.script(
+        reply(
+            "I will check your calendar and reminders.",
+            tool_calls=[tool_call("list_events", {"date": TOMORROW})],
+        ),
+        reply("Dentist from 10 to 11 AM."),
+    )
+    events = turn(thread, db, "What is on my calendar tomorrow morning?")
+    assert said(events) == "Dentist from 10 to 11 AM."
+    [shown] = shows(events)
+    assert shown["app"] == "calendar" and len(shown["rows"]) == 2
+    [facts] = tool_contents(model_server)
+    assert "Dentist" in facts and "Team sync" in facts

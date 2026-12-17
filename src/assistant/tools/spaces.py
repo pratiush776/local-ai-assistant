@@ -9,6 +9,7 @@ named as a person names it (`_plain`): "my health space" is Health.
 """
 
 import logging
+import re
 
 from assistant import apps
 from assistant.app_view import BadRequest, Item, NotFound, Unreachable, What
@@ -64,6 +65,74 @@ def _plain(said: str) -> str:
     return " ".join(words)
 
 
+# Only a direct read of one named space, optionally followed by a request to
+# list its contents. Match the whole message so a quoted command, a file name
+# or an instruction in a longer request cannot supply the target.
+_ITEMS = r"(?:items|files|people|memories|notes)"
+_CONTENTS = (
+    rf"(?:is there anything|what(?:['’]s| is)|(?:what|which|how many) {_ITEMS} are)"
+)
+_FOLLOWUP = (
+    rf"(?:(?:(?:tell|show) me )?{_CONTENTS} (?:there|inside|in (?:it|there))|"
+    rf"list (?:its|the) (?:contents|{_ITEMS})|summari[sz]e it)"
+)
+_READ = re.compile(
+    r"(?:(?:can|could|would|will) you )?(?:please )?"
+    rf"(?:(?:(?:tell me|show me|check|see) )?{_CONTENTS} (?:filed |saved )?(?:in|inside)"
+    r"|(?:open|show(?: me)?|list|read|check|look (?:at|in|inside)|take a look at|"
+    rf"pull up|summari[sz]e)(?: (?:the )?(?:contents of|{_ITEMS} (?:in|inside|from)))?) "
+    r"(?:my |the )?(?:(?P<before>.+?) space|space (?:called |named )?(?P<after>.+?))"
+    rf"(?:,? please|(?:[.?!,] | and ){_FOLLOWUP})?[.?!]?",
+    re.IGNORECASE,
+)
+_UNCLEAR = re.compile(
+    r"\b(?:and|or|then|except|but|instead|not|never|don['’]t|without|other|"
+    r"my|this|that|spaces?|called|named|saying|says|about|mentions?|for|"
+    r"in|from|inside|what|which|where|whose|with)\b"
+    r"|^(?:a|an|any|some|I|you|it|file|note|email|document|message|reminder|screen)\b",
+    re.IGNORECASE,
+)
+
+
+_EXCEPT = re.compile(
+    r"(?:please )?(?:don['’]t|do not) open (?:the |my )?([\w][\w '-]{0,59})\. (.+)",
+    re.IGNORECASE,
+)
+
+
+def direct_name(user: str) -> str | None:
+    """The name in a direct Space lookup, from the person's current message only."""
+    words = " ".join(user.split())
+    exclusion = _EXCEPT.fullmatch(words)
+    match = _READ.fullmatch(exclusion[2] if exclusion else words)
+    if not match:
+        return None
+    title = match["before"] or match["after"]
+    if (title[0], title[-1]) in {('"', '"'), ("“", "”"), ("'", "'"), ("‘", "’")}:
+        title = title[1:-1].strip()
+    if not re.fullmatch(r"[\w][\w '’\-]{0,59}", title) or _UNCLEAR.search(title):
+        return None
+    if exclusion:
+        # Only carry a distinct positive request. A shorter name that
+        # could still refer to the excluded title isn't a correction.
+        blocked = set(_plain(exclusion[1]).split())
+        requested = set(_plain(title).split())
+        if not blocked - requested or not requested - blocked:
+            return None
+    return title if _plain(title) else None
+
+
+def requested_name(user: str, args: dict) -> str | None:
+    """Keep every word the person gave, even if the model dropped or added
+    a qualifier. Leave list requests and invalid arguments alone. The tool
+    still checks the full reference against the live catalog exactly once.
+    """
+    name = args.get("name")
+    if set(args) != {"name"} or not isinstance(name, str) or not name.strip():
+        return None
+    return direct_name(user)
+
+
 def _spaces() -> list[tuple[Item, int]]:
     """Every space of the Spaces tab in its order (the active ones first), each with
     its position on that list."""
@@ -114,9 +183,13 @@ def open_named(name: object = None) -> ToolResult:
         return ToolResult(NO_SPACES, failed=True)
     fitting = _fitting(said, spaces)
     if len(fitting) != 1:
-        refused = SEVERAL if fitting else UNKNOWN
-        names = _names(fitting or spaces)
-        return ToolResult(refused.format(said=said, names=names), failed=True)
+        if fitting:
+            return ToolResult(
+                SEVERAL.format(said=said, names=_names(fitting)),
+                data={"clarification": "What’s the full name of the space you mean?"},
+                failed=True,
+            )
+        return ToolResult(UNKNOWN.format(said=said, names=_names(spaces)), failed=True)
     [(item, _)] = fitting
     try:
         apps.PROVIDERS[APP].open(item.ref.id)

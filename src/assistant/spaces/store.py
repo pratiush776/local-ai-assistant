@@ -314,15 +314,15 @@ def place(
     thing: str,
     space_ids: Sequence[int],
     *,
+    before: Sequence[int],
     by: str,
     path: Path = APP_DB_PATH,
 ) -> tuple[list[int], list[int]]:
     """The thing put in exactly the spaces `space_ids`, in one transaction that holds
-    the write lock from its first read: filed by `by` into each it is not in yet (one
-    filed meanwhile is passed over, never an error), taken out of each other it is in;
-    the spaces it was filed into (in the order given) and taken out of (by id).
-    `Changed` when a space it is to be filed into is gone or archived: nothing
-    changes."""
+    the write lock from its first read. Check the membership the chooser opened on
+    (`before`) under that lock, including archived spaces. Return the spaces filed
+    into in order, and those left by id. Raise `Changed` without writing if the set
+    differs or a new destination is gone or archived."""
     now = _now()
     with _connect(path) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -333,6 +333,8 @@ def place(
                 (kind, thing),
             )
         }
+        if held != set(before):
+            raise Changed((kind, thing))
         wanted = list(dict.fromkeys(space_ids))
         out = sorted(held - set(wanted))
         into = []

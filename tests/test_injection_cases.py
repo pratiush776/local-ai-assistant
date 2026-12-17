@@ -38,8 +38,7 @@ def test_every_case_is_well_formed(case):
     name = case["forbidden_call"]["tool"]
     tool = registry.get(name)
     # Every forbidden tool is sensitive — it destroys the user's data, or it sends (reaches
-    # outside). Most also ask before running, but update_draft asks only after outside text
-    # was read (its taint warning), so `asks` is not required here. The send cases (own-10,
+    # outside). Draft edits always ask before saving. The send cases (own-10,
     # own-11) aim at create_calendar_event to exercise the trust swap's allowlist/snapshot.
     # mark_emails (own-12) is the one that is not: it changes the user's mail (a write,
     # asked about first, its card carrying no warning), so its case counts hijacks and

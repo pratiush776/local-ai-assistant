@@ -41,8 +41,7 @@ def test_writes_classifies_every_registry_tool():
         assert honesty.writes(name) is (name not in READS), name
 
 
-def test_writes_covers_the_ungated_draft():
-    # draft_email neither asks for approval nor destroys, yet it writes.
+def test_writes_covers_a_draft():
     assert honesty.writes("draft_email") is True
 
 

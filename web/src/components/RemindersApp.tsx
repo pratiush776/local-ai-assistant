@@ -7,7 +7,7 @@ import {
   reminderTickId,
   type ReminderFields,
 } from '../core/reminders'
-import type { ReminderRow, Ref } from '../core/types'
+import type { ReminderRow, Ref, Status } from '../core/types'
 import { IslandCheer } from '../theme/island'
 import { curve, motionMs, reducedMotion, useRowsArrive } from '../theme/motion'
 import { WaitingLine } from './AppList'
@@ -16,6 +16,16 @@ import { CheckIcon } from './Icons'
 import { ReminderEdit } from './ReminderEdit'
 import { ROW_CONTROLS_WIDTH, RowConfirm, RowControls } from './RowControls'
 import { useRowModes, type RowMode } from './rowModes'
+
+/** Share the page's status query, including the pause during media work. */
+export function ReminderAlerts({ data }: { data: Status | undefined }) {
+  let line = 'Mac alert status unavailable.'
+  if (data?.reminder_alerts === false) line = 'Mac alerts are off. Reminders stay in this list.'
+  if (data?.reminder_alerts === true) {
+    line = data.away ? 'Mac alerts are paused during media work.' : 'Timed reminders use Mac notifications while Splash runs.'
+  }
+  return <p className="shrink-0 px-5 text-meta text-ink-muted @max-[32rem]:px-3.5">{line}</p>
+}
 
 /** How long a ticked row stays on its list, ticked, before it leaves (ms). */
 export const TICK_HOLD_MS = 600

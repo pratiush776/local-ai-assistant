@@ -34,7 +34,7 @@ initiative; only a recorded note does. (The exceptions: `Request.waiting_on`; th
 text passed in `snapshots`, what was on the screen and shown, whose full form becomes
 one line when its turn's ``cleared`` note is recorded, see `build`; and a result passed
 in `result_lines`, shown as its line, which follows the work it started until that work
-has ended.)
+has ended; and `day_hints`, supplied by the caller when the local date changes.)
 
 **Rule 2: old results in short form, by note.** A tool result covered by a ``cleared``
 note is shown as a stub: tool, arguments, size, and for a trusted result its first
@@ -340,6 +340,15 @@ class DoesNotFit:
 
 
 @dataclass(frozen=True)
+class DayHints:
+    """Calendar keys for past user messages, by entry id. Only counts from
+    today's turns can include all these keys, starting at `first_today`."""
+
+    lines: Mapping[int, str]
+    first_today: int | None
+
+
+@dataclass(frozen=True)
 class SummaryPlan:
     """Which entries a new summary should cover.
 
@@ -512,6 +521,7 @@ def _lay_out(
     snapshots: Mapping[int, str],
     pictures: Pictures | None,
     result_lines: Mapping[int, str],
+    day_hints: DayHints | None,
 ) -> _Layout:
     out = _Layout()
 
@@ -594,6 +604,8 @@ def _lay_out(
             content = _user_content(
                 payload, settings.surface_hints, sees=pictures is not None, gone=gone
             )
+            if day_hints and entry.id in day_hints.lines:
+                content = f"{day_hints.lines[entry.id]}\n{content}"
             if entry.id in snapshots:
                 content = f"{snapshots[entry.id]}\n\n{content}"
                 # its snapshot shrinks to one line once its turn is cleared, as a
@@ -631,7 +643,12 @@ def _lay_out(
 
         content = _delivered(payload)
         requests = payload["requests"]
-        if payload["tokens_read"]:
+        # An older count can predate a new calendar key, even when no
+        # cleared note was recorded. Estimate again until the next count.
+        if payload["tokens_read"] and (
+            not day_hints
+            or (day_hints.first_today is not None and entry.id > day_hints.first_today)
+        ):
             # The server counted everything before this reply: all messages so far.
             out.counted.append((entry.id, len(out.messages), payload["tokens_read"]))
         if not content and not requests:
@@ -840,6 +857,7 @@ def build(
     snapshots: Mapping[int, str] | None = None,
     pictures: Pictures | None = None,
     result_lines: Mapping[int, str] | None = None,
+    day_hints: DayHints | None = None,
 ) -> Request | DoesNotFit:
     """The request for the model's next call, or why there can not be one.
 
@@ -864,6 +882,9 @@ def build(
     the result started that goes on after it (how a picture is doing). The record is
     not changed; a result it does not name is shown as usual.
 
+    `day_hints` prefixes an earlier user message with its local date and a key
+    for relative dates in its text. Give the same hints to `plan_summary`.
+
     The instructions, the menu, the profile and whether the model sees pictures are
     arguments, not record: if a caller passes different ones on the next call, the
     request changes from that point on and the builder can not know. Keep them fixed
@@ -881,6 +902,7 @@ def build(
         snapshots or {},
         pictures,
         result_lines or {},
+        day_hints,
     )
     sizes, _ = _measure(layout, tools, settings)
     if sizes.total > sizes.limit:
@@ -919,6 +941,7 @@ def plan_summary(
     snapshots: Mapping[int, str] | None = None,
     pictures: Pictures | None = None,
     result_lines: Mapping[int, str] | None = None,
+    day_hints: DayHints | None = None,
 ) -> SummaryPlan | None:
     """Which leading turns a summary should cover, or None when none is due.
 
@@ -943,6 +966,7 @@ def plan_summary(
         snapshots or {},
         pictures,
         result_lines or {},
+        day_hints,
     )
     sizes, sized = _measure(layout, tools, settings)
     if sizes.before_current_turn <= settings.summarise_above:

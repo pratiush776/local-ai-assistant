@@ -28,6 +28,7 @@ const NOTICE_MS = 4000
 const BUSY = 'Still working on your last message. Stop it to send another.'
 const MIC_ON = 'Microphone is on. Hold to talk.'
 const MIC_REFUSED = "Splash can't use the microphone. Allow it for this page in the browser's settings."
+const MIC_FAILED = "Couldn't start the microphone. Check your device and try again."
 const MISSED = "Didn't catch that."
 
 /**
@@ -122,6 +123,8 @@ export function Composer({
   const [sending, setSending] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
   const held = useRef(false)
+  // A release can still be waiting for the device after the page is put away.
+  const tapAllowed = useRef(false)
   // The turn as it is now, for a spoken message waiting for the turn it stopped to end.
   const runningNow = useRef(running)
   // The pictures go to the chat the message box opened on: a chat's box is made again for
@@ -178,23 +181,32 @@ export function Composer({
     return () => clearTimeout(timer)
   }, [notice])
 
-  /** The hold is broken off: nothing it captured is kept. */
+  /** Cancel a hold or a tap still waiting for the browser's permission check. */
   const discard = useCallback(() => {
-    if (!held.current) return
-    held.current = false
+    if (!tapAllowed.current) return
+    tapAllowed.current = false
     voice.discard()
+    if (!held.current) return // release() will clear its working state
+    held.current = false
     setHold('idle')
   }, [voice])
 
-  // A hold is broken off when the window loses focus, or the composer goes; a warm
-  // microphone closes when the page is hidden, or the composer goes.
+  // Hands-free follows in-app navigation, but leaves no microphone listening
+  // behind another tab or a locked screen. Returning requires another tap.
   useEffect(() => {
-    const hidden = () => {
-      if (document.hidden) voice.cool()
+    const leave = () => {
+      discard()
+      voice.cool()
+      handsFree.stop()
     }
+    const hidden = () => {
+      if (document.hidden) leave()
+    }
+    window.addEventListener('pagehide', leave)
     window.addEventListener('blur', discard)
     document.addEventListener('visibilitychange', hidden)
     return () => {
+      window.removeEventListener('pagehide', leave)
       window.removeEventListener('blur', discard)
       document.removeEventListener('visibilitychange', hidden)
       discard()
@@ -240,7 +252,7 @@ export function Composer({
         setSending(false)
       }
     }
-    return handsFree.attach(heard)
+    return handsFree.attach(heard, () => setNotice('Hands-free stopped. Check your microphone and tap again.'))
   })
 
   /** A click on the microphone: it stays open, and each pause sends what was said. */
@@ -248,7 +260,8 @@ export function Composer({
     voice.cool()
     voice.speakTyped(ability?.sample_rate ?? null) // the click wakes the sound for the answers
     const started = await handsFree.start()
-    if (started === 'denied' || started === 'failed') setNotice(MIC_REFUSED)
+    if (started === 'denied') setNotice(MIC_REFUSED)
+    if (started === 'failed') setNotice(MIC_FAILED)
   }
 
   /**
@@ -333,15 +346,22 @@ export function Composer({
     }
     if (held.current || hold !== 'idle' || saving) return
     held.current = true
+    tapAllowed.current = true
     setNotice(null)
     voice.stopSpeaking()
     if (running) onStop?.()
     setHold('opening')
     void voice
-      .press(() => setHold('listening'), ability?.sample_rate ?? null)
+      .press(() => setHold('listening'), ability?.sample_rate ?? null, (reason) => {
+        held.current = false
+        tapAllowed.current = false
+        setHold('idle')
+        setNotice(reason === 'muted' ? 'Microphone interrupted. Hold to try again.' : 'Microphone disconnected. Try again.')
+      })
       .then((started) => {
         if (started === 'granted') setNotice(MIC_ON)
-        if (started === 'denied' || started === 'failed') setNotice(MIC_REFUSED)
+        if (started === 'denied') setNotice(MIC_REFUSED)
+        if (started === 'failed') setNotice(MIC_FAILED)
       })
   }
 
@@ -352,8 +372,11 @@ export function Composer({
     setHold('working')
     try {
       const clip = await voice.release()
+      if (!tapAllowed.current) return
+      tapAllowed.current = false
       // A click, not a hold: the microphone stays open (hands-free).
-      if (clip.kind === 'short') await startHandsFree()
+      if (clip.kind === 'short' && !document.hidden) await startHandsFree()
+      if (clip.kind === 'missed') setNotice(MISSED)
       if (clip.kind !== 'clip') return
       const words = await voice.transcribe(clip.wav)
       // Voice is off: the microphone goes as the page reads that again.

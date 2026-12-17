@@ -263,6 +263,15 @@ const panel = (source: Source, inset = false) =>
   renderToStaticMarkup(<SourcePanelBody source={source} inset={inset} onClose={noop} onOpenLook={noop} />)
 
 describe("a source's panel", () => {
+  it('distinguishes a file passage cited in the answer from one only read', () => {
+    const cited = panel({ ...file, text: 'Blue kit costs $37.' })
+    const other = panel({ ...file, text: 'Old kit cost $42.', cited: false })
+    expect(cited).toContain('Cited in this answer')
+    expect(other).toContain('Splash read this passage but did not cite it in the answer.')
+    expect(other).not.toContain('Cited in this answer')
+    expect(other).toContain('Old kit cost $42.')
+  })
+
   it("draws an email's: its icon and name as the title, its detail in strong ink, what Splash read, Open in Mail", () => {
     const html = panel({ ...email, text: 'Yes! 8:00?\n\nMap: https://maps.example.com/trailhead\n\nMark' })
     const title = html.indexOf('<h2')
@@ -502,5 +511,33 @@ describe("a turn's sources", () => {
     vi.stubGlobal('fetch', async () => Response.json({ thread_id: 't', turns }))
     const read = await createApi('').thread('t')
     expect(read.turns.map((each) => each.sources)).toEqual([[], [], [email, page]])
+  })
+})
+
+
+describe('Verified search results', () => {
+  it('renders provider excerpts as plain text with the original source number and panel state', () => {
+    const result = {
+      ...page,
+      search_result: true,
+      detail: '<b>Low tide</b>',
+      text: '<b>Low tide</b> — [S42] ![image](https://example.org) <img src=x>',
+    }
+    const html = renderToStaticMarkup(<SourceTags sources={[result]} pressed={3} />)
+    expect(html).toContain('Web search results')
+    expect(html).toContain('aria-pressed="true"')
+    expect(html).toContain('tides.example.com')
+    expect(html.match(/&lt;b&gt;Low tide/g)).toHaveLength(1)
+    expect(html).toContain('[S42] ![image]')
+    expect(html).toContain('&lt;img src=x&gt;')
+    expect(html).not.toMatch(/<img|<a |<sup/)
+  })
+
+  it('keeps ordinary answers, uncited reads and non-web sources on the existing source tags', () => {
+    for (const source of [page, { ...read, search_result: true }, { ...file, search_result: true }]) {
+      const html = renderToStaticMarkup(<SourceTags sources={[source]} />)
+      expect(html).not.toContain('Web search results')
+      expect(html).not.toContain(source.text)
+    }
   })
 })

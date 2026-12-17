@@ -13,6 +13,7 @@ import { useOutletContext } from 'react-router'
 import { ApiError, type Api, type ListQuery } from './core/api'
 import { VoiceLane } from './core/beat'
 import type { SaveWatch } from './core/chats'
+import type { Day } from './core/day'
 import type { LiveEntry, LiveTurns, SendOptions, SendResult } from './core/live'
 import { READING_POLL_MS, stillReading } from './core/knowledge'
 import { LIST_CEILING } from './core/lists'
@@ -237,7 +238,12 @@ export const threadsQuery = (api: Api) =>
   queryOptions({ queryKey: ['threads'], queryFn: api.threads })
 
 export const threadQuery = (api: Api, id: string) =>
-  queryOptions({ queryKey: ['thread', id], queryFn: () => api.thread(id) })
+  queryOptions({
+    queryKey: ['thread', id],
+    queryFn: () => api.thread(id),
+    // Recover brief interruptions without hiding manual retry for seven seconds.
+    retryDelay: (attempt) => Math.min(250 * 2 ** attempt, 1000),
+  })
 
 export const statusQuery = (api: Api) => queryOptions({ queryKey: ['status'], queryFn: api.status })
 
@@ -245,7 +251,7 @@ export const statusQuery = (api: Api) => queryOptions({ queryKey: ['status'], qu
  * The status as read for whether Splash is away making a video: a key of its own, so a
  * turn's "Waking up" never reads it.
  */
-const awayQuery = (api: Api) => queryOptions({ queryKey: ['away'], queryFn: api.status })
+export const awayQuery = (api: Api) => queryOptions({ queryKey: ['away'], queryFn: api.status })
 
 /** The composer's placeholder while Splash is away making a video. */
 export const AWAY_PLACEHOLDER = 'Message Splash: it waits for the video'
@@ -544,6 +550,7 @@ export function invalidateRefs(queryClient: QueryClient, apps: AppInfo[] | undef
   const ids = new Set(refs.map((ref) => ref.id))
   return queryClient.invalidateQueries({
     predicate: ({ queryKey }) => {
+      if (queryKey[0] === 'day') return kinds.has('event') || kinds.has('reminder')
       const app = appOf(queryKey)
       if (app === null || (touched !== null && !touched.has(app as AppId))) return false
       return queryKey[0] === 'items' || ids.has(queryKey[2] as string)
@@ -584,9 +591,14 @@ export function knowledgeChanged(
   erased: boolean,
 ): Promise<unknown> {
   if (erased) itemsGone(queryClient, 'knowledge', refs)
+  // A correction, erasure or change of Space can withdraw a finding. Drop
+  // the shared snapshot before reading it again, even if the read fails.
+  // Leave the ordinary planner and its open form alone.
+  const today = queryClient.getQueryData<Day>(['day', 0])
   return Promise.all([
     invalidateRefs(queryClient, apps, refs),
     queryClient.invalidateQueries({ queryKey: ['item', 'knowledge'] }),
+    (!today || today.morning) && queryClient.resetQueries({ queryKey: ['day', 0], exact: true }),
   ])
 }
 

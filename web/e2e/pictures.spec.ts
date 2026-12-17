@@ -402,6 +402,15 @@ test("whatever is attached to Splash's replies is shown: a picture, sound and vi
   const video = main(page).locator('video')
   await expect(video).toHaveAttribute('src', `/v0/threads/${id}/attachments/vid`)
   await expect(video).toHaveAttribute('controls', '')
+  // The two missing files can each be retried without sending another message.
+  for (const [kind, file] of [['audio', 'snd'], ['video', 'vid']]) {
+    const retry = main(page).getByRole('button', { name: `Retry ${kind}` })
+    await expect(retry).toBeVisible()
+    const request = page.waitForRequest(`**/v0/threads/${id}/attachments/${file}`)
+    await retry.click()
+    expect((await request).method()).toBe('GET')
+    await expect(retry).toBeVisible()
+  }
   // In the answer's column, above its text.
   const [pictureBox, textBox, columnBox] = await Promise.all([
     picture.boundingBox(),

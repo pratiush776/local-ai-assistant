@@ -3,8 +3,12 @@
 export type ModelState = 'waking' | 'ready' | 'unreachable'
 
 export interface Status {
+  decision_chat?: boolean
+  initiative_chat?: boolean
   model: ModelState
   version: string
+  /** Timed Mac alerts are configured. Permission and delivery are up to macOS. */
+  reminder_alerts?: boolean
   /** A video is being made: Splash takes no message and no answer until it ends. `null` otherwise. */
   away: Away | null
 }
@@ -31,6 +35,8 @@ export interface ThreadSummary {
   /** The backend is writing the chat's name: the list is read again until it is done. */
   naming: boolean
   memory: Memory
+  /** Present only on a pending chat whose automatic saves have paused. */
+  memory_paused?: true
   /** Being saved to memory, then deleted. */
   deleting: boolean
 }
@@ -386,6 +392,8 @@ export interface Source {
   ref: Ref | null
   url: string | null
   cited: boolean
+  /** A returned search result shown as outside text under a simple lookup. */
+  search_result?: boolean
 }
 
 export interface Turn {
@@ -485,6 +493,9 @@ export interface OpenDraft {
   when: string
   reply: { ref: Ref; subject: string | null } | null
   confirms: boolean
+  /** One delivery is in flight, or its outcome needs checking in Gmail. */
+  sending?: true
+  unconfirmed?: string
 }
 
 /** One reminder of a Reminders list, at its position on the list. */
@@ -507,6 +518,8 @@ export interface ReminderRow {
 
 /** One event of a Calendar list, at its position on the list. */
 export interface CalendarRow {
+  /** Older events have no recorded origin. */
+  origin?: 'demo' | 'local'
   ref: Ref
   pos: number
   title: string
@@ -743,6 +756,7 @@ export interface Thread {
   running: boolean
   naming: boolean
   memory: Memory
+  memory_paused?: true
   deleting: boolean
   /** ISO 8601, UTC. */
   created_at: string

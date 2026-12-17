@@ -75,9 +75,8 @@ def settings() -> engine.Settings:
     Nothing the user owns changes without their decision: a tool that changes
     something asks first, the turn's stream ends at the question (`_messages`), and the
     question waits in the record until it is answered (`Runs.answer`) or a message is
-    sent instead. A draft is the one thing written without asking, and a draft is never
-    sent. A menu cut down
-    to the tools that only read was tried first: the model, told nothing of it, kept
+    sent instead. Drafts need approval too. Only the person can send them.
+    A menu cut down to the tools that only read was tried first: the model, told nothing of it, kept
     reaching for the missing tools and the turn ended as a repeat."""
     return surface.settings()
 
@@ -273,11 +272,13 @@ class Runs:
         speaking: Callable[[], bool] = lambda: False,
         away: Callable[[], bool] = lambda: False,
         on_change: Callable[[], None] = lambda: None,
+        scoped_answer: Callable[[str, str], str] | None = None,
     ) -> None:
         self.db_path = db_path
         self.speaking = speaking
         self.away = away
         self.on_change = on_change
+        self.scoped_answer = scoped_answer
         self._runs: dict[str, Run] = {}
         self._naming: set[str] = set()  # chats whose written name is on its way
         # chats whose naming gave the model to a person: named after their next turn
@@ -437,15 +438,20 @@ class Runs:
             run = Run(thread_id, text, client_id, speech=speech)
             run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
             self._runs[thread_id] = run
-        stream = engine.run_turn(
-            thread_id,
-            text,
-            surface="web",
-            settings=settings(),
-            attachments=attachments,
-            screen=screen,
-            db_path=self.db_path,
-        )
+        if self.scoped_answer is not None:
+            stream = engine.run_scoped_answer(
+                thread_id, text, self.scoped_answer, db_path=self.db_path
+            )
+        else:
+            stream = engine.run_turn(
+                thread_id,
+                text,
+                surface="web",
+                settings=settings(),
+                attachments=attachments,
+                screen=screen,
+                db_path=self.db_path,
+            )
         self._begin(run, stream)
         return run
 
@@ -542,7 +548,10 @@ class Runs:
     def _read(self, run: Run, stream: Iterator[Event]) -> None:
         events: list[Event] = []
         asked: dict[str, object] = {}  # each request's arguments, by its id
-        answered = self._replied(run.thread_id, otherwise=True)  # by an earlier run
+        # The trial keeps its transcript without copying it into diagnostics
+        # or sending old answers to a title or read-ahead model.
+        regular_chat = self.scoped_answer is None
+        answered = regular_chat and self._replied(run.thread_id, otherwise=True)
         naming = False
         try:
             for event in stream:
@@ -554,7 +563,7 @@ class Runs:
                     # thread did not reach it
                     engine.cancel(run.thread_id)
                 for message in _messages(event, asked, run.answer):
-                    if message[0] == "done":
+                    if message[0] == "done" and regular_chat:
                         # before done is published: from done on, the chat may be
                         # deleted, and its trace must not land after that
                         self._trace(run, events)

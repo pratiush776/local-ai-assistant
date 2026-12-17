@@ -89,6 +89,10 @@ describe("Gmail's own confirmation, in the draft's foot", () => {
       line: "Gmail asked for something Splash can't answer here. Nothing was sent.",
       close: true,
     })
+    expect(footAfter(answering, { type: 'answer', outcome: refusedSend('mailbox_changed') })).toEqual({
+      mode: 'actions',
+      line: 'Your Gmail sign-in changed. Nothing was sent. Check the account before trying again.',
+    })
     // a refusal before the question, as before
     const pressed: Foot<DraftFields> = { mode: 'confirming', line: null, saving: true }
     expect(footAfter(pressed, { type: 'answer', outcome: refusedSend('not_connected') })).toEqual({

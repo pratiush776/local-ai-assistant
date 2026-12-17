@@ -1,0 +1,255 @@
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import { clock, type Activity, type Finding, type Morning, type MorningAction, type MorningItem } from '../core/day'
+import { duration, hhmm, timeline } from '../core/dayAgenda'
+import { DayAgenda, Time } from './DayAgenda'
+import { DayDetails, EventTime, type DayEntry } from './DayDetails'
+import { AppIcon, ChevronIcon, RowChevronIcon } from './Icons'
+import { PickTime } from './ScheduleActivity'
+import { dayPrompt, useDayIsland } from './dayNotices'
+
+type Props = { heading: ReactNode; footer: ReactNode; morning: Morning; disabled: boolean; change: (action: MorningAction) => void }
+type Open = (entry: DayEntry) => void
+const tabs = ['Overview', 'Schedule'] as const
+
+function isEventUpdate(finding: Finding, event: MorningItem) {
+  return finding.kind === 'update' && !!event.update && finding.summary.includes(event.title) &&
+    finding.sources.some(source => source.text === event.update?.body)
+}
+
+function summaryLine(item: Finding) {
+  const at = item.logistics?.last_start
+  if (!at) return item.summary
+  const stamp = clock(at.slice(11, 16))
+  const start = item.summary.lastIndexOf('by ' + stamp)
+  if (start === -1) return item.summary
+  return <>{item.summary.slice(0, start)}<strong className="whitespace-nowrap font-semibold">by <time dateTime={at}>{stamp}</time></strong>{item.summary.slice(start + 3 + stamp.length)}</>
+}
+
+// A departure can be the next commitment even if the event itself starts
+// after a reminder. The overview and the opening need to agree about this.
+function commitments(morning: Morning) {
+  const { at, items } = morning
+  return items.filter(i => i.kind !== 'upcoming' && (i.end ? i.end > at : i.start >= at))
+    .sort((a, b) => (a.leave_at ?? a.start).localeCompare(b.leave_at ?? b.start))
+}
+
+function quietBrief(morning: Morning) {
+  if (!morning.continuity) return 'No new findings to share.'
+  const remaining = commitments(morning)
+  if (morning.minutes_free == null) return 'No new updates to share.'
+  if (!remaining.length) return 'Your calendar is clear for the rest of today.'
+  const first = remaining[0]
+  if (first.start > morning.at && first.start.slice(11, 16) >= '12:00' && morning.at.slice(11, 16) < '12:00' && !first.leave_at)
+    return 'Your morning is open.'
+  return 'No new changes to today’s commitments.'
+}
+
+function Brief({ morning, next, open }: { morning: Morning; next?: MorningItem; open: Open }) {
+  const { night_status: status, at } = morning
+  // A prepared activity already has a home and its own evidence in details.
+  const findings = (morning.findings ?? []).filter(item => item.kind !== 'personal' && item.expires_at > at)
+  const quiet = morning.brief_quiet || morning.phase === 'quiet'
+  const priority = (item: Finding) => item.kind === 'update' || (!quiet && item.initiative?.surface === 'brief')
+  const first = findings.filter(priority)
+  const context = findings.filter(item => !priority(item))
+  const fold = quiet || status === 'missed'
+  const visible = fold ? first : [...first, ...context]
+  const heading = at.slice(11, 16) < '12:00' ? 'Morning brief' : 'Day brief'
+  function bullets(items: Finding[]) {
+    return <ul>{items.map(item => {
+      // The destination belongs on the next event card. Explain what changed here.
+      const moved = next && next.location && isEventUpdate(item, next)
+      return (
+        <li key={item.id}>
+          <button type="button" onClick={() => open(moved ? next : item)}
+            className="group flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-row py-2 pe-1 text-start text-message hover:bg-paper focus-visible:-outline-offset-2 @min-[34rem]:gap-3 @min-[34rem]:py-2.5 @min-[34rem]:text-body">
+            <span aria-hidden="true" className="ms-1 mt-2.5 size-1.5 shrink-0 rounded-full bg-ink-muted" />
+            <span className="min-w-0 max-w-measure flex-1 text-pretty">
+              {moved ? <>
+                {next.start <= at ? 'Your current event' : 'Your next event'} changed rooms.
+                {next.leave_at && next.leave_at >= at && <> <span className="inline-block max-w-full font-semibold [&_time]:whitespace-nowrap">Leave by <Time at={next.leave_at} />.</span></>}
+              </> : summaryLine(item)}
+            </span>
+            <span className="ms-auto mt-1 shrink-0 text-ink-muted transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
+          </button>
+        </li>
+      )
+    })}</ul>
+  }
+  return (
+    <section aria-label={heading} className="flex min-h-36 min-w-0 flex-1 flex-col">
+      <h2 className="mb-1.5 font-display text-title @min-[34rem]:text-panel-title">{heading}</h2>
+      {/* Let short briefs flow. Reserve room for the next commitment on a busy day. */}
+      <div className="min-h-0 overflow-y-auto">
+        {status === 'missed' && <p className="py-1 text-row">I missed last night’s check. Here’s what I can still verify.</p>}
+        {status === 'partial' && <p className="py-1 text-row">I couldn’t finish every check. Here’s what I verified.</p>}
+        {!morning.mail_available && <p className="py-1 text-row">Mail is unavailable. I couldn’t check for changes.</p>}
+        {visible.length ? bullets(visible) : status === 'ready' && morning.mail_available && <p className="py-1 text-row text-ink-muted">{quietBrief(morning)}</p>}
+        {fold && context.length > 0 && <details className="group/more" onToggle={e => {
+          if (e.currentTarget.open) e.currentTarget.querySelector('li')?.scrollIntoView({ block: 'nearest' })
+        }}>
+          <summary className="flex min-h-11 w-fit cursor-pointer items-center gap-2 rounded-row text-chip font-semibold text-ink-muted hover:text-ink focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
+            More to explore ({context.length}) <span className="group-open/more:rotate-180"><ChevronIcon /></span>
+          </summary>
+          {bullets(context)}
+        </details>}
+      </div>
+    </section>
+  )
+}
+
+// Only promise time up to a verified boundary. The server's budget may run
+// through midnight on an empty day, which isn't a promise of a free evening.
+function opening(morning: Morning, idea: Activity) {
+  const { at, items, minutes_free: free } = morning
+  if (!idea.can_start || free == null || free < idea.minutes) return
+  const plan = timeline(at, items)
+  const index = plan.findIndex(part => part.kind === 'opening' && hhmm(part.start) === at.slice(11, 16))
+  const gap = plan[index]
+  const stop = plan[index + 1]
+  if (!gap || gap.kind !== 'opening' || gap.afterReminder || !stop || stop.kind === 'opening' || gap.end - gap.start !== free) return
+  const until = stop.kind === 'travel' ? 'before you leave' : stop.item.kind === 'reminder' ? 'until your reminder' : 'until your next event'
+  return duration(free) + ' ' + until
+}
+
+function Card({ label, icon, entry, timing, line, open, available }: {
+  label: string; icon: string; entry: MorningItem | Activity; timing: ReactNode; line?: string | null; open: Open; available?: string
+}) {
+  const idea = 'minutes' in entry
+  return (
+    <button type="button" onClick={() => open(entry)}
+      className={`group flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-card p-4 text-start focus-visible:-outline-offset-2 @min-[36rem]:gap-4 @min-[36rem]:p-5 ${idea ? 'bg-ink/5 hover:bg-ink/10' : 'bg-paper hover:bg-paper/75'}`}>
+      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-2 @min-[36rem]:flex-nowrap @min-[36rem]:gap-5">
+        <span className="flex items-center gap-2 text-chip font-semibold text-ink-muted @min-[36rem]:w-28 @min-[36rem]:shrink-0 @min-[36rem]:text-row">
+          <AppIcon app={icon} />{label}
+        </span>
+        <span className="order-last grid min-w-0 basis-full gap-1 @min-[36rem]:order-none @min-[36rem]:flex-1">
+          {available && <span className="text-chip font-semibold text-ink-muted @min-[36rem]:text-row">{available}</span>}
+          <span className="text-balance font-display text-panel-title">{entry.title}</span>
+          {line && <span className="text-row text-pretty text-ink-muted">{line}</span>}
+        </span>
+        <span className="text-row font-semibold tabular-nums @min-[36rem]:text-message [&_time]:whitespace-nowrap">{timing}</span>
+      </span>
+      <span className="shrink-0 text-ink-muted transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
+    </button>
+  )
+}
+
+function currentIdea(morning: Morning) {
+  const { at, phase, minutes_free: free, night_status: status } = morning
+  const choices = morning.ideas.filter(i => !i.completed && !i.scheduled_at && (!i.expires_at || i.expires_at > at))
+  if (free == null) return
+  const ready = choices.filter(i => i.can_start && i.minutes <= free)
+  // Saved progress stays in Schedule if the exercise cannot resume now.
+  if (phase === 'paused') return ready.find(i => i.id === 'bridge')
+  if (morning.brief_quiet || morning.suggestions_paused || phase === 'quiet' || phase === 'later' ||
+    status === 'partial' || status === 'missed') return
+  // A missing multi-day choice is deliberate. Never substitute another option.
+  if (morning.continuity) return ready.find(i => i.id === morning.suggested_id)
+  return ready.find(i => i.id === morning.nudge) ?? ready[0]
+}
+
+function Overview({ morning, open }: { morning: Morning; open: Open }) {
+  const { offeredId } = useDayIsland()
+  const { at, phase, exercise } = morning
+  const next = commitments(morning)[0]
+  const scheduled = morning.ideas.find(i => i.id === next?.idea_id)
+  const paused = phase === 'paused'
+  const candidate = currentIdea(morning)
+  const available = candidate && opening(morning, candidate)
+  const suggested = candidate?.id === offeredId || (next && !available) ? undefined : candidate
+  return <>
+    <Brief morning={morning} next={next} open={open} />
+    {(next || suggested) && <div className="grid min-w-0 shrink-0 gap-3 @min-[36rem]:gap-4">
+      {suggested && <Card label={paused ? 'Paused' : 'Suggested'} icon="clock"
+        entry={suggested} available={available} timing={<>{suggested.minutes} min</>} open={open}
+        line={paused && exercise ? 'Question ' + (exercise.index + 1) + ' of ' + exercise.total : suggested.summary} />}
+      {next && <Card label={next.start <= at ? 'Now' : 'Up next'} icon={next.kind === 'reminder' ? 'reminders' : 'calendar'}
+        entry={next} timing={<EventTime item={next} />} open={open}
+        line={scheduled?.summary ?? next.update?.location ?? next.location} />}
+    </div>}
+  </>
+}
+
+// A background refresh can revoke evidence before the day revision changes.
+// Keep only a key. Resolve it against the current data on either tab.
+function entryKey(entry: DayEntry) {
+  if ('version' in entry) return JSON.stringify(['finding', entry.id, entry.version])
+  if ('start' in entry) return JSON.stringify([entry.kind, entry.item_id, entry.title, entry.start, entry.idea_id])
+  return JSON.stringify(['idea', entry.id])
+}
+
+export function PracticalDay({ heading, footer, morning, disabled, change }: Props) {
+  const { setBusy, viewRequest, showPanel, recordChatOpen } = useDayIsland()
+  const id = useId()
+  const [tab, setTab] = useState<typeof tabs[number]>('Overview')
+  const [selection, select] = useState<{ revision: number; key: string; mode: 'detail' | 'pick' }>()
+  const [viewed, setViewed] = useState<typeof viewRequest>()
+  const requested = !disabled && viewRequest && viewRequest !== viewed &&
+    viewRequest.revision === morning.revision && viewRequest.id === morning.nudge ? dayPrompt(morning) : null
+  // Keep the hidden Details panel mounted during Keep. Remounting it would
+  // steal the Island from an unchanged conversation after a failed save.
+  const current = (!disabled || recordChatOpen) && selection?.revision === morning.revision ? selection : undefined
+  const selected = requested ?? (current?.mode === 'detail'
+    ? [...morning.items, ...morning.ideas, ...(morning.findings ?? [])].find(e => entryKey(e) === current.key)
+    : undefined)
+  const update = selected && 'start' in selected ? morning.findings?.find(f => isEventUpdate(f, selected)) : undefined
+  const picked = current?.mode === 'pick'
+    ? morning.ideas.find(i => i.id === current.key && !i.scheduled_at && !i.completed) : undefined
+  const busy = !!selected || !!picked
+  useEffect(() => {
+    if (!busy) return
+    setBusy(true)
+    return () => setBusy(false)
+  }, [busy, setBusy])
+  function open(entry: DayEntry) {
+    showPanel?.()
+    if (requested) setViewed(viewRequest)
+    select({ mode: 'detail', key: entryKey(entry), revision: morning.revision })
+  }
+  function changeTab(name: typeof tabs[number]) {
+    showPanel?.()
+    select(undefined)
+    if (requested) setViewed(viewRequest)
+    setTab(name)
+  }
+  function close() {
+    select(undefined)
+    if (requested) {
+      setViewed(viewRequest)
+      // The temporary View button is gone. Give focus a persistent home.
+      document.getElementById(id + tab)?.focus()
+    }
+  }
+  return (
+    <div className="flex h-full min-w-0 flex-col wrap-anywhere">
+      <header className="flex shrink-0 flex-col gap-2 @min-[42rem]:flex-row @min-[42rem]:items-end @min-[42rem]:justify-between @min-[42rem]:gap-6">
+        <div className="min-w-0">{heading}</div>
+        <div role="tablist" aria-label="Today" className="flex shrink-0 gap-6">
+          {tabs.map(name => <button type="button" role="tab" key={name} id={id + name}
+            aria-controls={id} aria-selected={tab === name} tabIndex={tab === name ? 0 : -1}
+            className="min-h-11 cursor-pointer border-b-2 border-transparent text-row font-semibold text-ink-muted hover:text-ink aria-selected:border-ink aria-selected:text-ink @min-[42rem]:text-message"
+            onClick={() => changeTab(name)} onKeyDown={event => {
+              const { key } = event
+              if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(key)) return
+              event.preventDefault()
+              const target = key === 'Home' ? tabs[0] : key === 'End' ? tabs[1] : tabs.find(t => t !== name)!
+              changeTab(target)
+              document.getElementById(id + target)?.focus()
+            }}>
+            {name}
+          </button>)}
+        </div>
+      </header>
+      <div role="tabpanel" id={id} aria-labelledby={id + tab} className="mt-4 flex min-h-0 min-w-0 flex-1 flex-col gap-4 @min-[34rem]:mt-7 @min-[34rem]:gap-5">
+        {tab === 'Overview' ? <Overview morning={morning} open={open} /> :
+          <DayAgenda onDrag={setBusy} morning={morning} disabled={disabled} change={change} openDetail={open} />}
+        {footer}
+      </div>
+      {selected && <DayDetails key={entryKey(selected)} entry={selected} update={update} morning={morning} change={change} close={close}
+        pick={key => select({ mode: 'pick', key, revision: morning.revision })} />}
+      {picked && <PickTime key={picked.id} at={morning.at} items={morning.items} idea={picked} close={() => select(undefined)}
+        schedule={(idea, time, minutes) => change({ action: 'place', idea_id: idea.id, time, minutes })} />}
+    </div>
+  )
+}

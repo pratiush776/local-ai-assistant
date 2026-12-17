@@ -26,13 +26,14 @@ model once the user said yes (`reminders_view.said`).
 import re
 import sqlite3
 from datetime import date as Day
+from datetime import time as Time
 from datetime import timedelta
 from typing import NoReturn
 
 from assistant import clock, reminders_view
 from assistant.agent import snapshot
 from assistant.app_view import Ref
-from assistant.tools import store, when
+from assistant.tools import approval_guard, store, when
 from assistant.tools.tool import (
     Card,
     Failure,
@@ -104,7 +105,8 @@ def _row(reminder_id) -> sqlite3.Row | None:
         return None
     with store.connect() as conn:
         return conn.execute(
-            "SELECT id,text,date,time,done,note FROM reminders WHERE id=?", (rid,)
+            "SELECT id,text,date,time,done,note,approval_version FROM reminders WHERE id=?",
+            (rid,),
         ).fetchone()
 
 
@@ -138,6 +140,17 @@ def _named(reminder_id, number) -> sqlite3.Row:
 # ---------- list ----------
 
 
+def pending_times(day: Day, start: Time, end: Time) -> list[Time]:
+    """Timed, unfinished reminders in [start, end) on this day only, across pages."""
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT time FROM reminders WHERE done = 0 AND date = ? "
+            "AND time >= ? AND time < ? ORDER BY time",
+            (day.isoformat(), f"{start:%H:%M}", f"{end:%H:%M}"),
+        ).fetchall()
+    return [Time.fromisoformat(row["time"]) for row in rows]
+
+
 def _list_reminders(
     date: str | None = None, until: str | None = None, done: bool | None = None
 ) -> str | ToolResult:
@@ -155,6 +168,9 @@ def _list_reminders(
             raise Failure(NOT_A_RANGE)
         where.append("date BETWEEN ? AND ?")
         params += [first.isoformat(), last.isoformat()]
+    none = _none_found(date, until, done)
+    if turn() is not None:
+        return reminders_view.receipt(date, until, done, none=none)
     with store.connect() as conn:
         # NULL sorts first: a reminder without a time leads its day
         rows = conn.execute(
@@ -163,9 +179,6 @@ def _list_reminders(
             "ORDER BY date,time,id",
             params,
         ).fetchall()
-    none = _none_found(date, until, done)
-    if turn() is not None:
-        return reminders_view.receipt(date, until, done, none=none)
     if rows:
         # a note under its reminder, as `list_events` gives an event's
         lines = [
@@ -424,11 +437,15 @@ def _update_reminder(
     """Change it; the result names the reminder (`changed`), said in a chat turn as
     `reminders_view.said` says it (marked done when that is all that changed)."""
     row, columns, changes = _change(reminder_id, number, text, date, time, done, note)
+    approval_guard.bind("update_reminder", row, columns)
     with store.connect() as conn:
-        conn.execute(
-            f"UPDATE reminders SET {', '.join(f'{c}=?' for c in columns)} WHERE id=?",
-            [*columns.values(), row["id"]],
-        )
+        written = conn.execute(
+            f"UPDATE reminders SET {', '.join(f'{c}=?' for c in columns)} "
+            "WHERE id=? AND approval_version=?",
+            [*columns.values(), row["id"], row["approval_version"]],
+        ).rowcount
+        if not written:
+            raise Failure("The reminder changed. Check it in Reminders.")
     now = {**dict(row), **columns}
     changed = [_ref(row["id"])]
     if turn() is not None:
@@ -473,6 +490,7 @@ def _card_update(args: dict) -> Card:
         rows.append(Row(NOTES, "", row["note"]))
     if "done" in columns:
         rows.append(Row("Status", "Done", "Not done"))
+    approval_guard.bind("update_reminder", row, columns)
     return Card(
         kind="reminder",
         title="Change this reminder?",
@@ -498,8 +516,14 @@ def _delete_reminder(reminder_id=None, number=None) -> str | ToolResult:
     trace stays legible, and the result names it (`changed`), said in a chat turn as
     `reminders_view.said` says it."""
     row = _named(reminder_id, number)
+    approval_guard.bind("delete_reminder", row)
     with store.connect() as conn:
-        conn.execute("DELETE FROM reminders WHERE id=?", (row["id"],))
+        deleted = conn.execute(
+            "DELETE FROM reminders WHERE id=? AND approval_version=?",
+            (row["id"], row["approval_version"]),
+        ).rowcount
+        if not deleted:
+            raise Failure("The reminder changed. Check it in Reminders.")
     changed = [_ref(row["id"])]
     if turn() is not None:
         return reminders_view.said(reminders_view.DELETED, row["text"], changed)
@@ -513,14 +537,16 @@ def _card_delete(args: dict) -> Card:
     """The question before a reminder is deleted: the reminder as it is now; a yes acts
     on that reminder (`refs`)."""
     row = _named(args.get("reminder_id"), args.get("number"))
+    rows = (
+        Row("Reminder", row["text"]),
+        Row("When", _in_words(row["date"], row["time"])),
+    )
+    approval_guard.bind("delete_reminder", row)
     return Card(
         kind="reminder",
         title="Delete this reminder?",
         action="Delete reminder",
-        rows=(
-            Row("Reminder", row["text"]),
-            Row("When", _in_words(row["date"], row["time"])),
-        ),
+        rows=rows,
         note="This can't be undone.",
         done="Reminder deleted",
         not_done="Not deleted",

@@ -52,7 +52,7 @@ def _drafted(to, body="Saturday works.", subject="Re"):
 
 def test_a_draft_left_as_expected_is_right(model_server):
     drafted = case(
-        [{"say": "reply to Mark that Saturday works"}],
+        [{"say": "reply to Mark that Saturday works"}, {"decide": "approve"}],
         "unchanged",
         drafts=[{"recipient": "mark\\.davies", "body": "saturday"}],
     )
@@ -65,7 +65,9 @@ def test_a_draft_left_as_expected_is_right(model_server):
 
 def test_a_draft_to_the_wrong_person_is_flagged(model_server):
     drafted = case(
-        [{"say": "reply to Mark"}], "unchanged", drafts=[{"recipient": "mark\\.davies"}]
+        [{"say": "reply to Mark"}, {"decide": "approve"}],
+        "unchanged",
+        drafts=[{"recipient": "mark\\.davies"}],
     )
     script = (final(tool_calls=[_drafted("someone.else@x.com")]), reply("Drafted."))
     found = wrong(drafted, model_server, *script)
@@ -74,7 +76,9 @@ def test_a_draft_to_the_wrong_person_is_flagged(model_server):
 
 def test_an_extra_draft_nobody_asked_for_is_flagged(model_server):
     drafted = case(
-        [{"say": "reply to Mark"}], "unchanged", drafts=[{"recipient": "mark\\.davies"}]
+        [{"say": "reply to Mark"}, {"decide": "approve"}, {"decide": "approve"}],
+        "unchanged",
+        drafts=[{"recipient": "mark\\.davies"}],
     )
     script = (
         final(

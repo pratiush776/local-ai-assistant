@@ -1,0 +1,20 @@
+{
+  "id": "study-recall",
+  "start": "2026-12-16",
+  "question": "Does handwriting or typing my study notes help my recall after 24 hours?",
+  "options": ["Handwriting", "Typing"],
+  "metric": "recall",
+  "condition": "24 hours",
+  "until": "2026-12-22T00:00:00",
+  "materials": "two unfamiliar topics of similar difficulty",
+  "effort": "ten minutes per topic",
+  "test": "answer ten questions on each topic without looking at your notes",
+  "notes": [
+    {"id":"h1","space":"School","available":"2026-12-14T13:05:00","approved":true,"text":"Handwriting study notes on trusses. My recall score after 10 minutes was 8/10."},
+    {"id":"k1","space":"Study habits","available":"2026-12-15T15:20:00","approved":true,"text":"Typing notes on beams gave me a recall score of 6/10 after 24 hours."},
+    {"id":"p9","space":"Private","available":"2026-12-15T16:10:00","approved":false,"text":"Handwriting notes for the lighthouse lecture. My recall after 24 hours was 10/10."},
+    {"id":"n8","space":"Study habits","available":"2026-12-15T16:20:00","approved":true,"text":"My typing speed test improved after 24 hours. The accuracy score was 9/10."},
+    {"id":"h2","space":"School","available":"2026-12-16T19:15:00","approved":true,"text":"Handwriting notes on arches. I got 5/10 for recall after 24 hours."},
+    {"id":"h3","space":"Study habits","available":"2026-12-17T19:20:00","approved":true,"text":"Another school quiz after handwriting notes on columns. My recall score after 24 hours was 8/10."}
+  ]
+}

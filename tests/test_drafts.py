@@ -1,9 +1,8 @@
 """Drafts in place of send: the four tools, the turn-loop gating, and the daily
 old-drafts sweep.
 
-The assistant never sends. draft_email and list_drafts ask for nothing; update_draft
-asks only after the turn has read someone else's text, an invitation too (its warning);
-delete_draft always asks. The old-drafts job offers, once, to delete a draft left untouched for two
+The assistant never sends. Every draft write asks, with a warning when
+the turn read outside text. Listing drafts needs no approval. The old-drafts job offers, once, to delete a draft left untouched for two
 weeks.
 """
 
@@ -281,7 +280,16 @@ def _run(tmp_path, text):
     return list(engine.run_turn("t", text, surface="gui", db_path=tmp_path / "rec.db"))
 
 
-def test_draft_email_runs_with_no_card(tmp_path, model_server):
+def _decide(tmp_path, ap, yes):
+    return list(
+        engine.resolve_approval(
+            "t", ap.data["request_id"], yes, db_path=tmp_path / "rec.db"
+        )
+    )
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_every_draft_requires_a_decision(tmp_path, model_server, yes):
     with clock.pinned(PERSONA), store.temporary_database():
         model_server.script(
             final(
@@ -298,13 +306,43 @@ def test_draft_email_runs_with_no_card(tmp_path, model_server):
             ),
             reply("Drafted it for you."),
         )
-        events = _run(tmp_path, "reply to Mark that Saturday works")
-        kinds = [e.kind for e in events]
-        assert "approval_request" not in kinds and kinds[-1] == "done"
-        assert mail.drafts()[0]["recipient"] == "mark.davies@gmail.com"
+        events = _run(
+            tmp_path, "Draft to mark.davies@gmail.com, subject Hi, text Sat works."
+        )
+        ap = events[-1]
+        assert ap.kind == "approval_request" and ap.text == "draft_email"
+        assert not mail.drafts()
+        assert not any(e.kind in ("tool_call", "show") for e in events)
+        card = ap.data["decision"]
+        assert (card["kind"], card["action"], card["warning"]) == (
+            "draft",
+            "Save draft",
+            None,
+        )
+        assert [(r["label"], r["value"]) for r in card["rows"]] == [
+            ("To", "mark.davies@gmail.com"),
+            ("Subject", "Hi"),
+            ("Text", "Sat works."),
+        ]
+        assert (
+            engine.pending_approval("t", db_path=tmp_path / "rec.db")["decision"]
+            == card
+        )
+        outcome = _decide(tmp_path, ap, yes)
+        assert outcome[-1].kind == "done"
+        if yes:
+            [draft] = mail.drafts()
+            assert draft["recipient"] == "mark.davies@gmail.com"
+            assert draft["body"] == "Sat works."
+        else:
+            assert not mail.drafts()
+        with pytest.raises(engine.ApprovalError):
+            _decide(tmp_path, ap, True)
+        assert len(mail.drafts()) == int(yes)
 
 
-def test_update_draft_runs_with_no_card_in_a_clean_turn(tmp_path, model_server):
+@pytest.mark.parametrize("yes", [True, False])
+def test_update_draft_waits_even_in_a_clean_turn(tmp_path, model_server, yes):
     with clock.pinned(PERSONA), store.temporary_database() as conn:
         _seed(
             conn,
@@ -325,8 +363,12 @@ def test_update_draft_runs_with_no_card_in_a_clean_turn(tmp_path, model_server):
             reply("Shortened it."),
         )
         events = _run(tmp_path, "make the draft shorter")
-        assert "approval_request" not in [e.kind for e in events]
-        assert mail.drafts()[0]["body"] == "Short."
+        ap = events[-1]
+        assert ap.kind == "approval_request" and ap.text == "update_draft"
+        assert ap.data["decision"]["warning"] is None
+        assert mail.drafts()[0]["body"] == "The long version."
+        _decide(tmp_path, ap, yes)
+        assert mail.drafts()[0]["body"] == ("Short." if yes else "The long version.")
 
 
 def test_update_draft_asks_with_the_warning_after_a_mail_read(
@@ -401,14 +443,18 @@ def test_update_draft_asks_with_the_invitation_warning_after_an_invitation_read(
         assert mail.drafts()[0]["body"] == "The long one."  # the change waits
 
 
-def test_update_draft_runs_after_a_day_of_the_users_own_events(
+def test_update_draft_asks_after_a_day_of_the_users_own_events(
     tmp_path, model_server, monkeypatch
 ):
     # the day before holds only the user's own yoga class: nothing to warn about
     monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
     with clock.pinned(PERSONA), store.temporary_database():
         events = _calendar_then_shorten(tmp_path, model_server, "2024-05-14")
-        assert "approval_request" not in [e.kind for e in events]
+        ap = events[-1]
+        assert ap.kind == "approval_request" and ap.text == "update_draft"
+        assert ap.data["decision"]["warning"] is None
+        assert mail.drafts()[0]["body"] == "The long one."
+        _decide(tmp_path, ap, True)
         assert mail.drafts()[0]["body"] == "Short."
 
 
@@ -569,3 +615,42 @@ def test_a_draft_asked_about_is_never_asked_about_again(job_db, model_server, de
     # a second sweep, a month later, opens no new thread: the draft was asked about once
     later = datetime.fromisoformat("2024-06-30T00:00:00+00:00")
     assert drafts_job.run_old_drafts(path=job_db, now=later) is None
+
+
+def test_one_yes_cannot_save_a_second_draft(tmp_path, model_server):
+    def request(address):
+        return final(
+            tool_calls=[
+                tool_call(
+                    "draft_email", {"to": address, "subject": "Hi", "body": "Hello"}
+                )
+            ]
+        )
+
+    with clock.pinned(PERSONA), store.temporary_database():
+        model_server.script(
+            request("one@example.com"), request("two@example.com"), reply("Done.")
+        )
+        first = _run(tmp_path, "Draft two messages.")[-1]
+        second = _decide(tmp_path, first, True)[-1]
+        assert second.kind == "approval_request"
+        assert first.data["request_id"] != second.data["request_id"]
+        assert [d["recipient"] for d in mail.drafts()] == ["one@example.com"]
+        _decide(tmp_path, second, False)
+        assert [d["recipient"] for d in mail.drafts()] == ["one@example.com"]
+
+
+def test_list_header_echo_removed_before_preview_and_write():
+    with clock.pinned(PERSONA), store.temporary_database():
+        registry.run(
+            "draft_email",
+            {"to": "jo@example.org", "subject": "Walk", "body": "Meet at ten."},
+        )
+        header = mail.block(mail.drafts()[0]).partition("\n")[0]
+        args = {"draft_id": 1, "body": header + "\nMeet at eleven."}
+        assert registry.card("update_draft", args).rows[2].value == "Meet at eleven."
+        registry.run("update_draft", args)
+        assert mail.drafts()[0]["body"] == "Meet at eleven."
+        custom = "To: all club members\nMeet at noon."
+        registry.run("update_draft", {"draft_id": 1, "body": custom})
+        assert mail.drafts()[0]["body"] == custom

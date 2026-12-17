@@ -1,0 +1,59 @@
+{
+  "morning": {
+    "scenario": "nell-v1",
+    "fictional": true,
+    "time_zone": "America/New_York",
+    "local_date": "2026-12-16",
+    "profile": {"id":"demo-nell","preferred_name":"Nell","name_source":"greeting"},
+    "messages": [
+      {"id":"greeting","thread":"studio","at":"2026-12-15T18:03:00","author":"owner","text":"Nell here. Quilt conservator, mostly on the road. Last day in this studio tomorrow. Half my things are in boxes already."}
+    ],
+    "spaces": [],
+    "knowledge": [],
+    "owner_approved_links": [],
+    "preferences": [],
+    "calendar": [
+      {"id":"condition","title":"Condition checks with the registrar","start":"2026-12-16T09:30:00","end":"2026-12-16T10:45:00","location":"Textile studio"},
+      {"id":"courier","title":"Hand over the quilt crates","start":"2026-12-16T11:15:00","end":"2026-12-16T11:45:00","location":"Loading bay"},
+      {"id":"keys","title":"Studio walkthrough and key return","start":"2026-12-16T15:00:00","end":"2026-12-16T15:30:00","location":"Textile studio"},
+      {"id":"coach","title":"Coach to the next residency","start":"2026-12-16T17:10:00","end":"2026-12-16T19:50:00","location":"Bay 6"}
+    ],
+    "reminders": [
+      {"text":"Check the drawers for loose tools","due":"2026-12-16T14:20:00","done":false},
+      {"text":"Collect visitor badge","due":"2026-12-17T10:10:00","done":false}
+    ],
+    "mail_available":false,
+    "mail":[],
+    "updates":[]
+  },
+  "week": {
+    "profile":"demo-nell",
+    "calendar":[
+      {"id":"tour","title":"Tour the new workroom","start":"2026-12-17T10:30:00","end":"2026-12-17T11:00:00","location":"West gallery"},
+      {"id":"incoming","title":"Unpack the first loan","start":"2026-12-17T13:00:00","end":"2026-12-17T15:00:00","location":"Workroom"},
+      {"id":"inventory","title":"Linen inventory","start":"2026-12-18T11:00:00","end":"2026-12-18T12:00:00","location":"Textile store"}
+    ]
+  },
+  "personal": {
+    "quiet_dates":[],
+    "events":[],
+    "goals":[
+      {"id":"tag","author":"owner","approved":true,"invite":false,"available":"2026-12-15T17:35:00","until":"2026-12-16T15:00:00","text":"All the black bags look alike. I want a bold color palette for my luggage tag using my cotton scraps. No reminders."}
+    ],
+    "notes":[
+      {"id":"scraps","space":"Travel kit","role":"material","series":"kit","available":"2026-12-15T17:10:00","approved":true,"text":"My cotton scraps. Rust, cream, navy and moss squares in the front pocket of my black bag."},
+      {"id":"palette","space":"Color workshop","role":"technique","series":"contrast","minutes":6,"available":"2026-12-15T17:20:00","approved":true,"text":"A bold palette for a luggage tag. Arrange three cotton scraps on the black bag. Step back and name the color you see first. Swap one scrap and compare the two combinations. Why it helps: Testing the colors against the bag shows which combination stands out from a distance."}
+    ]
+  },
+  "projects": {
+    "goals":[
+      {"id":"quilts","title":"Five quilts before the studio closes","author":"owner","approved":true,"available":"2026-12-15T18:10:00","until":"2026-12-17T00:00:00","text":"Clearing the studio. Five quilt photos on this laptop, just the one set. How do I back them up to a separate drive?"}
+    ],
+    "notes":[
+      {"id":"gear-old","space":"Packing list","series":"drive","approved":true,"available":"2026-12-15T16:10:00","text":"Can't find my spare external drive. Maybe in the crate?"},
+      {"id":"names","space":"Studio journal","series":"files","approved":true,"available":"2026-12-15T18:20:00","text":"The quilt photos have nearly identical filenames."},
+      {"id":"gear","space":"Packing list","series":"drive","approved":true,"available":"2026-12-15T19:15:00","text":"Found my spare external drive. Plenty of room for all five quilt photos."},
+      {"id":"loan","space":"Private","series":"lender","approved":false,"available":"2026-12-15T19:55:00","text":"The loan register ties each quilt photo to a lender."}
+    ]
+  }
+}

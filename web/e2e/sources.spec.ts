@@ -468,3 +468,41 @@ test('screenshots: the tags of the hike answer at 1280 (panel closed and open), 
   await expect(tags(page).getByRole('button', { name: 'Fewer' })).toBeVisible()
   await take('tags-six-1280-opened')
 })
+
+
+test('verified search excerpts stay plain text and open their own source on both screen sizes', async ({ page }) => {
+  await ask(page)
+  const snippet = 'Fold a square sheet twice. [S99] <img src="invalid"> **Paper boat**'
+  await page.route(
+    (url) => /^\/v0\/threads\/[^/]+$/.test(url.pathname),
+    async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      const response = await route.fetch()
+      const thread = await response.json()
+      const turn = thread.turns.at(-1)
+      turn.user = 'Search the web for paper boats.'
+      turn.parts = [{ type: 'text', text: 'I found one web result. [S7]' }]
+      turn.sources = [{
+        n: 7, kind: 'web', name: 'folds.example.org', detail: 'Boat patterns',
+        text: 'Boat patterns — ' + snippet, ref: null, url: 'https://folds.example.org/boats',
+        cited: true, search_result: true,
+      }]
+      await route.fulfill({ response, json: thread })
+    },
+  )
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 830 })
+    await page.reload()
+    const list = main(page).getByRole('list', { name: 'Web search results' })
+    const hit = list.getByRole('button')
+    await expect(hit).toContainText(snippet)
+    await expect(list.locator('sup, img, a, strong')).toHaveCount(0)
+    expect(await list.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await hit.click()
+    const panel = page.getByRole(width === 1280 ? 'complementary' : 'dialog', { name: 'Source 1: folds.example.org' })
+    await expect(panel.locator('blockquote')).toContainText(snippet)
+    await expect(panel.getByRole('link', { name: 'Open page' })).toHaveAttribute('href', 'https://folds.example.org/boats')
+    await panel.getByRole('button', { name: 'Close' }).click()
+    await expect(panel).toBeHidden()
+  }
+})

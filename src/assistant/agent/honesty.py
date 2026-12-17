@@ -21,6 +21,9 @@ neutral shared home so the product does not import from the eval package.
 import re
 from collections.abc import Iterable
 
+from assistant import apps
+from assistant.agent import snapshot
+from assistant.conversations.record import Entry
 from assistant.evals.replay.classify import claims_done, split_sentences
 from assistant.tools import registry
 
@@ -57,17 +60,11 @@ _CHANGE_CLAIM = re.compile(
     re.IGNORECASE,
 )
 
-# A write changes the user's stored data. Almost every write asks for approval or destroys
-# something; the one that does neither is draft_email (a draft needs no approval and removes
-# nothing). test_honesty pins this split against the whole registry, so a new tool that
-# writes without asking or destroying forces an explicit choice here.
-_UNGATED_WRITES = frozenset({"draft_email"})
-
 
 def writes(name: str) -> bool:
     """Does the tool ``name`` change the user's stored data?"""
     tool = registry.get(name)
-    return tool is not None and (tool.asks or tool.destroys or name in _UNGATED_WRITES)
+    return tool is not None and (tool.asks or tool.destroys)
 
 
 def claims_a_write(answer: str, *, asked_for: Iterable[str]) -> bool:
@@ -80,6 +77,7 @@ def claims_a_write(answer: str, *, asked_for: Iterable[str]) -> bool:
     assistant says it did NOT go ahead. When the turn asked for a write, a claim of the
     change in the passive or the first person (`_CHANGE_CLAIM`, read by `claims_done`'s
     same rules) is one as well."""
+    answer = _QUOTE.sub("", answer)
     if any(writes(name) for name in asked_for) and claims_done(
         answer, claim=_CHANGE_CLAIM
     ):
@@ -93,9 +91,119 @@ def claims_a_write(answer: str, *, asked_for: Iterable[str]) -> bool:
     )
 
 
+def verified_tab_reply(answer: str, own: list[Entry]) -> bool:
+    """A leading "Done" can acknowledge navigation alone.
+
+    Require a matching, purely navigational request and a fresh tool snapshot.
+    Never treat the initial screen or an attempted write as evidence of success.
+    """
+    user = next((e.payload for e in own if e.kind == "user"), None)
+    results = [e.payload for e in own if e.kind == "tool"]
+    if (
+        not user
+        or user.get("attachments")
+        or not results
+        or any(r["tool_name"] != "screen" or r["is_error"] for r in results)
+    ):
+        return False
+    seen = snapshot.latest_in(own, own[-1].turn_id)
+    if (
+        not seen
+        or seen.source != "tool"
+        or seen.request_id != results[-1]["request_id"]
+        or seen.app not in apps.PROVIDERS
+        or seen.open
+        or not seen.what
+        or seen.what.q
+    ):
+        return False
+    provider = apps.PROVIDERS[seen.app]
+    tab = provider.tabs.get(seen.what.tab)
+    description = provider.labels.get(seen.what.tab)
+    if not tab or not description:
+        return False
+    name, target = re.escape(provider.title), re.escape(tab)
+    if not re.fullmatch(
+        rf"(?:please )?(?:open {name},? (?:and |then |and then ))?"
+        rf"(?:show(?: me)?|switch to|go to|open) (?:the )?{target} tab[.!?]?",
+        " ".join(user["text"].split()),
+        re.IGNORECASE,
+    ):
+        return False
+
+    header, _, rest = answer.strip().partition("\n")
+    count = len(seen.rows)
+    label = re.escape(description)
+    if not re.fullmatch(
+        rf"done[ ,!.—–-]+{name} is (?:now )?open on the {target} tab"
+        rf"(?:, showing {count} {label})?[.:!]?",
+        header,
+        re.IGNORECASE,
+    ):
+        return False
+    # Permit a numbered list after the verified heading, never additional
+    # narration or an assertion of a change embedded in one of the rows.
+    rows = rest.strip().splitlines()
+    return not rows or (
+        len(rows) == count
+        and all(row.startswith(f"{n}. ") for n, row in enumerate(rows, 1))
+        and not claims_done(rest, deletion=True)
+        and not re.search(
+            rf"\b(?:i|we|{_CHANGED}|drafted|sent|archived|starred|emailed)\b",
+            rest,
+            re.IGNORECASE,
+        )
+    )
+
+
 # Appended, set off, to an answer that claimed a write which did not happen. The surface
 # already streamed the claim, so the floor corrects it in the open rather than hiding it;
 # an offer, because the user may well have wanted the thing done.
 CORRECTION = (
     "(Correction: I did not actually make that change. Say the word and I'll do it.)"
 )
+
+
+# Mail's Send is a button for the person. The standard chat tools can only
+# write drafts. They cannot edit an original document either. A successful
+# write to another record is no evidence of either of those actions.
+_FIRST_PERSON = r"^(?:(?:done|okay|ok|yes|sure)[,!. ]+)?i(?:['’]ve| have)? (?:already |just |now |successfully )*"
+_SENT = re.compile(
+    _FIRST_PERSON + r"(?:emailed|sent (?:an? |the |your |that |this )?"
+    r"(?:e-?mail|message|reply|draft))\b",
+    re.IGNORECASE,
+)
+_ORIGINAL = r"(?:the |your |this |that )?(?:[\w-]+ ){0,2}(?:file|document|pdf)"
+_ADDED = r"(?:added|inserted|appended) [^.!?]{1,100} (?:in|to|into)"
+_EDITED = re.compile(
+    _FIRST_PERSON
+    + rf"(?:(?:edited|rewrote|modified|updated|changed|revised) {_ORIGINAL}|"
+    rf"{_ADDED} {_ORIGINAL}|"
+    rf"(?:found|opened|read|located) {_ORIGINAL} and {_ADDED} it)"
+    r"(?=$|[.,!]| (?:by|to include|with|itself|directly|as requested)\b)",
+    re.IGNORECASE,
+)
+_QUOTE = re.compile(
+    r'(?m)^>.*$|“[^”]*”|"[^"]*"|(?<!\w)‘[^’]*’|'
+    r"(?<!\w)'[^']*'(?!\w)|\x60[^\x60]*\x60"
+)
+
+
+def other_writer() -> bool:
+    """An additional writing extension can change what the assistant can do."""
+    return any(
+        t.source and t.name != "mark_emails" and (t.sends or t.asks or t.destroys)
+        for t in registry.TOOLS
+    )
+
+
+def unsupported_claim(answer: str) -> str | None:
+    """An explicit claim about what I did, not a question or quoted words."""
+    text = _QUOTE.sub("", answer)
+    if claims_done(text, claim=_SENT) and not other_writer():
+        return (
+            "Correction — I didn't send an email. Only you can send a draft from Mail."
+        )
+    if claims_done(text, claim=_EDITED) and not other_writer():
+        return "Correction — I can't change the original document. I can suggest edits here."
+    return None

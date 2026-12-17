@@ -3392,6 +3392,12 @@ async function actOnDraft(req, res, id) {
   } else if (waitingAnswer !== undefined) {
     return json(res, 409, { error: 'sending' })
   } else if (body.action === 'delete') {
+    if (fields != null) {
+      if (Object.keys(fields).length !== DRAFT_FIELDS.length || !DRAFT_FIELDS.every((key) => Object.hasOwn(fields, key))) {
+        return json(res, 422, { error: 'fields' })
+      }
+      if (DRAFT_FIELDS.some((key) => fields[key] !== draftOpen(item)[key])) return json(res, 409, { error: 'changed' })
+    }
     drafts.splice(drafts.indexOf(item), 1)
     line = `You deleted the draft to ${item.to}.`
   } else if (body.action === 'send') {
@@ -3416,7 +3422,14 @@ async function actOnDraft(req, res, id) {
     line = sentDraft(item)
     if (gmailAsks(item)) note = QUIET_NOTE
   } else {
-    const given = fields ?? {}
+    // Compare what the editor opened before validating its replacement, as in mail_view.
+    const given = { ...fields }
+    if (Object.keys(given).some((key) => key.startsWith('before_'))) {
+      if (!DRAFT_FIELDS.every((key) => Object.hasOwn(given, 'before_' + key))) return json(res, 422, { error: 'fields' })
+      const stored = draftOpen(item)
+      if (DRAFT_FIELDS.some((key) => given['before_' + key] !== stored[key])) return json(res, 409, { error: 'changed' })
+      for (const key of DRAFT_FIELDS) delete given['before_' + key]
+    }
     const names = Object.keys(given)
     if (names.length !== DRAFT_FIELDS.length || !DRAFT_FIELDS.every((name) => names.includes(name))) {
       return json(res, 422, { error: 'fields' })
@@ -3511,7 +3524,7 @@ async function actOnKnowledge(req, res, id) {
   }
   if (body.action === 'spaces') {
     if (item.kind === 'space') return json(res, 422, { error: 'action' })
-    return placeIn(res, item, items, thread)
+    return placeIn(res, item, items, body.before, thread)
   }
   if (['edit', 'archive', 'restore', 'delete'].includes(body.action)) {
     if (item.kind !== 'space') return json(res, 422, { error: 'action' })
@@ -3640,16 +3653,21 @@ function addToSpace(res, space, items, thread) {
 /**
  * The spaces a thing is in, set at once (`items`: every space it should be in; none takes
  * it out of all): filed into those it is not in, taken out of the others; one change alone
- * is told as that filing or taking out. Refused whole: `items` not a list of spaces' ids
- * (`items`), a space to file into that is gone or archived (409 `changed`), the spaces it
- * is in already (409 `unchanged`).
+ * is told as that filing or taking out. Refuse an invalid original or proposed list,
+ * a stale choice, a gone or archived new space, and an unchanged choice.
  */
-function placeIn(res, item, items, thread) {
-  if (!Array.isArray(items) || items.some((each) => !/^space-[1-9][0-9]*$/.test(each))) {
-    return json(res, 422, { error: 'items' })
+function placeIn(res, item, items, before, thread) {
+  for (const [field, ids] of Object.entries({ items, before })) {
+    if (!Array.isArray(ids) || ids.length > MOST_ITEMS || ids.some((each) => !/^space-[1-9][0-9]*$/.test(each))) {
+      return json(res, 422, { error: field })
+    }
   }
   const wanted = [...new Set(items)]
   const held = knowledge.spaces.filter((space) => filedIn(space).includes(item))
+  const original = new Set(before)
+  if (original.size !== held.length || held.some((space) => !original.has(space.id))) {
+    return json(res, 409, { error: 'changed' })
+  }
   const into = wanted.filter((id) => !held.some((space) => space.id === id))
   const spaces = into.map((id) => knowledge.spaces.find((space) => space.id === id))
   if (spaces.some((space) => !space || space.state === 'archived')) return json(res, 409, { error: 'changed' })

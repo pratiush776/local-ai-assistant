@@ -14,6 +14,7 @@ the doc_id the work is for.
 Lifecycle:  queued -> processing -> done
             processing -> failed  (retry resets it to queued)
             processing -> queued  (`release`: the model went to a person's call)
+            any -> erasing -> removed  (keep version paths until unlink succeeds)
 """
 
 import json
@@ -179,7 +180,7 @@ def mark_done(task_id: int, result: dict, *, db_path: Path = APP_DB_PATH) -> Non
     with _connect(db_path) as db:
         db.execute(
             "UPDATE ingestion_tasks SET status='done', stage='done', result=?, "
-            "progress_done=progress_total, finished_at=? WHERE id=?",
+            "progress_done=progress_total, finished_at=? WHERE id=? AND status!='erasing'",
             (json.dumps(result), _now(), task_id),
         )
 
@@ -187,7 +188,8 @@ def mark_done(task_id: int, result: dict, *, db_path: Path = APP_DB_PATH) -> Non
 def mark_failed(task_id: int, error: str, *, db_path: Path = APP_DB_PATH) -> None:
     with _connect(db_path) as db:
         db.execute(
-            "UPDATE ingestion_tasks SET status='failed', error=?, finished_at=? WHERE id=?",
+            "UPDATE ingestion_tasks SET status='failed', error=?, finished_at=? "
+            "WHERE id=? AND status!='erasing'",
             (error[:2000], _now(), task_id),
         )
 

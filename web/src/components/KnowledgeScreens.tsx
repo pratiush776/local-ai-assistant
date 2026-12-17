@@ -26,7 +26,6 @@ import {
   NEW_SPACE_MORE,
   SPACES_TAB,
   spaceFieldId,
-  spacesHolding,
   type SpaceFields,
 } from '../core/spaces'
 import type { FileText, KnowledgeRow, OpenKnowledge, Ref } from '../core/types'
@@ -234,6 +233,7 @@ function useLoadMore(listed: { hasNextPage: boolean; isFetchingNextPage: boolean
  */
 export function SpacesFor({
   thing,
+  start,
   ticked,
   onTick,
   spaces,
@@ -241,11 +241,12 @@ export function SpacesFor({
   onClose,
 }: {
   thing: OpenKnowledge
+  start: Ref[]
   ticked: Ref[]
   onTick: (ticked: Ref[]) => void
   spaces: SpaceChanges
   onMake: () => void
-  onClose: () => void
+  onClose: (line?: string | null) => void
 }) {
   const { api } = useServices()
   useNameFocus()
@@ -258,7 +259,6 @@ export function SpacesFor({
   const [saving, setSaving] = useState(false)
   const [line, setLine] = useState<string | null>(null)
 
-  const start = spacesHolding(thing)
   const differs =
     start.length !== ticked.length || start.some((each) => !ticked.some((other) => sameRef(each, other)))
 
@@ -266,9 +266,10 @@ export function SpacesFor({
     if (!differs || saving) return
     setSaving(true)
     setLine(null)
-    const outcome = await spaces.place(thing.ref, ticked)
+    const outcome = await spaces.place(thing.ref, ticked, start)
     setSaving(false)
-    if (outcome.done || outcome.close) onClose()
+    if (outcome.done) onClose()
+    else if (outcome.close) onClose(outcome.line)
     else setLine(outcome.line)
   }
 

@@ -812,3 +812,48 @@ def test_an_http_answer_that_refuses_is_logged_by_its_status_and_one_word_reason
         (logging.INFO, "gmailmcp.googleapis.com answered HTTP 401"),
     ]
     assert "mara@example.org" not in caplog.text and "Quota exceeded" not in caplog.text
+
+
+@pytest.mark.parametrize("replacement", ["signed_out", "reconnected"])
+def test_late_token_refresh_cannot_restore_a_replaced_sign_in(
+    memory_keychain, replacement
+):
+    name = "gmail"
+    client = signin.registered("example-client", "example-secret")
+    old = keychain.OAuthToken(
+        access_token="first", token_type="Bearer", refresh_token="old-refresh"
+    )
+    keychain.write(name, keychain.SignIn(client, old))
+    pending = keychain.Storage(name)
+    assert asyncio.run(pending.get_tokens()) == old
+
+    next_token = (
+        None
+        if replacement == "signed_out"
+        else old.model_copy(
+            update={"access_token": "second", "refresh_token": "new-refresh"}
+        )
+    )
+    current = keychain.SignIn(client, next_token)
+    keychain.write(name, current)
+    late = old.model_copy(update={"access_token": "late-refresh"})
+    with pytest.raises(keychain.KeychainProblem, match="sign-in changed"):
+        asyncio.run(pending.set_tokens(late))
+    assert keychain.read(name) == current
+
+
+def test_repeated_refresh_under_the_same_sign_in_can_rotate_tokens(memory_keychain):
+    name = "gmail"
+    client = signin.registered("example-client", "example-secret")
+    original = keychain.OAuthToken(
+        access_token="first", token_type="Bearer", refresh_token="old-refresh"
+    )
+    keychain.write(name, keychain.SignIn(client, original))
+    active = keychain.Storage(name)
+    assert asyncio.run(active.get_tokens()) == original
+    for value in ["second", "third"]:
+        fresh = original.model_copy(
+            update={"access_token": value, "refresh_token": f"refresh-{value}"}
+        )
+        asyncio.run(active.set_tokens(fresh))
+        assert keychain.read(name).tokens == fresh

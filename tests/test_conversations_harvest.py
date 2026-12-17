@@ -115,44 +115,152 @@ def test_a_thread_that_failed_rests_longer_each_time_before_it_is_tried_again(db
     assert store.get_thread(bad, db_path=db).extracted_at is None
     assert sweep(timedelta(minutes=15)) == []
     assert sweep(timedelta(minutes=59)) == []
-    # tried again after the hour; failing again, it rests two hours, then four
+    # Two more automatic tries, one hour and then two hours later.
     assert sweep(timedelta(hours=1)) == [bad]
     assert sweep(timedelta(hours=2, minutes=59)) == []
     assert sweep(timedelta(hours=3)) == [bad]
-    assert sweep(timedelta(hours=6, minutes=59)) == []
-    assert sweep(timedelta(hours=7)) == [bad]
+    assert sweep(timedelta(days=365)) == []
+    assert harvest.delete_expired(NOW + timedelta(days=365), db_path=db) == [good]
+    assert store.get_thread(bad, db_path=db).extracted_at is None
+    assert store.delete_chat(bad, discard=False, db_path=db) == "not_saved"
 
 
-def test_the_rest_is_a_day_at_most_and_ends_when_the_thread_is_harvested(db):
+def _fail(thread, messages):
+    raise RuntimeError("model down")
+
+
+def _fail_repeatedly(db):
     tid = _retired_thread(db)
-    fails = [True]
-
-    def distill(thread, messages):
-        if fails[0]:
-            raise RuntimeError("model down")
-
-    at = NOW
-    for _ in range(8):  # an hour, two, four … a day at most
-        harvest.harvest_pending(at, distill=distill, db_path=db)
-        at = harvest._rests[tid][1]
-    assert harvest._rests[tid][1] - at <= harvest.REST_MOST
-    harvest.harvest_pending(at, distill=distill, db_path=db)
-    assert harvest._rests[tid][1] - at == harvest.REST_MOST
-
-    fails[0] = False
-    later = harvest._rests[tid][1]
-    assert harvest.harvest_pending(later, distill=distill, db_path=db) == [tid]
-    assert tid not in harvest._rests
+    for hour in (0, 1, 3):
+        harvest.harvest_pending(NOW + timedelta(hours=hour), distill=_fail, db_path=db)
+    return tid
 
 
-def test_a_thread_given_to_a_person_does_not_rest(db):
+def test_backoff_survives_reopening_the_database_but_does_not_leak_to_another(
+    db, tmp_path
+):
+    tid = _retired_thread(db)
+    other = tmp_path / "other.db"
+    with sqlite3.connect(db) as original, sqlite3.connect(other) as clone:
+        original.backup(clone)
+    harvest.harvest_pending(NOW, distill=_fail, db_path=db)
+
+    # A copy opened under a different name keeps its own failure history.
+    reopened = tmp_path / "restored.db"
+    with sqlite3.connect(db) as original, sqlite3.connect(reopened) as clone:
+        original.backup(clone)
+    assert (
+        harvest.harvest_pending(NOW, distill=lambda t, m: None, db_path=reopened) == []
+    )
+    assert harvest.harvest_pending(NOW, distill=lambda t, m: None, db_path=other) == [
+        tid
+    ]
+    assert harvest.harvest_pending(
+        NOW + timedelta(hours=1), distill=lambda t, m: None, db_path=reopened
+    ) == [tid]
+
+
+def test_explicit_save_can_retry_a_paused_chat_and_only_success_allows_deletion(db):
+    tid = _fail_repeatedly(db)
+    later = NOW + timedelta(days=90)
+    with pytest.raises(RuntimeError, match="model down"):
+        harvest.harvest_chat(tid, later, distill=_fail, db_path=db)
+    assert store.delete_chat(tid, discard=False, db_path=db) == "not_saved"
+    assert harvest.harvest_pending(later, distill=lambda t, m: None, db_path=db) == []
+    assert harvest.harvest_chat(tid, later, distill=lambda t, m: None, db_path=db)
+    with store.connect(db) as conn:
+        assert not conn.execute("SELECT 1 FROM harvest_retries").fetchall()
+    assert store.delete_chat(tid, discard=False, db_path=db) == "deleted"
+
+
+def test_changed_input_resets_the_budget_even_with_the_same_clock(db):
+    tid = _fail_repeatedly(db)
+    _turn(db, tid, "a change", "noted", now=OLD)
+    _force_retired(db, tid)
+    harvest.harvest_pending(NOW, distill=_fail, db_path=db)
+    assert harvest.harvest_pending(NOW, distill=lambda t, m: None, db_path=db) == []
+    assert harvest.harvest_pending(
+        NOW + timedelta(hours=1), distill=lambda t, m: None, db_path=db
+    ) == [tid]
+
+
+def test_discard_erases_retry_state(db):
+    tid = _fail_repeatedly(db)
+    with store.connect(db) as conn:
+        assert (
+            conn.execute("SELECT thread_id FROM harvest_retries").fetchone()[0] == tid
+        )
+    assert store.delete_chat(tid, discard=True, db_path=db) == "deleted"
+    with store.connect(db) as conn:
+        assert not conn.execute("SELECT 1 FROM harvest_retries").fetchall()
+
+
+def test_a_thread_given_to_a_person_does_not_spend_its_retry(db):
     tid = _retired_thread(db)
 
     def preempted(thread, messages):
         raise gateway.Preempted("distill")
 
-    harvest.harvest_pending(NOW, distill=preempted, db_path=db)
-    assert tid not in harvest._rests
+    for hour in (0, 1):
+        harvest.harvest_pending(NOW + timedelta(hours=hour), distill=_fail, db_path=db)
+    time = NOW + timedelta(hours=3)
+    harvest.harvest_pending(time, distill=preempted, db_path=db)
+    assert harvest.harvest_pending(time, distill=lambda t, m: None, db_path=db) == [tid]
+
+
+def test_automatic_extraction_uses_one_report_attempt_but_save_keeps_retries(
+    db, monkeypatch
+):
+    from assistant.conversations import distiller
+
+    tid = _retired_thread(db)
+    attempts = []
+
+    def invalid(*args, **kwargs):
+        attempts.append(kwargs["attempts"])
+        raise ValueError("no report")
+
+    monkeypatch.setattr(distiller, "structured_output", invalid)
+
+    def run(thread, messages):
+        distiller.distill_thread(thread, messages, model="scripted", path=db)
+
+    harvest.harvest_pending(NOW, distill=run, db_path=db)
+    with pytest.raises(distiller.DistillationError):
+        harvest.harvest_chat(tid, NOW, distill=run, db_path=db)
+    assert attempts == [1, distiller.DISTILL_ATTEMPTS]
+
+
+def test_existing_store_and_scheduler_do_not_reset_exhausted_work(db, monkeypatch):
+    from assistant.conversations import distiller
+
+    tid = _retired_thread(db)
+    # A pre-upgrade database has the chat but no retry table.
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE harvest_retries")
+    for hour in (0, 1, 3):
+        harvest.harvest_pending(NOW + timedelta(hours=hour), distill=_fail, db_path=db)
+    store.set_title(tid, "A title change", db_path=db)
+    monkeypatch.setattr(
+        distiller, "distill_thread", lambda *_args, **_kw: pytest.fail("retry")
+    )
+    assert harvest.run_harvest(db_path=db) == []
+    assert store.get_thread(tid, db_path=db).extracted_at is None
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_a_message_arriving_during_an_attempt_is_new_work(db, failed):
+    tid = _retired_thread(db)
+
+    def late(thread, messages):
+        _turn(db, tid, "one more thing", "noted", now=OLD)
+        if failed:
+            raise RuntimeError("failed to extract the old transcript")
+
+    assert harvest.harvest_pending(NOW, distill=late, db_path=db) == []
+    assert store.delete_chat(tid, discard=False, db_path=db) == "not_saved"
+    _force_retired(db, tid)
+    assert harvest.harvest_pending(NOW, distill=lambda t, m: None, db_path=db) == [tid]
 
 
 def test_a_harvest_that_gave_the_model_to_a_person_waits_for_the_next_sweep(db, caplog):

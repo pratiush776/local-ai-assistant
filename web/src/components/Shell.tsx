@@ -19,6 +19,7 @@ import {
 import { afterTransitions, slideFrom } from '../theme/motion'
 import { currentPanel, subscribePanel } from '../theme/panel'
 import { ChatsPanel } from './ChatsPanel'
+import { TODAY_PLACE } from './dayNotices'
 import { SettingsDoor } from './Settings'
 import { TopBar } from './TopBar'
 
@@ -37,6 +38,7 @@ export function Shell() {
   const queryClient = useQueryClient()
   const listHash = hashKey(threadsQuery(api).queryKey)
   const threadId = useMatch('/c/:threadId')?.params.threadId
+  const today = useMatch('/today')
   const { thread, latest } = useLatestThread(threadId)
   const pending = usePendingMessage(threadId)
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
@@ -51,7 +53,8 @@ export function Shell() {
    * and nothing is sent.
    */
   function openApp(app: AppId) {
-    const place = threadId ?? NEW_CHAT
+    // Today keeps its own island. Opening an app leaves the day and any draft in place.
+    const place = today ? TODAY_PLACE : (threadId ?? NEW_CHAT)
     if (looks.get(place)?.app === app) return
     looks.set(place, openLook(app, apps?.find((info) => info.app === app)))
   }

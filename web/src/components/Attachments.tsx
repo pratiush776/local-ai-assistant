@@ -23,6 +23,7 @@ export function AttachmentList({
   side,
   recorded = false,
 }: Props) {
+  const { api } = useServices()
   const pictures = attachments.filter((attachment) => attachment.kind === 'image')
   const sounds = attachments.filter((attachment) => attachment.kind === 'audio')
   const videos = attachments.filter((attachment) => attachment.kind === 'video')
@@ -44,10 +45,13 @@ export function AttachmentList({
             />
           )
         }
-        return attachment.kind === 'audio' ? (
-          <Sound key={attachment.id} threadId={threadId} attachment={attachment} label={label(sounds, 'Sound', attachment)} />
-        ) : (
-          <Video key={attachment.id} threadId={threadId} attachment={attachment} label={label(videos, 'Video', attachment)} />
+        return (
+          <MediaPlayer
+            key={attachment.id}
+            kind={attachment.kind}
+            label={attachment.kind === 'audio' ? label(sounds, 'Sound', attachment) : label(videos, 'Video', attachment)}
+            src={api.attachmentUrl(threadId, attachment.id)}
+          />
         )
       })}
     </div>
@@ -150,29 +154,53 @@ export function Picture({
   )
 }
 
-function Sound({ threadId, attachment, label }: { threadId: string; attachment: Attachment; label: string }) {
-  const { api } = useServices()
+// Retry a failed attachment read locally, without submitting another generation request.
+export function MediaPlayer({
+  kind,
+  label,
+  src,
+  tile = false,
+}: {
+  kind: 'audio' | 'video'
+  label: string
+  src: string
+  tile?: boolean
+}) {
+  const [failed, setFailed] = useState<HTMLMediaElement | null>(null)
+  const player = {
+    controls: true,
+    preload: 'metadata',
+    'aria-label': label,
+    src,
+    onError: (event: React.SyntheticEvent<HTMLMediaElement>) => setFailed(event.currentTarget),
+  }
+  const width = kind === 'audio' ? 'max-w-80' : tile ? 'mt-1 aspect-[16/10]' : 'max-w-md'
   return (
-    <audio
-      controls
-      preload="metadata"
-      aria-label={label}
-      src={api.attachmentUrl(threadId, attachment.id)}
-      className="w-full max-w-80"
-    />
-  )
-}
-
-function Video({ threadId, attachment, label }: { threadId: string; attachment: Attachment; label: string }) {
-  const { api } = useServices()
-  return (
-    <video
-      controls
-      playsInline
-      preload="metadata"
-      aria-label={label}
-      src={api.attachmentUrl(threadId, attachment.id)}
-      className="block max-h-72 w-full max-w-md rounded-bubble border border-rule bg-tint"
-    />
+    <div className={`grid w-full min-w-0 ${width}`}>
+      {kind === 'audio' ? (
+        <audio {...player} className={failed ? 'hidden' : 'w-full min-w-0'} />
+      ) : (
+        <video
+          {...player}
+          playsInline
+          className={failed ? 'hidden' : `block w-full rounded-bubble border border-rule bg-tint ${tile ? 'h-full aspect-[16/10]' : 'max-h-72'}`}
+        />
+      )}
+      {failed && (
+        <div className="flex flex-wrap items-center justify-center gap-x-3 rounded-bubble border border-rule bg-tint px-3 py-1 text-meta">
+          <span role="status">Couldn't play this {kind}.</span>
+          <button
+            type="button"
+            className="min-h-11 cursor-pointer font-semibold text-ink underline underline-offset-[0.1875rem]"
+            onClick={() => {
+              setFailed(null)
+              failed.load()
+            }}
+          >
+            Retry {kind}
+          </button>
+        </div>
+      )}
+    </div>
   )
 }

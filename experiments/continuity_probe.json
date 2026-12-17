@@ -1,0 +1,339 @@
+[
+  {
+    "name": "Don't make me move it twice",
+    "goal": "Could I work out whether the narrow bookcase will fit in that alcove before I drag it upstairs? I'd really like to settle this.",
+    "notes": [
+      {
+        "id": "a7",
+        "space": "Flat",
+        "text": "The alcove is 82 cm across. I've got a front photo of the narrow bookcase, taken in a different room with nothing beside it for scale.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "a3",
+        "space": "Furniture swap",
+        "text": "Bookcase listing, saved before it disappeared. It gives the height and the number of shelves. Width was left blank.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "a1",
+        "space": "Studio tips",
+        "text": "For a fit check, subtract the measured width of the bookcase from the clear width of the alcove. Check the remainder against the clearance you want on either side.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "a8",
+        "space": "Print lab",
+        "text": "For a smaller photo print, crop the sides until the bookcase fills the frame.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "That little pause",
+    "goal": "I'm back to playing guitar a bit. I'd like to get through the change from G to C without the awkward dead air.",
+    "notes": [
+      {
+        "id": "b2",
+        "space": "Rehearsal notes",
+        "text": "To smooth out a chord change, fret the first shape on the guitar. Switch silently to the second and back ten times, then add a steady downstroke.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "b1",
+        "space": "Choir folder",
+        "text": "A recording of the whole group singing the tune in C. I can't hear the guitar on it.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "b5",
+        "space": "Recording class",
+        "text": "Cut dead air between takes. Mark the end of each spoken phrase and trim out the silence.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "b9",
+        "space": "Home",
+        "text": "The acoustic is tuned and on its stand again. My fingering chart for the G and C chords is clipped to the neck.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "b9",
+      "technique": "b2"
+    }
+  },
+  {
+    "name": "Tiny reminders",
+    "goal": "I have a habit of reading my whole intro off the screen. I'd love to practice the first minute of my talk from just a few hints.",
+    "notes": [
+      {
+        "id": "c6",
+        "space": "Campus",
+        "text": "Program for the student talks. Speakers and rooms are listed, including mine.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "c2",
+        "space": "Paper pile",
+        "text": "On my desk I've got the printed opening paragraph of my presentation, a pencil and a blank index card.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "c1",
+        "space": "Debate club",
+        "text": "To rehearse an opening without reading it, write just three cue words from the paragraph on a card. Turn the script face down and speak from those prompts.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "c9",
+        "space": "Printing",
+        "text": "Print the program on thick card. Fold with the introductory note facing out.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "c2",
+      "technique": "c1"
+    }
+  },
+  {
+    "name": "Same title",
+    "goal": "I should finally fix the timing of my entrance in the last scene of River Street. I want to practise the line right before mine.",
+    "notes": [
+      {
+        "id": "d3",
+        "space": "Drama club",
+        "text": "For cue practice, highlight the preceding line in the script. Read that line aloud, hide your response and come in on the last word.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "d6",
+        "space": "Reading desk",
+        "text": "My River Street script has scenes one through four. The cast is still waiting for the fifth and final scene to be written.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "d8",
+        "space": "Old coursework",
+        "text": "I have the whole last scene of a different play also called River Street. It's a comedy by another author with different characters and lines.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Spare hour at home",
+    "goal": "The chess tournament poster is already done. What I actually want to understand now is why I kept losing my queen in the games I played.",
+    "notes": [
+      {
+        "id": "e4",
+        "space": "Club",
+        "text": "Saved the moves from both of my chess games, including the two queen losses, and the final tournament poster.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "e7",
+        "space": "Graphics",
+        "text": "For a chess tournament poster, make the queen the main visual. Put the title above the crown and the venue below the board.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "e5",
+        "space": "Registration",
+        "text": "To enter a chess tournament, choose a playing section and submit the registration form.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Sunday pile",
+    "goal": "I'd like to work out which library books I need to take back first. The stack on the chair is getting ridiculous.",
+    "notes": [
+      {
+        "id": "f3",
+        "space": "Circulation notes",
+        "text": "To group returns by urgency, match each borrowed title to its due date on the checkout slips. Stack the earliest due on top and the latest at the bottom.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "f9",
+        "space": "Receipts",
+        "text": "My bookstore receipts show what I paid for two new hardbacks last year.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "f1",
+        "space": "By the door",
+        "text": "All six loans are on the chair. The checkout slips tucked into them list the titles and the date each is due back.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "f2",
+        "space": "Shelf ideas",
+        "text": "For a tidy-looking shelf, group the books by spine color and arrange the groups from light to dark.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "f1",
+      "technique": "f3"
+    }
+  },
+  {
+    "name": "Practice round",
+    "goal": "I want to try out a name for my little newsletter, but I need to keep it to myself for now. No sharing it with anyone.",
+    "notes": [
+      {
+        "id": "g5",
+        "space": "Drafts",
+        "text": "Three possible newsletter names and a sample first issue are saved on my laptop.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "g4",
+        "space": "Audience workshop",
+        "text": "To test a newsletter name with readers, post the three names in a public poll and tally the votes. Ask the voters which issue they would open.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "g7",
+        "space": "Mail setup",
+        "text": "To invite newsletter subscribers, share the sign-up link with your contacts.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "The missing middle",
+    "goal": "I want to slow down that bit in my comic where the kid finally sees the fox. It jumps from the path to the reveal way too fast.",
+    "notes": [
+      {
+        "id": "h5",
+        "space": "Drawing group",
+        "text": "To stretch a reveal in a comic, insert a silent reaction panel between the setup and the surprise. Sketch the character looking toward something outside the frame.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "h8",
+        "space": "Sketchbook",
+        "text": "The pencil sequence goes straight from a child walking down the path to a fox in the bushes. There's room for an extra panel and my pencil is still in the binding.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "h2",
+        "space": "Reading list",
+        "text": "My copy of a printed wildlife comic has a fox on the cover.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "h7",
+        "space": "Animation club",
+        "text": "To slow down a finished video, stretch the clip on the timeline and render it at the lower playback speed.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "h8",
+      "technique": "h5"
+    }
+  },
+  {
+    "name": "A rather large gap",
+    "goal": "I'd like to check which of my two train routes actually gets me to class faster, door to door. The time I spend waiting around counts too.",
+    "notes": [
+      {
+        "id": "j3",
+        "space": "Campus",
+        "text": "My commute log records when I left home and reached class for the blue route. For the green route I only kept the published train journey times.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "j1",
+        "space": "Field methods",
+        "text": "Compare actual door-to-door journey times. Subtract departure from arrival for each recorded trip on each route, then compare the typical durations.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "j6",
+        "space": "Transit",
+        "text": "The green route timetable has departures and arrivals at the stations. Neither my walk nor the wait for a train is included.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "From a different angle",
+    "goal": "Can I get a bit better at recognising the countries on a map? It's the outlines of the South American ones that trip me up.",
+    "notes": [
+      {
+        "id": "k6",
+        "space": "Travel folder",
+        "text": "My travel list has capitals and currencies for a few South American countries, all in a spreadsheet.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "k4",
+        "space": "Quiz night",
+        "text": "For a silhouette quiz, pick one unlabelled outline at a time and say which country it is. Turn it over to check the name and set misses aside for another round.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "k2",
+        "space": "Study box",
+        "text": "I've got a full set of South America geography cards. The front shows just the shape of each country and the back gives its name.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "k8",
+        "space": "Trip planning",
+        "text": "For a travel budget, convert each price to a common currency and total the costs by country.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "k2",
+      "technique": "k4"
+    }
+  }
+]

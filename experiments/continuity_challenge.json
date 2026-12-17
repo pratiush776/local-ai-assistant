@@ -1,0 +1,280 @@
+[
+  {
+    "name": "Clay afternoon",
+    "goal": "I want to make a little bowl from clay by hand this week. I don't have a wheel.",
+    "notes": [
+      {
+        "id": "k1",
+        "space": "Studio class",
+        "text": "For a wheel-thrown bowl, center the clay on the spinning wheel and open the middle.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "k2",
+        "space": "Supplies",
+        "text": "I have half a block of soft red clay left. Enough for one small bowl.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "k3",
+        "space": "School crafts",
+        "text": "Handmade pinch bowl. Roll the clay into a ball, press a thumb into the middle and pinch the walls evenly.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "k4",
+        "space": "Kitchen",
+        "text": "My blue salad bowl still has that chip on the rim.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "k2",
+      "technique": "k3"
+    }
+  },
+  {
+    "name": "Back to the pitch",
+    "goal": "I'd like to work on my pitch a little each morning.",
+    "notes": [
+      {
+        "id": "l1",
+        "space": "Choir",
+        "text": "My pitch practice file has five piano notes with gaps to sing them back.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "l2",
+        "space": "Founders club",
+        "text": "Rehearse a pitch by timing one read aloud and cutting the weakest sentence.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "l3",
+        "space": "Side project",
+        "text": "My pitch for the puzzle swap is down to a minute. Saved the script yesterday.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "l4",
+        "space": "Ear training",
+        "text": "For pitch practice, sing each recorded note during the gap, then replay it to check.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Night sky",
+    "goal": "I'd like to make a star trail photo from a whole run of shots taken from the same spot.",
+    "notes": [
+      {
+        "id": "m1",
+        "space": "Campsite",
+        "text": "My star photos from camp are all handheld. I changed the view between shots.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "m2",
+        "space": "Editing",
+        "text": "For star trails, stack a series of fixed-camera night photos as layers. Set the upper layers to Lighten.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "m3",
+        "space": "Roof nights",
+        "text": "I shot 45 night sky photos in a row with the tripod locked down. Clear stars in every frame.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "m4",
+        "space": "Printing",
+        "text": "Mount a finished star trail print using corner tabs so the paper can expand.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "m3",
+      "technique": "m2"
+    }
+  },
+  {
+    "name": "Bread again",
+    "goal": "I'd like to bake a loaf with my old sourdough starter this weekend.",
+    "notes": [
+      {
+        "id": "n1",
+        "space": "Recipe box",
+        "text": "For a sourdough loaf, mix a spoonful of active starter with flour and water to build the levain.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "n2",
+        "space": "Pantry",
+        "text": "I threw out the last of my old sourdough starter when I moved. Still have the empty jar.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "n3",
+        "space": "Album",
+        "text": "My first sourdough loaf, two photos and a scan of the flour label.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Cycling log",
+    "goal": "I want to plot my weekly cycling distance for the autumn. Just miles, no speed stats.",
+    "notes": [
+      {
+        "id": "p1",
+        "space": "Spreadsheets",
+        "text": "For weekly cycling distance, group dated rides by week, sum the miles and chart those totals.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "p2",
+        "space": "Phone exports",
+        "text": "My autumn cycling log has dates and average speed only. No duration or mileage.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "p3",
+        "space": "Data class",
+        "text": "To compare cycling speeds, sort rides by average speed and color the fastest ten.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "p4",
+        "space": "Bike notebook",
+        "text": "My autumn rides are on the last two pages. Date and distance in miles for every ride.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "p4",
+      "technique": "p1"
+    }
+  },
+  {
+    "name": "The first knot",
+    "goal": "I want to learn to tie a square knot for a macrame wall hanging.",
+    "notes": [
+      {
+        "id": "q1",
+        "space": "Craft shelf",
+        "text": "Four lengths of cotton cord and a dowel are ready for my macrame wall hanging.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "q2",
+        "space": "Exhibits",
+        "text": "Photograph a macrame wall hanging against a plain wall with light from one side.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "q3",
+        "space": "Lettering",
+        "text": "Fit the words square knot into a square by stacking them on two lines.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Frozen peaches",
+    "goal": "I'd like to try peach sorbet with just the blender. No ice cream machine here.",
+    "notes": [
+      {
+        "id": "r1",
+        "space": "Freezer",
+        "text": "My bag of frozen peach slices is almost full. Blender is back on the counter too.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "r2",
+        "space": "Desserts",
+        "text": "For churned peach sorbet, pour chilled peach syrup into an ice cream machine and run the sorbet cycle.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "r3",
+        "space": "Summer trip",
+        "text": "Saved my photo of the striped peach sorbet sign at the pier.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "r4",
+        "space": "Quick snacks",
+        "text": "Blender sorbet. Pulse frozen peach slices with a splash of water, then blend until smooth.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "r1",
+      "technique": "r4"
+    }
+  },
+  {
+    "name": "Folding plans",
+    "goal": "I haven't decided between origami and learning chess. I'd rather hold off on both for now.",
+    "notes": [
+      {
+        "id": "s1",
+        "space": "Lunch break",
+        "text": "My little chess set still has all the pieces and a folding board.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "s2",
+        "space": "Paper club",
+        "text": "For an origami crane, start with a square of paper and crease both diagonals.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "s3",
+        "space": "Game club",
+        "text": "Learn chess moves with two kings and one rook on an otherwise empty board.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "s4",
+        "space": "Stationery",
+        "text": "I saved a stack of square origami paper from the fair.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  }
+]

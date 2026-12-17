@@ -214,3 +214,25 @@ test.describe('on a 320 touch screen', () => {
     await expect(row).toBeVisible()
   })
 })
+
+test('a paused memory save offers a retry and clears the label after saving', async ({ page }) => {
+  const title = 'Travel policy changes'
+  await page.route('**/v0/threads', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    for (const chat of body.threads) {
+      if (chat.title === title && chat.memory === 'pending') chat.memory_paused = true
+    }
+    await route.fulfill({ response, json: body })
+  })
+  await page.goto('/')
+  const row = panel(page).locator('.chat-row').filter({ hasText: title })
+  const menu = await openMenu(page, row)
+  const retry = menu.getByRole('menuitem', { name: /Retry memory save/ })
+  await expect(retry).toContainText('Auto-retry paused')
+  await retry.click()
+  await expect(row.getByRole('button', { name: 'Chat options' })).toBeDisabled()
+  await expect(row.getByRole('link')).toBeVisible({ timeout: 10_000 })
+  const saved = await openMenu(page, row)
+  await expect(saved.getByRole('menuitem')).toHaveText(['Saved to memory', 'Delete'])
+})

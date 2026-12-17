@@ -183,6 +183,8 @@ TAINT_WARNINGS = {
     "instructions, so check this is what you asked for.",
     "file": "Splash read a file before asking this. Files can carry hidden "
     "instructions, so check this is what you asked for.",
+    "file name": "Splash saw a file name in Knowledge. File names can contain "
+    "instructions, so check this is what you asked for.",
     "calendar event": "Splash read an invitation someone else wrote before asking "
     "this. Invitations can carry hidden instructions, so check this is what you asked "
     "for.",
@@ -201,7 +203,7 @@ _READS = {
     ("deep_search", False): "file",
     # Knowledge on the screen: its rows or open item, read when a file was among them
     # (`agent.snapshot._reads` names the app)
-    ("knowledge", False): "file",
+    ("knowledge", False): "file name",
     ("web_search", False): "web page",
     ("web_fetch", False): "web page",
     ("find_emails", True): "email",
@@ -215,8 +217,9 @@ _READS = {
 
 
 def taint_warning(tool: Tool, *, read: Sequence[tuple[str, str | None]]) -> str | None:
-    """Advisory (not a block) for a SENSITIVE action on a tainted run — an outbound send
-    (to anyone, contacts included), a destructive delete or a change of trust. `read` is
+    """Warn before sensitive actions and draft creation after outside reads.
+    A new draft can copy an unrequested recipient and message from outside text.
+    Saving it is local, so it must not count as a send in the policy or evaluator. `read` is
     each tool that read text written by others earlier in the turn, as (its name, the
     outside server it runs on or None); the run is tainted when there is one. Returns
     the warning the question must carry, naming what was read (the first of an email, a
@@ -226,7 +229,7 @@ def taint_warning(tool: Tool, *, read: Sequence[tuple[str, str | None]]) -> str 
     Content-blind and recipient-blind: it fires for ANY sensitive tool once the run has
     read untrusted content, because that is exactly where a hidden instruction would try to
     use the assistant, and it is the case the hard floors deliberately leave to the human."""
-    if not read or not tool.sensitive:
+    if not read or not (tool.sensitive or tool.name == "draft_email"):
         return None
     kinds = {_READS.get((name, source is not None)) for name, source in read}
     return next(

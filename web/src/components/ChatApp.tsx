@@ -9,7 +9,7 @@ import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../co
 import { MAIL_BACK_ID, DraftAnswers, mailRowId, type Leaving } from '../core/mail'
 import { doneChanging } from '../core/reminders'
 import type { KnowledgeRow, OpenDraft, OpenEmail, OpenItem, Ref, Row, Screen } from '../core/types'
-import { appsQuery, itemQuery, itemsQuery, rowsOf, useLiveTurn, useServices, useShell, waitingQuery } from '../services'
+import { appsQuery, awayQuery, itemQuery, itemsQuery, rowsOf, useLiveTurn, useServices, useShell, waitingQuery } from '../services'
 import type { IslandPhase } from '../theme/island'
 import { handFocusTo } from '../theme/panel'
 import type { ListFeed } from './AppList'
@@ -86,6 +86,7 @@ export function ChatApp({
   const navigate = useNavigate()
   const { openApp } = useShell()
   const { data: apps } = useQuery(appsQuery(api))
+  const alerts = useQuery({ ...awayQuery(api), enabled: look.app === 'reminders' })
   const info = apps?.find((app) => app.app === look.app)
   const ask = listQuery(look, info)
   const name = listName(ask === null ? look : { ...look, list: ask })
@@ -348,6 +349,7 @@ export function ChatApp({
       <AppShell
         look={look}
         name={drawnName}
+        alertStatus={alerts.isError ? undefined : alerts.data}
         rows={rows}
         rowsIn={shownList !== null || listIn || before}
         tabs={tabs}

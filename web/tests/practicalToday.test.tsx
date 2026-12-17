@@ -1,0 +1,293 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import { DayAgenda } from '../src/components/DayAgenda'
+import { DayControls } from '../src/components/dayNotices'
+import { DayDetails, type DayEntry } from '../src/components/DayDetails'
+import { MorningView } from '../src/components/MorningView'
+import type { Activity, Finding, Morning, MorningItem } from '../src/core/day'
+
+const day = '2026-12-16T'
+const event: MorningItem = {
+  title: 'Open studio', kind: 'event', start: day + '10:00:00', end: day + '11:00:00',
+  leave_at: day + '09:50:00', location: 'Workshop 2',
+  update: { subject: 'Room change', location: 'Workshop 4', received: day + '07:00:00', body: 'Meet in Workshop 4.' },
+}
+const reminder: MorningItem = {
+  title: 'Renew membership', kind: 'reminder', start: day + '17:00:00', end: null,
+  leave_at: null, location: null, update: null,
+}
+const update: Finding = {
+  id: 'change', kind: 'update', version: '1', idea_id: null, expires_at: event.end!,
+  summary: 'Open studio moved to Workshop 4. Your calendar still says Workshop 2.',
+  sources: [{ title: 'Room change', text: event.update!.body }],
+  initiative: { surface: 'brief', reason: 'Changes a commitment.', question: null },
+}
+const finding: Finding = {
+  ...update, kind: 'logistics', id: 'timing', summary: 'The workshop closes early. Try the library before noon.',
+  sources: [{ title: 'Opening hours', text: 'Open until noon.' }],
+  logistics: { state: 'fallback', reason: 'Your class ends too late.', next_step: 'You have a break at eleven.',
+    subject: 'Poster pickup', event_title: event.title, primary: 'Workshop', providers: ['Library'], question: null },
+}
+const idea: Activity = {
+  id: 'sketch', title: 'Light and shade', minutes: 8, summary: 'Sketch in two lights.', reason: 'Practice contrast.',
+  can_start: true, completed: false, steps: ['Draw a door.'], slots: ['09:00'], scheduled_at: null,
+}
+const morning: Morning = {
+  practical: true, at: day + '08:48:00', phase: 'brief', name: 'Mira', revision: 1,
+  can_start: true, next_time: null, minutes_free: 62, nudge: null,
+  mail_available: true, items: [reminder, event], ideas: [idea], exercise: null, night_status: 'ready',
+  findings: [update, finding],
+}
+function draw(changes: Partial<Morning> = {}) {
+  return renderToStaticMarkup(<MorningView morning={{ ...morning, ...changes }} disabled={false} change={() => {}} />)
+}
+function details(entry: DayEntry, at = morning.at) {
+  return renderToStaticMarkup(<DayDetails morning={{ ...morning, at }} entry={entry} close={() => {}} pick={() => {}} change={() => {}} />)
+}
+
+describe('Practical Today', () => {
+  it('keeps the brief, selected opportunity and next commitment in reading order, without duplicate evidence', () => {
+    const other = { ...idea, id: 'other', title: 'Piano break' }
+    const source: Finding = {
+      ...update, kind: 'personal', id: 'learn', idea_id: idea.id, summary: 'Details belong with the activity.',
+      initiative: { surface: 'context', reason: 'Activity evidence.', question: null },
+    }
+    const html = draw({ continuity: true, suggested_id: idea.id, ideas: [other, idea], findings: [update, source] })
+    expect(html).toMatch(/changed rooms.*Suggested.*Light and shade.*Up next.*Open studio/)
+    expect(html).not.toContain(other.title)
+    expect(html).not.toContain(source.summary)
+    expect(html).not.toContain('More to explore')
+    expect(html).not.toContain('grid-cols-2')
+    expect(html).toContain('overflow-y-auto')
+  })
+
+  it('does not fill a deliberate gap in Overview or guess a replacement for a withdrawn option', () => {
+    for (const suggested_id of [null, 'withdrawn']) {
+      const day = { ...morning, continuity: true, suggested_id }
+      expect(draw(day)).not.toContain(idea.title)
+      const schedule = renderToStaticMarkup(<DayAgenda morning={day} openDetail={() => {}} change={() => {}} onDrag={() => {}} disabled={false} />)
+      expect(schedule).toContain(idea.title)
+      expect(schedule.indexOf(reminder.title)).toBeLessThan(schedule.indexOf('Proposed activities'))
+    }
+    expect(draw({ continuity: false, suggested_id: null })).toContain(idea.title)
+  })
+
+  it('opens an Island request in the same detail only while its invitation is current', () => {
+    const viewRequest = { id: idea.id, revision: morning.revision }
+    const offer: Morning = { ...morning, phase: 'offer', nudge: idea.id, continuity: true, suggested_id: idea.id }
+    function view(changes: Partial<Morning> = {}) {
+      return renderToStaticMarkup(<DayControls.Provider value={{ ask: () => {}, setBusy: () => {}, viewRequest }}>
+        <MorningView morning={{ ...offer, ...changes }} disabled={false} change={() => {}} />
+      </DayControls.Provider>)
+    }
+    const region = 'Splash island: Details'
+    expect(view().split(region)).toHaveLength(2)
+    expect(view()).not.toContain('<dialog')
+    expect(view()).toContain(idea.reason)
+    expect(view({ revision: morning.revision + 1 })).not.toContain(region)
+    expect(view({ nudge: null })).not.toContain(region)
+    expect(view({ phase: 'quiet' })).not.toContain(region)
+    expect(view({ ideas: [{ ...idea, scheduled_at: event.start }] })).not.toContain(region)
+    expect(view({ ideas: [] })).not.toContain(region)
+  })
+
+  it('emphasizes the last feasible start without adding a second deadline', () => {
+    const urgent = { ...finding, summary: 'Start your request by 9:20 AM today.',
+      logistics: { ...finding.logistics!, last_start: day + '09:20:00' } }
+    const html = draw({ findings: [urgent] })
+    expect(html.split('9:20 AM')).toHaveLength(2)
+    expect(html).toContain('>9:20 AM</time></strong>')
+  })
+
+  it('opens on Overview with two tabs and explains a change without repeating the next card', () => {
+    const html = draw()
+    expect(html.match(/role="tab"/g)).toHaveLength(2)
+    expect(html).toMatch(/aria-selected="true"[^>]*>Overview</)
+    expect(html).toMatch(/aria-selected="false"[^>]*>Schedule</)
+    expect(html).toContain('Leave by')
+    expect(html).toContain(finding.summary)
+    expect(html).toContain('changed rooms')
+    expect(html).not.toContain(event.location!)
+    for (const text of [event.title, event.update!.location, idea.title, idea.summary]) {
+      expect(html.split(text)).toHaveLength(2)
+    }
+    expect(html).not.toMatch(/Renew membership|Proposed activities|Mark handled|Ask Splash|Add to calendar/)
+  })
+
+  it('yields a suggestion to the Island only while that prompt is visible', () => {
+    const offer = { ...morning, nudge: idea.id, phase: 'offer' as const }
+    const html = renderToStaticMarkup(<DayControls.Provider value={{ ask: () => {}, setBusy: () => {}, offeredId: idea.id }}>
+      <MorningView morning={offer} disabled={false} change={() => {}} />
+    </DayControls.Provider>)
+    expect(html).toContain(event.title)
+    expect(html).not.toContain(idea.title)
+    expect(draw(offer)).toContain(idea.title)
+  })
+
+  it('keeps a protected opening free of suggestions without hiding a user’s controls', () => {
+    const protectedDay = { ...morning, suggestions_paused: true }
+    const html = draw(protectedDay)
+    expect(html).toContain(finding.summary)
+    expect(html).toContain(event.title)
+    expect(html).not.toContain(idea.title)
+    expect(html).not.toContain('Suggested')
+    const schedule = renderToStaticMarkup(<DayAgenda morning={protectedDay} openDetail={() => {}} change={() => {}} onDrag={() => {}} disabled={false} />)
+    expect(schedule).toContain(idea.title)
+    expect(schedule).toContain('draggable="true"')
+    expect(schedule).toContain('data-slot="08:48"')
+    const paused = draw({ ...protectedDay, phase: 'paused', ideas: [{ ...idea, id: 'bridge' }] })
+    expect(paused).toContain('Paused')
+    expect(paused).toContain(idea.title)
+  })
+
+  it('leaves even paused work in Schedule when there is no time to resume', () => {
+    const short: Morning = { ...morning, phase: 'paused', minutes_free: 4, at: day + '09:46:00',
+      ideas: [{ ...idea, id: 'bridge', can_start: false }] }
+    const html = draw(short)
+    expect(html).toMatch(/Up next.*Open studio/)
+    expect(html).not.toMatch(/Paused|Suggested|Light and shade/)
+    const schedule = renderToStaticMarkup(<DayAgenda morning={short} openDetail={() => {}} change={() => {}} onDrag={() => {}} disabled={false} />)
+    expect(schedule).toContain(idea.title)
+  })
+
+  it('keeps one scheduled activity and its supporting line when suggestions are paused', () => {
+    const html = draw({
+      suggestions_paused: true, findings: [], ideas: [{ ...idea, scheduled_at: event.start }],
+      items: [{ ...event, title: idea.title, idea_id: idea.id, location: null, update: null }],
+    })
+    expect(html).toContain('Up next')
+    expect(html.split(idea.title)).toHaveLength(2)
+    expect(html.split(idea.summary)).toHaveLength(2)
+    expect(html).not.toContain('Suggested')
+  })
+
+  it('leaves Up next alone if the selected activity is unavailable or cannot fit the current opening', () => {
+    const changes: Partial<Morning>[] = [
+      { ideas: [{ ...idea, can_start: false, slots: ['11:30'] }] },
+      { ideas: [{ ...idea, expires_at: morning.at }] },
+      { ideas: [{ ...idea, minutes: 65 }] },
+      { minutes_free: null }, { minutes_free: 0 }, { minutes_free: 61 },
+      { phase: 'later' }, { phase: 'quiet' }, { brief_quiet: true },
+    ]
+    for (const change of changes) {
+      const html = draw({ continuity: true, suggested_id: idea.id, ...change })
+      expect(html).toMatch(/Up next.*Open studio/)
+      expect(html).not.toMatch(/For later|Suggested|Light and shade/)
+    }
+    expect(draw({ ideas: [{ ...idea, can_start: false }] })).not.toContain(idea.title)
+    expect(draw({ items: [], minutes_free: 912 })).toContain(idea.title)
+  })
+
+  it('uses a quiet morning to describe verified openings without inventing a task', () => {
+    const clear = { continuity: true, findings: [], items: [], ideas: [], minutes_free: 900 }
+    expect(draw(clear)).toContain('calendar is clear')
+    expect(draw({ ...clear, items: [reminder] })).toContain('morning is open')
+    expect(draw({ ...clear, minutes_free: null })).not.toContain('calendar is clear')
+    expect(draw({ ...clear, night_status: 'missed' })).not.toContain('calendar is clear')
+  })
+
+  it('distinguishes a missed inbox check from a quiet brief', () => {
+    const html = draw({ findings: [], mail_available: false })
+    expect(html).toContain('Mail is unavailable.')
+    expect(html).not.toContain('No new findings')
+    expect(draw({ findings: [] })).toContain('No new findings')
+  })
+
+  it('shows all current findings inline in priority order and picks just one available activity', () => {
+    const html = draw({
+      findings: [
+        { ...finding, initiative: { surface: 'context', reason: 'Saved.', question: null } },
+        { ...finding, id: 'old', summary: 'Stale result', expires_at: morning.at },
+        update,
+      ],
+      ideas: [
+        { ...idea, title: 'Timed', id: 'x', scheduled_at: event.start },
+        { ...idea, title: 'Finished', id: 'y', completed: true },
+        { ...idea, title: 'Long session', id: 'z', can_start: false }, idea,
+      ],
+    })
+    expect(html).toMatch(/changed rooms.*The workshop closes early.*Suggested/)
+    expect(html).not.toMatch(/<details|Stale result|No new findings/)
+    expect(html).toContain(idea.title)
+    expect(html).not.toMatch(/Timed|Finished|Long session/)
+  })
+
+  it('keeps optional context folded for quiet or missed checks and shows verified results after a partial check', () => {
+    const context: Finding = { ...finding, initiative: { surface: 'context', reason: 'Saved.', question: null } }
+    const base = { findings: [context, update], continuity: true, suggested_id: idea.id }
+    for (const change of [{ brief_quiet: true }, { night_status: 'missed' as const }]) {
+      const html = draw({ ...base, ...change })
+      expect(html).toMatch(/changed rooms.*<details[^>]*>.*More to explore \(1\).*The workshop closes early.*<\/details>/)
+      expect(html).not.toMatch(/<details open|Suggested/)
+    }
+    const partial = draw({ ...base, night_status: 'partial' })
+    expect(partial).toMatch(/couldn’t finish every check.*changed rooms.*The workshop closes early/)
+    expect(partial).not.toMatch(/<details|Suggested/)
+  })
+
+  it('uses the local day clock for active and elapsed events and leaves an empty day empty', () => {
+    const active = draw({ at: day + '10:10:00' })
+    expect(active).toContain('Now')
+    expect(active).not.toContain('Suggested')
+    expect(active).not.toContain('Leave by')
+    expect(details(event)).toContain('Leave by')
+    expect(details(event, day + '10:10:00')).not.toContain('Leave by')
+    const later = draw({ at: event.end!, findings: [] })
+    expect(later).toContain(reminder.title)
+    expect(later).not.toContain(event.title)
+    expect(draw({ at: day + '20:00:00', findings: [], ideas: [], items: [reminder, { ...event, kind: 'upcoming' }] }))
+      .not.toMatch(/Up next|Suggested|Open studio|Renew membership/)
+  })
+
+  it('keeps Schedule rows keyboard operable and draggable with real calendar openings', () => {
+    const html = renderToStaticMarkup(<DayAgenda morning={morning} openDetail={() => {}} change={() => {}} onDrag={() => {}} disabled={false} />)
+    expect(html).not.toContain('aria-haspopup="dialog"')
+    const buttons = html.match(/<button[^>]*>.*?<\/button>/g) ?? []
+    for (const item of [event, reminder, idea]) {
+      expect(buttons.some(button => button.includes(item.title))).toBe(true)
+    }
+    expect(html).toContain('draggable="true"')
+    expect(html).toContain('data-slot="11:00"')
+    expect(html).toContain('10 min travel')
+    expect(html.split(event.title)).toHaveLength(2)
+    expect(html).not.toContain('border-dashed')
+    expect(html).not.toContain('1.15fr')
+    expect(html).not.toContain('Add to calendar')
+  })
+
+  it('lets Mira inspect the plan, reason and linked sources before starting without inventing evidence', () => {
+    const note: Finding = {
+      ...update, id: 'drawing', kind: 'personal', idea_id: idea.id, summary: 'A matched drawing exercise.',
+      sources: [{ title: 'Workshop notes', text: 'An exercise from my drawing class.' }],
+    }
+    function render(link: Finding) {
+      return renderToStaticMarkup(<DayDetails morning={{ ...morning, findings: [link] }}
+        entry={idea} close={() => {}} pick={() => {}} change={() => {}} />)
+    }
+    const panel = render(note)
+    for (const text of [idea.title, idea.reason, idea.steps[0], 'Workshop notes', 'Ask Splash', 'Dismiss']) {
+      expect(panel.split(text)).toHaveLength(2)
+    }
+    expect(panel).not.toContain(note.summary)
+    expect(panel).not.toContain('<details open')
+    const different = render({ ...note, idea_id: 'retired' })
+    expect(different).not.toMatch(/Workshop notes|Ask Splash|Dismiss/)
+    const study = render({ ...note, kind: 'study' })
+    expect(study).toContain('Ask Splash')
+    expect(study).not.toContain('Dismiss')
+  })
+
+  it('reveals actions only inside the shared detail depending on item and decision state', () => {
+    const panel = details(finding)
+    expect(panel).not.toContain('<dialog')
+    for (const copy of ['Splash island: Details', 'Close details', 'Ask Splash', 'Sources (1)', 'Opening hours', 'Mark handled', 'Dismiss',
+      finding.logistics!.reason, finding.logistics!.next_step!]) expect(panel).toContain(copy)
+    const question = details({ ...finding, logistics: { ...finding.logistics!, state: 'question', question: 'When will you be ready?' } })
+    expect(question).toContain('When will you be ready?')
+    expect(question).toContain('Reply')
+    expect(question).not.toContain('Ask Splash')
+    expect(details(update)).not.toContain('Mark handled')
+    expect(details(idea)).toContain('Add to calendar')
+    expect(details({ ...event, idea_id: 'retired' })).toContain('Remove from calendar')
+  })
+})

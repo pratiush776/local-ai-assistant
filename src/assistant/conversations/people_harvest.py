@@ -33,6 +33,7 @@ brief's "what I learned" — is built alongside it.
 
 import logging
 import re
+from collections.abc import Callable
 
 from ..agent import security
 from ..people import store as people
@@ -129,7 +130,13 @@ def decide_fact(
 
 
 def _write_silently(
-    source: str, subject: str, essence: str, evidence: str, person_id: int
+    source: str,
+    subject: str,
+    essence: str,
+    evidence: str,
+    person_id: int,
+    *,
+    check_source: Callable[[], None] | None = None,
 ) -> str:
     """Add the note and bind its accepted ledger row in ONE transaction, so a crash leaves
     neither (an unbound note would dupe on the next harvest). The embedding is computed
@@ -150,6 +157,8 @@ def _write_silently(
         )
         if not rec["new"]:
             return "handled"
+        if check_source is not None:
+            check_source()  # after embedding, under the proposal's write lock
         people._insert_note(conn, person_id, text, source=source, embedding=embedding)
     return "silent"
 
@@ -218,21 +227,26 @@ def _ask(
     *,
     tainted: bool,
     db_path,
+    check_source: Callable[[], None] | None = None,
 ) -> str:
     """Propose the note as an Inbox ask. Record the pending ledger row, then open the
     paused thread; if opening fails, delete the row so the fact is retried cleanly rather
     than suppressed by an orphan (the row and the surfaced ask stand or fall together)."""
-    rec = people.record_proposal(
-        source=source,
-        evidence=evidence,
-        subject=subject,
-        kind="note",
-        person_id=person_id,
-        payload={"note": essence.strip()},
-        state="pending",
-    )
-    if not rec["new"]:
-        return "handled"
+    with toolstore.connect() as conn:
+        rec = people.record_proposal(
+            source=source,
+            evidence=evidence,
+            subject=subject,
+            kind="note",
+            person_id=person_id,
+            payload={"note": essence.strip()},
+            state="pending",
+            conn=conn,
+        )
+        if not rec["new"]:
+            return "handled"
+        if check_source is not None:
+            check_source()
     try:
         _open_ask_thread(
             source_thread_id,
@@ -259,6 +273,7 @@ def harvest_fact(
     evidence: str,
     can_ask: bool,
     db_path,
+    check_source: Callable[[], None] | None = None,
 ) -> str:
     """Route one person-fact. Returns 'silent', 'asked', 'handled' (already in the ledger,
     or the cap/compensation left nothing to do), or 'fallback' (write it to memory, as
@@ -275,7 +290,9 @@ def harvest_fact(
     if SILENT_HARVEST_ENABLED:
         target = decide_fact(subject, evidence, messages, clean=clean)
         if target is not None:
-            return _write_silently(source, subject, essence, evidence, target)
+            return _write_silently(
+                source, subject, essence, evidence, target, check_source=check_source
+            )
 
     named = people.resolve_exact(subject)
     if named is not None and can_ask:
@@ -288,5 +305,6 @@ def harvest_fact(
             named,
             tainted=not clean,
             db_path=db_path,
+            check_source=check_source,
         )
     return "fallback"

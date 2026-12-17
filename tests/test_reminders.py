@@ -1089,9 +1089,7 @@ def test_a_change_that_names_no_reminder_is_refused_when_no_add_waits(
     log = tmp_path / "a.db"
     change = [_asks("update_reminder", {"time": "17:00"}), reply("Which one?")]
     if declined:  # an add was asked about, and the person said no
-        model_server.script(
-            _asks("add_reminder", AT_FOUR), reply("Not added."), *change
-        )
+        model_server.script(_asks("add_reminder", AT_FOUR), *change)
         _decide(log, _say(log, "remind me thursday at four")[-1], False)
     else:
         model_server.script(*change)

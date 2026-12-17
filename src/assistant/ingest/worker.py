@@ -12,6 +12,8 @@ latency*: the immediate chat answer absorbs the wait; the worker takes its time.
 
 import logging
 import threading
+from contextlib import ExitStack
+from pathlib import Path
 
 import numpy as np
 
@@ -19,6 +21,7 @@ from ..agent import security
 from ..knowledge import rag
 from ..models import gateway
 from . import conflicts, contextual, dating, documents, queue, titling
+from .lifecycle import publication
 
 log = logging.getLogger(__name__)
 
@@ -60,34 +63,49 @@ def process_one(task: queue.IngestionTask) -> None:
         title = titling.make_title(doc_text)
         content_date = dating.extract_date(doc_text)
         facets["title"] = title
-        documents.set_title(task.doc_id, title)
-        documents.set_content_date(task.doc_id, content_date)
+        facets["date"] = content_date
         return contextual.labels_for(passages, title=title)
 
     def on_prepared(prepared) -> bool:
         # Between embed and store: detect conflicts. A flagged upload is HELD (return
         # False -> nothing stored, doc -> pending_review), so a stale version can never
         # go live behind the user's back.
-        if not task.detect:
-            return True  # a human-resolved commit (Replace / Keep both): just store
         title = facets["title"]
-        candidates = conflicts.detect(prepared.vecs, task.doc_id, rag.iter_vectors())
-        if not candidates:
-            return True  # clear -> commit (go live)
-        # Record EVERY doc it resembles, not just the strongest: a near-dup can trip
-        # against several prior copies, and surfacing only one lets a stale copy survive
-        # a Replace. The human resolves the whole group at once.
-        for cand in candidates:
-            matched = documents.get(cand.matched_doc_id)
-            title_sim = _title_similarity(title, matched.title if matched else "")
+        matches = []
+        if task.detect:
+            candidates = conflicts.detect(
+                prepared.vecs, task.doc_id, rag.iter_vectors()
+            )
+            for cand in candidates:
+                matched = documents.get(cand.matched_doc_id)
+                if matched is not None:
+                    matches.append((cand, _title_similarity(title, matched.title)))
+
+        # Erasing during the expensive part is allowed. Acquire only now and
+        # stay locked through the backend's actual commit, even on an exception.
+        publishing.enter_context(publication())
+        doc = documents.get(task.doc_id)
+        if doc is None or doc.blob_key != Path(task.blob_path).name.partition(".")[0]:
+            return False
+        documents.set_title(task.doc_id, title)
+        documents.set_content_date(task.doc_id, facets["date"])
+        matches = [
+            (c, sim)
+            for c, sim in matches
+            if (other := documents.get(c.matched_doc_id)) is not None
+            and (other.origin, other.origin_ref) == (doc.origin, doc.origin_ref)
+        ]
+        if not matches:
+            return True
+        for cand, title_sim in matches:
             conflicts.record(task.doc_id, cand, title_sim)
         documents.set_status(task.doc_id, "pending_review")
-        top = candidates[0]
+        top = matches[0][0]
         log.info(
             "held %s for review: resembles %d doc(s); top %s "
             "(exact=%d near=%d centroid=%.3f)",
             task.doc_id,
-            len(candidates),
+            len(matches),
             top.matched_doc_id,
             top.exact,
             top.near,
@@ -98,19 +116,21 @@ def process_one(task: queue.IngestionTask) -> None:
     try:
         # Read the bytes from the content-addressed blob; label chunks with the stable
         # doc_id (so chunk ids are doc-scoped and the display name stays renamable).
-        result = rag.ingest(
-            task.blob_path,
-            source_label=task.doc_id,
-            on_progress=on_progress,
-            on_prepared=on_prepared,
-            contextualize=contextualize,
-            # C9 write-side hardening: neutralise injection scaffolding in every chunk
-            # before it becomes retrievable knowledge. The original bytes stay in the blob.
-            sanitize=security.sanitize_ingested,
-        )
+        with ExitStack() as publishing:
+            result = rag.ingest(
+                task.blob_path,
+                source_label=task.doc_id,
+                on_progress=on_progress,
+                on_prepared=on_prepared,
+                contextualize=contextualize,
+                # C9 write-side hardening: neutralise injection scaffolding in every chunk
+                # before it becomes retrievable knowledge. The original bytes stay in the blob.
+                sanitize=security.sanitize_ingested,
+            )
         queue.mark_done(task.id, result)
         log.info("ingested task %s (%s): %s", task.id, task.display_name, result)
-        _index_in_memory(task.doc_id)  # a live document becomes an L2 pointer (3.1)
+        if not result.get("held"):
+            _index_in_memory(task.doc_id)
     except gateway.Preempted:
         queue.release(task.id)
         log.info(
@@ -133,7 +153,9 @@ def _index_in_memory(doc_id: str) -> None:
         doc = documents.get(doc_id)
         if doc is None or doc.status == "pending_review":
             return
-        memory_store.index_document(doc_id, doc.title, date=doc.content_date or None)
+        memory_store.index_document(
+            doc_id, doc.title, date=doc.content_date or None, expected_blob=doc.blob_key
+        )
     except Exception:
         log.exception("indexing document %s in memory failed", doc_id)
 

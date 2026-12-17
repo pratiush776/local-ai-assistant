@@ -36,7 +36,7 @@ from assistant.context import builder
 from assistant.conversations import record, retirement, titles
 from assistant.conversations import store as conversations
 from assistant.events import Event
-from assistant.jobs import control
+from assistant.jobs import control, reminder_alerts
 from assistant.knowledge.evidence import Evidence
 from assistant.machine import Machine, Voice
 from assistant.mcp import keychain, signin
@@ -226,12 +226,16 @@ def test_status_is_waking_while_the_start_up_warm_up_runs_then_ready(
         release.wait(5)
 
     monkeypatch.setattr(gateway, "warm", slow_warm)
+    monkeypatch.setattr(api.reminder_alerts, "enabled", lambda: False)
     with serving(db) as client:
         assert client.get("/v0/status").json() == {
             "model": "waking",
             "version": api.VERSION,
             "away": None,
+            "reminder_alerts": False,
         }
+        monkeypatch.setattr(api.reminder_alerts, "enabled", lambda: True)
+        assert client.get("/v0/status").json()["reminder_alerts"] is True
         release.set()
         until(lambda: client.get("/v0/status").json()["model"] == "ready", "ready")
     assert warmed == [True]
@@ -832,7 +836,8 @@ def test_a_no_is_declined_at_once_and_nothing_changes(client, model_server, ran)
         ("done", {"stopped": None}),
     ]
     assert messages[0]["event"] == "outcome"
-    assert glued(messages) == "Okay, I won't."
+    assert glued(messages) == "I didn't add that reminder."
+    assert len(model_server.chats) == 1
     assert ran.calls == []
     idle(client, thread_id)
     [only] = read_thread(client, thread_id)["turns"]
@@ -955,7 +960,9 @@ def test_a_change_said_yes_to_and_never_finished_reads_uncertain(
     assert engine.turns(thread_id, db_path=db)[0]["parts"][0]["outcome"] == "doing"
 
 
-def test_a_draft_is_written_without_asking(client, model_server, ran):
+def test_a_draft_is_written_only_after_confirming_the_preview(
+    client, model_server, ran
+):
     model_server.script(
         final(
             tool_calls=[
@@ -974,12 +981,23 @@ def test_a_draft_is_written_without_asking(client, model_server, ran):
     thread_id = new_thread(client)
 
     messages = whole_turn(client, thread_id, "draft a reply to Mark: 8 works")
+    assert messages[-1]["data"] == {"stopped": "needs_decision"}
+    assert ran.calls == []
+    idle(client, thread_id)
+    card = messages[-2]["data"]
+    assert card["title"] == "Save this draft?"
+    assert [r["value"] for r in card["rows"]] == [
+        "mark@example.com",
+        "Saturday",
+        "8 works.",
+    ]
+    messages = answered(client, thread_id, card["request_id"], "yes")
 
     assert (
         "tool_call",
         {"name": "draft_email", "label": 'Writing the draft "Saturday"…'},
     ) in [(m["event"], m["data"]) for m in messages]
-    assert messages[-1]["data"] == {"stopped": None}
+    assert messages[-1]["data"]["stopped"] is None
     assert [name for name, _ in ran.calls] == ["draft_email"]
 
 
@@ -2099,7 +2117,15 @@ def test_the_sweeps_run_while_the_app_is_up(db, start, model_server, names, ran)
             "conversation-retirement": (api._retire_idle, every),
             "conversation-harvest": (api._harvest_retired, every),
             "mail-sync": (api._sync_mail, timedelta(minutes=api.MAIL_SYNC_MINUTES)),
+            "reminder-alerts": (
+                reminder_alerts.poll,
+                timedelta(seconds=reminder_alerts.POLL_SECONDS),
+            ),
         }  # the long-TTL delete is not scheduled: a chat is deleted by its user only
+        alerts = jobs["reminder-alerts"]
+        assert alerts.args[0] == db
+        assert alerts.coalesce and alerts.max_instances == 1
+        assert alerts.misfire_grace_time is None
     assert not sweeps.running  # stopped with the app
 
 
@@ -5272,3 +5298,47 @@ def test_a_chat_deleted_after_its_save_loses_its_files(saving_client, db):
 
     until(lambda: listed(client, thread_id) is None, "the delete")
     assert not (db.parent / "attachments" / thread_id).exists()
+
+
+def paused_chat(client, db):
+    thread_id = chat_in(client, db, "pending")
+    conversations.retire_chat(thread_id, EARLIER, db_path=db)
+    # An automatic save with no more retries left.
+    assert conversations.claim_for_extraction(thread_id, db_path=db)
+    conversations.extraction_failed(
+        thread_id, datetime.fromisoformat(EARLIER), (), db_path=db
+    )
+    return thread_id
+
+
+def test_paused_chat_is_still_pending_and_can_be_saved(saving_client, db):
+    client, distill = saving_client
+    thread_id = paused_chat(client, db)
+    other = chat_in(client, db, "pending")
+    for view in (listed, read_thread):
+        item = view(client, thread_id)
+        assert item["memory"] == "pending" and item["memory_paused"] is True
+        assert "memory_paused" not in view(client, other)
+    assert delete(client, thread_id).status_code == 409
+    assert save(client, thread_id).status_code == 202
+    try:
+        until(lambda: distill.calls, "the explicit retry")
+        for view in (listed, read_thread):
+            item = view(client, thread_id)
+            assert item["memory"] == "saving" and "memory_paused" not in item
+    finally:
+        distill.release()
+    until(lambda: listed(client, thread_id)["memory"] == "saved", "the retry to end")
+    for view in (listed, read_thread):
+        assert "memory_paused" not in view(client, thread_id)
+
+
+def test_paused_label_ends_on_new_input_or_discard(client, db):
+    continued = paused_chat(client, db)
+    discarded = paused_chat(client, db)
+    said(db, continued)
+    for view in (listed, read_thread):
+        assert "memory_paused" not in view(client, continued)
+        assert view(client, discarded)["memory_paused"] is True
+    assert delete(client, discarded, "discard").status_code == 204
+    assert gone(client, db, discarded)

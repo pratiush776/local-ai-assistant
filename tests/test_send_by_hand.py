@@ -10,6 +10,9 @@ test has a database of its own.
 
 import dataclasses
 import json
+import os
+import subprocess
+import sys
 import time
 from contextlib import ExitStack
 from pathlib import Path
@@ -24,11 +27,12 @@ from assistant import app_view, clock, mail_copy, mail_view
 from assistant.app_view import Ref
 from assistant.conversations import record
 from assistant.conversations import store as conversations
+from assistant.jobs import drafts as draft_job
 from assistant.mcp import connected, demo, entries, hub, settings
 from assistant.mcp.keychain import KeychainProblem
 from assistant.mcp.shapers import gmail
-from assistant.tools import registry, store
-from assistant.tools.tool import ToolResult
+from assistant.tools import mail, registry, store
+from assistant.tools.tool import Failure, ToolResult
 from gmail_double.mailbox import message_id
 from gmail_double.server import CANCELED
 
@@ -210,6 +214,7 @@ def test_each_failure_is_said_by_what_is_known_of_it_and_never_tried_again(
         assert refused.value.args[0] == word
     assert len(sends(gmail_calls)) == 1
     assert stored(did) is not None
+    assert ("unconfirmed" in PROVIDER.open(f"draft-{did}")) == (word == "unconfirmed")
 
 
 def _hubs_own() -> list[ToolResult]:
@@ -413,6 +418,14 @@ def test_the_refusals_of_a_send_through_the_app(client, db, gmail_calls):
         return answer.status_code, answer.json()
 
     assert refused(action="send", fields=shown(did)) == (409, {"error": "unconfirmed"})
+    draft = client.get(f"/v0/apps/mail/items/draft-{did}").json()
+    attempt = draft["unconfirmed"]
+    assert refused(action="send", fields=shown(did)) == (409, {"error": "unconfirmed"})
+    assert refused(action="acknowledge_send", text=attempt) == (
+        200,
+        {"changed": [mail.draft_ref(did).page()], "line": None},
+    )
+    assert len(sends(gmail_calls)) == 1
     gmail_calls.answer = ToolResult("gmail answered with an error: no", failed=True)
     assert refused(action="send", fields=shown(did)) == (
         409,
@@ -875,3 +888,380 @@ def test_a_send_gmail_refuses_for_its_rate_is_known_not_to_be_sent(
 
     assert (answer.status_code, answer.json()) == (409, {"error": "limited"})
     assert stored(did) is not None
+
+
+# ---------- interrupted sends ----------
+
+
+def test_an_uncertain_send_survives_restart_and_only_its_own_acknowledgement_unlocks_it(
+    gmail_calls, monkeypatch, caplog
+):
+    did = seed(reply_to=TRIP, subject="Re: Trip to the coast")
+    item = f"draft-{did}"
+    original = stored(did)
+    gmail_calls.answer = ToolResult(f"gmail {hub.FAILED}OSError.", failed=True)
+    with pytest.raises(app_view.Conflict, match="unconfirmed"):
+        press(did)
+    monkeypatch.setattr(store, "_db_ready", False)
+    monkeypatch.setattr(mail_view, "_SENDING", set())
+    monkeypatch.setattr(mail_view, "_ASKED", {})
+    draft = PROVIDER.open(item)
+    attempt = draft["unconfirmed"]
+    assert attempt and attempt not in draft["text"] and attempt not in caplog.text
+    assert attempt not in str(mail.drafts())
+    assert PROVIDER.open(TRIP)["drafts"][0]["unconfirmed"] == attempt
+    assert attempt not in PROVIDER.open(TRIP)["text"]
+    with pytest.raises(app_view.Conflict, match="unconfirmed"):
+        press(did)
+    with pytest.raises(app_view.Conflict, match="unconfirmed"):
+        PROVIDER.act(item, "send_answer", "expired", {"answer": "send"})
+    for action in ("edit", "delete"):
+        with pytest.raises(app_view.Conflict, match="unconfirmed"):
+            PROVIDER.act(item, action)
+    with pytest.raises(Failure):
+        mail._update_draft(did, body="Try again")
+    with pytest.raises(Failure):
+        mail._delete_draft(did)
+    with pytest.raises(app_view.BadRequest, match="text"):
+        PROVIDER.act(item, "acknowledge_send")
+    assert PROVIDER.act(item, "acknowledge_send", attempt) == [mail.draft_ref(did)]
+    # Claiming and releasing invalidates any older approval. No content,
+    # timestamp or other draft field changed.
+    released = stored(did)
+    assert released.pop("approval_version") != original.pop("approval_version")
+    assert released == original
+    assert len(sends(gmail_calls)) == 1
+
+    with pytest.raises(app_view.Conflict, match="unconfirmed"):
+        press(did)
+    new_attempt = PROVIDER.open(item)["unconfirmed"]
+    assert new_attempt != attempt
+    with pytest.raises(app_view.Conflict, match="changed"):
+        PROVIDER.act(item, "acknowledge_send", attempt)
+    assert PROVIDER.open(item)["unconfirmed"] == new_attempt
+    assert len(sends(gmail_calls)) == 2
+
+
+def test_a_second_worker_cannot_release_or_change_an_active_draft(
+    gmail_calls, monkeypatch
+):
+    did = seed()
+    item = f"draft-{did}"
+    before = mail_view._stored([item])[item]
+
+    def meanwhile(server_name, entry, arguments):
+        # Simulate an independent worker with its own in-process locks and DB connection.
+        with monkeypatch.context() as other:
+            other.setattr(mail_view, "_SENDING", set())
+            active = stored(did)["send_attempt"]
+            assert active
+            page = PROVIDER.open(item)
+            assert page["sending"] is True and "unconfirmed" not in page
+            with pytest.raises(app_view.Conflict, match="sending"):
+                PROVIDER.act(item, "acknowledge_send", active)
+            with pytest.raises(app_view.Conflict, match="sending"):
+                press(did)
+            # Even if the second worker already checked the draft before the first
+            # worker claimed it, the atomic reservation still refuses it.
+            with pytest.raises(app_view.Conflict, match="sending"):
+                with mail_view._reserve(before):
+                    pytest.fail("two workers claimed the same draft")
+            for action in ("edit", "delete"):
+                with pytest.raises(app_view.Conflict, match="sending"):
+                    PROVIDER.act(item, action)
+            with pytest.raises(Failure):
+                mail._update_draft(did, body="Changed")
+            with pytest.raises(Failure):
+                mail._delete_draft(did)
+            assert stored(did)["send_attempt"] == active
+        return {"id": "sent"}
+
+    monkeypatch.setattr(gmail_calls.hub, "fetch", meanwhile)
+    press(did)
+    assert stored(did) is None
+
+
+def test_a_crash_after_gmail_accepted_the_send_keeps_the_attempt(
+    gmail_calls, monkeypatch
+):
+    did = seed()
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("receipt interrupted")
+
+    with monkeypatch.context() as during:
+        during.setattr(mail_view, "_sent", crash)
+        with pytest.raises(RuntimeError, match="receipt interrupted"):
+            press(did)
+    assert len(sent_with("Sunday")) == 1
+    assert PROVIDER.open(f"draft-{did}")["unconfirmed"]
+    with pytest.raises(app_view.Conflict, match="unconfirmed"):
+        press(did)
+    assert len(sends(gmail_calls)) == 1
+
+
+def test_a_confirming_send_reserves_before_call_and_unlocks_after_decline(asking):
+    asking("confirm")
+    did = seed()
+    asks = press(did)
+    item = f"draft-{did}"
+    assert PROVIDER.open(item)["sending"] is True
+    with pytest.raises(app_view.Conflict, match="sending"):
+        PROVIDER.act(item, "acknowledge_send", stored(did)["send_attempt"])
+    with pytest.raises(app_view.Conflict, match="declined"):
+        answer(did, asks, "cancel")
+    let_go(did)
+    assert stored(did)["send_attempt"] is None
+    assert sent_with("Sunday") == []
+
+
+def test_an_abrupt_process_exit_leaves_a_recoverable_claim_without_a_live_lock():
+    did = seed()
+    item = f"draft-{did}"
+    # Terminate the worker inside the reservation. Even the finally blocks in
+    # _reserve must not get a chance to close or remove the file.
+    worker = """
+import os
+import sys
+from assistant import mail_view
+item = sys.argv[1]
+with mail_view._reserve(mail_view._stored([item])[item]):
+    os._exit(0)
+"""
+    subprocess.run(
+        [sys.executable, "-c", worker, item],
+        env={**os.environ, "ASSISTANT_DB_PATH": str(store.DB_PATH)},
+        check=True,
+        timeout=30,
+    )
+    draft = PROVIDER.open(item)
+    attempt = draft["unconfirmed"]
+    lease = mail_view._lease(attempt)
+    assert lease.exists() and attempt not in lease.name
+    with pytest.raises(app_view.Conflict, match="unconfirmed"):
+        press(did)
+    PROVIDER.act(item, "acknowledge_send", attempt)
+    assert not lease.exists()
+    assert "unconfirmed" not in PROVIDER.open(item)
+
+
+def test_reservation_checks_the_content_even_when_the_timestamp_did_not_change():
+    did = seed()
+    item = f"draft-{did}"
+    before = mail_view._stored([item])[item]
+    with store.connect() as conn:
+        conn.execute("UPDATE drafts SET body = 'Other' WHERE id=?", (did,))
+    with pytest.raises(app_view.Conflict, match="changed"):
+        with mail_view._reserve(before):
+            pytest.fail("sent a different draft")
+    assert stored(did)["body"] == "Other"
+    assert stored(did)["send_attempt"] is None
+
+
+def test_a_temporary_database_needs_no_lock_files(monkeypatch):
+    def no_lease(_):
+        pytest.fail("temporary draft touched disk")
+
+    monkeypatch.setattr(mail_view, "_lease", no_lease)
+    with store.temporary_database():
+        did = seed()
+        item = f"draft-{did}"
+        row = mail_view._stored([item])[item]
+        with mail_view._reserve(row) as attempt:
+            assert stored(did)["send_attempt"] == attempt
+        PROVIDER.act(item, "acknowledge_send", attempt)
+        assert stored(did)["send_attempt"] is None
+
+
+def test_a_lost_receipt_after_confirming_with_gmail_blocks_the_old_answer(
+    asking, monkeypatch
+):
+    asking("confirm")
+    did = seed()
+
+    def crash(*args):
+        raise RuntimeError("lost receipt")
+
+    monkeypatch.setattr(mail_view, "_sent", crash)
+    asks = press(did)
+    with pytest.raises(RuntimeError, match="lost receipt"):
+        answer(did, asks, "send")
+    let_go(did)
+    with pytest.raises(app_view.Conflict, match="unconfirmed"):
+        answer(did, asks, "send")
+    assert PROVIDER.open(f"draft-{did}")["unconfirmed"]
+    assert len(sent_with("Sunday")) == 1
+
+
+def test_upgrade_keeps_existing_drafts_and_old_draft_sweep_skips_reserved_drafts():
+    with store.connect() as conn:
+        conn.execute(
+            "CREATE TABLE drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "recipient TEXT, subject TEXT, body TEXT, reply_to TEXT, "
+            "changed TEXT, asked INTEGER DEFAULT 0)"
+        )
+        conn.execute(
+            "INSERT INTO drafts(recipient, subject, body, changed) "
+            "VALUES ('mara@example.org', 'Trip', 'Hi', '2024-05-14T09:00:00+00:00')"
+        )
+    store.ensure_ready()
+    row = mail_view._stored(["draft-1"])["draft-1"]
+    assert row["body"] == "Hi" and row["send_attempt"] is None
+    with clock.pinned("2024-06-20"):  # old enough for the two-week sweep
+        assert [r["id"] for r in draft_job.old_drafts(store.DB_PATH)] == [1]
+        with mail_view._reserve(row) as attempt:
+            assert draft_job.old_drafts(store.DB_PATH) == []
+        store.init_db()
+        assert draft_job.old_drafts(store.DB_PATH) == []
+        PROVIDER.act("draft-1", "acknowledge_send", attempt)
+        assert [r["id"] for r in draft_job.old_drafts(store.DB_PATH)] == [1]
+
+
+# ---------- a Gmail reconnect during a hand send ----------
+
+connector = test_api_app.connector
+signing = test_api_app.signing
+
+
+def test_setup_reconnect_and_recovery_after_an_incomplete_receipt(
+    connector, signing, gmail_calls, monkeypatch
+):
+    """The API, a memory keychain and a stdio mailbox. Deliver the message
+    to the double, but lose the confirmation id before the app receives it.
+    """
+    from assistant.mcp import keychain
+
+    api = test_api_app
+    api.ask_gmail_for(connector, (api.READONLY, api.SEND))
+    server = next(s for s in settings.load()[0] if s.name == "gmail")
+    keychain.delete("gmail")
+    signed = dataclasses.replace(
+        door(),
+        sign_in=lambda: gmail._sign_in(server),
+        granted=lambda: keychain.granted(keychain.read("gmail")),
+    )
+    monkeypatch.setattr(mail_copy, "door", lambda: signed)
+    did = seed()
+    fields = shown(did)
+    item = f"/v0/apps/mail/items/draft-{did}"
+
+    def state():
+        return api.connections_of(connector)["gmail"]
+
+    def connect(number, scope, body=None):
+        signing.granted = api.TOKENS.model_copy(
+            update={"scope": scope, "refresh_token": f"fake-refresh-{number}"}
+        )
+        signing.go_on.set()
+        assert (
+            api.post(connector, "/v0/connections/gmail/signin", body).status_code == 202
+        )
+        api.until(lambda: len(signing.taken_up) == number, "Gmail reconnect")
+        assert signing.between["gmail"] is mail_copy.erase
+        signing.between["gmail"]()
+        assert state()["state"] == "connected"
+
+    assert state()["state"] == "needs_setup"
+    connect(1, api.READONLY, api.typed())
+    assert state()["allow"] == "sending"
+    assert act(connector, did, action="send", fields=fields).json() == {
+        "error": "sign_in"
+    }
+    assert not sends(gmail_calls)
+
+    connect(2, f"{api.READONLY} {api.SEND}")
+    assert "allow" not in state()
+    fetch = gmail_calls.hub.fetch
+
+    def interrupt(server_name, entry, arguments):
+        receipt = fetch(server_name, entry, arguments)
+        if entry.name == mail_view.SEND_CALL:
+            assert receipt["id"] and receipt["threadId"]
+            return {}
+        return receipt
+
+    monkeypatch.setattr(gmail_calls.hub, "fetch", interrupt)
+    answer = act(connector, did, action="send", fields=fields)
+    assert (answer.status_code, answer.json()) == (409, {"error": "unconfirmed"})
+    attempt = connector.get(item).json()["unconfirmed"]
+    assert len(sent_with("Sunday")) == 1
+
+    assert api.post(connector, "/v0/connections/gmail/signout").status_code == 200
+    assert state()["state"] == "signed_out"
+    assert connector.get(item).json()["unconfirmed"] == attempt
+    assert connector.get("/v0/apps/mail/items?tab=all").json() == {
+        "error": "not_connected"
+    }
+    connect(4, f"{api.READONLY} {api.SEND}")
+    assert connector.get(item).json()["unconfirmed"] == attempt
+    assert act(connector, did, action="send", fields=fields).json() == {
+        "error": "unconfirmed"
+    }
+    assert (
+        act(connector, did, action="acknowledge_send", text=attempt).status_code == 200
+    )
+    assert "unconfirmed" not in connector.get(item).json()
+    assert shown(did) == fields
+    assert len(sends(gmail_calls)) == len(sent_with("Sunday")) == 1
+
+
+@pytest.mark.parametrize("change", ["signed_out", "reconnected", "edited"])
+def test_gmail_confirmation_still_requires_the_original_draft_and_sign_in(
+    asking, monkeypatch, change
+):
+    asking("confirm")
+    did = seed()
+    mark = "first"
+    signed = dataclasses.replace(door(), sign_in=lambda: mark)
+    monkeypatch.setattr(mail_copy, "door", lambda: signed)
+    asks = press(did)
+    if change == "edited":
+        with store.connect() as conn:
+            conn.execute("UPDATE drafts SET body='Different' WHERE id=?", (did,))
+    else:
+        mark = None if change == "signed_out" else "another"
+    error = "changed" if change == "edited" else "mailbox_changed"
+    with pytest.raises(app_view.Conflict, match=error):
+        answer(did, asks, "send")
+    let_go(did)
+    assert stored(did)["send_attempt"] is None
+    assert sent_with("Sunday") == []
+
+
+def test_reconnect_while_waiting_for_gmail_does_not_switch_sender(
+    gmail_calls, monkeypatch
+):
+    did = seed()
+    mark = "first"
+    signed = dataclasses.replace(door(), sign_in=lambda: mark)
+    monkeypatch.setattr(mail_copy, "door", lambda: signed)
+
+    def switch(most):
+        nonlocal mark
+        mark = "another"
+
+    monkeypatch.setattr(mail_copy.PACE, "wait", switch)
+    with pytest.raises(app_view.Conflict, match="mailbox_changed"):
+        press(did)
+    assert not sends(gmail_calls)
+    assert stored(did)["send_attempt"] is None
+
+
+def test_receipt_does_not_erase_a_newer_draft_with_the_same_timestamp(
+    gmail_calls, monkeypatch
+):
+    did = seed()
+    fetch = gmail_calls.hub.fetch
+
+    def edit(server_name, entry, arguments):
+        receipt = fetch(server_name, entry, arguments)
+        if entry.name == mail_view.SEND_CALL:
+            with store.connect() as conn:
+                conn.execute("UPDATE drafts SET body='Newer' WHERE id=?", (did,))
+        return receipt
+
+    monkeypatch.setattr(gmail_calls.hub, "fetch", edit)
+    press(did)
+    assert len(sends(gmail_calls)) == 1
+    assert stored(did)["body"] == "Newer"
+    assert stored(did)["send_attempt"] is None

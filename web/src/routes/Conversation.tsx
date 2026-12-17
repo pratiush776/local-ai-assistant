@@ -66,7 +66,8 @@ function ConversationView({ threadId }: { threadId: string }) {
   const messagesWait = useMessagesWait()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { data: thread, error } = useQuery(threadQuery(api, threadId))
+  const { data: thread, error, refetch, isFetching } = useQuery(threadQuery(api, threadId))
+  const missing = error instanceof ApiError && error.status === 404
   const { latest } = useLatestThread(threadId)
   const entry = useLiveTurn(threadId)
   const scroller = useRef<HTMLDivElement>(null)
@@ -112,8 +113,8 @@ function ConversationView({ threadId }: { threadId: string }) {
   }, [looks, threadId])
 
   useEffect(() => {
-    if (error instanceof ApiError && error.status === 404) navigate('/', { replace: true })
-  }, [error, navigate])
+    if (missing) navigate('/', { replace: true })
+  }, [missing, navigate])
 
   // A spoken answer plays only while its chat is on screen: leaving the chat stops it.
   useEffect(() => {
@@ -148,7 +149,30 @@ function ConversationView({ threadId }: { threadId: string }) {
     return () => observer.disconnect()
   }, [loaded])
 
-  if (!thread) return null
+  if (missing) return null
+
+  // Only retry reading this chat. When a refresh fails, keep the transcript and
+  // composer mounted so the message being written survives.
+  const readError = error && (
+    <div className="flex flex-wrap items-center justify-center gap-x-3.5 px-side text-meta text-ink-muted">
+      <span role="status">{thread ? "Couldn't refresh this chat." : "Couldn't open this chat."}</span>
+      <button
+        type="button"
+        disabled={isFetching}
+        onClick={() => void refetch()}
+        className="min-h-11 cursor-pointer font-semibold text-ink underline underline-offset-[0.1875rem] disabled:cursor-wait"
+      >
+        {isFetching ? 'Trying again…' : 'Try again'}
+      </button>
+    </div>
+  )
+  if (!thread) {
+    return (
+      <div className="flex flex-1 items-center justify-center">
+        {readError ?? <p role="status" className="text-meta text-ink-muted">Opening chat…</p>}
+      </div>
+    )
+  }
 
   const recorded = entry ? thread.turns.slice(0, entry.base) : thread.turns
   const running = entry ? !entry.turn.ended : thread.running
@@ -245,6 +269,7 @@ function ConversationView({ threadId }: { threadId: string }) {
 
   return (
     <>
+      {readError}
       <div
         ref={scroller}
         onScroll={(event) => {

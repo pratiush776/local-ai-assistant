@@ -154,6 +154,7 @@ def test_the_worker_environment_points_into_scratch_and_carries_no_secrets(
         scratch, model_server_url="http://127.0.0.1:5555", today="2024-05-15"
     )
     assert env["ASSISTANT_DB_PATH"] == str(scratch / "data" / "assistant.db")
+    assert env["ASSISTANT_DEMO_CALENDAR"] == "1"
     assert env["ASSISTANT_TODAY"] == "2024-05-15"
     assert env["ASSISTANT_MODEL_SERVER_URL"] == "http://127.0.0.1:5555"
     assert env["RETRIEVAL_BACKEND"] == "sqlite" and env["HF_HUB_OFFLINE"] == "1"

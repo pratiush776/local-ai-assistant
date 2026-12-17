@@ -1,0 +1,307 @@
+[
+  {
+    "name": "One index card",
+    "goal": "Ugh, I keep blanking when I introduce my design project. I want to rehearse a super short pitch before critique.",
+    "notes": [
+      {
+        "id": "n21",
+        "role": "material",
+        "space": "Music",
+        "text": "Pitch check from choir. Two notes on the piano and a recording of my warmup.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n79",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "A two-sentence pitch. Pick one design choice from your project notes. Say what it changes for a passerby in one breath.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n75",
+        "role": "material",
+        "space": "Archive",
+        "text": "Crit notes from my pin-up. The bus shelter roof tilts to collect rain. A clear strip keeps the bench bright.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {
+      "material": "n75",
+      "technique": "n79"
+    }
+  },
+  {
+    "name": "Missing channel",
+    "goal": "I want to work on pronouncing the names on my family tree. Something tiny.",
+    "notes": [
+      {
+        "id": "n49",
+        "role": "material",
+        "space": "Archive",
+        "text": "Family tree. Nine names typed out in the PDF, just the spelling and years.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n20",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "Pronunciation practice. Play the recording of each name at half speed. Repeat each name over the original voice.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Last two squares",
+    "goal": "I still want to lay out a checkerboard for the quilt. Even a test corner would help.",
+    "notes": [
+      {
+        "id": "n52",
+        "role": "technique",
+        "space": "Strategy",
+        "text": "Checkerboard drill. Set up the kings and pawns for a chess endgame.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n56",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "Try a quilt corner. Lay out four fabric squares in two rows. Alternate light and dark in both directions.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n63",
+        "role": "material",
+        "space": "Archive",
+        "text": "From the sewing basket. Four dark cotton squares and four pale ones, all the same size.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {
+      "material": "n63",
+      "technique": "n56"
+    }
+  },
+  {
+    "name": "Different frequency",
+    "goal": "I'd love to see which weekday I tend to bike the farthest. I swear it's Friday.",
+    "notes": [
+      {
+        "id": "n68",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "Distance by weekday. Group the dated bike rides by day of the week. Compare the typical distance in each group.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n89",
+        "role": "material",
+        "space": "Archive",
+        "text": "Bike rides exported as monthly mileage totals. June 63, July 71, August 56.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Margin notes",
+    "goal": "I want to do a quick self-test on the history reading, I keep mixing up the order of things.",
+    "notes": [
+      {
+        "id": "n63",
+        "role": "material",
+        "space": "Archive",
+        "text": "From my seminar notebook. The canal opened in 1825, the rail link in 1841 and the fire was in 1852.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n24",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "History recall. Cover the years in your notes. Arrange the events from earliest to latest and check the dates.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {
+      "material": "n63",
+      "technique": "n24"
+    }
+  },
+  {
+    "name": "For a guest",
+    "goal": "I want to rehearse a tiny toast for the party this weekend. I haven’t started.",
+    "notes": [
+      {
+        "id": "n89",
+        "role": "material",
+        "space": "Archive",
+        "text": "What I remember from moving day. We got soaked carrying the sofa, then ate pizza on the floor and laughed.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n48",
+        "role": "material",
+        "space": "Groceries",
+        "text": "Toast for the party. Six loaves of bread and two jars of jam.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n90",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "A short toast. Pick a shared memory. Describe it in one sentence and end by thanking the people who were there.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {
+      "material": "n89",
+      "technique": "n90"
+    }
+  },
+  {
+    "name": "One side",
+    "goal": "I'd like to compare both versions of the poster before critique.",
+    "notes": [
+      {
+        "id": "n58",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "Poster comparison. Put the first and final layouts side by side. Circle what changed in the title.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n51",
+        "role": "material",
+        "space": "Archive",
+        "text": "Poster files. I kept a single flattened export of the final design. The original version is gone.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Change of mind",
+    "goal": "I want to practice that little piano duet. Actually scratch that, park the duet until next month.",
+    "notes": [
+      {
+        "id": "n69",
+        "role": "material",
+        "space": "Archive",
+        "text": "Piano duet. Both parts printed and waiting on the stand.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n64",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "Piano duet rehearsal. Play the left part alone. Tap the pulse under the right part.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "The carrier bag",
+    "goal": "I keep putting it off. I want to sort my receipts by shop, just a first pass.",
+    "notes": [
+      {
+        "id": "n25",
+        "role": "material",
+        "space": "Downloads",
+        "text": "Delivery receipts for email messages. Sender and arrival time only.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n21",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "Sorting purchases. Group the slips by the merchant printed at the top. Put identical names together.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n92",
+        "role": "material",
+        "space": "Archive",
+        "text": "Crumpled till slips from the tote. Store names, dates and totals are all readable.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {
+      "material": "n92",
+      "technique": "n21"
+    }
+  },
+  {
+    "name": "Listen or measure",
+    "goal": "I want to hear how my piano playing changed over the summer.",
+    "notes": [
+      {
+        "id": "n44",
+        "role": "material",
+        "space": "Archive",
+        "text": "Piano practice journal for the summer. Daily totals in minutes and a list of pieces.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n26",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "Listening comparison. Play the June and August recordings of the same piece. Listen for differences in phrasing.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Talk around it",
+    "goal": "I want to make a little color palette from my walk. I took way too many pictures.",
+    "notes": [
+      {
+        "id": "n51",
+        "role": "technique",
+        "space": "Walking group",
+        "text": "Walking practice. Record the time of each lap around the gate.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n49",
+        "role": "material",
+        "space": "Archive",
+        "text": "Phone snaps from the riverside path. Rust on a railing, moss on the wall, a blue gate.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n86",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "Photo palette. Pick three pictures from the walk. Take one color from each image and arrange them light to dark.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {
+      "material": "n49",
+      "technique": "n86"
+    }
+  },
+  {
+    "name": "Cancelled window",
+    "goal": "I want to do a linocut print from my leaf block. Wait, don’t use that block.",
+    "notes": [
+      {
+        "id": "n62",
+        "role": "material",
+        "space": "Archive",
+        "text": "Linocut supplies. A leaf block, ink, roller and two scraps of paper.",
+        "available": "2026-12-15T21:30:00"
+      },
+      {
+        "id": "n79",
+        "role": "technique",
+        "space": "Workshop",
+        "text": "Linocut print. Roll ink onto the leaf block. Press the paper firmly over the block.",
+        "available": "2026-12-15T21:30:00"
+      }
+    ],
+    "expected": {}
+  }
+]

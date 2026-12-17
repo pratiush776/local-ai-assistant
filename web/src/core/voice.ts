@@ -1,5 +1,6 @@
 import { isVoiceOff, type Api } from './api'
 import type { VoiceLane } from './beat'
+import { waitForInput } from './microphone'
 import { Player } from './player'
 import { readSpeech, samplesOf, type SpeechAudio } from './speech'
 import { timingsOf, type Marks, type VoiceTimings } from './stopwatch'
@@ -34,8 +35,8 @@ export const MICROPHONE: MediaTrackConstraints = { channelCount: 1, noiseSuppres
  */
 export type PressResult = 'capturing' | 'granted' | 'denied' | 'failed' | 'released'
 
-/** What a hold gave: a clip of the person speaking, a hold too short to be one, or nothing. */
-export type Clip = { kind: 'clip'; wav: Blob } | { kind: 'short' } | { kind: 'none' }
+// A short tap enables hands-free. A hold that missed the sound must never act as a tap.
+export type Clip = { kind: 'clip'; wav: Blob } | { kind: 'short' } | { kind: 'missed' } | { kind: 'none' }
 
 /**
  * The open microphone: the stream and the nodes it runs through. Its blocks go to one place
@@ -109,6 +110,8 @@ export class Voice {
   private context: AudioContext | null = null
   private player: Player | null = null
   private tapReady: Promise<void> | null = null
+  /** A browser stream already recording while its worklet is still loading. */
+  private stopOpening: (() => void) | null = null
   /** The open microphone, held or warm. */
   private microphone: Microphone | null = null
   /** A warm-up under way: the microphone it opens, or null when it opened none. */
@@ -121,6 +124,8 @@ export class Voice {
   private status: PermissionStatus | null = null
   /** The microphone the hold captures into, from its start until its release takes the clip. */
   private capturing: Microphone | null = null
+  /** Told only if this hold loses its device before release. */
+  private interrupted?: (reason: 'muted' | 'ended') => void
   /** Which press this is; the microphone is held while `holding` is that press. */
   private presses = 0
   private holding = 0
@@ -213,13 +218,14 @@ export class Voice {
    * told when the clip starts. The person is asked for the microphone the first time; that
    * press captures nothing.
    */
-  press(listening: () => void, sampleRate: number | null): Promise<PressResult> {
+  press(listening: () => void, sampleRate: number | null, interrupted?: (reason: 'muted' | 'ended') => void): Promise<PressResult> {
     this.stopSpeaking()
     this.update({ last: null })
     clearTimeout(this.idle)
     this.presses += 1
     const press = this.presses
     this.holding = press
+    this.interrupted = interrupted
     this.watch = { press: performance.now(), recorded: false }
     const watch = this.watch
     const context = this.wake(sampleRate)
@@ -256,8 +262,16 @@ export class Voice {
    * the press stays warm for `WARM_IDLE_MS`; one opened by the press closes.
    */
   async release(): Promise<Clip> {
+    // Source state can change just before the browser delivers its mute event.
+    if (this.capturing?.stream.getAudioTracks()[0]?.muted) {
+      this.discard()
+      return { kind: 'missed' }
+    }
     const released = performance.now()
     this.holding = 0
+    this.interrupted = undefined
+    // A device acquired for this press can close before audio setup settles.
+    if (this.stopOpening && !this.warming) this.shut()
     const started = await this.starting
     // The hold's own microphone, kept apart: a cool may have closed it meanwhile (the
     // pointer leaving as it lets go), and its clip is still this hold's.
@@ -272,9 +286,10 @@ export class Voice {
     }
     if (started !== 'capturing' && started !== 'released') return { kind: 'none' }
     const watch = this.watch
-    if (!watch || !microphone || clip.length === 0) return { kind: 'short' }
-    watch.release = released
+    if (!watch) return { kind: 'none' }
     if (released - watch.press < SHORTEST_HOLD_MS) return { kind: 'short' }
+    if (!microphone || clip.length === 0) return { kind: 'missed' }
+    watch.release = released
     const rate = microphone.source.context.sampleRate
     return { kind: 'clip', wav: new Blob([encodeWav(joinSamples(clip), rate)], { type: 'audio/wav' }) }
   }
@@ -282,13 +297,10 @@ export class Voice {
   /** The hold was broken off (the window lost focus, the pointer was taken): nothing is kept. */
   discard(): void {
     this.holding = 0
+    this.interrupted = undefined
     this.watch = null
-    const starting = this.starting
-    void starting.then(() => {
-      if (this.starting !== starting) return
-      this.capturing = null
-      this.shut()
-    })
+    this.capturing = null
+    this.shut()
   }
 
   /**
@@ -429,7 +441,7 @@ export class Voice {
     } catch {
       return null
     }
-    if (warmup !== this.warmups || !(await this.loadTap(context)) || warmup !== this.warmups) {
+    if (warmup !== this.warmups || !(await this.loadTap(context, stream)) || warmup !== this.warmups) {
       stopTracks(stream)
       return null
     }
@@ -440,6 +452,7 @@ export class Voice {
   private async open(context: AudioContext, press: number, watch: Watch, listening: () => void): Promise<PressResult> {
     const held = () => this.holding === press
     const asked = await permission()
+    if (this.watch !== watch) return 'released'
     if (asked === 'denied') return 'denied'
     let stream: MediaStream
     try {
@@ -456,7 +469,7 @@ export class Voice {
       stopTracks(stream)
       return 'released'
     }
-    if (!(await this.loadTap(context))) {
+    if (!(await this.loadTap(context, stream))) {
       stopTracks(stream)
       return 'failed'
     }
@@ -465,6 +478,7 @@ export class Voice {
       return 'released'
     }
     const microphone = this.connect(context, stream, 'press')
+    if (!microphone) return 'failed'
     microphone.held = true
     this.microphone = microphone
     this.capturing = microphone
@@ -476,26 +490,51 @@ export class Voice {
     return 'capturing'
   }
 
-  private async loadTap(context: AudioContext): Promise<boolean> {
+  private async loadTap(context: AudioContext, stream: MediaStream): Promise<boolean> {
+    const controller = new AbortController()
+    const stop = () => {
+      controller.abort()
+      stopTracks(stream)
+    }
+    this.stopOpening = stop
     try {
       this.tapReady ??= context.audioWorklet.addModule(TAP_URL)
       await this.tapReady
+      const track = stream.getAudioTracks()[0]
+      if (track?.muted) await waitForInput(track, controller.signal)
       return true
     } catch {
       this.tapReady = null
       return false
+    } finally {
+      if (this.stopOpening === stop) this.stopOpening = null
     }
   }
 
   /** Runs `stream` through the tap: its blocks go to the clip or to the pre-roll. */
-  private connect(context: AudioContext, stream: MediaStream, opened: Microphone['opened']): Microphone {
-    const source = context.createMediaStreamSource(stream)
-    const tap = new AudioWorkletNode(context, 'splash-tap')
+  private connect(context: AudioContext, stream: MediaStream, opened: Microphone['opened']): Microphone | null {
+    // The device can disappear while the browser is still loading the worklet.
+    const track = stream.getAudioTracks()[0]
+    if (!track || track.readyState === 'ended' || track.muted) {
+      stopTracks(stream)
+      return null
+    }
+    let source: MediaStreamAudioSourceNode
+    let tap: AudioWorkletNode
+    try {
+      source = context.createMediaStreamSource(stream)
+      tap = new AudioWorkletNode(context, 'splash-tap')
+      source.connect(tap)
+      tap.connect(context.destination) // pulled by the graph; its output is silence
+    } catch {
+      stopTracks(stream)
+      return null
+    }
     const microphone: Microphone = {
       stream,
       source,
       tap,
-      noiseSuppression: stream.getAudioTracks()[0]?.getSettings().noiseSuppression,
+      noiseSuppression: track.getSettings().noiseSuppression,
       opened,
       held: false,
       blocks: [],
@@ -521,8 +560,17 @@ export class Voice {
         microphone.samples = keep
       }
     }
-    source.connect(tap)
-    tap.connect(context.destination) // pulled by the graph; its output is silence
+    // Once input is live, even a temporary interruption can split a
+    // sentence. Drop pre-roll and any held clip. Never resume it silently.
+    const lost = (reason: 'muted' | 'ended') => {
+      if (this.microphone !== microphone) return
+      if (this.capturing !== microphone) return this.shut()
+      const interrupted = this.interrupted
+      this.discard()
+      interrupted?.(reason)
+    }
+    track.addEventListener('mute', () => lost('muted'), { once: true })
+    track.addEventListener('ended', () => lost('ended'), { once: true })
     return microphone
   }
 
@@ -560,6 +608,8 @@ export class Voice {
     clearTimeout(this.idle)
     this.warmups += 1
     this.warming = null
+    this.stopOpening?.()
+    this.stopOpening = null
     const microphone = this.microphone
     this.microphone = null
     if (microphone) stop(microphone)

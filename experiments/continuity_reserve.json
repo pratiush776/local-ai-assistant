@@ -1,0 +1,370 @@
+[
+  {
+    "name": "Kettle groove",
+    "goal": "Still want to make a drum loop out of kitchen sounds. Even two seconds that work on repeat would count.",
+    "notes": [
+      {
+        "id": "a1",
+        "space": "Repairs",
+        "text": "Kitchen tap. I saved a photo of the loose handle and the little blue cap.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "a2",
+        "space": "Beat lab",
+        "text": "For a found sound drum loop, trim two recorded taps to the attack. Alternate them on four beats and loop that bar.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "a3",
+        "space": "Field recordings",
+        "text": "Kitchen sounds, take 3. My recording has a low kettle knock and two clean spoon taps before the fan kicks in.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "a4",
+        "space": "Sewing",
+        "text": "Thread a strip through the handle and stitch the ends to make a hanging loop.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "a3",
+      "technique": "a2"
+    }
+  },
+  {
+    "name": "Window herbs",
+    "goal": "I keep buying basil. I'd like to try rooting a basil cutting on the windowsill this week.",
+    "notes": [
+      {
+        "id": "b1",
+        "space": "Windowsill",
+        "text": "My basil has two spare shoots with several pairs of leaves. Empty jam jar on the sill.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "b2",
+        "space": "Windowsill",
+        "text": "Root a basil cutting in water. Strip the lower leaves and submerge the bare node in a jar.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "b3",
+        "space": "Photo club",
+        "text": "For a windowsill portrait, expose for the face and let the view outside go white.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "b4",
+        "space": "Kitchen",
+        "text": "Found my old basil pesto recipe card in the blue tin.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Friday jeans",
+    "goal": "Can I finally get into visible mending? I want to patch a hole in my jeans by hand.",
+    "notes": [
+      {
+        "id": "c1",
+        "space": "Music desk",
+        "text": "To save a synth patch, copy the bank first, then rename the slot.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "c2",
+        "space": "Closet",
+        "text": "My grey jeans have a small knee hole. A denim offcut and red thread are tucked in the pocket.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "c3",
+        "space": "Closet",
+        "text": "The black jeans fit again. Keeping that receipt for the belt though.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "c4",
+        "space": "Stitch club",
+        "text": "Visible mending on denim. Pin a patch behind the hole and sew rows of running stitches through both layers by hand.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "c2",
+      "technique": "c4"
+    }
+  },
+  {
+    "name": "Last bus",
+    "goal": "I'd love to turn one of my odd bus stories into a three-panel comic. Something I could finish in a lunch break.",
+    "notes": [
+      {
+        "id": "d1",
+        "space": "Story scraps",
+        "text": "My bus story from Tuesday. A duck boarded, rode one stop and got off by the pond. The driver just nodded.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "d2",
+        "space": "Weekend plans",
+        "text": "Found my old comic fair wristband and last year's bus timetable in a tote.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "d3",
+        "space": "Zine class",
+        "text": "Three-panel comic exercise. Pencil three boxes and draw the setup, the surprise and the reaction. Leave dialogue until last.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "d1",
+      "technique": "d3"
+    }
+  },
+  {
+    "name": "Blue prints",
+    "goal": "I want to try making a cyanotype from one of my pressed ferns once I have one ready.",
+    "notes": [
+      {
+        "id": "e1",
+        "space": "Print class",
+        "text": "For a fern cyanotype, arrange a dry pressed frond on coated paper and hold it flat under clear glass.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "e2",
+        "space": "Walks",
+        "text": "Fern hunt came up empty again. I still have no pressed ferns, just my phone photos of moss.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "e3",
+        "space": "Stationery",
+        "text": "My blue notebook has a printed fern pattern on the cover.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "e4",
+        "space": "Book club",
+        "text": "To flatten a curled dust jacket, sandwich it between clean sheets under a heavy book.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Two tins",
+    "goal": "My tea habit could use a bit more attention. I'd like to do a blind tasting of two black teas and see if I can tell them apart.",
+    "notes": [
+      {
+        "id": "f1",
+        "space": "Pottery",
+        "text": "My two black tea bowls came out smaller than expected. Both have cracked bases.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "f2",
+        "space": "Garden",
+        "text": "Sow tea rose seeds in labelled pots and mark the date on each.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "f3",
+        "space": "Coffee club",
+        "text": "Blind tasting for two teas or coffees. Code two identical cups underneath, shuffle them out of sight and write a flavor note before checking each code.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "f4",
+        "space": "Pantry",
+        "text": "My breakfast tea tins have enough loose black tea left for a cup each. One Assam, one Keemun.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "f4",
+      "technique": "f3"
+    }
+  },
+  {
+    "name": "Practice corner",
+    "goal": "I want to learn to switch between C and G on the ukulele without stopping every time.",
+    "notes": [
+      {
+        "id": "g1",
+        "space": "Music shelf",
+        "text": "My ukulele is tuned and I have a chart for the C and G chords on the stand.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "g2",
+        "space": "Paper crafts",
+        "text": "To switch colors in a paper chain, glue the first green loop through the last cream loop.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "g3",
+        "space": "Photo desk",
+        "text": "For a ukulele listing, photograph the front, back and headstock in daylight.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "g4",
+        "space": "Market",
+        "text": "Saved the price tag from my old ukulele case.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Dawn chorus",
+    "goal": "Maybe this winter I can learn a few bird calls by ear. I want to start with audio flashcards for birds I've recorded myself.",
+    "notes": [
+      {
+        "id": "h1",
+        "space": "Study group",
+        "text": "Audio flashcards for bird calls. Put a short clip on the front and the species on the back. Guess before flipping.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "h2",
+        "space": "Park walks",
+        "text": "My bird photos from the pond are labelled by species. The video came out silent.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "h3",
+        "space": "Meetings",
+        "text": "For audio calls in a noisy room, mute your mic between turns.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "h4",
+        "space": "Sound diary",
+        "text": "My bird call recordings from the feeder are sorted now. Two clear chickadee clips and a blue jay, all labelled.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "h5",
+        "space": "Paper crafts",
+        "text": "For a pop-up bird card, fold the paper beak inward along the center crease.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "h4",
+      "technique": "h1"
+    }
+  },
+  {
+    "name": "Change of plans",
+    "goal": "I've put the marble run aside. What I'd actually like to build now is a simple kite that flies.",
+    "notes": [
+      {
+        "id": "i1",
+        "space": "Workshop",
+        "text": "My marble run box has six short wooden tracks, a bag of glass marbles and a return chute.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "i2",
+        "space": "Play group",
+        "text": "Test a marble run one track at a time. Roll a marble from the top after each addition.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "i3",
+        "space": "Outings",
+        "text": "I kept a digital ticket from the kite festival. The flight demos were cancelled.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "i4",
+        "space": "Scrapbook",
+        "text": "For festival tickets, crop off the booking footer before printing thumbnails.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Tabletop detour",
+    "goal": "I keep doodling race tracks. This weekend I want to turn one into a quick two-player board game and see if the race is too short.",
+    "notes": [
+      {
+        "id": "j1",
+        "space": "Game night",
+        "text": "To test race length in a two-player board game, put two coins on the first space, alternate die rolls and count turns to the finish.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "j2",
+        "space": "Running",
+        "text": "My last race bib and the course elevation chart are in the red folder.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "j3",
+        "space": "Sketchbook",
+        "text": "Found my spiral race track doodle. It has 24 numbered spaces, a start and a finish. Two coins and a die are in the pencil pouch.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "j4",
+        "space": "Music desk",
+        "text": "To shorten a recorded track, trim the trailing silence before export.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "j3",
+      "technique": "j1"
+    }
+  }
+]

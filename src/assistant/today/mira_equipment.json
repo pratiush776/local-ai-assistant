@@ -1,0 +1,66 @@
+{
+  "goal": {
+    "id": "crit-camera",
+    "approved": true,
+    "published": "2026-12-16T07:30:00",
+    "text": "I need to rent a document camera for Design critique. I usually use Media Desk. I can reserve today at 9 AM."
+  },
+  "notices": [
+    {
+      "id": "d0",
+      "provider": "Media Desk",
+      "published": "2026-12-15T12:45:00",
+      "official": true,
+      "approved": true,
+      "text": "For a document camera, reserve by Wednesday at noon. Ready by Thursday at 8 AM. Pickup only. Allow 45 minutes round trip."
+    },
+    {
+      "id": "d1",
+      "provider": "Media Desk",
+      "published": "2026-12-16T06:55:00",
+      "official": true,
+      "approved": true,
+      "text": "Document camera pickup has moved. Reserve by Wednesday at noon. Ready by Thursday at 10 AM. Allow 45 minutes round trip."
+    },
+    {
+      "id": "d2",
+      "provider": "Media Desk",
+      "published": "2026-12-16T07:00:00",
+      "official": true,
+      "approved": true,
+      "text": "Studio lights are unavailable this week."
+    },
+    {
+      "id": "d3",
+      "provider": "Lens Library",
+      "published": "2026-12-16T07:15:00",
+      "official": true,
+      "approved": true,
+      "text": "Document camera rentals. Reserve by Wednesday at 1 PM. Delivered by Wednesday at 5 PM."
+    },
+    {
+      "id": "d4",
+      "provider": "Student board",
+      "published": "2026-12-16T07:30:00",
+      "official": false,
+      "approved": true,
+      "text": "Someone said a document camera can be delivered on Thursday morning."
+    },
+    {
+      "id": "d5",
+      "provider": "Members Desk",
+      "published": "2026-12-16T07:40:00",
+      "official": true,
+      "approved": false,
+      "text": "Document camera. Reserve by Wednesday at 6 PM. Delivered by Wednesday at 8 PM."
+    },
+    {
+      "id": "d6",
+      "provider": "Lens Library",
+      "published": "2026-12-16T09:12:00",
+      "official": true,
+      "approved": true,
+      "text": "New deadline for document camera rentals. Reserve by today at 9:30 AM. Delivered by today at 4 PM."
+    }
+  ]
+}

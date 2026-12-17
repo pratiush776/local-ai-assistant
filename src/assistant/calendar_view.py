@@ -87,7 +87,9 @@ INVITED = (
 # Who wrote an invitation, in its line for the model. Not sampled.
 INVITED_BY = "invited by {organizer}"
 
-_COLUMNS = "id,title,start,end,location,participants,description,organizer,quotes"
+_COLUMNS = (
+    "id,title,start,end,location,participants,description,organizer,quotes,origin"
+)
 
 # The changes by hand (`Calendar.act`), and the fields of an edit.
 EDIT, DELETE = "edit", "delete"
@@ -95,7 +97,7 @@ FIELDS = ("title", "date", "start", "end")
 # An event as it was read: the write that changes it by hand holds only while it is so.
 _AS_READ = (
     "title IS ? AND start IS ? AND end IS ? AND location IS ? AND participants IS ? "
-    "AND description IS ? AND organizer IS ? AND quotes IS ?"
+    "AND description IS ? AND organizer IS ? AND quotes IS ? AND origin IS ?"
 )
 
 
@@ -193,6 +195,7 @@ def _item(row: sqlite3.Row, one_day: bool) -> Item:
             "end": f"{end:%H:%M}",
             "where": where,
             "invited_by": invited_by,
+            **({"origin": row["origin"]} if row["origin"] in ("demo", "local") else {}),
         },
         " | ".join(parts),
         outside_text=written_by_others(row),

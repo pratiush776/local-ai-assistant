@@ -1,0 +1,252 @@
+[
+  {
+    "name": "A quarter to",
+    "goal": "How do I get quicker at telling time on a clock with hands? I keep mixing up quarter to and quarter past.",
+    "notes": [
+      {
+        "id": "ind1n1",
+        "space": "Bedside",
+        "text": "My alarm clock shows big blue digits. Handy, but no dial.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind1n2",
+        "space": "Tutoring games",
+        "text": "Cover the answers on a set of clock faces. Say each time as a quarter past or a quarter to the hour, then uncover and check.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind1n3",
+        "space": "Junk drawer",
+        "text": "Found my old worksheet. Six little dials with hands pointing to times like 2:45 and 7:15, answers printed underneath.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "ind1n3",
+      "technique": "ind1n2"
+    }
+  },
+  {
+    "name": "The tray",
+    "goal": "I want to see which of my two radish varieties sprouted more reliably this fall. I know the reds had a head start.",
+    "notes": [
+      {
+        "id": "ind2n1",
+        "space": "Science club",
+        "text": "Compare germination rates by dividing each variety's number of sprouts by the number of seeds sown.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind2n2",
+        "space": "Balcony",
+        "text": "Fall count was 12 red radish seedlings and 9 white. Used two partial packets, forgot to count how many went in.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind2n3",
+        "space": "Receipts",
+        "text": "Each full packet originally had 50 seeds. I used a bunch of both last spring.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Spare room",
+    "goal": "I’m trying to work out if the old desk will fit in the gap by the window. Just want to check the width.",
+    "notes": [
+      {
+        "id": "ind3n1",
+        "space": "Flat",
+        "text": "The window gap between the radiator and the shelf is 91 cm across. The old writing table is 86 cm wide.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind3n2",
+        "space": "Room ideas",
+        "text": "To pick curtain width, measure the whole window and double it for gathers.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind3n3",
+        "space": "Exhibit prep",
+        "text": "For a quick fit check, subtract the furniture width from the clear span of the opening. A positive result is room to spare.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind3n4",
+        "space": "Studio",
+        "text": "New desk in the studio is 105 cm, give or take.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "ind3n1",
+      "technique": "ind3n3"
+    }
+  },
+  {
+    "name": "Club night",
+    "goal": "I've picked the photos for my little slideshow. Now I'd love the cuts to land on the beat of my piano take.",
+    "notes": [
+      {
+        "id": "ind4n1",
+        "space": "Recital",
+        "text": "I have the twelve stills and a recording of my whole piano piece in the slideshow folder.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind4n2",
+        "space": "Practice",
+        "text": "To keep the beat while playing piano, count out loud and tap one foot in time.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind4n3",
+        "space": "Camera group",
+        "text": "For a tighter slideshow, cut near-duplicate photos and keep just one from each angle.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Last row",
+    "goal": "I'm stuck on the scarf again. Can I check how many stitches I actually need for the width I wanted?",
+    "notes": [
+      {
+        "id": "ind5n1",
+        "space": "Ideas",
+        "text": "The scarf pattern online assumes chunky yarn. Mine’s the thin leftover stuff.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind5n2",
+        "space": "Knitting basket",
+        "text": "My test square in the leftover yarn came out 22 loops across 10 cm. I scribbled 20 cm for the finished scarf width.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind5n3",
+        "space": "Gift tags",
+        "text": "For a care label, copy the washing instructions from the yarn wrapper onto the gift tag.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind5n4",
+        "space": "Maker circle",
+        "text": "To get a cast-on count, divide the stitches across your sample by its width in cm and multiply by the target width in cm.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "ind5n2",
+      "technique": "ind5n4"
+    }
+  },
+  {
+    "name": "Notebook margins",
+    "goal": "I want to practise reading the handwritten bit on the back of Gran’s beach postcard. The loopy letters throw me.",
+    "notes": [
+      {
+        "id": "ind6n1",
+        "space": "Scans",
+        "text": "Only scanned the beach picture. The postcard's back with Gran's handwriting was against the lid.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind6n2",
+        "space": "Local history",
+        "text": "Trace a tricky handwritten word with your eye. Match its letter shapes to clearer words on the same page and try a transcription.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind6n3",
+        "space": "Family album",
+        "text": "Typed caption under the beach photo just says July at the coast. The original card went back to my cousin.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "The footbridge",
+    "goal": "I'd like to see where I slowed down on yesterday's walk, before the footbridge or after. It felt pretty even.",
+    "notes": [
+      {
+        "id": "ind7n1",
+        "space": "Running group",
+        "text": "Compare two legs by dividing minutes by distance for each one. The larger minutes per kilometre means a slower pace.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind7n2",
+        "space": "Routes",
+        "text": "Yesterday's walk was 4 km in 52 minutes. The footbridge is halfway, but the tracker only saved the overall time.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind7n3",
+        "space": "Sunday walks",
+        "text": "Last weekend it took me 28 minutes to reach the footbridge. Different route then.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "One breath",
+    "goal": "I want to figure out where to pause in the opening of my story when I read it aloud. I keep running out of air.",
+    "notes": [
+      {
+        "id": "ind8n1",
+        "space": "Book group",
+        "text": "For a quick story summary, identify the main character and the problem they face in the opening.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind8n2",
+        "space": "Choir",
+        "text": "Mark a slash in the text at the end of each complete thought. Read it aloud, taking a breath at each slash.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "ind8n3",
+        "space": "Rough pages",
+        "text": "First line of my story so far is ‘The bell rang twice, the gulls rose from the roof, and the last boat vanished into the fog.’",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "ind8n3",
+      "technique": "ind8n2"
+    }
+  }
+]

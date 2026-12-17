@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { announcement, jobHead, lineState, progressWords, stepShare } from '../core/jobs'
 import type { Job } from '../core/types'
 import { jobKey, tookJob, useServices, type ShownJob } from '../services'
-import { Picture } from './Attachments'
+import { MediaPlayer, Picture } from './Attachments'
 import { AlertIcon, ChevronIcon, DoneIcon } from './Icons'
 import { Markdown } from './Markdown'
 
@@ -104,13 +104,12 @@ export function JobTile({
       </p>
       {/* Its box is there before the video loads, in the clip's shape, so the chat does not move. */}
       {job.kind === 'video' && state === 'made' && job.attachment !== null && (
-        <video
-          controls
-          playsInline
-          preload="metadata"
-          aria-label="Video"
+        <MediaPlayer
+          key={job.attachment.id}
+          kind="video"
+          label="Video"
+          tile
           src={api.attachmentUrl(threadId, job.attachment.id)}
-          className="mt-1 block aspect-[16/10] w-full rounded-bubble border border-rule bg-tint"
         />
       )}
       {job.kind === 'picture' && state === 'made' && job.attachment !== null && picture !== undefined && (

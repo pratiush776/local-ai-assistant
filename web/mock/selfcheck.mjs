@@ -1409,25 +1409,27 @@ try {
     await refused(act('space-3', { action: 'add', items: ['memory-2'] }), 409, 'changed', 'an archived space')
     await refused(act('memory-2', { action: 'add', items: ['person-3'] }), 422, 'action', 'a memory takes no add')
 
-    const placed = await act('memory-2', { action: 'spaces', items: ['space-1'], thread_id: id })
+    const placed = await act('memory-2', { action: 'spaces', before: ['space-2'], items: ['space-1'], thread_id: id })
     assert.deepEqual(placed.body, {
       changed: [{ kind: 'memory', id: 'memory-2' }, { kind: 'space', id: 'space-1' }, { kind: 'space', id: 'space-2' }],
       line: 'You changed which spaces a memory is in.',
     }, 'into Health, out of Moving house')
-    const lone = await act('person-3', { action: 'spaces', items: [], thread_id: id })
+    const lone = await act('person-3', { action: 'spaces', before: ['space-2'], items: [], thread_id: id })
     assert.equal(lone.body.line, 'You took Maya Ellison out of Moving house.')
-    const into = await act('person-3', { action: 'spaces', items: ['space-1'], thread_id: id })
+    const into = await act('person-3', { action: 'spaces', before: [], items: ['space-1'], thread_id: id })
     assert.equal(into.body.line, 'You added Maya Ellison to Health.')
-    await refused(act('person-3', { action: 'spaces', items: ['space-1'] }), 409, 'unchanged', 'as it is')
-    await refused(act('person-3', { action: 'spaces', items: ['space-3'] }), 409, 'changed', 'into an archived space')
-    await refused(act('person-3', { action: 'spaces', items: ['space-99'] }), 409, 'changed', 'no such space')
+    await refused(act('person-3', { action: 'spaces', items: [] }), 422, 'before', 'missing original set')
+    await refused(act('person-3', { action: 'spaces', before: [], items: [] }), 409, 'changed', 'stale set')
+    await refused(act('person-3', { action: 'spaces', before: ['space-1'], items: ['space-1'] }), 409, 'unchanged', 'as it is')
+    await refused(act('person-3', { action: 'spaces', before: ['space-1'], items: ['space-3'] }), 409, 'changed', 'into an archived space')
+    await refused(act('person-3', { action: 'spaces', before: ['space-1'], items: ['space-99'] }), 409, 'changed', 'no such space')
     await refused(act('person-3', { action: 'spaces', items: ['Health'] }), 422, 'items', 'not a space id')
     await refused(act('person-3', { action: 'spaces' }), 422, 'items', 'no items')
     await refused(act('space-1', { action: 'spaces', items: [] }), 422, 'action', 'a space takes no spaces')
     assert.equal((await act('space-3', { action: 'restore' })).status, 200)
-    assert.equal((await act('memory-9', { action: 'spaces', items: ['space-3'] })).status, 200)
+    assert.equal((await act('memory-9', { action: 'spaces', before: [], items: ['space-3'] })).status, 200)
     assert.equal((await act('space-3', { action: 'archive' })).status, 200)
-    assert.equal((await act('memory-9', { action: 'spaces', items: ['space-3', 'space-1'] })).status, 200, 'kept in an archived space named')
+    assert.equal((await act('memory-9', { action: 'spaces', before: ['space-3'], items: ['space-3', 'space-1'] })).status, 200, 'kept in an archived space named')
   })
 
   await check("Knowledge: a file's text for the page, and its bytes to be saved", async () => {

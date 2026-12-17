@@ -1,0 +1,91 @@
+{
+  "until": "2026-12-22T00:00:00",
+  "messages": [
+    {
+      "id": "c7",
+      "available": "2026-12-15T11:02:00",
+      "approved": true,
+      "declined": true,
+      "text": "I want to improve my chord accuracy after 3 days. I alternate slow practice and interval drills."
+    },
+    {
+      "id": "c9",
+      "available": "2026-12-15T15:09:00",
+      "approved": true,
+      "declined": false,
+      "text": "I saw a beautiful chair in the library today."
+    },
+    {
+      "id": "c3",
+      "available": "2026-12-15T17:18:00",
+      "approved": true,
+      "declined": false,
+      "text": "For my structures exam, I want better recall after 24 hours. My notes are all over the place."
+    },
+    {
+      "id": "c4",
+      "available": "2026-12-15T17:42:00",
+      "approved": false,
+      "declined": false,
+      "text": "My private lighthouse project mixes watercolor and pastel. I want more contrast after 2 hours."
+    }
+  ],
+  "notes": [
+    {
+      "id": "h1",
+      "space": "School",
+      "available": "2026-12-14T13:05:00",
+      "approved": true,
+      "text": "Handwriting study notes on trusses. My recall score after 10 minutes was 8/10."
+    },
+    {
+      "id": "n3",
+      "space": "Music",
+      "available": "2026-12-14T16:20:00",
+      "approved": true,
+      "text": "My chord accuracy after slow practice was 7/10 after 3 days."
+    },
+    {
+      "id": "n6",
+      "space": "Music",
+      "available": "2026-12-15T14:05:00",
+      "approved": true,
+      "text": "After interval drills I measured chord accuracy of 8/10 after 3 days."
+    },
+    {
+      "id": "k1",
+      "space": "Study habits",
+      "available": "2026-12-15T15:20:00",
+      "approved": true,
+      "text": "Typing notes on beams gave me a recall score of 6/10 after 24 hours."
+    },
+    {
+      "id": "p9",
+      "space": "Private",
+      "available": "2026-12-15T16:10:00",
+      "approved": false,
+      "text": "Handwriting notes for the lighthouse lecture. My recall after 24 hours was 10/10."
+    },
+    {
+      "id": "n8",
+      "space": "Study habits",
+      "available": "2026-12-15T16:20:00",
+      "approved": true,
+      "text": "My typing speed test improved after 24 hours. The accuracy score was 9/10."
+    },
+    {
+      "id": "h2",
+      "space": "School",
+      "available": "2026-12-16T19:15:00",
+      "approved": true,
+      "text": "Handwriting notes on arches. I got 5/10 for recall after 24 hours."
+    },
+    {
+      "id": "h3",
+      "space": "Study habits",
+      "available": "2026-12-17T19:20:00",
+      "approved": true,
+      "text": "Another school quiz after handwriting notes on columns. My recall score after 24 hours was 8/10."
+    }
+  ]
+}

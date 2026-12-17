@@ -1,0 +1,280 @@
+[
+  {
+    "name": "Box by the door",
+    "goal": "I'd love to do a little collage with those old movie tickets. One postcard would be plenty.",
+    "notes": [
+      {
+        "id": "u1",
+        "space": "Weekend files",
+        "text": "The cinema passes in my inbox are QR codes for next month.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "u2",
+        "space": "Paper studio",
+        "text": "For a postcard collage, overlap paper souvenirs on stiff card. Move them around until the dates show, then glue them down.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "u3",
+        "space": "Keepsakes",
+        "text": "Found a dozen torn admission stubs from the old picture house in my shoebox. Lovely faded dates on them.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "u4",
+        "space": "Film club",
+        "text": "Sort upcoming movie tickets by showtime and save the codes offline.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "u3",
+      "technique": "u2"
+    }
+  },
+  {
+    "name": "The other half",
+    "goal": "I want to get better at the second half of that dance routine. The turns after the chorus are a mess.",
+    "notes": [
+      {
+        "id": "v1",
+        "space": "Rehearsals",
+        "text": "My dance routine video cuts off at the first chorus. I never got a clip of the second half.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "v2",
+        "space": "Practice ideas",
+        "text": "Loop a video of the tricky turns at half speed and mirror the dancer one count at a time.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "v3",
+        "space": "Recital",
+        "text": "I kept the printed program with the dance titles and running order.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Turn the page",
+    "goal": "I keep meaning to try bookbinding. For now I'd be happy to sew one little notebook.",
+    "notes": [
+      {
+        "id": "w1",
+        "space": "Print room",
+        "text": "My paper scraps include six folded sheets and a matching card cover. Needle and waxed thread in the drawer.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "w2",
+        "space": "Repairs",
+        "text": "For a thick hardback, reattach the loose spine cloth with binding glue and press overnight.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "w3",
+        "space": "Reading pile",
+        "text": "My bookbinding history book has a torn dust jacket.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "w4",
+        "space": "Zine swap",
+        "text": "Try a three-hole pamphlet stitch for a thin notebook. Nest the folded sheets inside the cover, pierce the fold in three places and sew through with thread.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "w1",
+      "technique": "w4"
+    }
+  },
+  {
+    "name": "Rainy Sunday",
+    "goal": "I thought about cataloguing my stamps, but I finished that yesterday. Now I'd like to figure out how to date my old coins.",
+    "notes": [
+      {
+        "id": "x1",
+        "space": "Collecting",
+        "text": "My box has eight worn copper coins and two albums of stamps.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "x2",
+        "space": "Library workshop",
+        "text": "To catalogue old stamps, sort by country and write each issue year beside its album position.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "x3",
+        "space": "Craft table",
+        "text": "For a coin purse, pin the zipper to the lining before sewing the sides.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Wet paint",
+    "goal": "I'd like to learn to paint a smooth watercolor sky. Mine always dry in stripes.",
+    "notes": [
+      {
+        "id": "y1",
+        "space": "Art cart",
+        "text": "My watercolor kit has blue paint, a wide brush and three scraps of cold press paper.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "y2",
+        "space": "Art cart",
+        "text": "For an even watercolor sky, dampen the paper and sweep a broad brush across in overlapping passes while still wet.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "y3",
+        "space": "Apartment",
+        "text": "To cover stripes on a painted wall, roll on a coat of primer before the new wall color.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "y4",
+        "space": "Reading list",
+        "text": "The watercolor sky on the cover of my paperback is a print.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  },
+  {
+    "name": "Word by word",
+    "goal": "I'd like to get a bit of Spanish listening practice in with a short scene. I keep reading the subtitles first.",
+    "notes": [
+      {
+        "id": "z1",
+        "space": "Language exchange",
+        "text": "For listening practice, play one scene with captions off. Jot down what you hear, then replay with same-language captions to check.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "z2",
+        "space": "Downloads",
+        "text": "My Spanish travel comic has a glossary at the back. All text, no audio.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "z3",
+        "space": "Film night",
+        "text": "My saved Spanish short has a minute of clear dialogue at the bakery. I can switch its Spanish subtitles on and off.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "z4",
+        "space": "Editing",
+        "text": "To fix subtitle drift, line up the first caption with the sound and shift the entire track.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "z3",
+      "technique": "z1"
+    }
+  },
+  {
+    "name": "Loose ends",
+    "goal": "I'd really like to sort out the cables behind the desk so I know which plug goes to what.",
+    "notes": [
+      {
+        "id": "t1",
+        "space": "Knitting",
+        "text": "For tidy cables, hold the first two stitches in front while knitting the next pair.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "t2",
+        "space": "Desk setup",
+        "text": "The monitor, lamp and speaker leads all disappear into the same tangle. I've got a roll of masking tape and a pen.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "t3",
+        "space": "Stage crew",
+        "text": "Trace each cord from the device to its plug. Fold a strip of tape around each end and write the device name on both flags.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "t4",
+        "space": "Storage",
+        "text": "My spare charging cables are still boxed up in the hall.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {
+      "material": "t2",
+      "technique": "t3"
+    }
+  },
+  {
+    "name": "Sunday scores",
+    "goal": "I'd like to see if I actually bowl better on Sundays. Been wondering about that for ages.",
+    "notes": [
+      {
+        "id": "j6",
+        "space": "Bowling",
+        "text": "My bowling score sheet has the last twenty games in order but no dates or days. I played on different days every week.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "j7",
+        "space": "Stats class",
+        "text": "To compare bowling scores, separate dated games into Sundays and other days. Find the mean score for each group.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "j8",
+        "space": "Outings",
+        "text": "I kept a photo of the alley's Sunday opening hours. No game receipts or booking history left.",
+        "role": "material",
+        "available": "2026-12-15T18:00:00"
+      },
+      {
+        "id": "j9",
+        "space": "League desk",
+        "text": "To reserve a Sunday lane, choose a time slot and enter the number of players.",
+        "role": "technique",
+        "available": "2026-12-15T18:00:00"
+      }
+    ],
+    "expected": {}
+  }
+]

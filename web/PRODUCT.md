@@ -51,8 +51,8 @@ happen. Nothing changes without a yes.
   reminder, an event, a person, a draft, a file) it asks in the conversation: what will
   change, in plain words, with the action and No. Anything typed instead answers it, and
   a correction comes back as a new question that shows what changed. What happened stays
-  as a one-line receipt, taken from the change itself, not from the model's words. The
-  one thing it writes without asking is an email draft, which is never sent.
+  as a one-line receipt taken from the change itself. Each new draft or revision
+  needs a yes before Splash saves it. Only the person can send it.
 - **Three things the design cannot bend:** the speed above; a decision shows exactly what
   will happen; text from other people is shown inert (no raw HTML, no remote images, links
   show their real target).

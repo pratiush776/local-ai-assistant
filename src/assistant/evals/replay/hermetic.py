@@ -213,6 +213,7 @@ def worker_environment(scratch: Path, *, model_server_url: str, today: str) -> d
     env.update({k: v for k, v in os.environ.items() if k.startswith("ASSISTANT_")})
     env.update(
         ASSISTANT_DB_PATH=str(scratch / "data" / "assistant.db"),
+        ASSISTANT_DEMO_CALENDAR="1",
         ASSISTANT_TODAY=today,
         ASSISTANT_MODEL_SERVER_URL=model_server_url,
         RETRIEVAL_BACKEND="sqlite",

@@ -4,7 +4,7 @@ import type { EventFields } from '../core/calendar'
 import type { ChangeOutcome } from '../core/hand'
 import { emptyLine, tabAfterSearch, type TrailStop } from '../core/knowledge'
 import type { Look } from '../core/looks'
-import { DRAFTS_TAB, NO_DRAFTS, type DraftFields, type Leaving } from '../core/mail'
+import { DRAFTS_TAB, NO_DRAFTS, type DraftAction, type DraftFields, type Leaving } from '../core/mail'
 import { NEW_SPACE_ID, SPACES_HEADING, SPACES_TAB } from '../core/spaces'
 import { handFocusTo } from '../theme/panel'
 import type { ReminderFields } from '../core/reminders'
@@ -21,6 +21,7 @@ import type {
   ReminderRow,
   Ref,
   Row,
+  Status,
 } from '../core/types'
 import { AppList, type ListFeed } from './AppList'
 import { AppSwitcher } from './AppsMenu'
@@ -32,7 +33,7 @@ import { KnowledgeOpen, NewSpaceFromTab } from './KnowledgePage'
 import { MailOpen, MailRows, MailSearch } from './MailApp'
 import { MailConnect } from './MailConnect'
 import { DraftOpen, DraftRows } from './MailDrafts'
-import { ReminderRows } from './RemindersApp'
+import { ReminderAlerts, ReminderRows } from './RemindersApp'
 import type { SpaceChanges } from './SpacesApp'
 
 /**
@@ -43,6 +44,7 @@ export type RowWait = (ref: Ref) => { onGoTo: (() => void) | null } | null
 
 interface Props {
   look: Look
+  alertStatus?: Status
   /** The list's name (`listName`). */
   name: string
   /** The list's rows, the same array until they change. */
@@ -103,7 +105,7 @@ interface Props {
   /** Corrects or erases the memory open by hand, answered with how it was taken. */
   onChange: (action: 'correct' | 'erase', text?: string) => Promise<ChangeOutcome>
   /** Edits, deletes or sends a draft by hand (the one open, or one in the conversation open), answered with how it was taken. */
-  onDraft: (draft: OpenDraft, action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
+  onDraft: (draft: OpenDraft, action: DraftAction, fields?: DraftFields) => Promise<ChangeOutcome>
   /** Set by the draft open while its form holds changes not saved: leaving asks first. */
   leavingRef: RefObject<Leaving | null>
   /** A file is being added to Knowledge (`onAddFile`): its control is busy. */
@@ -131,6 +133,7 @@ interface Props {
  */
 export function AppShell({
   look,
+  alertStatus,
   name,
   rows,
   rowsIn,
@@ -299,7 +302,7 @@ export function AppShell({
     case 'reminders':
       body = (
         // The rows say themselves when there are none: a row ticked off stays a moment first.
-        <AppList {...list} empty={null}>
+        <AppList {...list} lead={<ReminderAlerts data={alertStatus} />} empty={null}>
           {rowsIn && (
             <ReminderRows
               rows={rows as ReminderRow[]}
@@ -316,7 +319,15 @@ export function AppShell({
       break
     case 'calendar':
       body = (
-        <AppList {...list} empty={none ? 'Nothing on.' : null}>
+        <AppList
+          {...list}
+          lead={
+            <p className="shrink-0 px-5 text-meta text-ink-muted @max-[32rem]:px-3.5">
+              Saved in Splash. No external calendar sync.
+            </p>
+          }
+          empty={none ? 'Nothing on.' : null}
+        >
           {rowsIn && <CalendarRows rows={rows as CalendarRow[]} name={name} wait={wait} onEdit={onEvent} />}
         </AppList>
       )

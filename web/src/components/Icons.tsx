@@ -19,6 +19,14 @@ export function Glyph({ shown, children }: { shown: boolean; children: ReactNode
   )
 }
 
+export function TodayIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+      <path d="M1.5 11h13M5 14h6M8 2v1.5M2.7 4l1 1m9.6-1-1 1M4 11a4 4 0 0 1 8 0" />
+    </svg>
+  )
+}
+
 export function PlusIcon() {
   return (
     <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">

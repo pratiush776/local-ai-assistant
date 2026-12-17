@@ -1,13 +1,13 @@
 import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useMatch, useNavigate } from 'react-router'
+import { Link, NavLink, useMatch, useNavigate } from 'react-router'
 import { chatTitle, groupThreads } from '../core/time'
 import type { AppId, ThreadSummary } from '../core/types'
 import { threadsQuery, useAnswering, usePendingMessage, useServices } from '../services'
 import { choosePanel, CLOSE_CHATS_ID, handFocusTo, OPEN_CHATS_ID, ROW_HOVER } from '../theme/panel'
 import { AppsMenu } from './AppsMenu'
 import { ChatMenu } from './ChatMenu'
-import { LockIcon, PanelIcon, PlusIcon } from './Icons'
+import { LockIcon, PanelIcon, PlusIcon, TodayIcon } from './Icons'
 import { SettingsButton } from './Settings'
 import { Wordmark } from './Wordmark'
 
@@ -73,6 +73,15 @@ export function ChatsPanel({ variant, extra, onChoose, onOpenApp }: Props) {
           <PlusIcon />
           New chat
         </button>
+        <NavLink
+          to="/today"
+          state={{ threadId: openId }}
+          onClick={onChoose}
+          className={`flex items-center gap-2 rounded-row px-3 font-medium hover:text-ink-muted ${ROW_HOVER} aria-[current=page]:bg-tint aria-[current=page]:font-semibold ${rowSize}`}
+        >
+          <TodayIcon />
+          Today
+        </NavLink>
         <AppsMenu
           size={rowSize}
           sheet={sheet}
@@ -108,7 +117,7 @@ export function ChatsPanel({ variant, extra, onChoose, onOpenApp }: Props) {
       <div className="mt-6 flex items-center justify-between gap-2 pl-3">
         <div className="flex items-center gap-2 text-meta text-ink-muted">
           <LockIcon />
-          Private, on this Mac
+          Chats on this Mac
         </div>
         <SettingsButton />
       </div>

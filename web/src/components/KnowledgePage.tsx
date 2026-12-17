@@ -99,7 +99,9 @@ interface OpenProps {
  */
 export function KnowledgeOpen({ steps, open, failure, arriving, onFollow, onOpenChat, onChange, spaces }: OpenProps) {
   const [screens, setScreens] = useState<ScreenKind[]>([])
-  const [placing, setPlacing] = useState<Ref[]>([])
+  // A background refresh can change the open item while the person is choosing.
+  // Keep both the original set and the ticks through refreshes and New space.
+  const [placing, setPlacing] = useState<{ before: Ref[]; ticked: Ref[] }>({ before: [], ticked: [] })
   // What a screen closed by the backend's answer said (a space changed meanwhile), for the page's foot.
   const [closedLine, setClosedLine] = useState<string | null>(null)
   const screen = screens.at(-1) ?? null
@@ -114,7 +116,10 @@ export function KnowledgeOpen({ steps, open, failure, arriving, onFollow, onOpen
   }, [arriving, drawn])
 
   function show(kind: ScreenKind) {
-    if (kind === 'spaces' && open) setPlacing(spacesHolding(open))
+    if (kind === 'spaces' && open) {
+      const before = spacesHolding(open)
+      setPlacing({ before, ticked: before })
+    }
     setClosedLine(null)
     setScreens((now) => [...now, kind])
   }
@@ -169,11 +174,15 @@ export function KnowledgeOpen({ steps, open, failure, arriving, onFollow, onOpen
         body = spaces && (
           <SpacesFor
             thing={open}
-            ticked={placing}
-            onTick={setPlacing}
+            start={placing.before}
+            ticked={placing.ticked}
+            onTick={(ticked) => setPlacing((now) => ({ ...now, ticked }))}
             spaces={spaces}
             onMake={() => show('make')}
-            onClose={back}
+            onClose={(line) => {
+              setClosedLine(line ?? null)
+              back()
+            }}
           />
         )
         break
@@ -185,7 +194,7 @@ export function KnowledgeOpen({ steps, open, failure, arriving, onFollow, onOpen
               const outcome = await spaces.make(fields)
               if (outcome.done) {
                 const made = 'made' in outcome ? outcome.made : undefined
-                if (made !== undefined) setPlacing((now) => [...now, made])
+                if (made !== undefined) setPlacing((now) => ({ ...now, ticked: [...now.ticked, made] }))
                 back()
               }
               return outcome

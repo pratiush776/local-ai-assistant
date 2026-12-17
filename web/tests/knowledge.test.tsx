@@ -1,4 +1,4 @@
-import { QueryClient, type InfiniteData } from '@tanstack/react-query'
+import { QueryClient, QueryObserver, type InfiniteData } from '@tanstack/react-query'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ListFeed } from '../src/components/AppList'
@@ -489,6 +489,37 @@ describe('a memory changed by hand', () => {
     expect(ids(keys.mail)).toEqual(['person-1', 'memory-6', 'memory-7'])
     expect(queryClient.getQueryState(keys.erased)).toBeUndefined()
     expect(stale(keys.mark)).toBe(true)
+  })
+
+  it.each([
+    { change: 'correction', kind: 'memory', erased: false },
+    { change: 'erasure', kind: 'memory', erased: true },
+    { change: 'Space change', kind: 'space', erased: false },
+  ])('drops old findings before rechecking Today after a $change', async ({ kind, erased }) => {
+    const { queryClient } = kept()
+    const queryKey = ['day', 0]
+    queryClient.setQueryData(queryKey, { morning: { findings: [{ summary: 'Withdrawn' }] } })
+    const current = { morning: { findings: [] } }
+    const read = vi.fn(async () => current)
+    const day = new QueryObserver(queryClient, { queryKey, queryFn: read, staleTime: Infinity })
+    const stop = day.subscribe(() => {})
+    try {
+      const pending = knowledgeChanged(queryClient, APPS, [{ kind, id: '6' }], erased)
+      expect(queryClient.getQueryData(queryKey)).toBeUndefined()
+      await pending
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(queryClient.getQueryData(queryKey)).toEqual(current)
+    } finally {
+      stop()
+    }
+  })
+
+  it('keeps an ordinary day planner open during a Knowledge change', async () => {
+    const { queryClient } = kept()
+    const planner = { revision: 3, proposal: null }
+    queryClient.setQueryData(['day', 0], planner)
+    await knowledgeChanged(queryClient, APPS, [memory('memory-6')], true)
+    expect(queryClient.getQueryData(['day', 0])).toBe(planner)
   })
 })
 

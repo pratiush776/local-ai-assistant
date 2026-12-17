@@ -6,9 +6,8 @@ Reading and marking mail is not here: the mail tools (`find_emails`, `read_email
 (`mcp/shapers/gmail.py`), served by the user's Gmail server, or by the Gmail double
 over the demo mailbox until one is connected (`mcp/demo.py`).
 
-The assistant never sends. It writes drafts the user reads and sends themselves. Writing
-a draft is not sending, so it asks for no approval; deleting one destroys the user's data,
-so it does. A draft is stored in the `drafts` table (see `store.init_db`). Mail shows the drafts on a
+The assistant asks before saving, changing or deleting a draft. Only the user can
+send it. Drafts live in the `drafts` table (see `store.init_db`). Mail shows them on a
 tab of their own, where the person edits or deletes one by hand (`assistant.mail_view`);
 a draft's ref there, and on the question asked before it is changed, is `draft_ref`.
 In a chat turn `list_drafts` shows that tab and tells the model how many, and
@@ -18,7 +17,7 @@ In a chat turn `list_drafts` shows that tab and tells the model how many, and
 from assistant import clock
 from assistant.agent import security
 from assistant.app_view import Ref
-from assistant.tools import store
+from assistant.tools import approval_guard, store
 from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, not_shown, turn
 
 SHOWN = 20  # the longest drafts list given back whole
@@ -67,7 +66,8 @@ def _row(draft_id):
         return None
     with store.connect() as conn:
         return conn.execute(
-            "SELECT id,recipient,subject,body,reply_to,changed FROM drafts WHERE id=?",
+            "SELECT id,recipient,subject,body,reply_to,changed,approval_version, "
+            "send_attempt IS NOT NULL AS sending FROM drafts WHERE id=?",
             (did,),
         ).fetchone()
 
@@ -77,6 +77,8 @@ def _existing(draft_id):
     row = _row(draft_id)
     if row is None:
         raise Failure(f"No draft with id {draft_id}.")
+    if row["sending"]:
+        raise Failure("Check the send of this draft in Mail before changing it.")
     return row
 
 
@@ -96,6 +98,24 @@ def drafts() -> list[dict]:
 def _check_draft(to: str, subject: str, body: str, reply_to: str | None = None) -> None:
     _address(to)
     _filled(subject, body)
+
+
+def _card_draft(args: dict) -> Card:
+    """Preview exactly the fields that would be saved, including the full body."""
+    recipient = _address(args["to"])
+    subject, body = _filled(args["subject"], args["body"])
+    link = _reply_link(recipient, subject, args.get("reply_to"))
+    approval_guard.bind("draft_email", None, recipient, subject, body, link)
+    return Card(
+        kind="draft",
+        title="Save this draft?",
+        action="Save draft",
+        rows=(Row("To", recipient), Row("Subject", subject), Row("Text", body)),
+        note="Only you can send it.",
+        done="Draft saved",
+        not_done="Draft not saved",
+        failed="Couldn't save the draft",
+    )
 
 
 def _shown(said: str, draft_id: int) -> str | ToolResult:
@@ -128,6 +148,7 @@ def _draft_email(
 ) -> str | ToolResult:
     recipient, (subject, body) = _address(to), _filled(subject, body)
     reply_to = _reply_link(recipient, subject, reply_to)
+    approval_guard.bind("draft_email", None, recipient, subject, body, reply_to)
     with store.connect() as conn:
         did = conn.execute(
             "INSERT INTO drafts (recipient,subject,body,reply_to,changed) "
@@ -144,9 +165,13 @@ def _draft_email(
 def block(row) -> str:
     """A stored draft as `list_drafts` gives it: its id, whom it is to, its subject and
     the day it was changed, then its text."""
+    return _draft_header(row) + row["body"]
+
+
+def _draft_header(row) -> str:
     return (
         f"#{row['id']} · {_head(row['recipient'], row['subject'])} · "
-        f"changed {str(row['changed'])[:10]}\n{row['body']}"
+        f"changed {str(row['changed'])[:10]}\n"
     )
 
 
@@ -184,6 +209,12 @@ def _change(
     new_subject = row["subject"]
     new_body = row["body"]
     if subject is not None or body is not None:
+        # A model can echo the exact list heading along with its revision.
+        # Remove only our own prefix, before both preview and approval binding.
+        if isinstance(body, str) and body.lstrip().startswith(f"#{row['id']} · "):
+            header = _draft_header(row)
+            if not row["body"].startswith(header):
+                body = body.lstrip().removeprefix(header)
         new_subject, new_body = _filled(
             subject if subject is not None else row["subject"],
             body if body is not None else row["body"],
@@ -213,10 +244,8 @@ def _check_update(
     _change(draft_id, to, subject, body)
 
 
-def _update_draft(
-    draft_id, to: str | None = None, subject: str | None = None, body: str | None = None
-) -> str | ToolResult:
-    row, columns, changes = _change(draft_id, to, subject, body)
+def _bind_update(row, columns: dict) -> None:
+    """Resolve the reply thread for the preview and again before writing."""
     if "recipient" in columns:  # a reply to one person is not a reply to another
         columns["reply_to"] = _reply_link(
             columns["recipient"], columns.get("subject", row["subject"]), None
@@ -225,11 +254,29 @@ def _update_draft(
         columns["reply_to"] = _kept_link(
             columns.get("reply_to", row["reply_to"]), columns["subject"]
         )
+    approval_guard.bind(
+        "update_draft",
+        row,
+        *(
+            columns.get(key, row[key])
+            for key in ("recipient", "subject", "body", "reply_to")
+        ),
+    )
+
+
+def _update_draft(
+    draft_id, to: str | None = None, subject: str | None = None, body: str | None = None
+) -> str | ToolResult:
+    row, columns, changes = _change(draft_id, to, subject, body)
+    _bind_update(row, columns)
     with store.connect() as conn:
-        conn.execute(
-            f"UPDATE drafts SET {', '.join(f'{c}=?' for c in columns)} WHERE id=?",
-            [*columns.values(), row["id"]],
-        )
+        written = conn.execute(
+            f"UPDATE drafts SET {', '.join(f'{c}=?' for c in columns)} "
+            "WHERE id=? AND approval_version=? AND send_attempt IS NULL",
+            [*columns.values(), row["id"], row["approval_version"]],
+        ).rowcount
+        if not written:
+            raise Failure("The draft changed or is being sent. Check it in Mail.")
     now = {**dict(row), **columns}
     said = (
         f"Draft #{row['id']} changed ({', '.join(changes)}), not sent. "
@@ -244,6 +291,8 @@ def _card_update(args: dict) -> Card:
     row, columns, _ = _change(
         args.get("draft_id"), args.get("to"), args.get("subject"), args.get("body")
     )
+
+    _bind_update(row, columns)
 
     def shown(label: str, column: str) -> Row:
         was = row[column] if column in columns else None
@@ -277,6 +326,7 @@ def _card_delete(args: dict) -> Card:
     """The question before a draft is deleted: whom it is to, and its subject; a yes acts
     on that draft (`refs`)."""
     row = _existing(args.get("draft_id"))
+    approval_guard.bind("delete_draft", row)
     return Card(
         kind="draft",
         title="Delete this draft?",
@@ -292,8 +342,14 @@ def _card_delete(args: dict) -> Card:
 
 def _delete_draft(draft_id) -> str:
     row = _existing(draft_id)
+    approval_guard.bind("delete_draft", row)
     with store.connect() as conn:
-        conn.execute("DELETE FROM drafts WHERE id=?", (row["id"],))
+        deleted = conn.execute(
+            "DELETE FROM drafts WHERE id=? AND approval_version=? AND send_attempt IS NULL",
+            (row["id"], row["approval_version"]),
+        ).rowcount
+        if not deleted:
+            raise Failure("The draft changed or is being sent. Check it in Mail.")
     return f"Deleted draft #{row['id']} ({_head(row['recipient'], row['subject'])})."
 
 
@@ -327,7 +383,7 @@ draft_email = Tool(
         "required": ["to", "subject", "body"],
     },
     run=_draft_email,
-    asks=False,
+    card=_card_draft,
     check=_check_draft,
 )
 
@@ -339,9 +395,6 @@ list_drafts = Tool(
     asks=False,
 )
 
-# It overwrites: the old recipient, subject or text is gone once it runs. It asks for
-# no approval in a clean turn, but `destroys` makes the loop ask — with the warning —
-# in a turn that has read text written by others.
 update_draft = Tool(
     name="update_draft",
     description="Change a draft's recipient, subject or text. Give only what changes. "
@@ -358,7 +411,6 @@ update_draft = Tool(
         "required": ["draft_id"],
     },
     run=_update_draft,
-    asks=False,
     destroys=True,
     card=_card_update,
     check=_check_update,

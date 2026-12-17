@@ -219,6 +219,21 @@ describe('a draft open', () => {
     expect(mail(ROWS, look.open, OPEN)).toContain('id="draft-send"')
   })
 
+  it('keeps the message visible and hides unsafe actions until a send is resolved', () => {
+    const active = opened({ ...OPEN, sending: true })
+    const uncertain = opened({ ...OPEN, unconfirmed: 'private-attempt' })
+    for (const html of [active, uncertain]) {
+      expect(html).toContain(OPEN.to)
+      expect(html).not.toContain('id="draft-send"')
+      expect(html).not.toContain('id="draft-edit"')
+      expect(html).not.toContain('id="draft-delete"')
+      expect(html).not.toContain('private-attempt')
+    }
+    expect(active).toContain('Check again')
+    expect(active).not.toContain('I checked Sent')
+    expect(uncertain).toContain('I checked Sent')
+  })
+
   it('says a reply whose email the copy does not hold is a reply, and says nothing of one that is not', () => {
     expect(opened({ ...OPEN, reply: { ref: mailRef('m1'), subject: null } })).toContain('A reply to an email')
     expect(opened({ ...OPEN, reply: null, subject: 'Hiking' })).not.toContain('A reply')
@@ -400,15 +415,18 @@ describe("a draft's foot", () => {
     expect(run([{ type: 'cancel' }], open)).toEqual(FOOT_AT_START)
   })
 
-  it('keeps the form with the line of a refusal about a field; closes on its own fields, and on a draft changed meanwhile', () => {
+  it('keeps unsaved fields after a refusal or concurrent edit and closes on unchanged values', () => {
     const saving = run([{ type: 'correct', text: fields }, { type: 'send' }])
     const refused = footAfter(saving, { type: 'answer', outcome: refusedDraft('edit', 'to') })
     expect(refused).toEqual({ mode: 'correcting', draft: fields, line: "That isn't an email address.", saving: false })
     expect(footAfter(saving, { type: 'answer', outcome: refusedDraft('edit', 'unchanged') })).toEqual(FOOT_AT_START)
     expect(footAfter(saving, { type: 'answer', outcome: refusedDraft('edit', 'changed') })).toEqual({
-      mode: 'actions',
-      line: 'This draft just changed. Look at it again.',
+      mode: 'correcting',
+      draft: fields,
+      line: 'This draft changed elsewhere. Copy your edits, then cancel and review the latest draft.',
+      saving: false,
     })
+    expect(refusedDraft('delete', 'changed')).toMatchObject({ close: true })
   })
 
   it('confirms a delete, and keeps the confirm with the line of a refusal', () => {

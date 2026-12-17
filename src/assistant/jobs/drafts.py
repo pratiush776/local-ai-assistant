@@ -50,7 +50,7 @@ def old_drafts(path: Path, *, now: datetime | None = None) -> list[sqlite3.Row]:
         try:
             rows = db.execute(
                 "SELECT id,recipient,subject,changed FROM drafts "
-                "WHERE asked = 0 ORDER BY changed ASC, id ASC"
+                "WHERE asked = 0 AND send_attempt IS NULL ORDER BY changed ASC, id ASC"
             ).fetchall()
         except sqlite3.OperationalError:
             return []  # no drafts table yet (fresh DB)
@@ -82,7 +82,8 @@ def run_old_drafts(
     # good even once this thread is cleaned up, and the sweep never proposes it twice.
     with closing(sqlite3.connect(path)) as db, db:
         db.executemany(
-            "UPDATE drafts SET asked = 1 WHERE id = ?", [(r["id"],) for r in old]
+            "UPDATE drafts SET asked = 1 WHERE id = ? AND send_attempt IS NULL",
+            [(r["id"],) for r in old],
         )
     thread_id = store.create_thread(
         title=f"Old drafts: {len(old)}", job_id=OLD_DRAFTS_JOB_ID, db_path=path

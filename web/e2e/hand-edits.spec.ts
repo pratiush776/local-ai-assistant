@@ -124,6 +124,7 @@ test('a draft edited by hand: the fields in place, saved; its quiet line in the 
   await expect(field(page, 'To')).toBeFocused()
   await expect(field(page, 'To')).toHaveValue('priya.shah@example.com')
   await expect(field(page, 'Subject')).toHaveValue('Garden plan for spring')
+  const originalBody = await field(page, 'Body').inputValue()
   await field(page, 'Subject').fill('Garden plan, at last')
   await field(page, 'Body').fill('Hi Priya,\n\nThe plan is in.\n\nSam')
   await button(page, 'Save').click()
@@ -137,7 +138,14 @@ test('a draft edited by hand: the fields in place, saved; its quiet line in the 
       id: 'draft-2',
       body: expect.objectContaining({
         action: 'edit',
-        fields: { to: 'priya.shah@example.com', subject: 'Garden plan, at last', body: 'Hi Priya,\n\nThe plan is in.\n\nSam' },
+        fields: {
+          to: 'priya.shah@example.com',
+          subject: 'Garden plan, at last',
+          body: 'Hi Priya,\n\nThe plan is in.\n\nSam',
+          before_to: 'priya.shah@example.com',
+          before_subject: 'Garden plan for spring',
+          before_body: originalBody,
+        },
       }),
     },
   ])
@@ -180,6 +188,38 @@ test('a send Gmail refused says so under the actions, and what Gmail said as a s
   // Gmail's words are for the person: on the page only in the island's line, no line of them in the chat.
   await expect(page.getByText(/Message rejected/)).toHaveCount(1)
   await expect(page.getByText(/Message rejected/)).toHaveText(/^Gmail said: /)
+})
+
+test('an uncertain send survives reopening and checking Sent never resends the draft', async ({ page }) => {
+  const id = await openChat(page)
+  const sent = actsSent(page)
+  const path = '**/v0/apps/mail/items/draft-2'
+  let uncertain = true
+  await page.route(path, async (route) => {
+    const response = await route.fetch()
+    const draft = await response.json()
+    await route.fulfill({ response, json: uncertain ? { ...draft, unconfirmed: 'attempt-1' } : draft })
+  })
+  await page.route(path + '/act', async (route) => {
+    const body = route.request().postDataJSON()
+    expect(body).toEqual({ action: 'acknowledge_send', text: 'attempt-1', thread_id: id })
+    uncertain = false
+    await route.fulfill({ json: { changed: [{ kind: 'draft', id: 'draft-2' }], line: null } })
+  })
+
+  await openDrafts(page)
+  await rows(page).nth(1).click()
+  const review = island(page).getByRole('button', { name: 'I checked Sent' })
+  await expect(review).toBeVisible()
+  await back(page).click()
+  await rows(page).nth(1).click()
+  await expect(review).toBeVisible()
+  await expect(page.locator('#draft-send')).toHaveCount(0)
+  expect(sent).toEqual([])
+  await review.click()
+  await expect(page.locator('#draft-send')).toBeVisible()
+  await expect(heading(page)).toHaveText('Garden plan for spring')
+  expect(sent).toHaveLength(1)
 })
 
 test("Gmail's own confirmation: Send goes at once, Gmail's question takes the foot with Cancel and Send; Cancel sends nothing, Send sends; nothing above the foot moves, and the question keeps the foot's size", async ({ page }) => {
@@ -796,4 +836,27 @@ test('screenshots: a reminder being edited, its delete confirm and the row confi
   await page.keyboard.press('Escape')
   await reminders(page).getByRole('button', { name: 'Delete "Call the dentist"', exact: true }).click()
   await shoot('reminder-row-delete-confirm')
+})
+
+
+test('a second window keeps its unsaved draft when the first saved a newer version', async ({ page, context }) => {
+  await openChat(page)
+  const other = await context.newPage()
+  await other.goto(page.url())
+  for (const tab of [page, other]) {
+    await openDrafts(tab)
+    await rows(tab).nth(1).click()
+    await expect(heading(tab)).toHaveText('Garden plan for spring')
+    await button(tab, 'Edit').click()
+  }
+  await field(other, 'Body').fill('Keep my unsaved changes.')
+  await field(page, 'Body').fill('Saved in the first window.')
+  await button(page, 'Save').click()
+  await expect(island(page).getByText('Saved in the first window.')).toBeVisible()
+  await button(other, 'Save').click()
+  await expect(island(other)).toContainText('This draft changed elsewhere.')
+  await expect(field(other, 'Body')).toHaveValue('Keep my unsaved changes.')
+  await button(other, 'Cancel').click()
+  await expect(island(other).getByText('Saved in the first window.')).toBeVisible()
+  await other.close()
 })

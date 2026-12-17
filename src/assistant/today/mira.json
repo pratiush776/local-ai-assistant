@@ -1,0 +1,170 @@
+{
+  "scenario": "mira-v1",
+  "fictional": true,
+  "time_zone": "America/New_York",
+  "local_date": "2026-12-16",
+  "profile": {
+    "id": "demo-mira",
+    "preferred_name": "Mira",
+    "name_source": "chat-name"
+  },
+  "spaces": [
+    {
+      "id": "school",
+      "name": "School",
+      "description": "Studio, coursework and exams"
+    },
+    {
+      "id": "music",
+      "name": "Music",
+      "description": "Playing guitar for fun"
+    }
+  ],
+  "messages": [
+    {
+      "id": "chat-name",
+      "thread": "tue",
+      "at": "2026-12-15T16:11:00",
+      "author": "owner",
+      "text": "Call me Mira. You can remember that."
+    },
+    {
+      "id": "chat-goal",
+      "thread": "tue",
+      "at": "2026-12-15T16:13:00",
+      "author": "owner",
+      "text": "I'd like help preparing for Friday's structures exam. Use my bridge notes. Offer me short practice sessions this week, but let me choose when."
+    },
+    {
+      "id": "chat-walk",
+      "thread": "tue",
+      "at": "2026-12-15T16:15:00",
+      "author": "owner",
+      "text": "I need ten minutes to walk to studio tomorrow."
+    },
+    {
+      "id": "chat-music",
+      "thread": "tue",
+      "at": "2026-12-15T19:08:00",
+      "author": "owner",
+      "text": "I play guitar to unwind. I'm working on switching from G to C. You can suggest that if I ask for something relaxing. Please don't turn it into a daily habit."
+    },
+    {
+      "id": "school-default",
+      "thread": "tue",
+      "author": "owner",
+      "at": "2026-12-15T20:05:00",
+      "text": "In School, help me stay on top of deadlines. Give me a heads-up when a good chance to prepare might slip by."
+    },
+    {
+      "id": "music-default",
+      "thread": "tue",
+      "author": "owner",
+      "at": "2026-12-15T20:06:00",
+      "text": "An occasional idea in Music is welcome. Keep guitar practice for when I ask to unwind, though."
+    }
+  ],
+  "calendar": [
+    {
+      "id": "studio",
+      "title": "Design studio",
+      "start": "2026-12-16T10:00:00",
+      "end": "2026-12-16T11:00:00",
+      "location": "West Hall 204"
+    },
+    {
+      "id": "exam",
+      "title": "Structures exam",
+      "start": "2026-12-18T09:00:00",
+      "end": "2026-12-18T10:30:00",
+      "location": "West Hall 101"
+    }
+  ],
+  "reminders": [
+    {
+      "id": "library",
+      "text": "Renew the library book",
+      "due": "2026-12-16T17:00:00",
+      "done": false
+    }
+  ],
+  "mail": [
+    {
+      "id": "room",
+      "received": "2026-12-16T06:40:00",
+      "from": "studio@example.invalid",
+      "subject": "Room update for Wednesday",
+      "body": "Today's 10 am Design studio will meet in West Hall 210 instead of 204. Same building and time."
+    },
+    {
+      "id": "sale",
+      "received": "2026-12-16T07:03:00",
+      "from": "supplies@example.invalid",
+      "subject": "Last chance before noon",
+      "body": "Get ten percent off selected sketchbooks this morning."
+    }
+  ],
+  "knowledge": [
+    {
+      "id": "bridge-notes",
+      "kind": "file",
+      "title": "Bridge notes",
+      "updated": "2026-12-15T15:00:00",
+      "passages": [
+        {
+          "id": "p1",
+          "text": "In our paper bridge model the top edge of the beam shortened under the middle load. The bottom edge stretched. We labelled those compression and tension."
+        },
+        {
+          "id": "p2",
+          "text": "In the second demonstration, our rectangular frame changed shape under a sideways push. Adding a diagonal brace divided it into triangles and reduced the movement."
+        }
+      ]
+    },
+    {
+      "id": "prepare-exam",
+      "kind": "goal",
+      "source": "chat-goal",
+      "event": "exam",
+      "until": "2026-12-18T09:00:00"
+    },
+    {
+      "id": "walk-time",
+      "kind": "constraint",
+      "source": "chat-walk",
+      "event": "studio",
+      "minutes": 10,
+      "applies_on": "2026-12-16"
+    },
+    {
+      "id": "guitar",
+      "kind": "interest",
+      "source": "chat-music",
+      "use": "when_asked_for_relaxation"
+    }
+  ],
+  "owner_approved_links": [
+    {
+      "space": "school",
+      "item": "prepare-exam"
+    },
+    {
+      "space": "school",
+      "item": "bridge-notes"
+    },
+    {
+      "space": "music",
+      "item": "guitar"
+    }
+  ],
+  "mail_available": true,
+  "updates": [
+    {
+      "mail": "room",
+      "event": "studio",
+      "field": "location",
+      "old": "West Hall 204",
+      "new": "West Hall 210"
+    }
+  ]
+}

@@ -197,6 +197,38 @@ def test_a_list_is_shaped_to_be_read_on(text, spoken):
     assert voice.clean_for_speech(spoken) == spoken  # idempotent
 
 
+@pytest.mark.parametrize(
+    ("display", "spoken"),
+    [
+        ("2:10 PM.", "2:10 PM."),
+        ("9:45 AM to 10:25 AM.", "9:45 AM to 10:25 AM."),
+        ("2:15 to 3:20 PM.", "2:15 to 3:20 PM."),
+        ("9:45–10:25 AM.", "9:45 to 10:25 AM."),
+        ("11:35 AM — 1:05 PM.", "11:35 AM to one oh five PM."),
+        ("02:15–03:20 PM.", "2:15 to 03:20 PM."),
+        ("14:45-16:10.", "2:45 p.m. to 4:10 p.m."),
+        ("3–4 PM.", "3 to 4 PM."),
+        ("Walk 10–15 miles.", "Walk 10–15 miles."),
+        ("11:30 to 1:00 p.m.", "11:30 to 1:00 p.m."),
+        ("02:10 PM.", "02:10 PM."),
+        ("08:20 a.m.", "08:20 a.m."),
+        ("12:05 p.m.", "twelve oh five p.m."),
+        ("1:01PM.", "one oh one PM."),
+        ("09:04 AM.", "nine oh four AM."),
+        ("17:06.", "five oh six p.m."),
+        ("00:09.", "twelve oh nine a.m."),
+        ("The clip lasts 2:05.", "The clip lasts 2:05."),
+        ("00:00.", "12 a.m."),
+        ("08:20.", "8:20 a.m."),
+        ("17:00.", "5 p.m."),
+        ("21:15 today.", "9:15 p.m. today."),
+    ],
+)
+def test_speaking_a_time_keeps_one_correct_period(display, spoken):
+    assert voice.clean_for_speech(display) == spoken
+    assert voice.clean_for_speech(spoken) == spoken
+
+
 def test_a_numbered_list_has_no_number_as_a_sentence():
     text = "1. Otters are the only aquatic mammal.\n2. They hold hands."
     said = voice.sentences(voice.clean_for_speech(text))

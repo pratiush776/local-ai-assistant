@@ -1,0 +1,67 @@
+{
+  "goal": {
+    "id": "r7",
+    "approved": true,
+    "handled": false,
+    "published": "2026-12-15T16:40:00",
+    "text": "I need printed portfolio boards for Design critique. I usually use Campus Print. My files will be ready Wednesday at 11:30 AM."
+  },
+  "notices": [
+    {
+      "id": "b1",
+      "provider": "Campus Print",
+      "published": "2026-12-14T14:00:00",
+      "official": true,
+      "approved": true,
+      "text": "For printed portfolio boards, submit by Wednesday at 4 PM. Ready by Thursday at 9 AM."
+    },
+    {
+      "id": "b8",
+      "provider": "West End",
+      "published": "2026-12-15T10:00:00",
+      "approved": true,
+      "official": true,
+      "text": "For bound journals, submit by Wednesday at 5 PM. Ready by Thursday at 8 AM."
+    },
+    {
+      "id": "b2",
+      "provider": "Northside",
+      "published": "2026-12-15T15:00:00",
+      "approved": true,
+      "official": true,
+      "text": "For printed portfolio boards, send files by Wednesday at 3 PM. Ready by Wednesday at 4:30 PM."
+    },
+    {
+      "id": "b9",
+      "provider": "Campus Print",
+      "published": "2026-12-16T06:30:00",
+      "official": true,
+      "approved": true,
+      "text": "Revised hours. For printed portfolio boards, submit by Wednesday at 10 AM. Ready by Wednesday at 4 PM."
+    },
+    {
+      "id": "b4",
+      "provider": "Oak Lane",
+      "published": "2026-12-16T07:30:00",
+      "approved": true,
+      "official": false,
+      "text": "Someone said printed portfolio boards could be ordered by Wednesday at 6 PM. Ready by Wednesday at 8 PM."
+    },
+    {
+      "id": "b6",
+      "provider": "Private supplier",
+      "published": "2026-12-16T08:00:00",
+      "approved": false,
+      "official": true,
+      "text": "For printed portfolio boards, submit by Wednesday at 7 PM. Ready by Wednesday at 9 PM."
+    },
+    {
+      "id": "b3",
+      "provider": "Northside",
+      "published": "2026-12-16T09:10:00",
+      "approved": true,
+      "official": true,
+      "text": "New cutoff for printed portfolio boards. Send files by Wednesday at 1 PM. Ready by Wednesday at 4 PM."
+    }
+  ]
+}

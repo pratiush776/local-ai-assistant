@@ -114,6 +114,7 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
             "CREATE INDEX IF NOT EXISTS idx_erased_memories_thread "
             "ON erased_memories(thread_id)"
         )
+        db.commit()  # finish any legacy migration before a guarded insert
         yield db
 
 
@@ -183,6 +184,7 @@ def _save(
     points_to=None,
     date: str | None = None,
     mark: bool = False,
+    expected_doc: tuple[str, str] | None = None,
 ) -> int | None:
     """Insert the memory (`target` None), or put it in `target`'s place while the row
     is still that version and older. With `mark`, a correction that took effect leaves,
@@ -193,6 +195,29 @@ def _save(
     entry_date = date or source_time  # default: the date it was observed
     with _connect(path) as db:
         if target is None:
+            # A memory can be erased or its source removed while the embedding
+            # or reconciliation call runs. Re-check under the SQLite write lock.
+            chat = _chat_of(source_trace_id)
+            if chat or expected_doc:
+                db.execute("BEGIN IMMEDIATE")
+            if (
+                chat
+                and db.execute(
+                    "SELECT 1 FROM erased_memories WHERE thread_id = ? "
+                    "AND vec_distance_cosine(embedding, ?) <= ? LIMIT 1",
+                    (chat, embedding, ERASED_NEAR_DISTANCE),
+                ).fetchone()
+            ):
+                return None
+            if (
+                expected_doc
+                and not db.execute(
+                    "SELECT 1 FROM documents WHERE doc_id = ? AND blob_key = ? "
+                    "AND status = 'active'",
+                    expected_doc,
+                ).fetchone()
+            ):
+                return None
             cursor = db.execute(
                 """
                 INSERT INTO memories
@@ -314,8 +339,8 @@ def consolidate(
         candidate, similar, observed_at=observed_at, model=model, lane=lane
     )
     if decision.action == "ADD":
-        _save(path, essence, vector, observed_at, source_trace_id, None)
-        return "ADD"
+        wrote = _save(path, essence, vector, observed_at, source_trace_id, None)
+        return "ADD" if wrote is not None else "NOOP"
     if decision.action == "UPDATE":
         target = next((r for r in similar if r.id == decision.target_id), None)
         if target is not None:
@@ -335,6 +360,7 @@ def index_document(
     *,
     date: str | None = None,
     source_trace_id: str | None = None,
+    expected_blob: str | None = None,
     path: Path = APP_DB_PATH,
 ) -> int | None:
     """Write an L2 pointer indexing a filed document: essence = its title, scope =
@@ -345,14 +371,19 @@ def index_document(
     title = (title or "").strip()
     if not title:
         return None  # nothing to index on yet (titling produced no one-liner)
-    return add_entry(
+    vector = sqlite_vec.serialize_float32(
+        embed([title], "search_document", lane="background")[0]
+    )
+    return _save(
+        path,
         title,
+        vector,
+        datetime.now(UTC),
+        source_trace_id or f"doc:{doc_id}",
+        None,
         points_to={doc_id},
         date=date or None,
-        observed_at=datetime.now(UTC),
-        source_trace_id=source_trace_id or f"doc:{doc_id}",
-        lane="background",  # indexing a filed document is an ingestion step
-        path=path,
+        expected_doc=(doc_id, expected_blob) if expected_blob else None,
     )
 
 
@@ -361,6 +392,7 @@ def extend_points_to(memory_id: int, doc_ids, *, path: Path = APP_DB_PATH) -> bo
     pointer, or grows an existing one). Pointer scopes merge rather than replace, so a
     second pointer for the same subject widens the first. Returns False if no such row."""
     with _connect(path) as db:
+        db.execute("BEGIN IMMEDIATE")
         row = db.execute(
             "SELECT points_to FROM memories WHERE id = ?", (memory_id,)
         ).fetchone()
@@ -483,7 +515,8 @@ def erase_memory(
 def forget_pointers(doc_id: str, *, path: Path = APP_DB_PATH) -> int:
     """Delete every memory that points at the document `doc_id` alone, overwritten in
     the file as `delete_memory` overwrites, with its links to spaces. A pointer that
-    also points at other documents is left as it is. Returns how many went."""
+    also points at other documents keeps its other links and its source history.
+    Returns how many went."""
     if not path.exists():
         return 0
     with _connect(path) as db:
@@ -494,22 +527,35 @@ def forget_pointers(doc_id: str, *, path: Path = APP_DB_PATH) -> int:
                 (_dump_points_to({doc_id}),),
             ).fetchall()
         ]
+        shared = db.execute(
+            "SELECT id, points_to FROM memories WHERE points_to IS NOT NULL "
+            "AND EXISTS (SELECT 1 FROM json_each(points_to) WHERE value = ?)",
+            (doc_id,),
+        ).fetchall()
+        for row in shared:
+            remaining = set(json.loads(row["points_to"])) - {doc_id}
+            db.execute(
+                "UPDATE memories SET points_to = ? WHERE id = ?",
+                (_dump_points_to(remaining), row["id"]),
+            )
         spaces.unlink(db, "memory", gone)
     return len(gone)
 
 
 def has_erased(thread_id: str, *, path: Path = APP_DB_PATH) -> bool:
     """Whether the person erased a memory that came from the chat `thread_id`."""
+    return last_erasure(thread_id, path=path) != 0
+
+
+def last_erasure(thread_id: str, *, path: Path = APP_DB_PATH) -> int:
+    """Latest mark on this chat, including corrections. Zero if never marked."""
     if not path.exists():
-        return False
+        return 0
     with _connect(path) as db:
-        return (
-            db.execute(
-                "SELECT 1 FROM erased_memories WHERE thread_id = ? LIMIT 1",
-                (thread_id,),
-            ).fetchone()
-            is not None
-        )
+        return db.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM erased_memories WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchone()[0]
 
 
 # How near (cosine distance between two "search_document" vectors) a takeaway from a

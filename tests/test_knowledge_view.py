@@ -27,7 +27,7 @@ from test_api_app import new_thread, read_thread, whole_turn
 from test_snapshot import reminders, rows
 
 from assistant import app_view, apps, knowledge_view
-from assistant.agent import snapshot
+from assistant.agent import security, snapshot
 from assistant.api import app as api
 from assistant.app_view import Ref
 from assistant.conversations import record
@@ -35,7 +35,8 @@ from assistant.conversations import store as conversations
 from assistant.ingest import blobs, documents, queue
 from assistant.memory import store as memory_store
 from assistant.people import store as people
-from assistant.tools import registry, store
+from assistant.spaces import store as spaces
+from assistant.tools import mail, registry, store
 from assistant.tools.tool import Card, Row, Tool
 
 db = test_api_app.db
@@ -1303,3 +1304,89 @@ def test_a_knowledge_screen_it_can_not_read_is_a_422(client, db, knowledge):
             json={"text": "hi", "client_id": "c1", "screen": bad},
         )
         assert (refused.status_code, refused.json()) == (422, {"error": "screen"})
+
+
+def test_linked_file_names_stay_inside_the_fence(db, knowledge):
+    doc = file(db, "outside-name.pdf")
+    pid = person(db, "Dana Whitfield")
+    mid = memory(db, "Dana Whitfield likes olives", source=f"doc:{doc}")
+    linked = memory(db, "Packing list", points_to=[doc])
+    health = spaces.make("Health", "", path=db)
+    spaces.file(health.id, "memory", str(mid), by="person", path=db)
+    clean = spaces.make("Empty", "", path=db)
+
+    def seen(ref, listed=False):
+        return snapshot.Snapshot(
+            "s_1",
+            "screen",
+            None,
+            "knowledge",
+            app_view.What("all", None, "all"),
+            ((ref, 1),) if listed else (),
+            None if listed else ref,
+        )
+
+    source = Ref("memory", f"memory-{mid}")
+    for screen in (
+        seen(source, listed=True),
+        seen(source),
+        seen(Ref("memory", f"memory-{linked}")),
+        seen(Ref("person", f"person-{pid}")),
+        seen(Ref("space", f"space-{health.id}")),
+    ):
+        rendered = snapshot.render(screen)
+        assert "outside-name.pdf" in rendered.text
+        assert rendered.text.index("<untrusted_content") < rendered.text.index(
+            "outside-name.pdf"
+        )
+        assert rendered.text.index("outside-name.pdf") < rendered.text.index(
+            "</untrusted_content id="
+        )
+        assert snapshot._reads(screen, rendered) == ["knowledge"]
+    own = seen(Ref("space", f"space-{clean.id}"))
+    assert not snapshot.render(own).outside_text
+
+
+def test_a_draft_after_opening_a_space_with_a_file_waits_with_a_warning(
+    client, db, knowledge, model_server
+):
+    doc = file(db, "meeting.pdf")
+    health = spaces.make("Health", "", path=db)
+    spaces.file(health.id, "file", doc, by="person", path=db)
+    thread_id = new_thread(client)
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call(
+                    "draft_email",
+                    {
+                        "to": "someone@example.org",
+                        "subject": "Meeting",
+                        "body": "Please join.",
+                    },
+                )
+            ]
+        )
+    )
+    screen = {
+        "app": "knowledge",
+        "what": {"tab": "spaces"},
+        "rows": [],
+        "open": {"kind": "space", "id": f"space-{health.id}"},
+    }
+    with client.stream(
+        "POST",
+        f"/v0/threads/{thread_id}/messages",
+        json={
+            "text": "What's in my Health space?",
+            "client_id": "c1",
+            "screen": screen,
+        },
+    ) as response:
+        assert response.status_code == 200
+        messages = list(test_api_app.parse(response))
+    assert messages[-1]["data"] == {"stopped": "needs_decision"}
+    card = messages[-2]["data"]
+    assert card["kind"] == "draft"
+    assert card["warning"] == security.TAINT_WARNINGS["file name"]
+    assert not mail.drafts()

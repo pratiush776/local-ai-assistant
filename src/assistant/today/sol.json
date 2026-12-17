@@ -1,0 +1,58 @@
+{
+  "morning": {
+    "scenario": "sol-v1",
+    "fictional": true,
+    "time_zone": "America/New_York",
+    "local_date": "2026-12-16",
+    "profile": {"id":"demo-sol","preferred_name":"Sol","name_source":"greeting"},
+    "messages": [
+      {"id":"greeting","thread":"swap","at":"2026-12-15T19:05:00","author":"owner","text":"Sol here. I work the late shift at the bowling alley. I help out at the clothing swap in the mornings. People keep bringing in coats missing exactly two buttons."}
+    ],
+    "spaces": [],
+    "knowledge": [],
+    "owner_approved_links": [],
+    "preferences": [],
+    "calendar": [
+      {"id":"rack","title":"Set up the coat rack","start":"2026-12-16T10:00:00","end":"2026-12-16T10:30:00","location":"Neighbourhood hall"},
+      {"id":"lunch","title":"Soup with Gran","start":"2026-12-16T12:30:00","end":"2026-12-16T13:30:00","location":"Park café"},
+      {"id":"shoes","title":"Cover the shoe counter","start":"2026-12-16T16:00:00","end":"2026-12-16T22:00:00","location":"Comet Lanes"}
+    ],
+    "reminders": [
+      {"text":"Bring the empty soup jars","due":"2026-12-16T12:00:00","done":false}
+    ],
+    "mail_available":false,
+    "mail":[],
+    "updates":[]
+  },
+  "week": {
+    "profile":"demo-sol",
+    "calendar":[
+      {"id":"hangers","title":"Collect the spare hangers","start":"2026-12-17T10:10:00","end":"2026-12-17T10:30:00","location":"Laundry"},
+      {"id":"swap","title":"Clothing swap","start":"2026-12-17T12:00:00","end":"2026-12-17T14:30:00","location":"Neighbourhood hall"},
+      {"id":"league","title":"League night check-in","start":"2026-12-17T17:00:00","end":"2026-12-17T21:00:00","location":"Comet Lanes"}
+    ]
+  },
+  "personal": {
+    "quiet_dates":[],
+    "events":[],
+    "goals":[
+      {"id":"buttons","author":"owner","approved":true,"invite":false,"available":"2026-12-15T19:10:00","until":"2026-12-17T12:00:00","text":"I want to sort a tray of buttons into matching pairs for the clothing swap. No reminders."}
+    ],
+    "notes":[
+      {"id":"pairs","space":"Mending tips","role":"technique","series":"pairing","minutes":8,"available":"2026-12-15T17:20:00","approved":true,"text":"Sort the buttons into pairs. Group the buttons in the tray by color. Line up each color from smallest to largest. Put matching pairs side by side. Why it helps: Two buttons the same size and color can save a coat."},
+      {"id":"blue-buttons","space":"Work table","role":"material","series":"stock","available":"2026-12-15T19:00:00","approved":true,"text":"On my table. My blue tray holds twelve loose buttons in two colors, ivory and black, in assorted sizes."},
+      {"id":"green-buttons","space":"Work table","role":"material","series":"stock","available":"2026-12-17T09:10:00","approved":true,"text":"On my table. My new green tray holds sixteen loose buttons in three colors, navy, tan and gold, in assorted sizes."}
+    ]
+  },
+  "projects": {
+    "goals":[
+      {"id":"tray","linked_idea":"personal-buttons","title":"Buttons for the clothing swap","author":"owner","approved":true,"available":"2026-12-15T19:12:00","until":"2026-12-17T12:00:00","text":"Two trays came in this week. Which tray of buttons did we agree I should sort for the clothing swap?"}
+    ],
+    "notes":[
+      {"id":"class","space":"Hall bookings","series":"class","approved":true,"available":"2026-12-15T15:15:00","text":"The sewing class is using the red tray of buttons to decorate bags on Friday."},
+      {"id":"blue","space":"Swap handover","series":"rota","approved":true,"available":"2026-12-15T18:55:00","text":"We agreed I should sort the blue tray of buttons for the clothing swap. The red tray belongs to the sewing class."},
+      {"id":"private","space":"Personal","series":"gifts","approved":false,"available":"2026-12-15T19:25:00","text":"Keep the pearl buttons from Gran in the silver tin."},
+      {"id":"green","space":"Swap handover","series":"rota","approved":true,"available":"2026-12-17T09:10:00","text":"Change of plan. We agreed I should sort the new green tray of buttons for the clothing swap instead of the blue tray. The green tray just arrived and still needs sorting."}
+    ]
+  }
+}

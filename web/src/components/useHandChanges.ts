@@ -14,6 +14,7 @@ import {
   refusedDraft,
   refusedSend,
   startsNewEmail,
+  type DraftAction,
   type DraftFields,
 } from '../core/mail'
 import { focusAfterEdit, focusAfterTick, refusedReminder, type ReminderFields } from '../core/reminders'
@@ -317,13 +318,18 @@ export function useHandChanges({
    * "Spaces"); how it was taken. Made, its one quiet line is drawn in the chat on the
    * screen, and Knowledge's lists and items are read again.
    */
-  async function fileMany(on: Ref, action: 'add' | 'spaces', items: Ref[]): Promise<ChangeOutcome> {
+  async function fileMany(on: Ref, action: 'add' | 'spaces', items: Ref[], before?: Ref[]): Promise<ChangeOutcome> {
     const ids = items.map((each) => each.id)
+    const original = before?.map((each) => each.id)
     let result: ActResult
     try {
-      result = await held(() => api.act('knowledge', on.id, action, threadId, undefined, undefined, ids), BUSY)
+      result = await held(() => api.act('knowledge', on.id, action, threadId, undefined, undefined, ids, original), BUSY)
     } catch (error) {
       const word = error instanceof ApiError ? error.error : null
+      if (action === 'spaces' && word === 'changed') {
+        await knowledgeChanged(queryClient, apps, [on, ...items], false)
+        return { done: false, line: 'Spaces changed elsewhere. Review them and try again.', close: true }
+      }
       if (word === 'changed' || word === 'not_found') void knowledgeChanged(queryClient, apps, [on, ...items], false)
       return refusedFiling(word)
     }
@@ -371,7 +377,7 @@ export function useHandChanges({
    */
   async function changeDraft(
     draft: OpenDraft,
-    action: 'edit' | 'delete' | 'send' | 'send_answer',
+    action: DraftAction | 'send_answer',
     fields?: DraftFields,
     answer?: { id: string; accept: boolean; choice?: number; keepalive?: boolean },
   ): Promise<ChangeOutcome> {
@@ -383,7 +389,17 @@ export function useHandChanges({
     const around = draft.reply ? [draft.reply.ref] : []
     let result: ActResult | SendResult
     try {
-      if (action === 'send_answer') {
+      if (action === 'check_send') {
+        await invalidateRefs(queryClient, apps, [ref, ...around])
+        return { done: true }
+      }
+      if (action === 'acknowledge_send') {
+        if (!draft.unconfirmed) return refused('changed')
+        result = await held(
+          () => api.act('mail', ref.id, action, threadId, draft.unconfirmed),
+          BUSY,
+        )
+      } else if (action === 'send_answer') {
         if (answer === undefined) return refused(null)
         // Sent as the page goes away is sent at once: nothing is left to wait.
         const sent = () => api.sendDraft(ref.id, threadId, { answer }, answer.keepalive)
@@ -398,7 +414,13 @@ export function useHandChanges({
       }
     } catch (error) {
       const word = error instanceof ApiError ? error.error : null
-      if (word === 'changed' || word === 'not_found') {
+      if (
+        word === 'changed' ||
+        word === 'not_found' ||
+        word === 'sending' ||
+        word === 'unconfirmed' ||
+        (word === null && action !== 'edit' && action !== 'delete')
+      ) {
         void invalidateRefs(queryClient, apps, [ref, ...around])
       }
       return refused(word, error instanceof ApiError ? error.detail : null)
@@ -409,6 +431,10 @@ export function useHandChanges({
     }
     if (result.kind === 'asks') return { done: false, line: null, close: false, asks: result.asks }
     drawHandLine(result)
+    if (action === 'acknowledge_send') {
+      await invalidateRefs(queryClient, apps, [ref, ...around])
+      return { done: true }
+    }
     if (action === 'edit') {
       await invalidateRefs(queryClient, apps, [...result.changed, ...around])
       // A new subject made it a new email: it leaves its conversation, as in Gmail. The focus
@@ -492,7 +518,7 @@ export function useHandChanges({
       change: changeSpace,
       file: fileInSpace,
       add: (space: Ref, things: Ref[]) => fileMany(space, 'add', things),
-      place: (thing: Ref, spaces: Ref[]) => fileMany(thing, 'spaces', spaces),
+      place: (thing: Ref, spaces: Ref[], before: Ref[]) => fileMany(thing, 'spaces', spaces, before),
       make: makeSpace,
     },
   }

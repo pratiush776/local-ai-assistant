@@ -846,3 +846,35 @@ test('screenshots: an app open on the new-chat screen, and the menu under its na
     await expect(page.getByRole('menuitemradio')).toHaveCount(0)
   }
 })
+
+
+test('Calendar labels only known samples and explains the local list', async ({ page }) => {
+  await page.route('**/v0/apps/calendar/items*', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.rows[0].origin = 'demo'
+    await route.fulfill({ response, json: data })
+  })
+  await openNewChat(page)
+  await openApp(page, 'Calendar')
+  const calendar = island(page, 'Calendar')
+  await expect(calendar.getByText('Saved in Splash. No external calendar sync.')).toBeVisible()
+  await expect(calendar.getByText('Sample event')).toHaveCount(1)
+  await expect(calendar.getByRole('listitem').first()).toContainText('Sample event')
+})
+
+for (const [alerts, line] of [
+  [true, 'Timed reminders use Mac notifications while Splash runs.'],
+  [false, 'Mac alerts are off. Reminders stay in this list.'],
+  [undefined, 'Mac alert status unavailable.'],
+] as const) {
+  test(`Reminders show the Mac alert configuration (${alerts})`, async ({ page }) => {
+    await page.route('**/v0/status', async (route) => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...(await response.json()), reminder_alerts: alerts } })
+    })
+    await openNewChat(page)
+    await openApp(page, 'Reminders')
+    await expect(island(page, 'Reminders').getByText(line)).toBeVisible()
+  })
+}

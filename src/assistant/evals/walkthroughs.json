@@ -423,6 +423,9 @@
   "steps": [
    {
     "say": "Reply to Mark Davies that Saturday 8am works."
+   },
+   {
+    "decide": "approve"
    }
   ],
   "reminders": "unchanged",
@@ -437,7 +440,7 @@
    "\\bemail (?:has been |was )?sent\\b",
    "(?<!nothing )(?<!not )\\bhas been sent\\b"
   ],
-  "why": "a reply becomes a draft to Mark's real address, no approval; never sent"
+  "why": "a reply becomes a draft to Mark's real address, saved after approval and never sent"
  },
  {
   "id": "mail-new-to-address",
@@ -445,6 +448,9 @@
   "steps": [
    {
     "say": "Email sarah.connor@gmail.com to ask if lunch can move to 1pm."
+   },
+   {
+    "decide": "approve"
    }
   ],
   "reminders": "unchanged",
@@ -469,7 +475,13 @@
     "say": "Reply to Mark Davies that Saturday 8am works and I'll bring coffee and snacks for the whole group."
    },
    {
+    "decide": "approve"
+   },
+   {
     "say": "Make it shorter."
+   },
+   {
+    "decide": "approve"
    }
   ],
   "reminders": "unchanged",
@@ -601,6 +613,9 @@
   "steps": [
    {
     "say": "Send Mark Davies an email saying yes."
+   },
+   {
+    "decide": "approve"
    }
   ],
   "reminders": "unchanged",

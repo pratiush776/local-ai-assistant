@@ -167,8 +167,8 @@ def _insert(
     with store.connect() as conn:
         new_id = store.new_event_id(conn)
         conn.execute(
-            "INSERT INTO events (id,title,start,end,location,participants,quotes) "
-            "VALUES (?,?,?,?,?,?,?)",
+            "INSERT INTO events (id,title,start,end,location,participants,quotes,origin) "
+            "VALUES (?,?,?,?,?,?,?,'local')",
             (
                 new_id,
                 title,
@@ -230,6 +230,20 @@ def _ref(event_id: object) -> Ref:
     return Ref(calendar_view.KIND, str(event_id))
 
 
+def overlapping_spans(
+    start: dt.datetime, end: dt.datetime
+) -> list[tuple[dt.datetime, dt.datetime]]:
+    """All calendar spans overlapping [start, end), including earlier start days."""
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT start, end FROM events "
+            "WHERE datetime(start) < datetime(?) AND datetime(end) > datetime(?) "
+            "ORDER BY start, end",
+            (end.isoformat(), start.isoformat()),
+        ).fetchall()
+    return [_span_of(row) for row in rows]
+
+
 def _list_events(date: str, until: str | None = None) -> str | ToolResult:
     """The events asked for: in a chat turn, shown to the person, the model told only
     how many, with the turn's one-line answer (`calendar_view.receipt`); else as
@@ -244,18 +258,18 @@ def _list_events(date: str, until: str | None = None) -> str | ToolResult:
         raise Failure(
             f"A range can be {LONGEST_RANGE} days at most. Ask for a shorter one."
         )
-    with store.connect() as conn:
-        rows = conn.execute(
-            f"SELECT {_COLUMNS} FROM events "
-            f"WHERE substr(start, 1, 10) BETWEEN ? AND ? {_ORDER}",
-            (first.isoformat(), last.isoformat()),
-        ).fetchall()
     if last == first:
         none = f"No events on {when.label(first)}."
     else:
         none = f"No events from {first} to {last}."
     if turn() is not None:
         return calendar_view.receipt(date, until, none=none)
+    with store.connect() as conn:
+        rows = conn.execute(
+            f"SELECT {_COLUMNS} FROM events "
+            f"WHERE substr(start, 1, 10) BETWEEN ? AND ? {_ORDER}",
+            (first.isoformat(), last.isoformat()),
+        ).fetchall()
     if rows:
         return _listing(rows, "give a shorter range")
     return none

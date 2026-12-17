@@ -1,0 +1,69 @@
+{
+  "morning": {
+    "scenario": "tavi-v1",
+    "fictional": true,
+    "time_zone": "America/New_York",
+    "local_date": "2026-12-16",
+    "profile": {"id":"demo-tavi","preferred_name":"Tavi","name_source":"m6bq"},
+    "messages": [
+      {"id":"m6bq","thread":"t19","at":"2026-12-15T16:42:00","author":"owner","text":"I'm Tavi. I run the seed swap at our library. My kitchen is a bit of a disaster right now, two different kinds of seeds everywhere."},
+      {"id":"m3fx","thread":"t19","at":"2026-12-15T16:48:00","author":"owner","text":"I need to pack six packets of bean seeds for the library swap. No reminders."},
+      {"id":"m8ak","thread":"t64","at":"2026-12-15T19:12:00","author":"owner","text":"My niece is coming round to count finches with me on Thursday. I want to fill both window bird feeders with sunflower seeds. No nudges, please."}
+    ],
+    "spaces": [],
+    "knowledge": [],
+    "owner_approved_links": [],
+    "preferences": [],
+    "calendar": [
+      {"id":"e6mj","title":"Furniture pickup","start":"2026-12-16T10:45:00","end":"2026-12-16T11:00:00","location":"Home"},
+      {"id":"e3tj","title":"Library desk shift","start":"2026-12-16T12:30:00","end":"2026-12-16T16:00:00","location":"East branch"},
+      {"id":"e9hk","title":"Mina’s play","start":"2026-12-16T18:30:00","end":"2026-12-16T19:30:00","location":"School hall"}
+    ],
+    "calendar_changes": [
+      {"event":"e6mj","received":"2026-12-16T09:15:00","start":"2026-12-16T09:31:00","end":"2026-12-16T09:43:00"}
+    ],
+    "reminders": [
+      {"text":"Take the returns to work","due":"2026-12-16T12:00:00","done":false}
+    ],
+    "mail_available":false,
+    "mail":[],
+    "updates":[]
+  },
+  "week": {
+    "profile":"demo-tavi",
+    "calendar":[
+      {"id":"e7fy","title":"Library seed swap","start":"2026-12-17T10:30:00","end":"2026-12-17T12:30:00","location":"East branch"},
+      {"id":"e1yt","title":"Count finches with Mina","start":"2026-12-17T16:00:00","end":"2026-12-17T16:30:00","location":"Home"}
+    ]
+  },
+  "personal": {
+    "discover_links":true,
+    "quiet_dates":[],
+    "events":[],
+    "goals":[
+      {"id":"v4ge","message_id":"m8ak","author":"owner","approved":true,"invite":false,"available":"2026-12-15T19:12:00","until":"2026-12-17T16:00:00","text":"I want to fill both window bird feeders with sunflower seeds. No nudges, please."},
+      {"id":"x9rk","message_id":"m3fx","author":"owner","approved":true,"invite":false,"available":"2026-12-15T16:48:00","until":"2026-12-17T10:30:00","text":"I need to pack six packets of bean seeds for the library swap. No reminders."}
+    ],
+    "notes":[
+      {"id":"s2yn","series":"q2y","space":"Shift notes","available":"2026-12-15T18:52:00","approved":true,"text":"Dee finished packing six packets of bean seeds for the school swap. She took them home in a biscuit tin."},
+      {"id":"r7jb","series":"y8h","space":"Kitchen","available":"2026-12-15T15:07:00","approved":true,"text":"I have a bag of sunflower seeds, a scoop and two clean, empty window bird feeders on the sill."},
+      {"id":"d9me","series":"p3n","space":"Weekend projects","minutes":25,"available":"2026-12-14T13:10:00","approved":true,"text":"Pack six bean seed packets. Sort the bean seeds into six piles of ten. Put each pile in a paper envelope. Write the variety and harvest year on each envelope in pencil. Why it helps: People at the swap can tell what they’re planting next spring."},
+      {"id":"n5ew","series":"t4k","space":"Kitchen","available":"2026-12-17T07:51:00","approved":true,"text":"I filled both window bird feeders with sunflower seeds before breakfast. A goldfinch has already found them."},
+      {"id":"b9ck","series":"k1m","space":"Moving house","minutes":12,"available":"2026-12-14T13:34:00","approved":true,"text":"Wrap the spare mugs. Fold a tea towel around each mug. Place the mugs upright in the box. Why it helps: The handles stay apart on the drive."},
+      {"id":"p3sv","series":"r5n","space":"Shift notes","available":"2026-12-15T18:34:00","approved":true,"text":"I found the envelopes, but I haven’t packed any of my six bean seed packets for the library swap yet."},
+      {"id":"w8mp","series":"e6d","space":"Moving house","available":"2026-12-15T19:58:00","approved":false,"text":"I gave away all the bean seeds for the library swap and packed the feeders in the red trunk."},
+      {"id":"g1hq","series":"d2v","space":"Kitchen","available":"2026-12-15T17:02:00","approved":true,"text":"I have sixty runner bean seeds from the 2026 harvest, six paper envelopes and a pencil in the kitchen drawer."},
+      {"id":"l7ra","series":"t4k","space":"Kitchen","available":"2026-12-15T19:30:00","approved":true,"text":"I washed both window bird feeders. I still have to fill them with sunflower seeds."},
+      {"id":"z4sw","series":"e9w","space":"Weekend projects","minutes":6,"available":"2026-12-14T11:28:00","approved":true,"text":"Fill two window bird feeders. Take the scoop from the bag of sunflower seeds. Put one scoop of sunflower seeds in each window bird feeder. Close both lids. Why it helps: Mina can watch the finches from the kitchen table."},
+      {"id":"h2qw","series":"k3c","space":"Kitchen","available":"2026-12-15T18:59:00","approved":true,"text":"I have a box, four spare mugs and a stack of tea towels next to the sink."}
+    ]
+  },
+  "projects": {
+    "discover_links":true,
+    "goals":[
+      {"id":"j6ak","title":"Bean seed packets","author":"owner","approved":true,"available":"2026-12-15T19:48:00","until":"2026-12-17T10:30:00","text":"Have I packed six packets of bean seeds for the library swap?"},
+      {"id":"a7wt","title":"Window bird feeders","author":"owner","approved":true,"available":"2026-12-15T19:39:00","until":"2026-12-17T16:00:00","text":"Have I filled both window bird feeders with sunflower seeds?"}
+    ],
+    "notes":[]
+  }
+}

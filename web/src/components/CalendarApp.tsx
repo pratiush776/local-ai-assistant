@@ -104,6 +104,7 @@ export function CalendarRows({
               <>
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <span className="wrap-break-word text-ink">{row.title}</span>
+                  {row.origin === 'demo' && <span className="text-meta text-ink-muted">Sample event</span>}
                   {dated && <span className="text-meta text-ink-muted tabular-nums">{row.when}</span>}
                   {row.where && <span className="text-meta wrap-break-word text-ink-muted">{row.where}</span>}
                   {row.invited_by && (

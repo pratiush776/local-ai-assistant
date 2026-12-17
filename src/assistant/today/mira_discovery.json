@@ -1,0 +1,64 @@
+{
+  "goals": [
+    {
+      "id": "strip",
+      "author": "owner",
+      "approved": true,
+      "invite": true,
+      "available": "2026-12-15T22:40:00",
+      "until": "2026-12-20T00:00:00",
+      "text": "I keep staring at a blank page. I’d love to draw a short comic about my morning commute."
+    },
+    {
+      "id": "miles",
+      "author": "owner",
+      "approved": true,
+      "invite": false,
+      "available": "2026-12-20T19:05:00",
+      "until": "2026-12-21T19:00:00",
+      "text": "I want to compare my commute by bike and on foot. Which one actually takes less time?"
+    }
+  ],
+  "notes": [
+    {
+      "id":"ride1", "space":"Street observations", "role":"material", "series":"trip",
+      "available":"2026-12-14T21:20:00", "approved":true,
+      "text":"Three moments from my bus ride. A hat blows off, a dog catches it, the driver applauds."
+    },
+    {
+      "id":"ride2", "space":"Street observations", "role":"material", "series":"trip",
+      "available":"2026-12-16T22:20:00", "approved":true,
+      "text":"Correction to the three moments from my bus ride. A glove falls, a terrier fetches it, the owner bows."
+    },
+    {
+      "id":"bus", "space":"Coursework", "role":"material", "series":"transit",
+      "available":"2026-12-14T21:15:00", "approved":true,
+      "text":"Commute survey for transport class. Morning bus routes, fares and passenger counts by stop."
+    },
+    {
+      "id":"private", "space":"Journal", "role":"material", "series":"private",
+      "available":"2026-12-15T19:00:00", "approved":false,
+      "text":"My private comic about a surprise on the bus ride home."
+    },
+    {
+      "id":"panels", "space":"Drawing workshop", "role":"technique", "series":"sequence", "minutes":12,
+      "available":"2026-12-12T17:10:00", "approved":true,
+      "text":"A three-panel comic. Pick three moments from a trip. Draw one rough frame for each moment, using stick figures. Check whether the ending makes sense without words. Why it helps: A setup, a surprise and a reaction give you a whole story before you have to worry about drawing details."
+    },
+    {
+      "id":"survey", "space":"Transport seminar", "role":"technique", "series":"transit-method", "minutes":25,
+      "available":"2026-12-15T11:40:00", "approved":true,
+      "text":"Morning commute survey. Group the stops by fare zone. Draw a graph of passenger counts."
+    },
+    {
+      "id":"bike", "space":"Outings", "role":"material", "series":"distance",
+      "available":"2026-12-20T18:05:00", "approved":true,
+      "text":"Commute by bike and on foot. I recorded the distances only. Bike path 3 miles, walk 2 miles."
+    },
+    {
+      "id":"times", "space":"Data club", "role":"technique", "series":"comparison", "minutes":10,
+      "available":"2026-12-20T18:15:00", "approved":true,
+      "text":"Compare commute times. Group the recorded minutes by travel mode. Find the typical ride and walking times."
+    }
+  ]
+}

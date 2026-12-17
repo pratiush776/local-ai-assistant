@@ -50,6 +50,7 @@ from assistant.app_view import (
     Ref,
     Unreachable,
     What,
+    opened_page,
     plain,
 )
 from assistant.context import builder
@@ -132,17 +133,17 @@ HAND_EDITS = {
     # (`{space}`, the change's second ref); a memory never by its text
     ("memory", "file"): "You added a memory to {space}.",
     ("person", "file"): "You added {name} to {space}.",
-    ("file", "file"): "You added {name} to {space}.",
+    ("file", "file"): "You added a file to {space}.",
     ("memory", "unfile"): "You took a memory out of {space}.",
     ("person", "unfile"): "You took {name} out of {space}.",
-    ("file", "unfile"): "You took {name} out of {space}.",
+    ("file", "unfile"): "You took a file out of {space}.",
     # several things filed into a space at once, by how many (`{n}`, the refs after the
     # space's); and the spaces of a thing set at once (one filing or one taking out
     # alone is told as that, `app_view.Told`)
     ("space", "add"): "You added {n} things to {name}.",
     ("memory", "spaces"): "You changed which spaces a memory is in.",
     ("person", "spaces"): "You changed which spaces {name} is in.",
-    ("file", "spaces"): "You changed which spaces {name} is in.",
+    ("file", "spaces"): "You changed which spaces a file is in.",
 }
 # An edit that renamed its item, by the kind of its item and the action: named as it was
 # (`{before}`) and as it is.
@@ -213,13 +214,17 @@ class Snapshot:
 @dataclass(frozen=True)
 class Rendered:
     """A snapshot as the model reads it in full (`render`): its `text`; whether that
-    holds text written by others (`outside_text`: a kind of `OUTSIDE_KINDS`, or a row
-    that is others' text, `Item.outside_text`, was rendered); the refs it was given
-    that are gone (`gone`), the model told so."""
+    carries outside words in the list or open item, and the refs that are gone.
+    Keep both sources so the approval warning matches what the model read."""
 
     text: str
-    outside_text: bool
+    rows_outside: bool
+    open_outside: bool
     gone: tuple[Ref, ...]
+
+    @property
+    def outside_text(self) -> bool:
+        return self.rows_outside or self.open_outside
 
 
 class NoScreen:
@@ -655,7 +660,7 @@ def render(snapshot: Snapshot) -> Rendered:
     except (Unreachable, NotConnected) as exc:
         log.warning("the rows of a %s snapshot could not be read: %r", words.name, exc)
         text = UNREADABLE.format(title=words.title, nouns=words.nouns)
-        return Rendered(text, False, ())
+        return Rendered(text, False, False, ())
     shown: list[tuple[int, Item]] = []
     gone: list[Ref] = []
     gone_lines: list[str] = []
@@ -667,9 +672,7 @@ def render(snapshot: Snapshot) -> Rendered:
         else:
             shown.append((pos, item))
     # rows of a kind of others' text, or one row that is (an invitation): fenced whole
-    outside = any(ref.kind in OUTSIDE_KINDS for ref, _ in snapshot.rows) or any(
-        item.outside_text for _, item in shown
-    )
+    outside = any(item.has_outside_text for _, item in shown)
     parts: list[str] = []
     if words.face is not None and not snapshot.rows and snapshot.open is None:
         # an app whose screen draws no list (Clock): its one line
@@ -690,10 +693,10 @@ def render(snapshot: Snapshot) -> Rendered:
             lines = "\n".join(f"{pos}. {item.line}" for pos, item in shown)
             parts.append(f"{head}\n{opening}{lines}{closing}\n{words.rows_tail}")
     parts += gone_lines
-    opened_text = None
+    open_outside = False
     if snapshot.open is not None:
-        opened_text = _opened_text(provider, snapshot.open)
-        if opened_text is None:
+        opened = _opened_text(provider, snapshot.open)
+        if opened is None:
             gone.append(snapshot.open)
             parts.append(GONE_OPEN.format(noun=words.noun))
         else:
@@ -703,14 +706,11 @@ def render(snapshot: Snapshot) -> Rendered:
                 if pos is not None and words.open_head
                 else OPEN_ALONE.format(noun=words.noun)
             )
-            out = snapshot.open.kind in OUTSIDE_KINDS
+            opened_text, open_outside = opened
             fence = words.open_tool or words.name
-            opening, closing = _fence(fence) if out else ("", "")
+            opening, closing = _fence(fence) if open_outside else ("", "")
             parts.append(f"{head}\n{opening}{opened_text}{closing}\n{words.open_tail}")
-    read_outside = (outside and bool(shown)) or (
-        opened_text is not None and snapshot.open.kind in OUTSIDE_KINDS
-    )
-    return Rendered("\n\n".join(parts), read_outside, tuple(gone))
+    return Rendered("\n\n".join(parts), outside, open_outside, tuple(gone))
 
 
 def _empty(provider, snapshot: Snapshot) -> bool:
@@ -732,7 +732,7 @@ def _empty(provider, snapshot: Snapshot) -> bool:
     return not listed.items
 
 
-def _opened_text(provider, ref: Ref) -> str | None:
+def _opened_text(provider, ref: Ref) -> tuple[str, bool] | None:
     """The open item's text as the model reads it, or None when it is gone (or can not
     be read, which is logged)."""
     try:
@@ -744,7 +744,8 @@ def _opened_text(provider, ref: Ref) -> str | None:
         return None
     if opened is None:
         return None
-    return str(opened.get("text", ""))
+    outside = ref.kind in OUTSIDE_KINDS or bool(opened.get("outside_text"))
+    return str(opened.get("text", "")), outside
 
 
 def line(snapshot: Snapshot) -> str:
@@ -772,10 +773,9 @@ def _reads(snapshot: Snapshot, rendered: Rendered) -> list[str]:
     if not rendered.outside_text or words is None:
         return []
     read = []
-    if any(ref not in rendered.gone for ref, _ in snapshot.rows):
+    if rendered.rows_outside:
         read.append(words.list_tool or words.name)
-    opened = snapshot.open is not None and snapshot.open not in rendered.gone
-    if opened and snapshot.open.kind in OUTSIDE_KINDS:
+    if rendered.open_outside:
         name = words.open_tool or words.name
         if name not in read:
             read.append(name)
@@ -916,7 +916,7 @@ def show(snapshot: Snapshot) -> Event:
             log.warning("an open %s could not be read: %r", snapshot.open.kind, exc)
             item = None
         if item is not None:
-            opened = {key: value for key, value in item.items() if key != "text"}
+            opened = opened_page(item)
     return Event("show", data=_page(snapshot, opened))
 
 

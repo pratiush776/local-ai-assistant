@@ -195,7 +195,7 @@ def test_adding_and_placing_take_the_write_lock_before_they_read(tmp_path, monke
     spaces.add(space.id, [("memory", "1")], by="person", path=path)
     assert said[0] == "BEGIN IMMEDIATE"
     said.clear()
-    spaces.place("memory", "2", [space.id], by="person", path=path)
+    spaces.place("memory", "2", [space.id], before=[], by="person", path=path)
     assert said[0] == "BEGIN IMMEDIATE"
 
 
@@ -223,7 +223,9 @@ def test_a_filing_that_lands_meanwhile_is_passed_over(tmp_path):
     )
     assert added == [("memory", "1")]
     meanwhile(moving.id)
-    into, out = spaces.place("memory", "2", [moving.id], by="person", path=path)
+    into, out = spaces.place(
+        "memory", "2", [moving.id], before=[health.id], by="person", path=path
+    )
     assert (into, out) == ([], [health.id])
     assert sorted(spaces.links(path=path)) == [
         (health.id, "memory", "1"),
@@ -408,7 +410,9 @@ def test_a_space_opened_shows_what_is_filed_people_then_memories_then_files(
     )
     # through the app, as the page reads it
     page = client.get(f"/v0/apps/knowledge/items/{health}").json()
-    assert page == {k: v for k, v in opened.items() if k != "text"}
+    assert page == {
+        k: v for k, v in opened.items() if k not in ("text", "outside_text")
+    }
 
 
 def test_a_space_with_nothing_filed_and_an_archived_one(client, db, knowledge):
@@ -746,8 +750,8 @@ def test_filing_and_taking_out_name_the_thing_and_the_space(
         ),
         (
             f"file-{doc}",
-            "You added 10K plan.pdf to Health.",
-            "You took 10K plan.pdf out of Health.",
+            "You added a file to Health.",
+            "You took a file out of Health.",
         ),
     ):
         kind = thing.partition("-")[0]
@@ -982,8 +986,15 @@ def test_a_things_spaces_are_set_at_once(client, db, knowledge, model_server):
     doc = file(db, "10K plan.pdf")
     thing = {"kind": "memory", "id": f"memory-{mid}"}
 
-    def placed(item, into):
-        answer = act(client, item, action="spaces", items=into, thread_id=thread_id)
+    def placed(item, into, before=()):
+        answer = act(
+            client,
+            item,
+            action="spaces",
+            items=into,
+            before=before,
+            thread_id=thread_id,
+        )
         assert answer.status_code == 200, answer.json()
         return answer.json()
 
@@ -992,7 +1003,7 @@ def test_a_things_spaces_are_set_at_once(client, db, knowledge, model_server):
         "changed": [thing, {"kind": "space", "id": health}],
         "line": "You added a memory to Health.",
     }
-    assert placed(f"memory-{mid}", []) == {
+    assert placed(f"memory-{mid}", [], [health]) == {
         "changed": [thing, {"kind": "space", "id": health}],
         "line": "You took a memory out of Health.",
     }
@@ -1005,7 +1016,7 @@ def test_a_things_spaces_are_set_at_once(client, db, knowledge, model_server):
         "line": "You changed which spaces a memory is in.",
     }
     # into Health, out of Moving house
-    assert placed(f"memory-{mid}", [health, garden])["changed"] == [
+    assert placed(f"memory-{mid}", [health, garden], [garden, moving])["changed"] == [
         thing,
         {"kind": "space", "id": health},
         {"kind": "space", "id": moving},
@@ -1014,7 +1025,7 @@ def test_a_things_spaces_are_set_at_once(client, db, knowledge, model_server):
         "You changed which spaces Dr. Okoye is in."
     )
     assert placed(f"file-{doc}", [health, garden])["line"] == (
-        "You changed which spaces 10K plan.pdf is in."
+        "You changed which spaces a file is in."
     )
     assert sorted(filed(db)) == sorted(
         [
@@ -1029,6 +1040,36 @@ def test_a_things_spaces_are_set_at_once(client, db, knowledge, model_server):
     notes = hand_notes(db, thread_id)
     assert [n["action"] for n in notes] == ["file", "unfile", *["spaces"] * 4]
     assert "4321" not in json.dumps(notes)
+
+
+def test_a_stale_spaces_choice_cannot_undo_another_windows_changes(
+    client, db, knowledge, model_server
+):
+    thread = a_chat_with_a_turn(client, model_server)
+    health = made(client, "Health")
+    moving = made(client, "Moving house")
+    mid = memory(db, "A fact")
+    item = f"memory-{mid}"
+
+    def save(before, items):
+        return act(
+            client, item, action="spaces", before=before, items=items, thread_id=thread
+        )
+
+    assert save([], [health]).status_code == 200
+    # The second window began with no spaces. Its stale choice omits Health.
+    stale = save([], [moving])
+    assert (stale.status_code, stale.json()) == (409, {"error": "changed"})
+    assert filed(db) == [(key(health), "memory", str(mid), "person")]
+    assert len(hand_notes(db, thread)) == 1
+
+    # A fresh choice succeeds. A later stale choice cannot put a removed link back.
+    assert save([health], [health, moving]).status_code == 200
+    assert save([health, moving], [moving]).status_code == 200
+    stale = save([health, moving], [health])
+    assert (stale.status_code, stale.json()) == (409, {"error": "changed"})
+    assert filed(db) == [(key(moving), "memory", str(mid), "person")]
+    assert len(hand_notes(db, thread)) == 3
 
 
 def test_a_things_spaces_are_refused_whole(client, db, knowledge):
@@ -1047,9 +1088,19 @@ def test_a_things_spaces_are_refused_whole(client, db, knowledge):
         (thing, {"items": health}, 422, "items"),
         (thing, {"items": [thing]}, 422, "items"),
         (thing, {"items": ["space-x"]}, 422, "items"),
-        (thing, {"items": [old, health, garden]}, 409, "changed"),  # Garden archived
-        (thing, {"items": [old, "space-999"]}, 409, "changed"),  # gone
-        (thing, {"items": [old]}, 409, "unchanged"),
+        (thing, {"items": [health]}, 422, "before"),  # old page without an original set
+        (thing, {"items": [health], "before": old}, 422, "before"),
+        (thing, {"items": [health], "before": [thing]}, 422, "before"),
+        (thing, {"items": [health], "before": [1]}, 422, "before"),
+        (thing, {"items": [health], "before": [old] * 51}, 422, "before"),
+        (
+            thing,
+            {"items": [old, health, garden], "before": [old]},
+            409,
+            "changed",
+        ),  # Garden archived
+        (thing, {"items": [old, "space-999"], "before": [old]}, 409, "changed"),  # gone
+        (thing, {"items": [old], "before": [old]}, 409, "unchanged"),
         ("memory-999", {"items": []}, 404, "not_found"),
         (health, {"items": []}, 422, "action"),  # a space takes none
     ):
@@ -1057,8 +1108,18 @@ def test_a_things_spaces_are_refused_whole(client, db, knowledge):
         assert (refused.status_code, refused.json()) == (status, {"error": word}), body
         assert filed(db) == held
     # an archived space it is in stays when named, and is left when not
-    assert act(client, thing, action="spaces", items=[old, health]).status_code == 200
-    assert act(client, thing, action="spaces", items=[health]).status_code == 200
+    assert (
+        act(
+            client, thing, action="spaces", items=[old, health], before=[old]
+        ).status_code
+        == 200
+    )
+    assert (
+        act(
+            client, thing, action="spaces", items=[health], before=[old, health]
+        ).status_code
+        == 200
+    )
     assert filed(db) == [(key(health), "memory", str(mid), "person")]
 
 

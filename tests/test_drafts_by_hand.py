@@ -413,6 +413,53 @@ def test_an_edit_and_a_delete_by_hand_write_their_quiet_lines(client, db):
     )
 
 
+@pytest.mark.parametrize("attempt", ["edit", "delete"])
+def test_stale_manual_draft_change_cannot_overwrite_newer_edit(client, attempt):
+    [did] = seed({})
+    initial = {"to": "person0@example.org", "subject": "Subject 0", "body": "Body 0"}
+    before = {"before_" + k: v for k, v in initial.items()}
+    fresh = {**initial, **before, "subject": "New subject"}
+    assert act(client, did, action="edit", fields=fresh).status_code == 200
+    stale = (
+        {**initial, **before, "body": "Changed here"} if attempt == "edit" else initial
+    )
+    result = act(client, did, action=attempt, fields=stale)
+    assert result.status_code == 409 and result.json() == {"error": "changed"}
+    assert stored(did)["subject"] == "New subject"
+    assert stored(did)["body"] == "Body 0"
+
+
+def test_incomplete_original_is_never_treated_as_an_unconditional_edit(client):
+    [did] = seed({})
+    result = act(
+        client,
+        did,
+        action="edit",
+        fields={**FIELDS, "before_to": "person0@example.org"},
+    )
+    assert result.status_code == 422 and result.json() == {"error": "fields"}
+    assert stored(did)["body"] == "Body 0"
+
+
+def test_atomic_edit_refuses_a_racing_change_with_same_timestamp(monkeypatch):
+    [did] = seed({})
+    check = mail._change
+
+    def edit(*args):
+        found = check(*args)
+        with store.connect() as conn:
+            conn.execute(
+                "UPDATE drafts SET subject='Changed elsewhere' WHERE id=?", (did,)
+            )
+        return found
+
+    monkeypatch.setattr(mail, "_change", edit)
+    with pytest.raises(app_view.Conflict, match="changed"):
+        PROVIDER.act(f"draft-{did}", "edit", fields=FIELDS)
+    assert stored(did)["subject"] == "Changed elsewhere"
+    assert stored(did)["body"] == "Body 0"
+
+
 def test_the_refusals_of_a_change_by_hand_through_the_app(client):
     [did] = seed({})
 

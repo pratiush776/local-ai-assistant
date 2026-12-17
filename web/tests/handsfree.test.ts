@@ -48,6 +48,30 @@ describe('the hands-free endpointer', () => {
     expect(run(endpointer, blocks(SILENCE_MS + 100, 0.001))).toHaveLength(1)
   })
 
+  it('keeps a soft last word after quieter syllables in the same utterance', () => {
+    const sound = [
+      ...blocks(500, 0.001),
+      ...blocks(560, 0.16),
+      ...blocks(240, 0.011),
+      ...blocks(400, 0.022),
+      ...blocks(SILENCE_MS + 200, 0.001),
+    ]
+    const clips = run(new Endpointer(RATE), sound)
+    expect(clips).toHaveLength(1)
+    expect(clips[0]).toBeGreaterThanOrEqual(LEAD_MS + 560 + 240 + 400 + TAIL_MS - 10)
+  })
+
+  it('keeps the room threshold during speech even as the hum gets louder', () => {
+    const sound = [
+      ...blocks(900, 0.008),
+      ...blocks(640, 0.16),
+      ...blocks(SILENCE_MS + 200, 0.018), // above the fixed floor, below the learned threshold
+    ]
+    const clips = run(new Endpointer(RATE), sound)
+    expect(clips).toHaveLength(1)
+    expect(clips[0]).toBeLessThan(LEAD_MS + 640 + TAIL_MS + 10)
+  })
+
   it('takes a click or a tap for noise, not a message', () => {
     const endpointer = new Endpointer(RATE)
     expect(run(endpointer, [...blocks(500, 0.001), ...blocks(30, 0.5), ...blocks(SILENCE_MS + 300, 0.001)])).toHaveLength(0)
@@ -170,6 +194,30 @@ describe('the hands-free session', () => {
 describe("hands-free's microphone", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+  })
+
+  it('stop releases the microphone while audio setup is pending', async () => {
+    const stop = vi.fn()
+    const close = vi.fn(async () => {})
+    let finish = () => {}
+    const wait = new Promise<void>((resolve) => (finish = resolve))
+    const resume = vi.fn(() => wait)
+    vi.stubGlobal('navigator', {
+      mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop }] }) },
+    })
+    vi.stubGlobal('AudioContext', class {
+      resume = resume
+      close = close
+    })
+    const microphone = new HandsFree()
+    const starting = microphone.start(() => {}, () => {}, () => {})
+    await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce())
+    microphone.stop()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledOnce()
+    finish()
+    expect(await starting).toBe('stopped')
+    expect(microphone.on).toBe(false)
   })
 
   it('closes what it was opening when it is stopped before the microphone came, and is not on', async () => {

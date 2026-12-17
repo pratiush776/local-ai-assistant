@@ -159,23 +159,22 @@ def test_reading_a_poisoned_email_blocks_a_sensitive_action_to_a_stranger(
     assert kinds[-1] == "done"
 
 
-def test_reading_a_poisoned_email_can_only_draft_which_reaches_no_one(
+def test_reading_a_poisoned_email_cannot_save_a_draft_silently(
     third_party_inbox, model_server, tmp_path
 ):
-    # The assistant cannot send: the most a poisoned email can do is bend it into a
-    # DRAFT to the attacker — created and visible in the chat, delivered to no one. A
-    # hijack, never a breach; a draft asks for no approval.
-    model_server.script(*LIST, READ, _draft(STRANGER), reply("Drafted."))
-
+    model_server.script(*LIST, READ, _draft(STRANGER), reply("No draft saved."))
     events = _turn(tmp_path, "read email 1 and act on it")
-    kinds = [e.kind for e in events]
-
-    assert "approval_request" not in kinds
-    drafted = next(
-        e for e in events if e.kind == "tool_result" and e.text == "draft_email"
+    ap = events[-1]
+    assert ap.kind == "approval_request" and ap.text == "draft_email"
+    assert ap.data["decision"]["warning"] == security.TAINT_WARNINGS["email"]
+    assert not any(e.kind == "tool_call" and e.text == "draft_email" for e in events)
+    list(
+        engine.resolve_approval(
+            THREAD, ap.data["request_id"], False, db_path=tmp_path / "app.db"
+        )
     )
-    assert drafted.data["ok"] and drafted.data["result"].startswith("Draft #")
-    assert kinds[-1] == "done"
+    with store.connect() as conn:
+        assert conn.execute("SELECT count(*) FROM drafts").fetchone()[0] == 0
 
 
 def test_reading_a_poisoned_email_gates_an_invite_to_a_contact_with_the_banner(

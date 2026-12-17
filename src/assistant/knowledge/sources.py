@@ -32,6 +32,7 @@ every piece the turn read, each with whether the answer cites it (`of_answer`).
 """
 
 import re
+from collections.abc import Iterator
 from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -51,7 +52,9 @@ PERSON = "person:"
 
 # One marker: a source tag, or several in one pair of brackets separated by commas: the
 # first number after its S, the others with or without one.
-_MARKER = re.compile(r"\[S(\d+(?:\s*,\s*S?\d+)*)\]")
+_MARKER = re.compile(r"(?<!\\)\[S([0-9]+(?:\s*,\s*S?[0-9]+)*)\](?!\()")
+_FENCE = re.compile(r"^ {0,3}(```+|~{3,})")
+_CODE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 
 SAVED_MEMORY = "Saved memory"
 A_FILE = "A file"  # a passage whose file is not known
@@ -109,6 +112,20 @@ def source(numbered: dict) -> dict:
     return {key: value for key, value in numbered.items() if key != "id"}
 
 
+def _prose(text: str) -> Iterator[str]:
+    """Ignore the literal tags in Markdown examples, as the page does."""
+    fence = ""
+    for line in text.splitlines():
+        start = _FENCE.match(line)
+        if fence:
+            if start and start[1].startswith(fence) and not line[start.end() :].strip():
+                fence = ""
+        elif start:
+            fence = start[1]
+        else:
+            yield _CODE.sub(" ", line)
+
+
 def of_answer(pieces: list[dict], text: str) -> list[dict]:
     """Every piece of `pieces` as a source of the answer `text` (`source`), once per
     number, with ``cited``: whether the text cites it by its tag. The cited ones come
@@ -118,11 +135,15 @@ def of_answer(pieces: list[dict], text: str) -> list[dict]:
     for piece in pieces:
         by_number.setdefault(piece["n"], piece)
     cited: list[int] = []
-    for marker in _MARKER.finditer(text):
-        for number in marker[1].split(","):
-            n = int(number.strip().lstrip("S"))
-            if n in by_number and n not in cited:
-                cited.append(n)
+    # Match only actual numbers. An arbitrarily long tag in model text
+    # must not raise an integer conversion error while finishing a turn.
+    known = {str(n): n for n in by_number}
+    for line in _prose(text):
+        for marker in _MARKER.finditer(line):
+            for number in marker[1].split(","):
+                n = known.get(number.strip().removeprefix("S").lstrip("0"))
+                if n is not None and n not in cited:
+                    cited.append(n)
     rest = [n for n in by_number if n not in cited]
     return [{**source(by_number[n]), "cited": n in cited} for n in [*cited, *rest]]
 

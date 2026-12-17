@@ -80,7 +80,9 @@ export const mailRowId = (pos: number) => `mail-row-${pos}`
 export const DRAFTS_TAB = 'drafts'
 export const NO_DRAFTS = 'No drafts.'
 
-/** What a draft edited holds: the three fields of its form. */
+export type DraftAction = 'edit' | 'delete' | 'send' | 'check_send' | 'acknowledge_send'
+
+/** The three fields of the draft editor. */
 export interface DraftFields {
   to: string
   subject: string
@@ -192,7 +194,7 @@ export function draftIds(within: string | null) {
  * confirm, by the refusal's word (web/API.md; `null` when the backend was not reached),
  * with the field it is about: a recipient that is not an address, an empty subject or
  * text, the draft's own fields again (the form closes, saying nothing), the draft changed
- * meanwhile or gone (the foot closes: the draft is read again), the three refusals of any
+ * meanwhile (keep unsaved edits) or gone, the three refusals of any
  * hand change, and anything else.
  */
 export function refusedDraft(action: 'edit' | 'delete', word: string | null): ChangeOutcome {
@@ -207,6 +209,7 @@ export function refusedDraft(action: 'edit' | 'delete', word: string | null): Ch
     case 'unchanged':
       return { done: false, line: null, close: true }
     case 'changed':
+      if (action === 'edit') return line('This draft changed elsewhere. Copy your edits, then cancel and review the latest draft.')
       return { done: false, line: 'This draft just changed. Look at it again.', close: true }
     case 'not_found':
       return { done: false, line: 'This draft is no longer there.', close: true }
@@ -278,6 +281,8 @@ export function refusedSend(word: string | null, detail: string | null = null): 
       return line('This draft has no text. Edit it first.')
     case 'sending':
       return line('This email is already being sent.')
+    case 'mailbox_changed':
+      return line('Your Gmail sign-in changed. Nothing was sent. Check the account before trying again.')
     case 'not_connected':
       return line("Gmail isn't connected, so nothing was sent.")
     case 'sign_in':

@@ -70,6 +70,9 @@ export function SourcePanelBody({
       {hasPassage(source) && (
         <div className={`flex flex-col gap-2${pad}`}>
           <h3 className="text-label text-ink-muted">What Splash read</h3>
+          <span className="text-meta text-ink-muted">
+            {source.cited ? 'Cited in this answer' : 'Splash read this passage but did not cite it in the answer.'}
+          </span>
           {/* Someone else's words: text only, never HTML, no address made a link. */}
           <blockquote className="rounded-row border border-rule px-4 py-3.5 text-passage whitespace-pre-line wrap-anywhere">
             {source.text}

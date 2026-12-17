@@ -1,0 +1,62 @@
+{
+  "morning": {
+    "scenario": "imani-v1",
+    "fictional": true,
+    "time_zone": "America/New_York",
+    "local_date": "2026-12-16",
+    "profile": {"id":"demo-imani","preferred_name":"Imani","name_source":"greeting"},
+    "messages": [
+      {"id":"greeting","thread":"film","at":"2026-12-15T19:03:00","author":"owner","text":"Imani here. I run the free film club at the library on my days off. We're trying a matinee this week. The flyers went out a bit early."}
+    ],
+    "spaces": [],
+    "knowledge": [],
+    "owner_approved_links": [],
+    "preferences": [],
+    "calendar": [
+      {"id":"rota","title":"Walk the new volunteers through check-in","start":"2026-12-16T09:20:00","end":"2026-12-16T09:50:00","location":"Library lobby"},
+      {"id":"reading","title":"Read with the winter book group","start":"2026-12-16T11:15:00","end":"2026-12-16T12:00:00","location":"Reading garden"},
+      {"id":"route","title":"Bus to the depot","start":"2026-12-16T13:40:00","end":"2026-12-16T14:10:00","location":"Orchard Lane"},
+      {"id":"work","title":"Lost property desk","start":"2026-12-16T14:30:00","end":"2026-12-16T19:30:00","location":"Central depot"}
+    ],
+    "reminders": [
+      {"text":"Return the book group tote","due":"2026-12-16T12:10:00","done":false},
+      {"text":"Pick up the sign stands","due":"2026-12-17T11:30:00","done":false}
+    ],
+    "mail_available":false,
+    "mail":[],
+    "updates":[]
+  },
+  "week": {
+    "profile":"demo-imani",
+    "calendar":[
+      {"id":"rotating","title":"Check in with the front desk","start":"2026-12-17T10:00:00","end":"2026-12-17T10:15:00","location":"Library lobby"},
+      {"id":"matinee","title":"Film club matinee","start":"2026-12-17T13:00:00","end":"2026-12-17T15:00:00","location":"Library"},
+      {"id":"inventory","title":"Catalogue unclaimed umbrellas","start":"2026-12-18T10:00:00","end":"2026-12-18T12:00:00","location":"Central depot"}
+    ]
+  },
+  "personal": {
+    "quiet_dates":[],
+    "events":[],
+    "goals":[
+      {"id":"poem","author":"owner","approved":true,"invite":false,"available":"2026-12-15T18:35:00","until":"2026-12-16T19:30:00","text":"I want to write a tiny poem with the street names on my bus tickets. No reminders."}
+    ],
+    "notes":[
+      {"id":"stubs","space":"Pocket finds","role":"material","series":"tickets","available":"2026-12-15T17:10:00","approved":true,"text":"My bus tickets. The street names on the three stubs in my coat are Orchard Lane, Half Moon Road and Ferry Street."},
+      {"id":"lines","space":"Writing group","role":"technique","series":"wordplay","minutes":7,"available":"2026-12-15T17:20:00","approved":true,"text":"A three-line city poem. Write a short line around each street name on the bus tickets. Read the poem aloud. Try a different order until it sounds like a journey. Why it helps: Three familiar names give you a place to start."}
+    ]
+  },
+  "projects": {
+    "goals":[
+      {"id":"film","title":"Thursday’s film screening","author":"owner","approved":true,"available":"2026-12-15T19:12:00","until":"2026-12-17T00:00:00","text":"I’ve got a stack of flyers and I’ve lost track of the caption checks. Which room did we settle on for Thursday’s film?"},
+      {"id":"film","title":"Captions in the new room","author":"owner","approved":true,"available":"2026-12-17T08:20:00","until":"2026-12-17T13:00:00","text":"Did I check the captions from every row in the new room for Thursday’s film?"}
+    ],
+    "notes":[
+      {"id":"flyer","space":"Print run","series":"flyers","approved":true,"available":"2026-12-14T12:10:00","text":"Printed 40 flyers for Thursday’s film in the Blue Room."},
+      {"id":"club","space":"Winter book group","series":"books","approved":true,"available":"2026-12-15T16:55:00","text":"Book group can use the Blue Room on Wednesday if it rains. The garden is still our first choice."},
+      {"id":"atlas","space":"Screening log","series":"venue","approved":true,"available":"2026-12-15T19:00:00","text":"Correction. We chose the Atlas Room instead of the Blue Room for Thursday’s film. I tested the captions in all six rows. Clear in every seat."},
+      {"id":"guest","space":"Private","series":"visitors","approved":false,"available":"2026-12-15T20:15:00","text":"The director asked for a seat near the aisle at Thursday’s film."},
+      {"id":"pine-front","space":"Screening log","series":"venue","approved":true,"available":"2026-12-17T08:15:00","text":"Heater broke. We moved Thursday’s film to the Pine Room instead of the Atlas Room. Captions passed in the front row. Five rows still unchecked."},
+      {"id":"pine-all","space":"Screening log","series":"venue","approved":true,"available":"2026-12-17T09:10:00","text":"We changed Thursday’s film to the Pine Room. I’ve now checked the captions in all six rows there. Clear all the way to the back."}
+    ]
+  }
+}

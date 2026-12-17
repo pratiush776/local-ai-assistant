@@ -791,7 +791,7 @@ def test_a_change_then_a_second_change_asks_again_with_the_first_made(
 
 
 @pytest.mark.parametrize("how", ["declined", "failed"])
-def test_a_no_or_a_failed_change_is_answered_by_the_model_as_before(
+def test_a_declined_add_uses_the_refusal_and_a_failure_gets_an_explanation(
     model_server, db, ran, how
 ):
     if how == "failed":
@@ -800,7 +800,11 @@ def test_a_no_or_a_failed_change_is_answered_by_the_model_as_before(
 
     resumed = approve(db, turn(db, "remind me to call Dana"), how == "failed")
 
-    assert said(resumed) == done(resumed).text == "I could not add it."
+    expected = (
+        "I could not add it." if how == "failed" else "I didn't add that reminder."
+    )
+    assert said(resumed) == done(resumed).text == expected
+    assert len(model_server.chats) == (2 if how == "failed" else 1)
     assert "spoken" not in done(resumed).data
     assert fact_lines(db) == []
     assert "acknowledged" not in [what for what, _ in notes(db)]
@@ -1213,19 +1217,33 @@ def test_a_lone_screen_step_asks_once_more_and_a_reply_with_no_tool_is_dropped(
 
 
 def test_a_lone_screen_step_then_a_reply_with_a_tool_goes_on(model_server, db, moves):
-    looking = piece("Looking that up.") + final(tool_calls=[SNACKS])
-    model_server.script(CLOSE_MAIL, looking, reply("Nuts and fruit are good."))
+    # Exercise the ordinary held-reply path without a lookup that needs a
+    # source choice. The public lookup and refusal paths have separate checks.
+    calculate = tool_call("calculate", {"expression": "12*4"})
+    looking = piece("Working that out.") + final(tool_calls=[calculate])
+    model_server.script(CLOSE_MAIL, looking, reply("It is 48."))
 
-    events = turn(db, "close the mail app and look for good healthy snacks")
+    events = turn(db, "Close the mail app and calculate 12 times 4.")
 
-    assert [name for name, _ in moves.calls] == ["screen", "web_search"]
-    # the held reply asked for a tool: its text is shown, its call runs; code's line
-    # is neither shown nor recorded
-    assert said(events) == f"Looking that up.{SEP}Nuts and fruit are good."
-    assert done(events).text == "Nuts and fruit are good."
+    assert [name for name, _ in moves.calls] == ["screen", "calculate"]
+    assert said(events) == f"Working that out.{SEP}It is 48."
+    assert done(events).text == "It is 48."
     assert "stopped" not in done(events).data
-    assert recorded_replies(db) == ["", "Looking that up.", "Nuts and fruit are good."]
+    assert recorded_replies(db) == ["", "Working that out.", "It is 48."]
     assert "Closed Mail." not in last_shown(db)
+
+
+def test_a_model_cannot_choose_a_public_destination_for_a_generic_lookup(
+    model_server, db, moves
+):
+    # Even if the tool reported a close without a preceding Mail snapshot,
+    # a model-proposed query cannot bypass the person's choice.
+    model_server.script(CLOSE_MAIL, final(tool_calls=[SNACKS]))
+    events = turn(db, "close the mail app and look for good healthy snacks")
+    assert [name for name, _ in moves.calls] == ["screen"]
+    assert "web" in done(events).text.lower() and "saved" in done(events).text.lower()
+    assert done(events).text.count("?") == 1
+    assert last_shown(db) == done(events).text
 
 
 @pytest.mark.parametrize("words", [SHORT_CLAIM, FIFTEEN_WORDS])
@@ -1716,11 +1734,14 @@ def test_a_reply_after_a_lone_step_that_only_asks_for_it_again_is_dropped(
 def test_a_reply_after_a_lone_step_that_asks_for_it_again_and_more_goes_on(
     model_server, db, moves, repeated_first
 ):
-    asked = [CLOSE, SNACKS] if repeated_first else [SNACKS, CLOSE]
+    # Use a local action. A web lookup needs a source decision before it can
+    # run and is covered by the public destination test above.
+    other = tool_call("calculate", {"expression": "6*7"})
+    asked = [CLOSE, other] if repeated_first else [other, CLOSE]
     looking = piece("Looking that up.") + final(tool_calls=asked)
     model_server.script(CLOSE_MAIL, looking, reply("never asked for"))
 
-    events = turn(db, "close the mail app and look for healthy snacks")
+    events = turn(db, "close the mail app and calculate six times seven")
 
     # one of its requests would run: the reply is shown and recorded, and the repeat
     # guard ends the turn at the repeated one, the requests after it not run
@@ -1728,7 +1749,7 @@ def test_a_reply_after_a_lone_step_that_asks_for_it_again_and_more_goes_on(
     assert recorded_replies(db)[:2] == ["", "Looking that up."]
     assert done(events).data["stopped"] == "repeat"
     assert said(events).endswith(engine.ENDINGS["repeat"])
-    ran_after = [] if repeated_first else ["web_search"]
+    ran_after = [] if repeated_first else ["calculate"]
     assert [name for name, _ in moves.calls] == ["screen", *ran_after]
     assert results(db)[-1]["result"] == engine.NOT_RUN_REPEAT
     assert "Closed Mail." not in said(events)
@@ -3848,8 +3869,7 @@ def test_a_proposal_replaces_nothing_unless_the_one_before_was_left_undecided(
         {"title": "s", "date": "2024-05-16", "participants": "dana@example.org"},
     )
     model_server.script(
-        _remind(**AT_FOUR),  # declined
-        reply("Not set."),
+        _remind(**AT_FOUR),  # declined, so the recorded refusal ends this turn
         _remind(**AT_FOUR),  # asked again in a later turn: the earlier one was decided
         final(tool_calls=[send]),  # another tool after an undecided reminder
         reply("Sure."),  # a turn with no request
@@ -5202,8 +5222,7 @@ def test_honesty_floor_quiet_when_the_write_really_ran(model_server, db, ran):
     ]
 
 
-def test_honesty_floor_quiet_after_an_ungated_draft(model_server, db, ran):
-    # draft_email writes but needs no approval: a "saved the draft" claim is honest.
+def test_honesty_floor_quiet_after_an_approved_draft(model_server, db, ran):
     model_server.script(
         final(
             tool_calls=[
@@ -5213,7 +5232,7 @@ def test_honesty_floor_quiet_after_an_ungated_draft(model_server, db, ran):
         reply("I've saved the draft."),
     )
 
-    events = turn(db, "draft a reply saying ok")
+    events = approve(db, turn(db, "draft a reply saying ok"))
 
     assert honesty.CORRECTION not in said(events)
     assert "corrected_claim" not in done(events).data
@@ -5268,7 +5287,7 @@ def test_honesty_floor_quiet_on_a_passive_claim_of_a_write_that_ran(
         reply("The draft has been saved."),
     )
 
-    events = turn(db, "draft a reply saying ok")
+    events = approve(db, turn(db, "draft a reply saying ok"))
 
     assert honesty.CORRECTION not in said(events)
     assert "corrected_claim" not in done(events).data

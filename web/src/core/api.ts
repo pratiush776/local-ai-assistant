@@ -33,7 +33,18 @@ import type {
   VoiceReadiness,
   WaitingQuestion,
 } from './types'
+import type { Day, DayChange, FindingSource, MorningAction } from './day'
 import type { VoiceTimings } from './stopwatch'
+
+export interface FindingReply {
+  answer: string
+  sources: FindingSource[]
+  record_reply?: 'update' | 'recall' | 'stop' | null
+  can_keep?: boolean
+  keep_token?: string | null
+  clarify?: 'who' | 'which' | null
+  reviewed_text?: string | null
+}
 
 /** One of the voices Splash can speak in: its name as saved, and as shown. */
 export interface VoiceName {
@@ -284,6 +295,7 @@ export function createApi(base: string) {
     fields?: Readonly<Record<string, string>>,
     keepalive = false,
     items?: readonly string[],
+    before?: readonly string[],
   ): Promise<
     | {
         kind: 'taken'
@@ -307,6 +319,7 @@ export function createApi(base: string) {
         ...(text === undefined ? {} : { text }),
         ...(fields === undefined ? {} : { fields }),
         ...(items === undefined ? {} : { items }),
+        ...(before === undefined ? {} : { before }),
       }),
     })
     if (res.ok) return { kind: 'taken', body: await res.json() }
@@ -321,14 +334,35 @@ export function createApi(base: string) {
   async function read<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(url(path), init)
     if (!res.ok) {
-      const word = await refusalWord(res)
-      throw new ApiError(res.status, `${init?.method ?? 'GET'} ${path} answered ${res.status}`, word)
+      const { word, detail } = await refusal(res)
+      throw new ApiError(res.status, `${init?.method ?? 'GET'} ${path} answered ${res.status}`, word, detail)
     }
     return (await res.json()) as T
   }
   const app = (name: AppId) => `/v0/apps/${encodeURIComponent(name)}`
 
   return {
+    day: (offset: 0 | 1, signal?: AbortSignal) =>
+      read<Day>(`/v0/day?offset=${offset}`, { signal, cache: 'no-store' }),
+    askFinding: (revision: number, id: string, version: string, question: string, prior_report?: string) =>
+      read<FindingReply>('/v0/day/ask', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ revision, id, version, question, prior_report }),
+      }),
+    changeMorning: (revision: number, action: MorningAction) =>
+      read<Day>('/v0/day/morning', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(typeof action === 'string' ? { revision, action } : { revision, ...action }),
+      }),
+    changeDay: (change: DayChange) =>
+      read<Day>('/v0/day', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(change),
+      }),
+
     status: async (): Promise<Status> => {
       const status = await json<Status>('/v0/status')
       return { ...status, away: readAway(status.away) }
@@ -558,7 +592,8 @@ export function createApi(base: string) {
      * view (`threadId`) for its quiet line, and the person's new words for an action that
      * takes them: a memory's (`text`), or each field of an edit (`fields`); and the ids of
      * the other items it acts with (`items`: Knowledge's things added to a space, or the
-     * spaces a thing is in). A refusal named in `ActResult` is an answer; any other throws,
+     * spaces a thing is in) and the original spaces (`before`) for a membership change.
+     * A refusal named in `ActResult` is an answer; any other throws,
      * carrying its word (`unchanged`, `exists`, …) and, for a refused send, what Gmail said
      * (`detail`), when it said anything.
      */
@@ -570,8 +605,9 @@ export function createApi(base: string) {
       text?: string,
       fields?: Readonly<Record<string, string>>,
       items?: readonly string[],
+      before?: readonly string[],
     ): Promise<ActResult> => {
-      const taken = await acted(name, id, action, threadId, text, fields, false, items)
+      const taken = await acted(name, id, action, threadId, text, fields, false, items, before)
       if (taken.kind === 'refused') return taken
       return { kind: 'done', changed: taken.body.changed ?? [], line: taken.body.line ?? null }
     },

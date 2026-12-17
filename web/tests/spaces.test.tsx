@@ -167,8 +167,8 @@ describe('a thing filed into spaces', () => {
     })
     expect(sent[0]!.url).toBe('http://backend/v0/apps/knowledge/items/space-1/act')
     expect(JSON.parse(sent[0]!.init!.body as string)).toEqual({ action: 'add', thread_id: 't1', items: ['memory-1', 'file-10k'] })
-    await api.act('knowledge', 'memory-1', 'spaces', null, undefined, undefined, [])
-    expect(JSON.parse(sent[1]!.init!.body as string)).toEqual({ action: 'spaces', items: [] })
+    await api.act('knowledge', 'memory-1', 'spaces', null, undefined, undefined, [], ['space-1'])
+    expect(JSON.parse(sent[1]!.init!.body as string)).toEqual({ action: 'spaces', items: [], before: ['space-1'] })
   })
 
   it("closes the screen saying nothing when there was nothing to change", () => {

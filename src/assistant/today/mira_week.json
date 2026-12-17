@@ -1,0 +1,24 @@
+{
+  "profile": "demo-mira",
+  "calendar": [
+    {"id":"crit","title":"Design critique","location":"Online","start":"2026-12-17T10:30:00","end":"2026-12-17T11:15:00"},
+    {"id":"check-in","title":"Project check-in","location":"Online","start":"2026-12-21T14:00:00","end":"2026-12-21T14:30:00"}
+  ],
+  "study": {
+    "permission": "Compare this exam guide with my bridge notes and class handouts before Friday.",
+    "guide": "Compare two ways to keep a rectangular frame from changing shape under a sideways load.",
+    "handouts": [
+      {"available": "2026-12-16T16:00:00", "text": "Attaching a rigid panel kept the rectangular frame from changing shape under a sideways load."}
+    ]
+  },
+  "discovery": {
+    "permission": "You can use my interests to look through the community bulletin this week. Leave anything worthwhile in Today, without reminders or bookings.",
+    "interests": ["architectural sketching", "live music"],
+    "notices": [
+      {"id":"n42", "title":"Repair café", "text":"Bring a small household appliance for repair.", "start":"2026-12-19T14:00:00", "end":"2026-12-19T16:00:00"},
+      {"id":"n68", "title":"A hall by ear", "text":"Sketch the architectural details of the old concert hall during a live music rehearsal. Free entry at the east door. Bring a pencil.", "start":"2026-12-19T11:00:00", "end":"2026-12-19T12:00:00"},
+      {"id":"n03", "title":"Friday listening circle", "text":"Share a favorite recording with other music fans.", "start":"2026-12-18T19:00:00", "end":"2026-12-18T20:00:00"},
+      {"id":"n14", "title":"Paper sale", "text":"Save on sketching supplies at the campus bookstore.", "start":"2026-12-17T09:00:00", "end":"2026-12-17T11:30:00"}
+    ]
+  }
+}

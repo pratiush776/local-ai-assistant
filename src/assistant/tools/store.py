@@ -2,13 +2,15 @@
 reminders, the drafts — and the People tables, whose
 schema is owned by `assistant.people` and created here so one database holds them all.
 
-They live in the application database (data/assistant.db), with the events seeded from
-the persona calendar. Agent evals give each task a fresh in-memory database instead
-(`temporary_database`). The tables are made on the first tool call (`ensure_ready`),
+They live in the application database (data/assistant.db), with an empty local calendar by
+default. ASSISTANT_DEMO_CALENDAR=1 imports sample events at calendar creation.
+Agent evals give each task a fresh in-memory database (`temporary_database`).
+The tables are made on the first tool call (`ensure_ready`),
 not at import, so importing a tool has no side effect.
 """
 
 import json
+import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -23,6 +25,11 @@ CALENDAR_SEED = Path("data/assets/persona/calendar.json")
 _temporary_db: ContextVar[sqlite3.Connection | None] = ContextVar(
     "temporary_db", default=None
 )
+
+
+def in_memory() -> bool:
+    """Whether this context uses an isolated database with no other processes."""
+    return _temporary_db.get() is not None
 
 
 @contextmanager
@@ -60,7 +67,7 @@ EVENT_COLS = "id,title,start,end,location,participants,description,organizer"
 
 def _event_rows(seed: dict) -> list[tuple]:
     """Map persona calendar JSON -> event table rows. One source of the column order,
-    shared by init-seed and the eval's reset_db (participants list -> comma string; an
+    for demos and isolated evals (participants list -> comma string and an
     invitation's `organizer`, empty for the user's own event)."""
     return [
         (
@@ -79,33 +86,45 @@ def _event_rows(seed: dict) -> list[tuple]:
     ]
 
 
+def _approval_versions(
+    conn: sqlite3.Connection, table: str, columns: set[str], fields: str
+) -> None:
+    """One revision per row, renewed even on a delete/reinsert or edit/undo.
+
+    SQLite owns the revision so hand edits, tools, send attempts and workers
+    in other processes all invalidate prior cards. Background bookkeeping
+    such as marking a draft 'asked' leaves the person's item unchanged.
+    """
+    if "approval_version" not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN approval_version TEXT")
+        conn.execute(f"UPDATE {table} SET approval_version = hex(randomblob(16))")
+    for event, clause in (("insert", "INSERT"), ("update", f"UPDATE OF id,{fields}")):
+        conn.execute(
+            f"CREATE TRIGGER IF NOT EXISTS {table}_version_on_{event} "
+            f"AFTER {clause} ON {table} BEGIN "
+            f"UPDATE {table} SET approval_version = hex(randomblob(16)) WHERE id=NEW.id; "
+            "END"
+        )
+
+
 def init_db() -> None:
-    """Create tables and seed events from the persona calendar (idempotent)."""
+    """Initialize tool tables and migrate existing calendars without refilling them."""
     if _temporary_db.get() is None:
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with connect() as conn:
         conn.executescript("""
-            CREATE TABLE IF NOT EXISTS events (
-                id TEXT PRIMARY KEY, title TEXT, start TEXT, end TEXT, location TEXT,
-                participants TEXT, description TEXT, organizer TEXT,
-                quotes INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS reminders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, date TEXT, time TEXT,
                 done INTEGER DEFAULT 0, note TEXT);
             CREATE TABLE IF NOT EXISTS event_ids (last INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS drafts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT, subject TEXT,
-                body TEXT, reply_to TEXT, changed TEXT, asked INTEGER DEFAULT 0);
+                body TEXT, reply_to TEXT, changed TEXT, asked INTEGER DEFAULT 0,
+                send_attempt TEXT);
         """)
-        # migrate an events table created before participants/description existed, and
-        # before an event said who invited (organizer) or that Splash wrote it after
-        # reading someone else's text (quotes): its events are the user's own
-        have = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
-        for col in ("participants", "description", "organizer"):
-            if col not in have:
-                conn.execute(f"ALTER TABLE events ADD COLUMN {col} TEXT")
-        if "quotes" not in have:
-            conn.execute("ALTER TABLE events ADD COLUMN quotes INTEGER DEFAULT 0")
+        # Serialize schema checks with ALTER TABLE when two app processes start.
+        conn.execute("BEGIN IMMEDIATE")
+        _prepare_calendar(conn)
         # migrate a reminders table created before a reminder carried a note (none:
         # empty)
         reminder_cols = {r[1] for r in conn.execute("PRAGMA table_info(reminders)")}
@@ -115,26 +134,55 @@ def init_db() -> None:
         draft_cols = {r[1] for r in conn.execute("PRAGMA table_info(drafts)")}
         if "asked" not in draft_cols:
             conn.execute("ALTER TABLE drafts ADD COLUMN asked INTEGER DEFAULT 0")
+        if "send_attempt" not in draft_cols:
+            conn.execute("ALTER TABLE drafts ADD COLUMN send_attempt TEXT")
+        _approval_versions(conn, "reminders", reminder_cols, "text,date,time,done,note")
+        _approval_versions(
+            conn,
+            "drafts",
+            draft_cols,
+            "recipient,subject,body,reply_to,changed,send_attempt",
+        )
         # The People tables (person, handles, notes, relations, proposals) live in the
         # same database; their schema is owned by `assistant.people`. The deferred import
         # keeps this module import-light and avoids an import cycle.
         from assistant.people import schema as people_schema
 
         people_schema.create(conn)
-        already = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-        if (
-            not already and CALENDAR_SEED.exists()
-        ):  # skip seeding if assets absent (e.g. CI)
+
+
+def _prepare_calendar(conn: sqlite3.Connection) -> None:
+    """Create or migrate the calendar while holding the initial write lock.
+
+    An existing events table, even an empty one, means setup already ran. The
+    first import and ID counter must commit with creation, before the People
+    schema's executescript can release the lock. Never infer older rows' origin.
+    """
+    have = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
+    if not have:
+        conn.execute("""
+            CREATE TABLE events (
+                id TEXT PRIMARY KEY, title TEXT, start TEXT, end TEXT, location TEXT,
+                participants TEXT, description TEXT, organizer TEXT,
+                quotes INTEGER DEFAULT 0, origin TEXT)
+        """)
+        demo = in_memory() or os.environ.get("ASSISTANT_DEMO_CALENDAR") == "1"
+        if demo and CALENDAR_SEED.is_file():
             seed = json.loads(CALENDAR_SEED.read_text())
             conn.executemany(
-                f"INSERT INTO events ({EVENT_COLS}) VALUES (?,?,?,?,?,?,?,?)",
+                f"INSERT INTO events ({EVENT_COLS},origin) VALUES (?,?,?,?,?,?,?,?,'demo')",
                 _event_rows(seed),
             )
-        # the last event id given out starts at the largest the calendar holds
-        if conn.execute("SELECT COUNT(*) FROM event_ids").fetchone()[0] == 0:
-            conn.execute(
-                "INSERT INTO event_ids (last) VALUES (?)", (_largest_event_id(conn),)
-            )
+    else:
+        for col in ("origin", "participants", "description", "organizer"):
+            if col not in have:
+                conn.execute(f"ALTER TABLE events ADD COLUMN {col} TEXT")
+        if "quotes" not in have:
+            conn.execute("ALTER TABLE events ADD COLUMN quotes INTEGER DEFAULT 0")
+    if conn.execute("SELECT 1 FROM event_ids LIMIT 1").fetchone() is None:
+        conn.execute(
+            "INSERT INTO event_ids (last) VALUES (?)", (_largest_event_id(conn),)
+        )
 
 
 def _largest_event_id(conn: sqlite3.Connection) -> int:
@@ -165,7 +213,7 @@ _db_ready = False
 
 
 def ensure_ready() -> None:
-    """Set up + seed the DB on first tool use (not at import, so importing this
+    """Set up the DB on first tool use (not at import, so importing this
     module stays side-effect-free — e.g. under pytest with no persona assets)."""
     global _db_ready
     if _temporary_db.get() is None and not _db_ready:

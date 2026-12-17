@@ -18,6 +18,7 @@ from ..knowledge import rag
 from ..storage import APP_DB_PATH
 from . import blobs, conflicts, documents, queue, resolution
 from .documents import Document
+from .lifecycle import publication
 from .queue import IngestionTask, get_task, list_tasks, retry
 from .worker import process_one, start_worker, stop_worker
 
@@ -50,7 +51,11 @@ def ingest(
             f"file is {size / 1_048_576:.1f} MiB, over the "
             f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MiB upload limit"
         )
-    data = p.read_bytes()
+    return _file(p, p.read_bytes(), origin, origin_ref)
+
+
+@publication()
+def _file(p: Path, data: bytes, origin: str, origin_ref: str) -> IngestHandle:
     blob_key = blobs.store.put(data, ext=p.suffix)
     doc, created = documents.get_or_create(
         blob_key, display_name=p.name, origin=origin, origin_ref=origin_ref
@@ -76,6 +81,7 @@ def ingest_text(
     origin: str,
     origin_ref: str = "",
     detect: bool = True,
+    db_path: Path = APP_DB_PATH,
 ) -> IngestHandle:
     """Ingest an in-memory text body as a document — the 'inline text' slice the file
     front door reserved. Used by the Step 3.2 distiller to file a conversation's
@@ -83,21 +89,43 @@ def ingest_text(
     already exists for this `origin_ref`, the write-up **supersedes** it: the new blob
     re-versions it under its stable doc_id (old chunks swept on re-ingest, its memory
     pointer stays valid), reusing the Replace path — so a re-harvest never duplicates."""
+    with publication(db_path):
+        return _text(text, display_name, origin, origin_ref, detect, db_path)
+
+
+def _text(
+    text: str,
+    display_name: str,
+    origin: str,
+    origin_ref: str,
+    detect: bool,
+    db_path: Path,
+) -> IngestHandle:
     blob_key = blobs.store.put(text.encode("utf-8"), ext=".md")
     blob_path = str(blobs.store.path(blob_key))
 
-    prior = documents.for_origin_ref(origin_ref) if origin_ref else None
+    prior = (
+        documents.for_origin_ref(origin_ref, origin=origin, db_path=db_path)
+        if origin_ref
+        else None
+    )
     if prior is not None:
-        documents.set_blob_key(prior.doc_id, blob_key)
+        documents.set_blob_key(prior.doc_id, blob_key, db_path=db_path)
         task_id = queue.enqueue(
-            prior.doc_id, blob_path, prior.display_name, detect=detect
+            prior.doc_id, blob_path, prior.display_name, detect=detect, db_path=db_path
         )
         return IngestHandle(doc_id=prior.doc_id, task_id=task_id, created=False)
 
     doc, created = documents.get_or_create(
-        blob_key, display_name=display_name, origin=origin, origin_ref=origin_ref
+        blob_key,
+        display_name=display_name,
+        origin=origin,
+        origin_ref=origin_ref,
+        db_path=db_path,
     )
-    task_id = queue.enqueue(doc.doc_id, blob_path, doc.display_name, detect=detect)
+    task_id = queue.enqueue(
+        doc.doc_id, blob_path, doc.display_name, detect=detect, db_path=db_path
+    )
     return IngestHandle(doc_id=doc.doc_id, task_id=task_id, created=created)
 
 
@@ -117,23 +145,34 @@ def erase(doc_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
     keeps is the caller's to empty (`storage.empty_write_ahead_log`). False when there
     is no such document. A step that fails raises, and the steps after it are not
     taken."""
-    doc = documents.get(doc_id, db_path=db_path)
-    if doc is None:
-        return False
+    with publication(db_path):
+        doc = documents.get(doc_id, db_path=db_path, include_erasing=True)
+        if doc is None:
+            return False
+        # Hide the source from readers and workers first. Its registry row and
+        # version paths remain available for retry until cleanup has succeeded.
+        documents.set_status(doc_id, "erasing", db_path=db_path)
+        rag.forget(doc_id)
+        rag.checkpoint()
+        release_content(doc, db_path=db_path)
+        documents.delete(doc_id, db_path=db_path)
+        return True
+
+
+def release_content(doc: Document, *, db_path: Path = APP_DB_PATH) -> None:
+    """Release resources of a hidden registry row under publication().
+    A conflict resolution can hand its bytes to another document first."""
     from ..memory import store as memory_store  # lazy: avoids an ingest<->memory cycle
 
-    rag.forget(doc_id)
-    versions = {doc.blob_key} | {
-        _blob_key(path) for path in queue.forget_doc(doc_id, db_path=db_path)
-    }
-    documents.delete(doc_id, db_path=db_path)
-    memory_store.forget_pointers(doc_id, path=db_path)
+    memory_store.forget_pointers(doc.doc_id, path=db_path)
+    versions = {doc.blob_key}
     named = {other.blob_key for other in documents.list_documents(db_path=db_path)}
-    named |= {_blob_key(task.blob_path) for task in queue.list_tasks(db_path=db_path)}
+    for task in queue.list_tasks(db_path=db_path):
+        keys = versions if task.doc_id == doc.doc_id else named
+        keys.add(_blob_key(task.blob_path))
     for key in versions - named:
         blobs.store.delete(key)
-    rag.checkpoint()
-    return True
+    queue.forget_doc(doc.doc_id, db_path=db_path)
 
 
 __all__ = [

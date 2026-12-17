@@ -137,6 +137,50 @@ test('a suggestion sends itself', async ({ page }) => {
   await expect(main(page).locator('.answer')).toContainText('short answer from the stand-in')
 })
 
+test('a saved chat that fails to open can be retried without showing the previous chat', async ({ page }) => {
+  await page.goto('/')
+  const chats = page.getByRole('navigation', { name: 'Conversations' })
+  await chats.getByRole('link', { name: 'Dentist appointment' }).click()
+  await expect(main(page)).toContainText('Thursday at 3:30 pm')
+
+  const saved = chats.getByRole('link', { name: "Ideas for Maya's birthday" })
+  const path = (await saved.getAttribute('href'))!
+  const request = '**/v0/threads/' + path.split('/').at(-1)
+  await page.route(request, (route) => route.fulfill({ status: 503 }))
+  await saved.click()
+  await expect(main(page).getByRole('status')).toHaveText('Opening chat…')
+  await expect(main(page)).not.toContainText('Thursday at 3:30 pm')
+  await expect(page.getByLabel('Message Splash')).toHaveCount(0)
+  await expect(main(page)).toContainText("Couldn't open this chat.")
+  await expect(page).toHaveURL(path)
+
+  await page.unroute(request)
+  await main(page).getByRole('button', { name: 'Try again' }).click()
+  await expect(main(page)).toContainText('pottery studio')
+  await expect(page.getByLabel('Message Splash')).toBeVisible()
+  await expect(page).toHaveURL(path)
+})
+
+test('a failed chat refresh keeps the message being written through retry', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Dentist appointment' }).click()
+  await expect(main(page)).toContainText('Thursday at 3:30 pm')
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Please remind me that morning')
+  const request = '**/v0/threads/' + page.url().split('/').at(-1)
+  await page.route(request, (route) => route.abort())
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+  const failed = main(page).getByText("Couldn't refresh this chat.")
+  await expect(failed).toBeVisible()
+  await expect(main(page)).toContainText('Thursday at 3:30 pm')
+  await expect(field).toHaveValue('Please remind me that morning')
+
+  await page.unroute(request)
+  await main(page).getByRole('button', { name: 'Try again' }).click()
+  await expect(failed).toHaveCount(0)
+  await expect(field).toHaveValue('Please remind me that morning')
+})
+
 test('an unknown chat, or an unknown address, goes back to a new chat', async ({ page }) => {
   await page.goto('/c/no-such-chat')
   await expect(page).toHaveURL(/\/$/)

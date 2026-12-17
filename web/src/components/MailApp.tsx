@@ -11,6 +11,7 @@ import {
   placeOf,
   senderName,
   toggleFold,
+  type DraftAction,
   type DraftFields,
   type Leaving,
 } from '../core/mail'
@@ -195,7 +196,7 @@ export function MailOpen({
   wait: RowWait
   onBack: () => void
   /** An edit, a delete or a send of one of its drafts by hand. */
-  onDraft: (draft: OpenDraft, action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
+  onDraft: (draft: OpenDraft, action: DraftAction, fields?: DraftFields) => Promise<ChangeOutcome>
   leavingRef: RefObject<Leaving | null>
 }) {
   return (

@@ -1,0 +1,78 @@
+{
+  "goals": [
+    {
+      "id": "home",
+      "author": "owner",
+      "approved": true,
+      "invite": true,
+      "available": "2026-12-15T22:40:00",
+      "until": "2026-12-20T00:00:00",
+      "text": "I keep opening the editor, then closing it. I’d love to make a tiny audio story about home with my kitchen recordings this week."
+    },
+    {
+      "id": "prints",
+      "author": "owner",
+      "approved": true,
+      "invite": false,
+      "available": "2026-12-20T19:05:00",
+      "until": "2026-12-21T19:00:00",
+      "text": "The photo zine fell off my radar. I want to pair a couple of my bus window photos for the last spread."
+    },
+    {
+      "id": "friend",
+      "author": "friend",
+      "approved": true,
+      "invite": true,
+      "available": "2026-12-15T20:40:00",
+      "until": "2026-12-23T00:00:00",
+      "text": "I want to edit the family wedding video before Wednesday."
+    }
+  ],
+  "quiet_dates": ["2026-12-18"],
+  "events": [
+    {"id":"lab", "title":"Open lab shift", "location":"Media lab", "start":"2026-12-17T09:00:00", "end":"2026-12-17T10:15:00"},
+    {"id":"proofs", "title":"Drop off prints", "location":"Student center", "start":"2026-12-21T16:30:00", "end":"2026-12-21T17:00:00"}
+  ],
+  "notes": [
+    {
+      "id":"m1", "space":"Field recordings", "role":"material", "series":"kitchen",
+      "available":"2026-12-14T21:20:00", "approved":true,
+      "text":"Kitchen recordings for the audio story. Choose two clips from the kettle, the spoon tapping a mug and the back door."
+    },
+    {
+      "id":"m2", "space":"Field recordings", "role":"material", "series":"kitchen",
+      "available":"2026-12-16T22:20:00", "approved":true,
+      "text":"Corrected kitchen recordings for the audio story. Only two clean clips survived the export, the fridge hum and the back door."
+    },
+    {
+      "id":"m3", "space":"Field recordings", "role":"material", "series":"outside",
+      "available":"2026-12-14T21:15:00", "approved":true,
+      "text":"Audio from the transit survey. Traffic and brakes outside the kitchen window. For the urban planning report."
+    },
+    {
+      "id":"m4", "space":"Journal", "role":"material", "series":"private",
+      "available":"2026-12-15T19:00:00", "approved":false,
+      "text":"Kitchen recordings for the audio story. A private family conversation and a birthday toast."
+    },
+    {
+      "id":"t1", "space":"Editing workshop", "role":"technique", "series":"sound", "minutes":12,
+      "available":"2026-12-12T17:10:00", "approved":true,
+      "text":"An audio story in two sounds. Listen to your recordings with your eyes closed. Trim each of your two clips to five seconds. Play them in both orders and keep the opening you like."
+    },
+    {
+      "id":"t2", "space":"Editing workshop", "role":"technique", "series":"promo", "minutes":25,
+      "available":"2026-12-15T11:40:00", "approved":true,
+      "text":"Mix a promo reel. Layer audio from a sponsor over the trailer. Export for the lobby display."
+    },
+    {
+      "id":"p1", "space":"Camera roll", "role":"material", "series":"contact",
+      "available":"2026-12-18T11:05:00", "approved":true,
+      "text":"Bus window photos for the photo zine. A red umbrella through wet glass and a neon reflection on the empty seat."
+    },
+    {
+      "id":"p2", "space":"Print club", "role":"technique", "series":"pairing", "minutes":10,
+      "available":"2026-12-19T12:05:00", "approved":true,
+      "text":"Pair photos for a zine spread. Choose two photos with a shared color. Swap their positions and check which way your eye travels."
+    }
+  ]
+}

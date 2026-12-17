@@ -11,6 +11,8 @@ be used raises `KeychainProblem`, its message the plain sentence.
 
 import asyncio
 import json
+import threading
+from copy import deepcopy
 from dataclasses import dataclass
 
 import keyring
@@ -20,6 +22,9 @@ from mcp.shared.auth_utils import calculate_token_expiry
 from pydantic import ValidationError
 
 SERVICE = "assistant-connections"
+# A background token refresh must not overtake a sign-out or a new sign-in
+# between checking the saved item and replacing it in this process.
+_WRITING = threading.RLock()
 
 
 class KeychainProblem(Exception):
@@ -76,7 +81,8 @@ def write(name: str, sign_in: SignIn) -> None:
         }
     )
     try:
-        keyring.set_password(SERVICE, name, text)
+        with _WRITING:
+            keyring.set_password(SERVICE, name, text)
     except KeyringError as exc:
         raise _problem(exc) from None
 
@@ -84,7 +90,8 @@ def write(name: str, sign_in: SignIn) -> None:
 def delete(name: str) -> bool:
     """Remove the item of the server `name`; False when there was none."""
     try:
-        keyring.delete_password(SERVICE, name)
+        with _WRITING:
+            keyring.delete_password(SERVICE, name)
     except PasswordDeleteError:
         return False
     except KeyringError as exc:
@@ -112,9 +119,28 @@ class Storage:
 
     def __init__(self, name: str) -> None:
         self.name = name
+        self._loaded = False
+        self._expected: SignIn | None = None
+
+    def _current(self) -> SignIn | None:
+        # A provider belongs to one connection. A new connection gets new
+        # storage. A late response to an old refresh cannot replace either
+        # the new sign-in or the signed-out client.
+        found = read(self.name)
+        if self._loaded and found != self._expected:
+            raise KeychainProblem("the sign-in changed")
+        self._loaded = True
+        self._expected = deepcopy(found)
+        return found
 
     async def _read(self) -> SignIn | None:
-        return await asyncio.to_thread(read, self.name)
+        return await asyncio.to_thread(self._current)
+
+    def _replace(self, kept: SignIn) -> None:
+        with _WRITING:
+            self._current()
+            write(self.name, kept)
+            self._expected = deepcopy(kept)
 
     async def get_tokens(self) -> OAuthToken | None:
         found = await self._read()
@@ -134,12 +160,10 @@ class Storage:
         if found is None:
             raise KeychainProblem(f"no client is kept for {self.name} in the Keychain")
         kept = SignIn(found.client, tokens, calculate_token_expiry(tokens.expires_in))
-        await asyncio.to_thread(write, self.name, kept)
+        await asyncio.to_thread(self._replace, kept)
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
         found = await self._read()
         tokens = None if found is None else found.tokens
         expires_at = None if found is None else found.expires_at
-        await asyncio.to_thread(
-            write, self.name, SignIn(client_info, tokens, expires_at)
-        )
+        await asyncio.to_thread(self._replace, SignIn(client_info, tokens, expires_at))

@@ -78,6 +78,16 @@ class Item:
     line: str
     outside_text: bool = False
 
+    @property
+    def has_outside_text(self) -> bool:
+        """A file or email, or a row that includes someone else's text."""
+        return self.ref.kind in OUTSIDE_KINDS or self.outside_text
+
+
+def opened_page(opened: dict) -> dict:
+    """Send just the display fields of a provider's open item to the page."""
+    return {k: v for k, v in opened.items() if k not in ("text", "outside_text")}
+
 
 @dataclass(frozen=True)
 class Listed:
@@ -202,7 +212,8 @@ class Provider(Protocol):
 
     def open(self, id: str) -> dict | None:
         """The open item as the page shows it (``{"ref", ...}``), with its text as the
-        model reads it under ``"text"``; None for an app with none."""
+        model reads it under ``"text"``. Set ``"outside_text"`` if the open item includes
+        someone else's words, even for a normally trusted kind. None for an app with none."""
         ...
 
     def act(

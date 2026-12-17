@@ -31,6 +31,7 @@ import {
   sendQuestion,
   sendTo,
   startsNewEmail,
+  type DraftAction,
   type DraftFields,
   type Leaving,
 } from '../core/mail'
@@ -116,10 +117,10 @@ export function DraftRows({
 }
 
 /**
- * An edit, a delete or a send of a draft by hand (`.../act`; a send carries the draft's
- * fields as shown), answered with how it was taken.
+ * An action on a draft by hand. Only an explicit send can deliver a message.
+ * Checking or acknowledging a previous attempt never submits the draft again.
  */
-type DraftChange = (action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
+type DraftChange = (action: DraftAction, fields?: DraftFields) => Promise<ChangeOutcome>
 
 interface OpenProps {
   /** The words of the way back: the list's. */
@@ -133,7 +134,7 @@ interface OpenProps {
   waiting: boolean
   onBack: () => void
   /** An edit, a delete or a send of the draft by hand. */
-  onChange: (draft: OpenDraft, action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
+  onChange: (draft: OpenDraft, action: DraftAction, fields?: DraftFields) => Promise<ChangeOutcome>
   /** Set while the form holds changes not saved: leaving the draft then asks first. */
   leavingRef: RefObject<Leaving | null>
 }
@@ -201,6 +202,9 @@ interface CardProps {
  */
 export function DraftCard({ open, within, failure, waiting, arriving, onChange, leavingRef }: CardProps) {
   const [foot, dispatch] = useReducer(footAfter<DraftFields>, FOOT_AT_START)
+  // A focus refresh can replace open while the editor or confirmation is on screen.
+  // Save against the version the person started with, even on a second attempt.
+  const original = useRef(draftFields(open))
   // The field the last refusal is about, and the leaving waiting on the person's answer.
   const [flagged, setFlagged] = useState<keyof DraftFields | null>(null)
   const [asking, setAsking] = useState<{ go: () => void; from: Element | null } | null>(null)
@@ -295,7 +299,11 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
     const timer = setTimeout(() => {
       dispatch({ type: 'send' })
       void decline(false)?.then((outcome) =>
-        dispatch({ type: 'answer', outcome: outcome.done ? outcome : refusedSend('unanswered') }),
+        dispatch({
+          type: 'answer',
+          // A confirmed decline closes silently. Keep an uncertain result visible.
+          outcome: !outcome.done && outcome.line === null ? refusedSend('unanswered') : outcome,
+        }),
       )
     }, ANSWER_MS)
     const away = () => void decline(true)
@@ -356,7 +364,11 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
     if (foot.mode === 'actions' || foot.saving) return
     setFlagged(null)
     dispatch({ type: 'send' })
-    const outcome = await onChange(action, draft)
+    const before = original.current
+    const fieldsToSave = action === 'edit' && draft
+      ? { ...draft, before_to: before.to, before_subject: before.subject, before_body: before.body }
+      : action === 'delete' ? before : draft
+    const outcome = await onChange(action, fieldsToSave)
     dispatch({ type: 'answer', outcome })
     if (!outcome.done && !outcome.close && outcome.field !== undefined) setFlagged(outcome.field as keyof DraftFields)
   }
@@ -523,6 +535,13 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
         </p>
       )}
     </div>
+  ) : open.unconfirmed || (open.sending && !confirming) ? (
+    <CheckDelivery
+      key={open.unconfirmed ?? 'sending'}
+      uncertain={!!open.unconfirmed}
+      waiting={waiting}
+      onChange={onChange}
+    />
   ) : (
     <DraftFoot
       open={open}
@@ -541,11 +560,15 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
           return
         }
         setFlagged(null)
-        dispatch({ type: 'correct', text: draftFields(open) })
+        original.current = draftFields(open)
+        dispatch({ type: 'correct', text: original.current })
       }}
       onDelete={() => {
         if (erasing) void send('delete')
-        else dispatch({ type: 'erase' })
+        else {
+          original.current = draftFields(open)
+          dispatch({ type: 'erase' })
+        }
       }}
       onKeep={() => dispatch({ type: 'cancel' })}
     />
@@ -579,6 +602,48 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
       {said}
       <div className="pt-1">{footer}</div>
     </InConversation>
+  )
+}
+
+/** Checking a previous attempt can only refresh the draft or release the hold.
+ * Sending again always requires a separate press and confirmation. */
+function CheckDelivery({
+  uncertain,
+  waiting,
+  onChange,
+}: {
+  uncertain: boolean
+  waiting: boolean
+  onChange: DraftChange
+}) {
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  async function check() {
+    if (busy) return
+    setBusy(true)
+    try {
+      const result = await onChange(uncertain ? 'acknowledge_send' : 'check_send')
+      setFailed(!result.done)
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <p role="status" className="min-w-0 flex-[1_1_14rem] text-meta text-ink">
+        {uncertain
+          ? 'This email may have been sent. Check Sent in Gmail before unlocking the draft.'
+          : 'Sending is still in progress.'}
+        {failed && ' Couldn’t update the draft. Try again.'}
+      </p>
+      <button disabled={busy || waiting} type="button" className={QUIET} onClick={() => void check()}>
+        {busy ? 'Checking…' : uncertain ? 'I checked Sent' : 'Check again'}
+      </button>
+    </div>
   )
 }
 

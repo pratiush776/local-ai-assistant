@@ -63,6 +63,7 @@ from assistant.app_view import (
 )
 from assistant.conversations import store as conversations
 from assistant.ingest import blobs, documents, queue
+from assistant.ingest.lifecycle import publication
 from assistant.memory import background
 from assistant.memory import store as memory_store
 from assistant.models import gateway
@@ -72,6 +73,8 @@ from assistant.storage import APP_DB_PATH, empty_write_ahead_log
 from assistant.tools import store, when
 
 log = logging.getLogger(__name__)
+
+MOST_FILE_TEXT = documents.MOST_FILE_TEXT
 
 MEMORY = "memory"
 PERSON = "person"
@@ -442,11 +445,13 @@ def _plain(text: object) -> str:
     return " ".join(str(text).split())
 
 
-def _item(ref: Ref, fields: dict) -> Item:
+def _item(ref: Ref, fields: dict, *, outside_text: bool = False) -> Item:
     """The item with its row as the model reads it: its kind, its title and its line,
     as the page shows them ("memory | Likes hiking | From the chat Trip plans")."""
     parts = (fields["kind"], fields["title"], fields["line"])
-    return Item(ref, fields, " | ".join(_plain(part) for part in parts if part))
+    return Item(
+        ref, fields, " | ".join(_plain(part) for part in parts if part), outside_text
+    )
 
 
 def _source(record: memory_store.MemoryRecord) -> tuple[str, str] | None:
@@ -458,27 +463,32 @@ def _source(record: memory_store.MemoryRecord) -> tuple[str, str] | None:
     return None
 
 
-def _memory_line(read: _Read, record: memory_store.MemoryRecord) -> str:
+def _memory_line(read: _Read, record: memory_store.MemoryRecord) -> tuple[str, bool]:
+    """The source label and whether it includes an outside file name."""
     source = _source(record)
     if source is None:
-        return SAVED.format(day=_day(_utc(record.observed_at.isoformat())))
+        return SAVED.format(day=_day(_utc(record.observed_at.isoformat()))), False
     form, key = source
     if form == "thread":
         chat = read.chat(key)
         if chat is None:
-            return FROM_DELETED_CHAT
+            return FROM_DELETED_CHAT, False
         if not chat.title:
-            return FROM_UNTITLED_CHAT
-        return FROM_CHAT.format(title=chat.title)
+            return FROM_UNTITLED_CHAT, False
+        return FROM_CHAT.format(title=chat.title), False
     doc = read.files.get(key)
-    return FROM_GONE_FILE if doc is None else FROM_FILE.format(name=doc.display_name)
+    if doc is None:
+        return FROM_GONE_FILE, False
+    return FROM_FILE.format(name=doc.display_name), True
 
 
 def _memory_item(read: _Read, record: memory_store.MemoryRecord) -> Item:
     date = _utc(record.observed_at.isoformat())
+    line, outside = _memory_line(read, record)
     return _item(
         _ref(MEMORY, record.id),
-        _row(MEMORY, record.essence, _memory_line(read, record), date),
+        _row(MEMORY, record.essence, line, date),
+        outside_text=outside,
     )
 
 
@@ -675,7 +685,7 @@ def _in_spaces(read: _Read, kind: str, key: str) -> dict:
     }
 
 
-def _opened_memory(read: _Read, key: str) -> tuple[dict, str]:
+def _opened_memory(read: _Read, key: str) -> tuple[dict, str, bool]:
     """A memory opened, and its text as the model reads it: where it came from (its
     chat, or its file), what else it names (`LINKED`: the people it mentions and the
     files it points to, but the file it came from), and its spaces. Its "Saved" day is
@@ -729,10 +739,11 @@ def _opened_memory(read: _Read, key: str) -> tuple[dict, str]:
         ],
         (CORRECT, ERASE, FILE_IN, UNFILE, PLACE),
     )
-    return page, _said({**page, "subtitle": saved})
+    outside = shown in read.files or any(item.has_outside_text for item in linked)
+    return page, _said({**page, "subtitle": saved}), outside
 
 
-def _opened_person(read: _Read, key: str) -> tuple[dict, str]:
+def _opened_person(read: _Read, key: str) -> tuple[dict, str, bool]:
     person = read.people.get(int(key))  # first: it sets the tools' tables up
     card = people.get(int(key)) if person is not None else None
     if card is None:
@@ -789,7 +800,7 @@ def _opened_person(read: _Read, key: str) -> tuple[dict, str]:
         ],
         (FILE_IN, UNFILE, PLACE),
     )
-    return page, _said(page)
+    return page, _said(page), any(item.has_outside_text for item in mentioned)
 
 
 def _payload(proposal: dict) -> object:
@@ -812,7 +823,7 @@ def _status(read: _Read, doc: documents.Document) -> str:
     return READY
 
 
-def _opened_file(read: _Read, key: str) -> tuple[dict, str]:
+def _opened_file(read: _Read, key: str) -> tuple[dict, str, bool]:
     """A file opened: the day it was added, then its state when it is not ready (the
     model reads its state always); the memories from it, and its spaces. Its text is
     not part of it (`Knowledge.text`): the model never reads it here."""
@@ -836,10 +847,10 @@ def _opened_file(read: _Read, key: str) -> tuple[dict, str]:
         ],
         (FILE_IN, UNFILE, PLACE),
     )
-    return page, _said({**page, "subtitle": f"{added} · {state}"})
+    return page, _said({**page, "subtitle": f"{added} · {state}"}), True
 
 
-def _opened_space(read: _Read, key: str) -> tuple[dict, str]:
+def _opened_space(read: _Read, key: str) -> tuple[dict, str, bool]:
     """A space opened: its name, "Archived" under it when it is, what it is for, and
     what is filed in it as one list of links, people first, then memories, then files,
     each the most recently filed first (no blocks when nothing is: the model reads
@@ -879,7 +890,8 @@ def _opened_space(read: _Read, key: str) -> tuple[dict, str]:
         (EDIT, RESTORE, DELETE) if space.archived else (EDIT, ARCHIVE, DELETE, ADD),
     )
     told = in_space if held else {**in_space, "blocks": [_text(NOTHING_FILED)]}
-    return page, _said({**page, "sections": [*about, told]})
+    said = _said({**page, "sections": [*about, told]})
+    return page, said, any(item.has_outside_text for item in held)
 
 
 def _block_lines(block: dict) -> list[str]:
@@ -941,12 +953,11 @@ def _read_alone(doc_id: str) -> threading.Lock:
 # ---------- the provider ----------
 
 
-def _space_key(text: object) -> int:
-    """The store's id of the space a filing names (its id in the app, the act's
-    `text`); `BadRequest` "text" for anything else."""
+def _space_key(text: object, field: str = "text") -> int:
+    """The store id of the space named in a filing, or the field to correct."""
     found = _ID.fullmatch(text) if isinstance(text, str) else None
     if found is None or found[1] != SPACE:
-        raise BadRequest("text")
+        raise BadRequest(field)
     return int(found[2])
 
 
@@ -1055,17 +1066,17 @@ class Knowledge:
         kind, key = _parse(id)
         read = _Read(self.db_path)
         if kind == MEMORY:
-            page, said = _opened_memory(read, key)
+            page, said, outside = _opened_memory(read, key)
         elif kind == PERSON:
-            page, said = _opened_person(read, key)
+            page, said, outside = _opened_person(read, key)
         elif kind == SPACE:
-            page, said = _opened_space(read, key)
+            page, said, outside = _opened_space(read, key)
         else:
-            page, said = _opened_file(read, key)
-        return {**page, "text": said}
+            page, said, outside = _opened_file(read, key)
+        return {**page, "text": said, "outside_text": outside}
 
     def text(self, id: str) -> str:
-        """The text Splash read from the file `id`, whole, in reading order, as plain
+        """The text Splash read from the file `id`, in reading order, as plain
         text ("" for a file with no words, such as an image alone): its original bytes
         read again by the reader the file reader uses (`read_text`), not its stored
         passages, which are kept in no order and each begin with the headings above it.
@@ -1102,7 +1113,15 @@ class Knowledge:
                 raise Conflict("not_read") from None
             if not text.strip():  # no words: an image alone, or blank pages
                 text = ""
-            documents.keep_text(doc.doc_id, doc.blob_key, text, db_path=self.db_path)
+            # Keep one character beyond the page cap so the response can
+            # report truncation. The retrieval index still uses the full file.
+            text = text[: MOST_FILE_TEXT + 1]
+            if not documents.keep_text(
+                doc.doc_id, doc.blob_key, text, db_path=self.db_path
+            ):
+                # A slow parse must not leak a deleted or replaced version.
+                self._doc(id)  # NotFound when deleted
+                raise Conflict("being_read")
             return text
 
     def original(self, id: str) -> tuple[bytes, str]:
@@ -1110,7 +1129,10 @@ class Knowledge:
         it; `NotFound` for an id that is no file, or a file whose bytes are gone."""
         doc = self._doc(id)
         try:
-            return blobs.store.get(doc.blob_key), doc.display_name
+            data = blobs.store.get(doc.blob_key)
+            if self._doc(id).blob_key != doc.blob_key:
+                raise NotFound(id)
+            return data, doc.display_name
         except FileNotFoundError:
             log.warning("the bytes of file %s are not in the blob store", doc.doc_id)
             raise NotFound(id) from None
@@ -1145,13 +1167,15 @@ class Knowledge:
         text: str | None = None,
         fields: dict[str, str] | None = None,
         items: Sequence[str] | None = None,
+        *,
+        before: Sequence[str] | None = None,
     ) -> Sequence[Ref]:
         """Erase a memory ("erase", `_erase`), or put the person's words `text` in its
         place ("correct"), on the memory panel's worker; change a space (`_change`);
         file a memory, a person or a file into the space `text` names, or take it out
         ("file", "unfile", `_file`); file the things `items` into a space ("add",
         `_add`); or put a memory, a person or a file in exactly the spaces `items`
-        ("spaces", `_place`). An action of another kind of item is a `BadRequest`
+        if still in `before` ("spaces", `_place`). An action of another kind of item is a `BadRequest`
         "action". A correction's words are checked first: none, none but spaces, more
         than `MOST_CHARS` (`BadRequest` "text"), or the memory's own ("unchanged").
         Refused when the memory changed since it was read, when another memory already
@@ -1172,7 +1196,7 @@ class Knowledge:
         if action == PLACE:
             if kind not in FACTS:
                 raise BadRequest("action")
-            return self._place(id, kind, key, items)
+            return self._place(id, kind, key, items, before)
         if action in (EDIT, ARCHIVE, RESTORE, DELETE):
             if kind != SPACE:
                 raise BadRequest("action")
@@ -1286,30 +1310,33 @@ class Knowledge:
         return [space, *(_ref(kind, key) for kind, key in filed)]
 
     def _place(
-        self, id: str, kind: str, key: str, items: Sequence[str] | None
+        self,
+        id: str,
+        kind: str,
+        key: str,
+        items: Sequence[str] | None,
+        before: Sequence[str] | None,
     ) -> Sequence[Ref]:
         """Put the thing `id` (a memory, a person or a file) in exactly the spaces
         `items` (their ids; none: in no space), by the person, in one transaction: filed
         into those it is not in, taken out of the others. The thing's ref, then each
         space filed into, then each taken out of; one filing alone is told as that
         filing (`Told`, "file"), one taking out alone as that ("unfile"). Refused whole,
-        with nothing changed: `items` not a list of at most `app_view.MOST_ITEMS`
-        spaces' ids (`BadRequest` "items"); the thing not there (`NotFound`); a space to
-        file into gone or archived (`Conflict` "changed"); the spaces it is in already
+        with nothing changed: `items` or `before` missing or invalid (`BadRequest`),
+        the thing not there (`NotFound`), a stale original set or a new space gone
+        or archived (`Conflict` "changed"), the spaces it is in already
         (`Conflict` "unchanged")."""
         if items is None or len(items) > app_view.MOST_ITEMS:
             raise BadRequest("items")
-        space_ids = []
-        for each in items:
-            found = _ID.fullmatch(each)
-            if found is None or found[1] != SPACE:
-                raise BadRequest("items")
-            space_ids.append(int(found[2]))
+        space_ids = [_space_key(each, "items") for each in items]
+        if before is None or len(before) > app_view.MOST_ITEMS:
+            raise BadRequest("before")
+        original = [_space_key(each, "before") for each in before]
         if id not in self.get([id]):
             raise NotFound(id)
         try:
             into, out = space_store.place(
-                kind, key, space_ids, by="person", path=self.db_path
+                kind, key, space_ids, before=original, by="person", path=self.db_path
             )
         except space_store.Changed:
             raise Conflict("changed") from None
@@ -1358,9 +1385,10 @@ class Knowledge:
 
     def _erase_write_up(self, thread_id: str) -> None:
         """The document written up from the chat `thread_id`, erased whole."""
-        doc = documents.for_origin_ref(thread_id, db_path=self.db_path)
-        if doc is not None and doc.origin == "conversation":
-            ingest.erase(doc.doc_id, db_path=self.db_path)
+        with publication(self.db_path):
+            doc = documents.for_origin_ref(thread_id, db_path=self.db_path)
+            if doc is not None and doc.origin == "conversation":
+                ingest.erase(doc.doc_id, db_path=self.db_path)
 
     def _correct(self, memory_id: int, words: str) -> Sequence[Ref]:
         record, found = self._record(memory_id)

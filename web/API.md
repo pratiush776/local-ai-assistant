@@ -18,7 +18,9 @@ to the backend (the page still calls its own origin).
 
 | Call | Does | Returns |
 |---|---|---|
-| `GET /v0/status` | Is the model ready, and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>", "away": null \| {"job_id", "thread_id", "kind": "video" \| "picture"}}` |
+| `GET /v0/day?offset=0` | Read today (0) or tomorrow (1) on this Mac. | A [Day](#today) |
+| `POST /v0/day` | Preview or change one local plan. | The updated [Day](#today) |
+| `GET /v0/status` | Is the model ready, and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>", "reminder_alerts": boolean, "away": null \| {"job_id", "thread_id", "kind": "video" \| "picture"}}` |
 | `GET /v0/threads` | The chats, newest first (at most 100). Threads started by background jobs are not listed. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
 | `POST /v0/threads` | A fresh, empty chat. | `201` `{"thread_id"}` |
 | `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
@@ -55,6 +57,10 @@ to the backend (the page still calls its own origin).
   `"saving"` being saved right now; `"saved"` saved, and nothing has been said since. A
   chat is saved by the backend some hours after it goes quiet, or when it is deleted with
   `unsaved=save`. A new message in a saved chat makes it `"pending"` again.
+- **`memory_paused`** appears only as `true` on a `"pending"` chat when the initial
+  automatic save and two delayed retries have failed. The chat list and the open
+  chat both include it. The person can retry with the existing Save action. A
+  successful save or a new message clears the pause.
 - **`deleting`** is true from a `202` answer to a delete until the chat is gone (or, if
   the saving failed, until it is `"pending"` again). The screen reads the list again every
   two seconds while any chat is `"saving"`.
@@ -101,6 +107,35 @@ to the backend (the page still calls its own origin).
   (a retry after a lost connection) joins the turn it already started; it never starts a
   second one.
 
+## Today
+
+The `/today` screen and chat share one plan per date. [Day and Change](../src/assistant/today/contract.py)
+define the JSON fields. Dates use `YYYY-MM-DD` and times use `HH:MM` on the Mac. Use the
+returned `today` and `now` even if the browser is on another clock.
+
+Each POST includes the displayed `date`, `revision`, a fresh `action_id` and one `action`.
+Reuse that ID only to retry the same request after losing its response.
+
+| Action | Input and effect |
+|---|---|
+| `prepare` | Send `intent` with the goal, result, first step, window and work minutes. It can include fixed commitments, a break, an end buffer and permission to shorten work to a minimum. Returns a preview in `proposal`. |
+| `recover` | Preview the remaining hours today using the accepted inputs. After reporting partial or complete progress, edit the inputs instead. |
+| `accept` | Replace `accepted` with the current preview and clear any earlier check-in for the day. |
+| `dismiss` | Drop the preview and leave the accepted plan in place. |
+| `review` | Send `review` on an accepted plan today with no pending preview. Its status is `done`, `partial`, `missed` or `skip`. Only `partial` requires `next_step`. Omit the step or send null for `skip`. |
+| `clear` | Remove the selected day's plan, preview and check-in. |
+
+An empty day can offer an editable `seed` from the previous day's check-in. It requires a
+new preview and acceptance. Send `from_seed: true` on the first `prepare` after choosing
+**Use this goal**. A correction invalidates that preview even if the goal was renamed.
+A fresh preview stays independent even with an identical label. Reminder times in `due` are points. The plan's `remaining`
+counts unscheduled work minutes. Only the person's check-in records progress.
+
+Recheck on focus and after changes. A stale preview needs another preview before acceptance.
+For a `409`, show the returned `detail` and read the latest day before another decision.
+A `422` can ask for corrected inputs and a `503` means Splash could not verify the day.
+These calls never change calendar entries, reminders or mail.
+
 ## Saving a chat to memory now
 
 `POST /v0/threads/{id}/save` saves (harvests) a chat without waiting for it to go quiet.
@@ -127,9 +162,10 @@ What was saved to memory from it stays (that is what saving is for).
 
 If the chat is deleted but something of it could not be erased, the answer is `500`
 `{"error": "leftovers"}`: the chat is gone all the same, and deleting it again (which
-answers `404`) erases what it can still find of it: its pictures, its picture jobs and
-the turn records that name it, but not the model-call records of its turns, which are
-found only through the chat's record.
+answers `404`) retries its cleanup. Until the external records have been removed,
+Splash keeps the chat and turn IDs needed to find them, without any message text.
+The regular deletion sweep also retries outstanding records. Successful cleanup
+removes those IDs and empties the database's write-ahead log.
 
 What `DELETE /v0/threads/{id}` does depends on the chat's `memory`:
 
@@ -168,7 +204,7 @@ kind) and `data` (JSON):
 | `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
 | `job` | The turn started a picture or a video job: right after the `outcome` of the yes that made it, before the reply. | a Job (see "Making a picture", "Making a video") |
 | `show` | A tool made a list, opened an item, or closed the island, for the person. Right after its `tool_result`, before the reply. | a Show, or `{"app": null, "open": null}` for the island closed (see "The island's apps") |
-| `changed` | After any change the assistant made: after the `outcome` of a yes, or after a tool that changes without asking (a draft). | `{"refs": [Ref]}` |
+| `changed` | After the `outcome` of an approved change. | `{"refs": [Ref]}` |
 | `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}` |
 | `sources` | What the turn read for its answer: once, right before `done`, on every ending of a turn that read anything. | `{"sources": [Source]}`: everything it read, once each, the ones the text cites first (see below) |
 | `done` | The turn ended. Always last; the stream then closes. | `{"stopped": null \| "<code>"}` |
@@ -422,7 +458,9 @@ change something (a reminder, a calendar event, a person, a draft, a file) asks 
 turn's stream sends a `decision` and ends with `done` and `needs_decision`; nothing has
 changed, and the question waits in the record, through a reload or a restart.
 
-One thing is written without asking: an email draft. A draft is never sent.
+For each new draft or revision, the assistant shows the recipient, subject and
+full text before saving. A yes applies only to this change. Only the person can send
+the saved draft, using the separate Send action in Mail.
 
 ### Decision
 
@@ -639,6 +677,10 @@ A row of the Drafts tab: `{"ref", "pos", "to", "subject", "preview", "when"}`, `
 address it is to, `preview` the first words of its text (at most 120 characters, its
 lines joined by spaces), `when` when it was last changed, written as a Mail row's.
 
+The status field `reminder_alerts` reports whether timed alerts are configured on
+the host Mac. While `away` is set, checks wait. The flag says nothing about macOS
+permissions or delivery. Older servers omit it.
+
 The rows of the other apps: Reminders
 `{"ref", "pos", "text", "when", "date", "time", "done", "overdue", "note"}` (`date` the
 day as stored, `YYYY-MM-DD`, and `time` the time of day, `HH:MM` on a 24-hour clock or
@@ -647,7 +689,9 @@ day as stored, `YYYY-MM-DD`, and `time` the time of day, `HH:MM` on a 24-hour cl
 `{"ref", "pos", "title", "when", "date", "start", "end", "where", "invited_by"}` (`date`
 the day it starts as stored, `YYYY-MM-DD`, and `start` and `end` its times of day, `HH:MM`
 on a 24-hour clock: what the row's form starts from; `where` may be `null`; `invited_by`
-is the address of who sent an invitation, `null` for the person's own event); Clock (still to come today, no tabs) `{"ref", "pos", "text", "when"}`.
+is the address of who sent an invitation, `null` for the person's own event).
+An optional `origin` is `demo` for imported samples and `local` for events created
+in Splash. Existing events without an origin keep it unknown. Clock (still to come today, no tabs) `{"ref", "pos", "text", "when"}`.
 
 Knowledge's rows have one shape whatever their kind:
 `{"ref", "pos", "kind", "title", "line", "date", "progress"}`, newest first by `date` (two
@@ -756,6 +800,14 @@ A draft opened (`GET /v0/apps/mail/items/draft-4`) is the person's own text, as 
   "reply": {"ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"}, "subject": "Saturday hike"}
 }
 ```
+
+A draft can also have `sending: true` while a send is active, or `unconfirmed` with
+an opaque attempt ID when Gmail may have accepted a message. These states also apply
+inside a conversation. Hide Send, Edit and Delete. The person can check an active
+send by refreshing the draft. After checking Sent in Gmail, they can unlock an
+uncertain draft with `action: "acknowledge_send"` and its exact attempt ID in `text`.
+Success returns the draft ref in `changed` and a null `line`. This action never sends
+a message. A stale acknowledgement cannot release another attempt.
 
 `confirms` says whether Gmail asks its own confirmation of a send (its connection's send
 is marked so, and it has not stopped asking): the page then skips its own question, and
@@ -869,8 +921,9 @@ The file's bytes are read again by the reader that read the file (Docling), whol
 reading order, its paragraphs apart by an empty line: its stored passages are not used,
 since each begins with the headings above it and they are kept in no order. Plain text,
 shown as plain text. The file is read once per version: the text is kept in the app's
-database, one row per file and version, at the first request, and later requests read
-the row (a second request while the first reads waits, then reads the row). A new
+database at the first request. Each file keeps one row for its current version, up
+to the first 200,001 characters so the page can tell when there is more. Later
+requests read the row (a second request while the first reads waits for that row). A new
 version of the file is read again; the kept text goes with the file when it is deleted
 or erased. `limit` (optional, a whole number from 1, at most 7 digits): the first
 `limit` characters, cut back to the end of a word, with `cut` true when there is more;
@@ -1014,11 +1067,14 @@ to Health."`. When one thing alone is filed, it is that thing's `file`: its ref,
 space's, with its line (`"You added Dr. Okoye to Health."`), and the chat's note records
 it as `file`. Nothing is filed when it is refused.
 
-The spaces a thing is in, all at once, by the thing's ref (a memory, a person or a file),
-with every space it should be in as `items` (`{"action": "spaces", "items": ["space-4",
-"space-7"]}`; `[]` takes it out of every space): filed into those it is not in, taken out
-of the others, in one change. An archived space it is in stays when it is named, and is
-left when not. `changed` is the thing's ref, then each space filed into, then each taken
+To set a memory, person or file's spaces, submit the full set the chooser opened
+with in `before`, including archived spaces, and the new set in `items`. For example,
+`{"action": "spaces", "before": ["space-4"], "items": ["space-4", "space-7"]}`
+adds the item to space 7. The original set stays fixed across background refreshes.
+The store compares it against the current set in the same transaction as the write,
+ignoring order. If the sets differ, nothing changes and the page refreshes the item
+for review. A new attempt starts with the latest set. An empty `items` removes all
+memberships. An archived space it is in stays when named and is left when omitted. `changed` is the thing's ref, then each space filed into, then each taken
 out of: `"line": "You changed which spaces Dr. Okoye is in."` (`"You changed which spaces
 a memory is in."`). One filing alone is that `file`, one taking out alone that `unfile`,
 with its line and its note. Nothing changes when it is refused.
@@ -1037,7 +1093,8 @@ with its line and its note. Nothing changes when it is refused.
 | `add` to an archived space | `409` `{"error": "changed"}` |
 | `add` of things all in the space already | `409` `{"error": "unchanged"}` |
 | `spaces` with no `items`, over 50, or an id that is not a space's (`space-<n>`) | `422` `{"error": "items"}` |
-| `spaces` naming a space that is gone, or archived and not holding the thing | `409` `{"error": "changed"}` |
+| `spaces` with no `before`, over 50 original ids, or an invalid original space id | `422` `{"error": "before"}` |
+| `spaces` with a stale `before` set, or naming a space that is gone, or archived and not holding the thing | `409` `{"error": "changed"}` |
 | `spaces` naming the spaces the thing is in already | `409` `{"error": "unchanged"}` |
 
 The page says `exists` under the form ("There's already a space with that name."),
@@ -1048,6 +1105,12 @@ form refused `unchanged`, saying nothing.
 Mail changes a draft only (an action on an email is a `422` `{"error": "action"}`), with
 the same checks Splash's own `update_draft` makes. The call does not ask: the page asks
 the person before a delete.
+
+For edits, the page includes the three original values in `fields` as
+`before_to`, `before_subject` and `before_body`, captured when editing begins.
+For deletion the page sends `to`, `subject` and `body` as shown at confirmation.
+The examples below omit the originals for older API clients. If supplied,
+they must be complete and match the saved draft.
 
 - `{"action": "edit", "fields": {"to": "mara.quinn@example.com", "subject": "Re:
   Saturday hike", "body": "8 works. I'll bring the map."}}` puts the three fields, all of
@@ -1111,12 +1174,12 @@ Besides the refusals above:
 
 | Case | Answer |
 |---|---|
-| `edit` with `fields` that are not exactly `to`, `subject` and `body` | `422` `{"error": "fields"}` |
+| `edit` or `delete` with incomplete originals, or `edit` missing `to`, `subject` or `body` | `422` `{"error": "fields"}` |
 | `edit` with a `to` that holds no email address | `422` `{"error": "to"}` |
 | `edit` with a `subject` empty after trimming | `422` `{"error": "subject"}` |
 | `edit` with a `body` empty after trimming | `422` `{"error": "body"}` |
 | `edit` with the draft's own fields | `422` `{"error": "unchanged"}` |
-| the draft changed since the call read it (Splash rewrote it meanwhile) | `409` `{"error": "changed"}` |
+| the saved draft differs from the supplied originals or changed during the request | `409` `{"error": "changed"}` |
 | `send` with no `fields`, or not exactly the three strings | `422` `{"error": "fields"}` |
 | `send` with `fields` that are not the draft as it is stored | `409` `{"error": "changed"}` |
 | `send` of a draft whose `to` holds no email address | `422` `{"error": "to"}` |
@@ -1124,14 +1187,17 @@ Besides the refusals above:
 | `send` of a draft that is being sent already | `409` `{"error": "sending"}` |
 | `send` of a draft sent or changed since the call read it | `409` `{"error": "changed"}` (`404` when it is gone) |
 | `send` with neither the person's Gmail nor the demo mailbox, Gmail not connected, or its sign-in not readable | `409` `{"error": "not_connected"}` |
+| `send` or `send_answer` when the Gmail sign-in changed before handoff or confirmation | `409` `{"error": "mailbox_changed"}` |
 | `send` while Gmail's sign-in does not permit sending | `409` `{"error": "sign_in"}` |
 | `send` of a reply whose conversation Gmail no longer holds | `409` `{"error": "reply"}`, with `"detail"` when Gmail said why |
 | `send` of a reply whose conversation could not be looked up | `502` `{"error": "unreachable"}`, with `"detail"` when Gmail said why |
 | `send` that Gmail refused or failed | `409` `{"error": "not_sent"}`, with `"detail"` when Gmail said why |
-| `send` whose outcome is not known (Gmail did not answer in time, its answer was lost, gave no reason, or could not be read) | `409` `{"error": "unconfirmed"}` |
+| `send` whose outcome is not known (Gmail did not answer in time, its answer was lost, gave no reason, could not be read, or lacked a message ID) | `409` `{"error": "unconfirmed"}` |
 | `edit` or `delete` while Gmail's question about the draft's send waits | `409` `{"error": "sending"}` |
 | `send_answer` with `fields` other than `{"answer": "send"}` or `{"answer": "cancel"}` (for a choice: other than the position of one of its options, or `"cancel"`) | `422` `{"error": "answer"}` |
-| `send_answer` with no question waiting on the draft, or another question's id | `409` `{"error": "unanswered"}` |
+| `acknowledge_send` with an outdated attempt ID | `409` `{"error":"changed"}` |
+| A change while a previous send needs review, including a stale `send_answer` for it | `409` `{"error":"unconfirmed"}` |
+| `send_answer` with no question waiting and no uncertain send, or another question's id | `409` `{"error": "unanswered"}` |
 | `send_answer` of Cancel | `409` `{"error": "declined"}` |
 | `send` (or its `send_answer`) whose question was not answered in time | `409` `{"error": "unanswered"}` |
 | `send` (or its `send_answer`) refused by Gmail for being asked too often (HTTP 429): nothing was sent | `409` `{"error": "limited"}` |

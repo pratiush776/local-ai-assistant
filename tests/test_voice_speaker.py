@@ -225,6 +225,9 @@ _STREAM_ANSWERS = [
     "Your meeting is at 5 p.m. with Dr. Lee. The reunion is 2026-06-10 at 13:00. That's e.g. the third one. Done.",
     "Hello there. How are you doing today? I am fine, thanks for asking. Goodbye for now.",
     "A single sentence with no trailing period",
+    "I moved it to 2:10 PM. The studio opens from 9:45 AM to 10:25 AM.",
+    "I moved it to 12:05 p.m. The train leaves at 17:06.",
+    "The class runs from 2:15 to 3:20 PM. The train leaves at 17:00.",
 ]
 
 
@@ -374,6 +377,24 @@ def released(text, steps=None):
         sp.feed(text[i:])
     sp.end()
     return list(sp._queue)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "One event tomorrow morning: **Piano lesson**, 9:45–10:25 AM, Studio.",
+            "One event tomorrow morning: Piano lesson, 9:45 to 10:25 AM, Studio.",
+        ),
+        (
+            "The studio appointment runs from 11:35 AM – 1:05 PM.",
+            "The studio appointment runs from 11:35 AM to one oh five PM.",
+        ),
+    ],
+)
+def test_speaker_keeps_both_ends_of_clock_ranges(text, expected):
+    assert " ".join(released(text)) == expected
+    assert " ".join(released(text, [1] * (len(text) - 1))) == expected
 
 
 def test_a_long_sentence_releases_its_opening_clause_before_it_ends():

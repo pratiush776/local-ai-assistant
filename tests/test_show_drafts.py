@@ -20,7 +20,7 @@ from test_screen_context import results
 from test_snapshot import THREAD, turn
 
 from assistant import app_view, apps, knowledge_view, mail_view
-from assistant.agent import security, snapshot
+from assistant.agent import engine, security, snapshot
 from assistant.app_view import Ref, What
 from assistant.memory import store as memory_store
 from assistant.people import store as people
@@ -134,7 +134,11 @@ def test_a_draft_written_in_a_turn_is_opened_and_read_once(model_server, db):
         reply("Drafted."),
     )
 
-    events = turn(db, "write to sam that 9 works")
+    pause = turn(db, "write to sam that 9 works")[-1]
+    assert pause.kind == "approval_request" and not mail.drafts()
+    events = list(
+        engine.resolve_approval(THREAD, pause.data["request_id"], True, db_path=db)
+    )
 
     [did] = [row["id"] for row in mail.drafts()]
     [show] = shows(events)
@@ -360,8 +364,8 @@ def test_screen_opens_no_item_of_an_app_that_opens_none(db, monkeypatch):
     assert refused.data is None
 
 
-def test_a_file_read_on_the_knowledge_screen_warns_as_a_file_does():
+def test_a_knowledge_screen_warns_about_the_file_name():
     warned = security.taint_warning(
         registry.get("delete_draft"), read=[("knowledge", None)]
     )
-    assert warned == security.TAINT_WARNINGS["file"]
+    assert warned == security.TAINT_WARNINGS["file name"]

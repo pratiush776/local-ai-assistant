@@ -1,3 +1,4 @@
+import { waitForInput } from './microphone'
 import { encodeWav, joinSamples } from './wav'
 
 /** The microphone's samples come through this module (public/tap-worklet.js). */
@@ -63,9 +64,11 @@ export class Endpointer {
     for (let i = 0; i < block.length; i += 1) sum += block[i] * block[i]
     const level = Math.sqrt(sum / Math.max(1, block.length))
     const loud = level > Math.max(QUIETEST, this.room * LOUDER)
-    if (!loud) this.room += (level - this.room) * 0.05
 
     if (this.clip === null) {
+      // Learn the room between utterances. Quiet syllables within a clip
+      // would otherwise raise the threshold and cut off the last words.
+      if (!loud) this.room += (level - this.room) * 0.05
       this.lead.push(block)
       this.leadSamples += block.length
       while (this.lead.length > 1 && ms(this.leadSamples - this.lead[0].length) >= LEAD_MS + ONSET_MS) {
@@ -127,6 +130,8 @@ export class HandsFree implements Listener {
   /** Which start is the current one; a stop moves it on. */
   private starts = 0
   private starting: Promise<HandsFreeStart> | null = null
+  /** Stop an acquired device even if the browser has suspended audio startup. */
+  private stopOpening: (() => void) | null = null
 
   get on(): boolean {
     return this.stream !== null
@@ -159,7 +164,9 @@ export class HandsFree implements Listener {
       return refused ? 'denied' : 'failed'
     }
     let context: AudioContext | null = null
+    const controller = new AbortController()
     const shut = () => {
+      controller.abort()
       stream.getTracks().forEach((track) => track.stop())
       void context?.close().catch(() => {})
     }
@@ -167,20 +174,27 @@ export class HandsFree implements Listener {
       shut()
       return 'stopped'
     }
+    this.stopOpening = shut
     try {
       context = new AudioContext()
       await context.resume()
+      if (start !== this.starts) return 'stopped'
       await context.audioWorklet.addModule(TAP_URL)
-      if (start !== this.starts) {
+      if (start !== this.starts) return 'stopped'
+      const track = stream.getAudioTracks()[0]
+      if (track?.muted) await waitForInput(track, controller.signal)
+      if (start !== this.starts) return 'stopped'
+      // A device lost during setup has already fired its ended event.
+      if (!stream.active || !track || track.muted || track.readyState === 'ended') {
         shut()
-        return 'stopped'
+        return 'failed'
       }
       const source = context.createMediaStreamSource(stream)
       const tap = new AudioWorkletNode(context, 'splash-tap')
       const endpointer = new Endpointer(context.sampleRate)
       const rate = context.sampleRate
       tap.port.onmessage = (message: MessageEvent<Float32Array>) => {
-        if (this.paused) return
+        if (this.paused || start !== this.starts) return
         const samples = endpointer.feed(message.data)
         if (endpointer.hearing !== this.wasHearing) {
           this.wasHearing = endpointer.hearing
@@ -188,11 +202,12 @@ export class HandsFree implements Listener {
         }
         if (samples) heard(new Blob([encodeWav(samples, rate)], { type: 'audio/wav' }))
       }
-      for (const track of stream.getTracks()) {
-        track.addEventListener('ended', () => {
-          if (this.stream === stream) ended()
-        })
+      // A mute yields silence, which could otherwise submit a half sentence.
+      const lost = () => {
+        if (this.stream === stream) ended()
       }
+      track.addEventListener('mute', lost, { once: true })
+      track.addEventListener('ended', lost, { once: true })
       this.reset = () => endpointer.reset()
       source.connect(tap)
       tap.connect(context.destination) // pulled by the graph; its output is silence
@@ -201,8 +216,11 @@ export class HandsFree implements Listener {
       this.paused = false
       return 'on'
     } catch {
+      if (start !== this.starts) return 'stopped'
       shut()
       return 'failed'
+    } finally {
+      if (this.stopOpening === shut) this.stopOpening = null
     }
   }
 
@@ -222,6 +240,8 @@ export class HandsFree implements Listener {
   stop(): void {
     this.starts += 1
     this.starting = null
+    this.stopOpening?.()
+    this.stopOpening = null
     this.stream?.getTracks().forEach((track) => track.stop())
     this.stream = null
     void this.context?.close().catch(() => {})
@@ -249,14 +269,15 @@ export class HandsFreeSession {
   private state: Free = 'off'
   private isFresh = false
   /** The message box on screen: it sends what was heard. */
-  private handler: ((wav: Blob) => void) | null = null
+  private handler: { heard: (wav: Blob) => void; interrupted?: () => void } | null = null
 
   constructor(listener: Listener = new HandsFree()) {
     this.listener = listener
   }
 
-  /** `handler` gets what is heard from now on; the function returned takes it away again. */
-  attach(handler: (wav: Blob) => void): () => void {
+  /** `heard` gets what is heard from now on; the function returned takes it away again. */
+  attach(heard: (wav: Blob) => void, interrupted?: () => void): () => void {
+    const handler = { heard, interrupted }
     this.handler = handler
     return () => {
       if (this.handler === handler) this.handler = null
@@ -276,11 +297,14 @@ export class HandsFreeSession {
 
   async start(): Promise<HandsFreeStart> {
     const started = await this.listener.start(
-      (wav) => this.handler?.(wav),
+      (wav) => this.handler?.heard(wav),
       (now) => {
         if (this.state !== 'off') this.set(now ? 'hearing' : 'listening')
       },
-      () => this.stop(),
+      () => {
+        this.stop()
+        this.handler?.interrupted?.()
+      },
     )
     if (started === 'on') this.set('listening')
     return started

@@ -1,7 +1,6 @@
 """A reply draft linked by code to the email it answers (`mail_view.reply_link`, run by
 `draft_email` and by `update_draft` when the recipient changes): the model's
-``reply_to`` taken when it is a conversation the copy of the mailbox holds or a number
-on the list, else found among what the turn has in front of it (the email open on the
+``reply_to`` considered when the address and explicit reply subject match, else found among what the turn has in front of it (the email open on the
 screen, the emails the turn opened, the rows of its list) by the recipient being a
 sender, the subject deciding between several; and the send of a linked draft inside
 its conversation. As in Gmail, a reply lives in its conversation (the email opened
@@ -158,9 +157,17 @@ def test_two_conversations_from_them_the_subject_decides(tmp_path):
 def test_a_number_given_as_reply_to_names_the_email_on_the_list(tmp_path):
     draft = drafted(tmp_path, to_mark("Sure", reply_to="2"), listed=(BILL, HIKE))
     assert draft["reply_to"] == HIKE
-    # a conversation id the copy holds is taken as given
-    given = drafted(tmp_path, to_mark("Sure", reply_to=PARTY), listed=(BILL,))
-    assert given["reply_to"] == PARTY
+    given = drafted(tmp_path, to_mark("Sure", reply_to=HIKE), listed=(BILL,))
+    assert given["reply_to"] == HIKE
+
+
+def test_real_thread_for_another_person_or_subject_cannot_capture_a_reply(tmp_path):
+    other_person = drafted(tmp_path, to_mark("Sure", reply_to=PARTY), listed=(BILL,))
+    assert other_person["reply_to"] is None
+    wrong_subject = drafted(tmp_path, to_mark(reply_to=HIKE), listed=(HIKE,))
+    assert wrong_subject["reply_to"] is None
+    corrected = drafted(tmp_path, to_mark(reply_to="1"), listed=(HIKE, REUNION))
+    assert corrected["reply_to"] == REUNION
 
 
 def test_a_made_up_reply_to_is_dropped(tmp_path):

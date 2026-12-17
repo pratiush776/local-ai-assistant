@@ -1,0 +1,74 @@
+{
+  "morning": {
+    "scenario": "ren-v1",
+    "fictional": true,
+    "time_zone": "America/New_York",
+    "local_date": "2026-12-16",
+    "profile": {"id":"demo-ren","preferred_name":"Ren","name_source":"j5um"},
+    "messages":[
+      {"id":"j5um","thread":"c15","at":"2026-12-15T15:20:00","author":"owner","approved":true,"text":"I'm Ren. Most days I work the box office. This week apparently I'm also the entire costume department lol."},
+      {"id":"x6dh","thread":"c15","at":"2026-12-15T15:21:00","author":"assistant","approved":true,"text":"Two jobs, one paycheck? What's happening at the theatre?"},
+      {"id":"e8sk","thread":"c15","at":"2026-12-15T15:23:00","author":"owner","approved":true,"text":"two shows on Thursday. I'll paint the ticket booth sign tonight."},
+      {"id":"m2pn","thread":"c15","at":"2026-12-15T16:05:00","author":"owner","approved":true,"text":"scratch that, the ticket booth sign is off my list. They found last year's in the basement."},
+      {"id":"k9vr","thread":"c15","at":"2026-12-15T16:06:00","author":"owner","approved":true,"text":"Anyway I promised to sew four felt stars onto the Moonrise backdrop. I can finally see the dining table again so there's that."},
+      {"id":"y4gz","thread":"c38","at":"2026-12-15T18:10:00","author":"owner","approved":true,"text":"How do people even make those giant parade puppets? Just curious, my flat barely fits me."},
+      {"id":"a1fh","thread":"c38","at":"2026-12-15T18:11:00","author":"assistant","approved":true,"text":"Often with a light frame and a lot of fabric. Is that what you're working on?"},
+      {"id":"w7lm","thread":"c38","at":"2026-12-15T18:14:00","author":"owner","approved":true,"text":"ha no. Pip just texted “I need to mend the fox puppet before Thursday” and now I'm down a rabbit hole."},
+      {"id":"q3ax","thread":"c38","at":"2026-12-15T18:18:00","author":"owner","approved":true,"text":"oh, before I forget, I need to label three lantern cables for the Harbour puppet show. Last time we spent ten minutes hunting for the blue one."},
+      {"id":"f8rn","thread":"c38","at":"2026-12-15T19:06:00","author":"owner","approved":false,"text":"I promised to embroider a silver fox on the yellow scarf."},
+      {"id":"s6jy","thread":"c38","at":"2026-12-15T19:09:00","author":"owner","approved":true,"text":"well the cat has voted for an early dinner. loudly."},
+      {"id":"b1qo","thread":"c38","at":"2026-12-17T07:52:00","author":"owner","approved":true,"text":"Quick change. Drop the lantern cables for the Harbour puppet show. They're using daylight instead so I don't need to label them anymore."}
+    ],
+    "spaces":[],
+    "knowledge":[],
+    "owner_approved_links":[],
+    "preferences":[],
+    "calendar":[
+      {"id":"v3df","title":"Dress form delivery","start":"2026-12-16T10:25:00","end":"2026-12-16T10:45:00","location":"Home"},
+      {"id":"s8wc","title":"Box office shift","start":"2026-12-16T12:00:00","end":"2026-12-16T16:30:00","location":"Oriole Theatre"},
+      {"id":"n5gt","title":"Soup with Pip","start":"2026-12-16T18:00:00","end":"2026-12-16T19:00:00","location":"The Red Door"}
+    ],
+    "calendar_changes":[
+      {"event":"v3df","received":"2026-12-16T09:12:00","start":"2026-12-16T09:32:00","end":"2026-12-16T09:45:00"}
+    ],
+    "reminders":[
+      {"text":"Leave for work","due":"2026-12-16T11:35:00","done":false}
+    ],
+    "mail_available":false,
+    "mail":[],
+    "updates":[]
+  },
+  "week":{
+    "profile":"demo-ren",
+    "calendar":[
+      {"id":"b8ai","title":"Moonrise backdrop rehearsal","start":"2026-12-17T11:15:00","end":"2026-12-17T12:45:00","location":"Main stage"},
+      {"id":"z6qe","title":"Harbour puppet show","start":"2026-12-17T17:00:00","end":"2026-12-17T18:00:00","location":"Courtyard"}
+    ]
+  },
+  "personal":{
+    "discover_links":true,
+    "conversation":true,
+    "quiet_dates":[],
+    "events":[],
+    "goals":[],
+    "notes":[
+      {"id":"v1mn","series":"n9x","space":"Backstage kit","available":"2026-12-15T17:56:00","approved":true,"text":"I have three coiled lantern cables for the Harbour puppet show, one bag of blank tags and a marker. The cable names are red, blue and amber."},
+      {"id":"e5wa","series":"t8z","space":"Theatre diary","available":"2026-12-15T16:51:00","approved":true,"text":"I sewed the four felt stars onto the Winter Ball backdrop last weekend. Pip put it back in storage."},
+      {"id":"r2bc","series":"f3m","space":"Costume notebook","minutes":24,"available":"2026-12-14T13:10:00","approved":true,"text":"Sew four felt stars onto the Moonrise backdrop. Lay the backdrop flat on the table. Place one felt star on each chalk mark. Use the needle and gold thread to sew each point down. Why it helps: The points stay flat when the curtain moves."},
+      {"id":"u9sf","series":"m5q","space":"Backstage kit","available":"2026-12-15T17:18:00","approved":true,"text":"I have a plywood sign, an old brush, white paint and a pencil in the hall."},
+      {"id":"d7yg","series":"u1k","space":"Theatre diary","available":"2026-12-15T20:05:00","approved":true,"text":"I still need to label all three lantern cables for the Harbour puppet show. They are coiled up by the door."},
+      {"id":"a4js","series":"b4p","space":"Dining room","available":"2026-12-15T13:48:00","approved":true,"text":"I have the Moonrise backdrop with four chalk marks, four felt stars, a needle and gold thread on the dining table."},
+      {"id":"i6uv","series":"g1c","space":"Costume notebook","minutes":15,"available":"2026-12-14T16:29:00","approved":true,"text":"Paint the ticket booth sign. Draw the letters in pencil on the plywood sign. Use the brush to fill them with white paint. Why it helps: People can see the booth from the lobby."},
+      {"id":"c4me","series":"w7j","space":"Theatre diary","available":"2026-12-15T18:36:00","approved":true,"text":"Pip labelled all three lantern cables for the touring puppet show. I watched her pack them up."},
+      {"id":"h5qt","series":"v6t","space":"Crew handbook","minutes":7,"available":"2026-12-14T11:28:00","approved":true,"text":"Label three lantern cables for the Harbour puppet show. Take three blank tags from the bag. Write one cable name on each tag with the marker. Tie each tag to the matching lantern cable. Why it helps: The crew can find the right cable in a dark storage bin."},
+      {"id":"p8fu","series":"y2c","space":"Theatre diary","available":"2026-12-15T20:32:00","approved":true,"text":"I marked the positions in chalk. I still have to sew all four felt stars onto the Moonrise backdrop."},
+      {"id":"t5qd","series":"g8z","space":"Dining room","available":"2026-12-15T21:05:00","approved":false,"text":"I sewed all four felt stars onto the Moonrise backdrop while the cat slept in the laundry basket."}
+    ]
+  },
+  "projects":{
+    "discover_links":true,
+    "conversation":true,
+    "goals":[],
+    "notes":[]
+  }
+}

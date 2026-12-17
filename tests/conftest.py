@@ -292,15 +292,6 @@ def _empty_mail_copy(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_chat_resting_from_a_failed_harvest(monkeypatch):
-    """Every test starts with no chat resting after a distillation that failed in an
-    earlier test (`harvest._rests`)."""
-    from assistant.conversations import harvest
-
-    monkeypatch.setattr(harvest, "_rests", {})
-
-
-@pytest.fixture(autouse=True)
 def _fresh_gateway(monkeypatch):
     """Every test starts with the gateway's process-wide state as a new process has it:
     the code's chat models and their default model, the finite keep-alive, nothing

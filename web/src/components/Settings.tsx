@@ -1134,9 +1134,10 @@ function AboutSection() {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-0.5">
-        <p className="text-row font-medium">Everything stays on this Mac.</p>
+        <p className="text-row font-medium">Your chat history is stored on this Mac.</p>
         <p className="text-meta text-ink-muted">
-          Your chats, mail and reminders are read and kept here. Nothing is sent to a cloud model.
+          Splash sends web search terms to a search provider. Opening a web page contacts that site.
+          When Gmail is connected, Splash communicates with Google to read and update mail.
         </p>
       </div>
       <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-2">

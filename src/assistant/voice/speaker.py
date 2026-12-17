@@ -76,7 +76,9 @@ OPENING_TAIL_S = 0.08
 OPENING_WITHIN = 90
 # A clause mark, followed by whitespace and then more text: a mark at the end of the text so
 # far is not decided on until what follows it has come.
-_CLAUSE_MARK = re.compile(r"(?:[,;:—–]|(?<= )-)(?=\s+\S)")
+# A dash followed by a digit could be a clock range. Keep the endpoints
+# together until the speech formatter can see the entire range.
+_CLAUSE_MARK = re.compile(r"(?:[,;:]|(?:[—–]|(?<= )-)(?!\s+\d))(?=\s+\S)")
 # How far a `<` may be from its `>` and still be a tag (`tts._ANGLE`).
 _TAG_LONGEST = 40
 

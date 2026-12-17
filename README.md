@@ -76,7 +76,20 @@ uv run python -m assistant.api        # Splash at http://127.0.0.1:8000
 
 Other ways in: `uv run assistant` (CLI) and `uv run assistant-gui` (developer UI). Use `/claude <message>` to send one turn to Claude. Everything else works without an Anthropic API key.
 
-**Demo data.** The clock is the real date, and the persona fixtures shift onto it so "today" has today's events. Pin a day with `ASSISTANT_TODAY=YYYY-MM-DD`. A stale `data/assistant.db` keeps its earlier seed, so delete it to re-seed. If you have the persona files, index them with:
+**Calendar.** Splash keeps a local calendar on the host Mac. Connecting Gmail does
+not sync Google Calendar or Apple Calendar. A fresh calendar starts empty. To try
+the sample calendar, set `ASSISTANT_DEMO_CALENDAR=1` when first creating a separate
+demo store with the persona fixtures present. Samples shift to the current day.
+Clearing the calendar leaves it empty. Older events have no recorded origin.
+
+**Reminder alerts.** The web server checks timed reminders on the Mac every 20 seconds,
+even with the browser closed. macOS controls notification visibility. A check after
+wake or restart groups missed alerts from the last local day. Date-only reminders
+stay in the list. Checks wait during media work. Set `ASSISTANT_REMINDER_ALERTS=0`
+to disable alerts. Pinning the clock with `ASSISTANT_TODAY=YYYY-MM-DD` also disables
+them. Splash does not wake the Mac.
+
+**Demo files.** If you have the persona files, index them with:
 
 ```sh
 uv run python -m assistant.knowledge.ingest data/assets/persona/files data/assets/persona/documents

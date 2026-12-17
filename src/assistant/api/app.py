@@ -6,10 +6,10 @@ the model loaded, warms it up for the status call (`ModelStatus`), starts the do
 the outside servers (mail is read through it), brings the copy of the mail up to date
 in the background (`_sync_mail`), has the model read ahead the part every request
 begins with, and starts the two sweeps that save chats to memory: idle chats are
-retired, retired chats are harvested (`_sweeps`). At
-shutdown it stops the sweeps and the turns still running, so each turn is recorded as
-stopped. The background jobs and the long-TTL delete are not started here: a chat is
-deleted by its user only.
+retired, retired chats are harvested (`_sweeps`). The same scheduler checks for
+timed reminders independently of open browser windows. At shutdown it stops the
+sweeps and the turns still running, so each turn is recorded as stopped. Scheduled
+model jobs and long-TTL deletion stay off. Only the user deletes a chat.
 
 A space is made in Knowledge by hand (`POST /v0/apps/knowledge/spaces`), and a file is
 added to it by hand (`POST /v0/apps/knowledge/files`, one of
@@ -128,7 +128,7 @@ from assistant.conversations import attachments as files
 from assistant.conversations import distiller, harvest, record, retirement
 from assistant.conversations import store as conversations
 from assistant.ingest import blobs, documents, queue
-from assistant.jobs import control
+from assistant.jobs import control, reminder_alerts
 from assistant.jobs.scheduler import build_scheduler
 from assistant.machine import Machine, Voice
 from assistant.mcp import keychain, signin
@@ -139,6 +139,7 @@ from assistant.media import jobs as media_jobs
 from assistant.media.keeper import Keeper
 from assistant.models import gateway
 from assistant.storage import APP_DB_PATH
+from assistant.today import routes as day_routes
 from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
 from assistant.tools import videos as video_tools
@@ -160,7 +161,7 @@ MAX_CLIP_BYTES = 10 * 1024 * 1024  # the largest clip `/v0/voice/transcribe` tak
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024  # the largest file a message can carry
 MAX_ATTACHMENTS = 4  # the most files one message can carry
 MAX_FILE_BYTES = 20 * 1024 * 1024  # the largest file Knowledge takes
-MOST_FILE_TEXT = 200_000  # the most characters of a file's text the page is sent
+MOST_FILE_TEXT = knowledge_view.MOST_FILE_TEXT
 # The kinds of file Knowledge takes, by the end of their name: those the file reader has
 # been offered to read since it was built (Docling reads more, some with engines and
 # models of their own).
@@ -818,7 +819,8 @@ def _sweeps(
 ) -> BackgroundScheduler:
     """A scheduler, not started, that runs the two sweeps every
     `retirement.SWEEP_INTERVAL_MINUTES`, and brings the copy of the mail up to date
-    every `MAIL_SYNC_MINUTES` (`_sync_mail`)."""
+    every `MAIL_SYNC_MINUTES` (`_sync_mail`). Check reminders on startup and at
+    short intervals, coalescing ticks missed in sleep into one check."""
     sweeps = build_scheduler()
     sweeps.add_job(
         _retire_idle,
@@ -840,6 +842,17 @@ def _sweeps(
         minutes=MAIL_SYNC_MINUTES,
         args=[keeper],
         id="mail-sync",
+    )
+    sweeps.add_job(
+        reminder_alerts.poll,
+        "interval",
+        seconds=reminder_alerts.POLL_SECONDS,
+        args=[db_path, keeper],
+        id="reminder-alerts",
+        next_run_time=datetime.now(UTC),
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=None,
     )
     return sweeps
 
@@ -1009,6 +1022,7 @@ class Act(BaseModel):
     text: object = None  # the person's new words, for an action that takes them
     fields: object = None  # an item's new field values, for an edit: names to strings
     items: object = None  # other items' ids, for an action that takes them: strings
+    before: object = None  # original membership when setting an item's spaces
 
 
 class NewSpace(BaseModel):
@@ -1137,8 +1151,15 @@ def _add_file(data: bytes, name: str, kind: str) -> str | None:
     file whose reading failed is read again: the front door queues it once more, under
     the name it has."""
     key = blobs.sha256_bytes(data)
+    # A chat write-up can have identical bytes but a different lifetime.
+    # Only an earlier upload can make this user's upload a duplicate.
     same = next(
-        (doc for doc in documents.list_documents() if doc.blob_key == key), None
+        (
+            doc
+            for doc in documents.list_documents()
+            if doc.blob_key == key and doc.origin == "upload" and not doc.origin_ref
+        ),
+        None,
     )
     if same is not None and queue.task_for_doc(
         same.doc_id, statuses=("queued", "processing", "done")
@@ -1159,6 +1180,9 @@ def create_app(
     web_dist: Path | None = None,
     distill: harvest.Distill | None = None,
     machine: Machine = NO_MACHINE_FILE,
+    morning_demo: bool = False,
+    decision_answer: Callable[[str], str] | None = None,
+    initiative_answer: Callable[[str, str], str] | None = None,
 ) -> FastAPI:
     """The app. Every call that reads or writes conversations uses `db_path`; the
     built web app is served from `web_dist` (default: `_default_dist`) when that
@@ -1174,7 +1198,23 @@ def create_app(
     picture (`tools.pictures`) while pictures are switched on; else pictures are off.
     With its video engine, when the engine's Python is a file this process may run,
     its model folder is there and ffmpeg is found, the same worker makes videos; else
-    video is off."""
+    video is off. Only the fictional morning may route text to a scoped
+    handler. Neither trial saves chats to memory or warms a second model
+    with their contents."""
+    if decision_answer is not None and initiative_answer is not None:
+        raise ValueError("Choose one scoped chat handler.")
+    scoped_chat = None
+    scoped_answer = initiative_answer
+    if decision_answer is not None:
+        scoped_chat = "decision_chat"
+
+        def scoped_answer(thread_id: str, text: str) -> str:
+            return decision_answer(text)
+
+    elif initiative_answer is not None:
+        scoped_chat = "initiative_chat"
+    if scoped_chat and not morning_demo:
+        raise ValueError("A scoped handler requires the fictional morning demo.")
     dist = web_dist if web_dist is not None else _default_dist()
     gateway.use_chat(machine.chat)
     voice = machine.voice
@@ -1208,9 +1248,10 @@ def create_app(
 
     live = runs.Runs(
         db_path,
-        speaking=lambda: speaking and voice_ready(),
+        speaking=lambda: not scoped_chat and speaking and voice_ready(),
         away=away,
         on_change=lambda: _behind(lambda: _sync_mail(keeper)),
+        scoped_answer=scoped_answer,
     )
     connections = Connections(live)
     if distill is None:
@@ -1303,6 +1344,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if scoped_chat:
+            # No account workers, warm-up, harvesting or file indexing in this trial.
+            try:
+                yield
+            finally:
+                await asyncio.to_thread(live.stop_all)
+            return
         # once in the database's life: the screen state an older version kept with
         # each chat; a failure is logged and the app starts all the same
         try:
@@ -1357,17 +1405,28 @@ def create_app(
     app = FastAPI(title="assistant", version=VERSION, lifespan=lifespan)
 
     app.add_middleware(LocalOnly)
+    if morning_demo:
+        # Only the explicitly launched fictional profile has a demo clock.
+        from assistant.today import morning
+
+        morning.install(app, API, db_path)
+    else:
+        day_routes.install(app, API, db_path)
 
     def chat(thread_id: str) -> conversations.Thread | None:
         """The thread, when it exists and is not deleted."""
         thread = conversations.get_thread(thread_id, db_path=db_path)
         return thread if thread is not None and thread.status != "deleted" else None
 
-    def memory(thread_id: str, stored: str) -> str:
-        """The chat's `memory` as the screen reads it: a chat held for its save or its
-        delete is ``saving`` from that call's answer on, before the harvest has claimed
-        it."""
-        return "saving" if stored == "pending" and live.held(thread_id) else stored
+    def memory(thread: conversations.Thread, stored: str) -> dict:
+        """Only pending chats can need a retry. A manual save takes precedence
+        as soon as it holds the chat, before the worker claims it."""
+        if stored == "pending":
+            if live.held(thread.thread_id):
+                return {"memory": "saving"}
+            if thread.memory_paused:
+                return {"memory": "pending", "memory_paused": True}
+        return {"memory": stored}
 
     def in_background(work, thread_id: str) -> None:
         """Start `work` on the chat on a worker thread of its own."""
@@ -1485,9 +1544,13 @@ def create_app(
         away for (`Keeper.away`), else null."""
         held = keeper.away()
         return {
-            "model": status.read(heal=held is None),
+            # The scoped handler is ready without warming the general model.
+            "model": "ready" if scoped_chat else status.read(heal=held is None),
+            **({scoped_chat: True} if scoped_chat else {}),
             "version": VERSION,
             "away": held,
+            # Configuration only. macOS owns whether a person sees an alert.
+            "reminder_alerts": reminder_alerts.enabled(),
         }
 
     @app.get(f"{API}/models")
@@ -1530,6 +1593,8 @@ def create_app(
         or a chat is held for its save or its delete (409 ``busy``): the model never
         changes under a turn, and any switch while Splash is away (409 ``away``). The
         model that answers already: nothing happens."""
+        if scoped_chat:
+            return JSONResponse({"error": scoped_chat}, status_code=409)
         try:
             models = gateway.describe_models(purpose="list_models")
         except (httpx.HTTPError, ValueError) as exc:
@@ -1751,7 +1816,7 @@ def create_app(
                     "last_message_at": thread.last_message_at,
                     "running": live.running(thread.thread_id),
                     "naming": live.naming(thread.thread_id),
-                    "memory": memory(thread.thread_id, stored[thread.thread_id]),
+                    **memory(thread, stored[thread.thread_id]),
                     "deleting": live.deleting(thread.thread_id),
                 }
                 for thread in threads
@@ -1768,7 +1833,7 @@ def create_app(
         if thread is None:
             return _not_found()
         running = live.running(thread_id)
-        if not running:  # a read-ahead would wait on the turn's own calls
+        if not scoped_chat and not running:
             _read_ahead(thread_id, db_path, keeper)
         stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
         return {
@@ -1777,7 +1842,7 @@ def create_app(
             "turns": turns(thread_id, running),
             "running": running,
             "naming": live.naming(thread_id),
-            "memory": memory(thread_id, stored),
+            **memory(thread, stored),
             "deleting": live.deleting(thread_id),
             "created_at": thread.created_at,
             "stats": {
@@ -1800,6 +1865,8 @@ def create_app(
         erases what it can still find of it (`conversations.delete_chat`)."""
         if unsaved not in (None, "save", "discard"):
             return JSONResponse({"error": "unsaved"}, status_code=422)
+        if scoped_chat and unsaved == "save":
+            return JSONResponse({"error": scoped_chat}, status_code=409)
         thread = conversations.get_thread(thread_id, db_path=db_path)
         if thread is not None and (
             thread.status == "deleted" or thread.job_id is not None
@@ -1849,6 +1916,8 @@ def create_app(
         """Save a chat to memory now; the chat stays (web/API.md, "Saving a chat to
         memory now"). A chat with something unsaved is held for its save (no turn
         starts in it, and it is not deleted) until the harvest ends."""
+        if scoped_chat:
+            return JSONResponse({"error": scoped_chat}, status_code=409)
         thread = chat(thread_id)
         if thread is None or thread.job_id is not None:
             return _not_found()
@@ -1886,6 +1955,8 @@ def create_app(
         Splash is away, ``busy`` while a turn runs in the chat or it is held."""
         text = message.text.strip()
         ids = message.attachments
+        if scoped_chat and ids:
+            return JSONResponse({"error": "attachments"}, status_code=422)
         if len(ids) > MAX_ATTACHMENTS or len(set(ids)) != len(ids):
             return JSONResponse({"error": "attachments"}, status_code=422)
         if not text and not ids:
@@ -1896,7 +1967,7 @@ def create_app(
         if attached is None:
             return JSONResponse({"error": "attachments"}, status_code=422)
         on_screen: snapshot.Snapshot | snapshot.NoScreen | None = snapshot.NO_SCREEN
-        if "screen" in message.model_fields_set:
+        if not scoped_chat and "screen" in message.model_fields_set:
             on_screen = None
             if message.screen is not None:
                 on_screen = snapshot.from_screen(
@@ -1929,6 +2000,8 @@ def create_app(
         is no such chat; 409 ``{"error": "busy"}`` while it is being deleted. A chat
         deleted while its file was saved keeps nothing: it is looked at again once the
         file is saved (its delete has erased its row before it removes its files)."""
+        if scoped_chat:
+            return JSONResponse({"error": scoped_chat}, status_code=409)
         if await asyncio.to_thread(chat, thread_id) is None:
             return _not_found()
         if live.deleting(thread_id):
@@ -2018,6 +2091,8 @@ def create_app(
     def decide(thread_id: str, request_id: str, body: Answer):
         """Answer the question a turn waits on (web/API.md, "Answering"): the rest of
         that turn, run like a message's turn (`runs.Runs.answer`)."""
+        if scoped_chat:
+            return JSONResponse({"error": scoped_chat}, status_code=409)
         if body.answer not in ("yes", "no"):
             return JSONResponse({"error": "answer"}, status_code=422)
         if chat(thread_id) is None:
@@ -2108,7 +2183,7 @@ def create_app(
             return _refused(exc)
         if opened is None:
             return _not_found()
-        return {key: value for key, value in opened.items() if key != "text"}
+        return app_view.opened_page(opened)
 
     @app.get(f"{API}/apps/knowledge/items/{{item_id}}/text")
     def file_text(item_id: str, limit: str | None = None):
@@ -2164,7 +2239,8 @@ def create_app(
         ends it, as the change it answers. `text` carries the person's new words to an
         action that takes them (an answer's question id), `fields` an item's new field
         values to an edit (an object of strings), `items` the ids of other items it acts
-        with (a list of at most `app_view.MOST_ITEMS` strings); the app checks them. A
+        with (a list of at most `app_view.MOST_ITEMS` strings). A change of Spaces
+        membership needs the same kind of list in `before` for the original set. A
         change whose quiet line tells another action (`app_view.Told`) is written as
         that one. Refused while Splash is away (409 ``away``), while a turn runs in that
         chat or it is held for its save (409 ``busy``), while a question waits on the
@@ -2187,12 +2263,15 @@ def create_app(
         ):
             return JSONResponse({"error": "fields"}, status_code=422)
         items = body.items
-        if items is not None and not (
-            isinstance(items, list)
-            and len(items) <= app_view.MOST_ITEMS
-            and all(isinstance(each, str) for each in items)
-        ):
-            return JSONResponse({"error": "items"}, status_code=422)
+        placing = name == "knowledge" and body.action == knowledge_view.PLACE
+        before = body.before if placing else None
+        for field, ids in (("items", items), ("before", before)):
+            if ids is not None and not (
+                isinstance(ids, list)
+                and len(ids) <= app_view.MOST_ITEMS
+                and all(isinstance(each, str) for each in ids)
+            ):
+                return JSONResponse({"error": field}, status_code=422)
         if away():
             return JSONResponse({"error": "away"}, status_code=409)
         if thread_id is not None and (
@@ -2205,7 +2284,9 @@ def create_app(
         # names no item, so the ref checked below is the one the change acts on.
         try:
             item = provider.get([item_id]).get(item_id)
-            others = provider.get(items, fetch=False) if items else {}
+            # A removed space can have a pending decision too.
+            affected = [*(items or []), *(before or [])]
+            others = provider.get(affected, fetch=False) if affected else {}
         except _PROVIDER_ERRORS as exc:
             return _refused(exc)
         if item is None or item.ref.id != item_id:
@@ -2220,11 +2301,17 @@ def create_app(
             if any(other.ref.page() in asked for other in others.values()):
                 return JSONResponse({"error": "waiting"}, status_code=409)
         try:
-            changed = provider.act(item_id, body.action, body.text, fields, items)
+            if placing and isinstance(provider, knowledge_view.Knowledge):
+                changed = provider.act(item_id, body.action, items=items, before=before)
+            else:
+                changed = provider.act(item_id, body.action, body.text, fields, items)
         except _PROVIDER_ERRORS as exc:
             return _refused(exc)
         if isinstance(changed, app_view.Asks):
             return {"asks": changed.page()}
+        # Reviewing an uncertain attempt neither sends mail nor changes its text.
+        if name == "mail" and body.action == "acknowledge_send":
+            return {"changed": [each.page() for each in changed], "line": None}
         told = changed.action if isinstance(changed, app_view.Told) else None
         line = snapshot.hand_line(
             thread_id,
@@ -2352,7 +2439,7 @@ def create_app(
         """The new-chat screen is open: have the model read, while nobody waits, what
         a new chat begins with, so its first word comes sooner. Not while a turn runs:
         the model answers one thing at a time."""
-        if not live.any_running():
+        if not scoped_chat and not live.any_running():
             _read_ahead(None, db_path, keeper)
 
     @app.post(f"{API}/threads/{{thread_id}}/stop")

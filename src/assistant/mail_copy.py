@@ -39,11 +39,12 @@ sign-in, is never read, and the next sync removes it.
 
 import json
 import logging
+import sqlite3
 import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 
 from assistant.tools import store
@@ -121,6 +122,10 @@ class _Pace:
 PACE = _Pace()
 
 
+class MailboxChanged(Exception):
+    """The sign-in changed while waiting, before any call to Gmail."""
+
+
 @dataclass(frozen=True)
 class Door:
     """Gmail as the copy and the mail tools reach it (made by the Gmail shaper):
@@ -159,11 +164,20 @@ class Door:
         return f"{self.mailbox}:{mark}" if mark else self.mailbox
 
     def call(
-        self, name: str, arguments: dict, *, most: int = PACE_MOST
+        self,
+        name: str,
+        arguments: dict,
+        *,
+        most: int = PACE_MOST,
+        expected_box: str | None = None,
     ) -> dict | ToolResult:
         """One call, when Google's pace allows it (`PACE`, at most `most` calls in
         `PACE_SECONDS`)."""
         PACE.wait(most)
+        # A hand send can wait here while the user signs out or switches
+        # accounts. Its original permission never moves to a different box.
+        if expected_box is not None and self.box() != expected_box:
+            raise MailboxChanged
         return self.fetch(name, arguments)
 
     def search(
@@ -466,21 +480,34 @@ def place(summary: dict) -> tuple[int, str]:
     return _sent(summary), str(summary.get("id", ""))
 
 
-def summaries(door: Door, ids: Sequence[str]) -> dict[str, dict]:
-    """The summaries the copy holds of the conversations `ids` (`_as_kept`), by id
-    (read now)."""
+@contextmanager
+def _existing() -> Iterator[sqlite3.Connection]:
+    """Check a lookup without creating, migrating or updating the mailbox."""
+    if store.in_memory():
+        with store.connect() as conn:
+            yield conn
+    else:
+        uri = store.DB_PATH.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            yield conn
+
+
+def summaries(door: Door, ids: Sequence[str], *, touch: bool = True) -> dict[str, dict]:
+    """The kept summaries by id. Verification (touch=False) leaves read times alone."""
     box = door.box()
     if not ids or box is None:
         return {}
     marks = ", ".join("?" for _ in ids)
-    with _db() as conn:
+    with _db() if touch else _existing() as conn:
         rows = conn.execute(
             f"SELECT id, {_AS_KEPT} FROM mail_copy "
             f"WHERE mailbox = ? AND id IN ({marks})",
             (box, *ids),
         ).fetchall()
     found = {row[0]: _as_kept(*row[1:]) for row in rows}
-    if found:
+    if not touch and door.box() != box:
+        return {}
+    if found and touch:
         _kept_while_signed_in(door, box, _read_now, list(found))
     return found
 
