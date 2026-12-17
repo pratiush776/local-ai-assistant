@@ -168,16 +168,35 @@ def revisit_today(
     text: str, entries: Callable[[], Sequence[Entry]], current: str
 ) -> bool:
     """Refresh the last turn's evidence, never replay an old tool result."""
-    if not re.fullmatch(
+    words = _words(text).rstrip("?.!")
+    # Keep a timing question about a commitment separate from the optional
+    # activity that was suggested alongside it. Leave compound requests alone.
+    timing = re.fullmatch(
+        r"(?:when|what time) (?:is|does|was|did) (?:it|that|this|"
+        r"(?:the|my|our) (?P<subject>(?:[\w'-]+ ){0,4}[\w'-]+)) "
+        r"(?:due|scheduled|scheduled for|start|end|begin|finish|arrive)",
+        words,
+    )
+    if timing and re.search(
+        r"\b(?:and|then|also|tomorrow|yesterday|next week)\b", words
+    ):
+        return False
+    if not timing and not re.fullmatch(
         r"(?:why(?: (?:this|that)(?: one| activity| suggestion| now)?| (?:did|would) you "
         r"(?:suggest|pick|choose|recommend) (?:this|that|it))?|"
         r"how (?:do|can|should) i (?:get started|start|do (?:this|that)))",
-        _words(text).rstrip("?.!"),
+        words,
     ):
         return False
+    subject = timing["subject"] if timing else None
+    mentioned = not subject
     for entry in reversed(entries()):
         if entry.turn_id == current:
             continue
+        if subject and entry.kind == "assistant":
+            mentioned |= bool(
+                re.search(rf"\b{re.escape(subject)}\b", _words(entry.payload["text"]))
+            )
         if entry.kind == "user" or (
             entry.kind == "note" and entry.payload["what"] == "summary"
         ):
@@ -185,7 +204,8 @@ def revisit_today(
         if entry.kind == "tool":
             tool = entry.payload
             return (
-                tool["tool_name"] == "read_today"
+                mentioned
+                and tool["tool_name"] == "read_today"
                 and tool["ms"] is not None
                 and not tool["is_error"]
             )

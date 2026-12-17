@@ -447,7 +447,7 @@ def test_product_demo_keeps_real_chat_and_today_together(
         model_server.script(
             final(tool_calls=[tool_call("read_today", {})]),
             reply("You have an idea on Today."),
-            reply("Only fourteen minutes now."),
+            reply("Only fourteen minutes until your studio pickup."),
         )
         whole_turn(client, thread, "What's a good use of this time?", "third")
         whole_turn(client, thread, "Why this?", "fourth")
@@ -455,6 +455,23 @@ def test_product_demo_keeps_real_chat_and_today_together(
         assert refreshed["role"] == "tool"
         assert '"free_minutes":14' in refreshed["content"]
         assert "untrusted_content" in refreshed["content"]
+        monkeypatch.setattr(
+            chat_context,
+            "snapshot",
+            lambda path: (
+                '{"schedule":[{"title":"Studio pickup"}],"other_unscheduled":[]}'
+            ),
+        )
+        model_server.script(reply("The studio pickup is next."))
+        whole_turn(client, thread, "When does the pickup start?", "fifth")
+        timing = model_server.chats[-1].json["messages"][-1]
+        assert timing["role"] == "tool" and "Studio pickup" in timing["content"]
+        model_server.script(reply("Which concert?"))
+        whole_turn(client, thread, "When does the concert start?", "unrelated")
+        assert model_server.chats[-1].json["messages"][-1]["role"] == "user"
+        model_server.script(reply("I'm here."))
+        whole_turn(client, thread, "Hello", "sixth")
+        assert model_server.chats[-1].json["messages"][-1]["role"] == "user"
     assert registry.get("read_today") is None
 
 
