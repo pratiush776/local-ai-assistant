@@ -157,7 +157,14 @@ function ChatRow({ thread, selected, size, sheet, onChoose }: RowProps) {
   const pending = usePendingMessage(thread.thread_id)
   const answering = useAnswering(thread.thread_id) || thread.running
   const saving = thread.memory === 'saving' || thread.deleting
-  const title = <span className="min-w-0 flex-1 truncate">{chatTitle(thread.title, pending)}</span>
+  const title = <>
+    <span className="min-w-0 flex-1 truncate">{chatTitle(thread.title, pending)}</span>
+    {thread.pinned && (
+      <svg role="img" aria-label="Pinned" viewBox="0 0 16 16" className="ms-1 size-3.5 shrink-0 rotate-45 text-ink-muted" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4.5 2h7l-1 5 2.5 3H3l2.5-3zM8 10v4.5" />
+      </svg>
+    )}
+  </>
   const titleBox = 'flex min-w-0 flex-1 items-center self-stretch rounded-row ps-3 pe-1'
   return (
     <div

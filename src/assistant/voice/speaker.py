@@ -52,12 +52,15 @@ from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from assistant import volatile
+
 from . import runtime, tts
 
 if TYPE_CHECKING:
     import numpy as np
 
 log = logging.getLogger(__name__)
+log.addFilter(volatile.public_record)
 
 LEAD_SILENCE_S = 0.4  # wake the output device so the first word isn't clipped
 TAIL_SILENCE_S = 0.5  # let the player drain the last word before the stream ends

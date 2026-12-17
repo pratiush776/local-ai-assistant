@@ -68,13 +68,13 @@ test.describe('in a wide window', () => {
     await expect(page.getByRole('banner').getByRole('heading', { level: 1 })).toHaveText("Ideas for Maya's birthday")
 
     const menu = await openMenu(page, saved)
-    await expect(menu.getByRole('menuitem')).toHaveText(['Saved to memory', 'Delete'])
+    await expect(menu.getByRole('menuitem')).toHaveText(['Saved to memory', 'Pin chat', 'Delete'])
     await expect(menu.getByRole('menuitem', { name: 'Saved to memory' })).toHaveAttribute('aria-disabled', 'true')
     await menu.getByRole('menuitem', { name: 'Delete' }).click()
     const dialog = page.getByRole('alertdialog')
     await expect(dialog.getByRole('heading')).toHaveText('Delete this chat?')
     await expect(dialog).toContainText(
-      'The conversation is removed. What Splash learned from it stays in memory.',
+      'This removes the conversation and its attachments. Saved memories and files marked Keep will stay.',
     )
     await expect(dialog.getByRole('button')).toHaveText(['Cancel', 'Delete'])
     await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
@@ -98,12 +98,12 @@ test.describe('in a wide window', () => {
     const row = await namedRow(page, href, 'Keep this one')
 
     const menu = await openMenu(page, row)
-    await expect(menu.getByRole('menuitem')).toHaveText(['Save to memory', 'Delete'])
+    await expect(menu.getByRole('menuitem')).toHaveText(['Save to memory', 'Pin chat', 'Delete'])
     await menu.getByRole('menuitem', { name: 'Delete' }).click()
     const dialog = page.getByRole('alertdialog')
-    await expect(dialog.getByRole('heading')).toHaveText("This chat isn't in memory yet")
+    await expect(dialog.getByRole('heading')).toHaveText('Save the latest messages to memory first?')
     await expect(dialog).toContainText(
-      "Splash hasn't saved anything from this chat to memory. If you delete it now, nothing from it will be remembered.",
+      'Deleting without saving skips the latest messages. Previously saved memories and files marked Keep will stay.',
     )
     await expect(dialog.getByRole('button')).toHaveText([
       'Cancel',
@@ -205,7 +205,7 @@ test.describe('on a 320 touch screen', () => {
     await row.getByRole('button', { name: 'Chat options' }).click()
     await page.getByRole('menuitem', { name: 'Delete' }).click()
     const dialog = page.getByRole('alertdialog')
-    await expect(dialog.getByRole('heading')).toHaveText("This chat isn't in memory yet")
+    await expect(dialog.getByRole('heading')).toHaveText('Save the latest messages to memory first?')
 
     const sideways = await page.evaluate(() => {
       const found: string[] = []
@@ -247,5 +247,5 @@ test('a paused memory save offers a retry and clears the label after saving', as
   await expect(row.getByRole('button', { name: 'Chat options' })).toBeDisabled()
   await expect(row.getByRole('link')).toBeVisible({ timeout: 10_000 })
   const saved = await openMenu(page, row)
-  await expect(saved.getByRole('menuitem')).toHaveText(['Saved to memory', 'Delete'])
+  await expect(saved.getByRole('menuitem')).toHaveText(['Saved to memory', 'Pin chat', 'Delete'])
 })

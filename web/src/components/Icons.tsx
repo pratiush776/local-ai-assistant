@@ -208,6 +208,13 @@ export function StarIcon({ starred }: { starred: boolean }) {
  * Knowledge three linked points; an app the page does not know, the Apps grid.
  */
 export function AppIcon({ app }: { app: string }) {
+  if (app === 'storage') return (
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+      <path d="M1.5 9.5 3.7 3a1 1 0 0 1 1-.7h6.6a1 1 0 0 1 1 .7l2.2 6.5" />
+      <rect x="1.5" y="8.5" width="13" height="5" rx="1.5" />
+      <path d="M4 11h.1M6.4 11h.1" />
+    </svg>
+  )
   if (app === 'mail') return <MailIcon />
   if (app === 'knowledge') {
     return (

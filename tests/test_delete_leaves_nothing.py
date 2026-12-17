@@ -429,7 +429,7 @@ def harvested(db, thread_id):
     conversations.mark_extracted(thread_id, db_path=db)
 
 
-@pytest.mark.parametrize("how", ["saved", "discard", "save", "expired"])
+@pytest.mark.parametrize("how", ["saved", "discard", "save", "expired", "scheduled"])
 def test_a_deleted_chat_leaves_nothing(
     app,
     db,
@@ -466,7 +466,11 @@ def test_a_deleted_chat_leaves_nothing(
                 "WHERE thread_id = ?",
                 (thread_id,),
             )
-        assert harvest.delete_expired(datetime.now(UTC), db_path=db) == [thread_id]
+        if how == "scheduled":
+            sweep = client.app.state.sweeps.get_job("conversation-expiry")
+            assert sweep.func(*sweep.args) == [thread_id]
+        else:
+            assert harvest.delete_expired(datetime.now(UTC), db_path=db) == [thread_id]
     until(lambda: not workers(), "the workers to end")
 
     assert gone(client, db, thread_id)

@@ -22,6 +22,7 @@ import { DrawerContext, useAppDrawer } from './useDrawer'
 import { ChatsPanel } from './ChatsPanel'
 import { SettingsDoor } from './Settings'
 import { TopBar } from './TopBar'
+import { PrivateGate } from './PrivateChat'
 
 const SAVE_FAILED_MS = 6000
 
@@ -34,6 +35,10 @@ const SAVE_FAILED_MS = 6000
  * over the top bar too.
  */
 export function Shell() {
+  return <PrivateGate><RegularShell /></PrivateGate>
+}
+
+function RegularShell() {
   const drawer = useAppDrawer()
   return <DrawerContext value={drawer}><ShellLayout /></DrawerContext>
 }

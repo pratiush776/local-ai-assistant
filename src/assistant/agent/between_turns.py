@@ -10,6 +10,7 @@ import json
 import threading
 from pathlib import Path
 
+from assistant import volatile
 from assistant.conversations import record
 from assistant.tools import registry
 
@@ -45,6 +46,8 @@ _thread_locks_lock = threading.Lock()
 
 
 def thread_lock(thread_id: str) -> threading.Lock:
+    if privacy := volatile.current.get():
+        return privacy.thread_lock
     with _thread_locks_lock:
         return _thread_locks.setdefault(thread_id, threading.Lock())
 

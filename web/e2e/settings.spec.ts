@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import type { Locator, Page, Request } from '@playwright/test'
 import { expect, SETTINGS_AT_START, test, VOICE_ON, VOICE_READY, voiceOn } from './fixtures'
 
-// The Settings dialog and its six sections against the stand-in backend (mock/server.mjs:
+// The Settings dialog and its sections against the stand-in backend (mock/server.mjs:
 // three models, one that can not use tools, a switch busy while a turn runs; spoken replies
 // and the voice kept, a sample line spoken; voice not installed, pictures installed and on;
 // Gmail connected, Google Calendar signed out, Google Drive not set up, Google Contacts
@@ -15,7 +15,7 @@ const QWEN = 'qwen3.5:9b-q4_K_M'
 const GEMMA = 'gemma3:12b'
 /** Each model by the name it is shown by, the stand-in's `label`. */
 const LABELS: Record<string, string> = { [SPARK]: 'Spark', [QWEN]: 'Qwen 3.5', [GEMMA]: 'Gemma 3' }
-const SECTIONS = ['Appearance', 'Model', 'Voice', 'Pictures', 'Connections', 'About'] as const
+const SECTIONS = ['Appearance', 'Model', 'Voice', 'Pictures', 'Connections', 'Storage', 'About'] as const
 type Section = (typeof SECTIONS)[number]
 
 const settingsButton = (page: Page) =>
@@ -143,7 +143,7 @@ async function picturesBackOn(page: Page) {
 test.describe('at 1440 wide', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
-  test('Settings opens on Appearance, with the six sections listed in order', async ({ page }) => {
+  test('Settings opens on Appearance, with the sections listed in order', async ({ page }) => {
     await page.goto('/')
     await settingsButton(page).click()
     await expect(dialog(page).getByRole('heading', { name: 'Settings' })).toBeVisible()
@@ -958,7 +958,7 @@ test('in the chats sheet, Escape closes only Settings and focus returns to its b
   await expect(sheet.getByRole('button', { name: 'Settings' })).toBeFocused()
 })
 
-test('in a narrow window Settings is one page of the six sections, scrolled as one', async ({
+test('in a narrow window Settings is one page of sections, scrolled as one', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 })

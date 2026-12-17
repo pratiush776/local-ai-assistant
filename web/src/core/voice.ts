@@ -183,6 +183,14 @@ export class Voice {
     this.update({ last: null })
   }
 
+  /** A private chat owns its microphone and output device for exactly one visit. */
+  dispose(): void {
+    this.discard()
+    this.stopSpeaking()
+    this.listeners.clear()
+    void this.context?.close().catch(() => {})
+  }
+
   /**
    * A press may come (the pointer is over the microphone button, or it has focus): where the
    * page may already use the microphone, it is opened now and its last `PREROLL_MS` kept.

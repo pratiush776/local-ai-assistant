@@ -4,8 +4,16 @@ import { FirstMessage } from '../components/FirstMessage'
 import { SetTodayScreen } from '../components/todayScreen'
 import type { Screen, TodayScreen } from '../core/types'
 import { Today } from './Today'
+import { useServices } from '../services'
+import { ConversationView } from './Conversation'
 
 export function Home() {
+  const { privateSession } = useServices()
+  if (privateSession) return <ConversationView threadId={privateSession.threadId} />
+  return <TodayHome />
+}
+
+function TodayHome() {
   const location = useLocation()
   const screen = useRef<(() => Screen | null) | null>(null)
   const [focus, setFocus] = useState<TodayScreen | null>(null)

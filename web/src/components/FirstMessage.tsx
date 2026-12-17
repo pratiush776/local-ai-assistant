@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useContext, useEffect, useRef, type RefObject } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router'
 import { Composer, type MessageOptions } from './Composer'
@@ -9,6 +9,7 @@ import { dayPlaceholder } from './todayScreen'
 import type { Screen, TodayScreen } from '../core/types'
 import {
   appsQuery,
+  PrivateDoor,
   createChat,
   refusedAsAway,
   statusQuery,
@@ -51,6 +52,7 @@ function todayQuestions(topics: Finding[], selected?: Finding) {
  */
 export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; screen: RefObject<(() => Screen | null) | null> }) {
   const { api, live, looks, voice, waiting } = useServices()
+  const startPrivate = useContext(PrivateDoor)
   const status = useQuery(statusQuery(api)).data
   const scoped = status?.decision_chat
   const initiative = status?.initiative_chat
@@ -175,6 +177,7 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
           </div>
         )}
         <Composer
+          onPrivate={scoped || initiative ? undefined : startPrivate ?? undefined}
           running={false}
           placeholder={messagesWait.placeholder ?? placeholder}
           chat={chatForPictures}

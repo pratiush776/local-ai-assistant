@@ -17,6 +17,7 @@ import logging
 import threading
 from collections.abc import Collection, Iterable
 
+from assistant import volatile
 from assistant.tools import (
     calendar,
     compute,
@@ -33,6 +34,7 @@ from assistant.tools import (
 from assistant.tools.tool import Card, Failure, Tool, ToolResult, generic_card
 
 log = logging.getLogger(__name__)
+log.addFilter(volatile.public_record)
 
 BUILT_IN: tuple[Tool, ...] = (
     knowledge.search_knowledge,
@@ -170,12 +172,57 @@ def swap(
 
 def get(name: str) -> Tool | None:
     """The tool called `name`, or None."""
-    return _BY_NAME.get(name)
+    privacy = volatile.current.get()
+    tool = _BY_NAME.get(name)
+    if privacy is None or tool is None:
+        return tool
+    if tool.source in {"pictures", "videos"}:
+        # Never use a closure bound to the regular media queue.
+        return privacy.media.get(name)
+    if name in {
+        "screen",
+        "delete_file",
+        "add_person",
+        "update_person",
+        "delete_person",
+    }:
+        return None
+    if not privacy.knowledge and name in {
+        "search_knowledge",
+        "deep_search",
+        "open_space",
+        "find_people",
+        "recent_people_notes",
+    }:
+        return None
+    return tool
+
+
+def consent(name: str) -> str | None:
+    """Disclose outbound and durable effects even for ordinarily free reads."""
+    if volatile.current.get() is None:
+        return None
+    tool = get(name)
+    if not tool or tool.source in {"pictures", "videos"}:
+        return None
+    if name == "read_today":
+        return "This brings Today into this private chat for the rest of this session."
+    if name == "web_search":
+        return "The search provider will receive this query and may keep it."
+    if name == "web_fetch":
+        return "This contacts the website. It may keep a record of the request."
+    if tool.source:
+        return (
+            "This sends the details shown to a connected service. It may keep a record."
+        )
+    if tool.asks:
+        return "This change will remain after you end the private chat."
+    return None
 
 
 def names() -> frozenset[str]:
     """The name of every tool."""
-    return frozenset(_BY_NAME)
+    return frozenset(name for name in _BY_NAME if get(name) is not None)
 
 
 def asks(name: str, args: dict) -> bool:
@@ -183,7 +230,7 @@ def asks(name: str, args: dict) -> bool:
     and the request is not one the tool lets run at once (`Tool.free`). A name that is
     no tool, or a `free` that raises (logged), asks."""
     tool = get(name)
-    if tool is None:
+    if tool is None or consent(name):
         return True
     if not tool.asks or tool.free is None:
         return tool.asks
@@ -197,7 +244,11 @@ def asks(name: str, args: dict) -> bool:
 def menu(names: Collection[str] | None = None) -> list[dict]:
     """The menu the model reads: every tool's entry, or, when `names` is given, the
     entries of those tools, in menu order."""
-    return [t.entry() for t in TOOLS if names is None or t.name in names]
+    return [
+        selected.entry()
+        for t in TOOLS
+        if (names is None or t.name in names) and (selected := get(t.name)) is not None
+    ]
 
 
 def _quoted(names: list[str]) -> str:
@@ -262,6 +313,18 @@ def card(name: str, args: dict) -> Card:
     longer on the menu has the generic card too."""
     tool = get(name)
     source = tool.source if tool is not None else None
+    if volatile.current.get() and name in ("web_search", "web_fetch"):
+        search = name == "web_search"
+        return Card(
+            kind="other",
+            title="Search the web?" if search else "Visit this page?",
+            action="Search" if search else "Visit",
+            rows=generic_card(name, args, source).rows,
+            note=None,
+            done="Searched" if search else "Visited",
+            not_done="Skipped",
+            failed="Request failed",
+        )
     if tool is not None and tool.card is not None:
         try:
             store.ensure_ready()
@@ -280,7 +343,9 @@ def run(name: str, args: dict) -> ToolResult:
     refused = check(name, args)
     if refused is not None:
         return ToolResult(refused, failed=True)
-    tool = _BY_NAME[name]
+    tool = get(name)
+    if tool is None:
+        return ToolResult("This tool is unavailable.", failed=True)
     try:
         store.ensure_ready()
         result = tool.run(**args)

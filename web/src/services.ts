@@ -19,6 +19,7 @@ import { READING_POLL_MS, stillReading } from './core/knowledge'
 import { LIST_CEILING } from './core/lists'
 import { allHeld, backFrom, lookOfShow, refKey, sameRef, type Look, type Looks } from './core/looks'
 import type { LocalPictures } from './core/tray'
+import type { PrivateSession } from './core/private'
 import type { Voice, VoiceState } from './core/voice'
 import type { WaitingMessage, WaitingMessages } from './core/waiting'
 import { isActive, newestJob, POLL_MS } from './core/jobs'
@@ -44,6 +45,7 @@ import type {
 
 export interface Services {
   api: Api
+  privateSession?: PrivateSession
   live: LiveTurns
   /** The chats this page asked to save to memory, to spot a saving that failed. */
   saves: SaveWatch
@@ -57,12 +59,26 @@ export interface Services {
   waiting: WaitingMessages
 }
 
+export const PrivateDoor = createContext<(() => void) | null>(null)
 export const ServicesContext = createContext<Services | null>(null)
 
 export function useServices(): Services {
   const services = useContext(ServicesContext)
   if (!services) throw new Error('useServices is used outside ServicesContext')
   return services
+}
+
+/** Keep authenticated media requests inside the private transport. */
+export function useAttachmentUrl(threadId: string, id?: string): string {
+  const { api, privateSession } = useServices()
+  const url = id ? api.attachmentUrl(threadId, id) : ''
+  const { data } = useQuery({
+    queryKey: ['private-media', threadId, id],
+    queryFn: () => privateSession!.media(url),
+    enabled: !!(privateSession && url),
+    staleTime: Infinity,
+  })
+  return privateSession ? data ?? '' : url
 }
 
 /** What the page (Shell) gives the screen it holds. */
@@ -470,12 +486,12 @@ export function useLatestThread(threadId: string | undefined): {
   thread: Thread | undefined
   latest: Thread | ThreadSummary | undefined
 } {
-  const { api } = useServices()
+  const { api, privateSession } = useServices()
   const { data: thread, dataUpdatedAt: threadReadAt } = useQuery({
     ...threadQuery(api, threadId ?? ''),
     enabled: !!threadId,
   })
-  const { data: list, dataUpdatedAt: listReadAt } = useQuery(threadsQuery(api))
+  const { data: list, dataUpdatedAt: listReadAt } = useQuery({ ...threadsQuery(api), enabled: !privateSession })
   const listed = list?.find((t) => t.thread_id === threadId)
   return { thread, latest: listed && thread && listReadAt > threadReadAt ? listed : thread }
 }

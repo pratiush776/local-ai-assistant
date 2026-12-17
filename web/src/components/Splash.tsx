@@ -15,6 +15,7 @@ const LOOK_Y_REM = 0.1875
 const LOOK_REACH_REM = 12
 
 interface Props {
+  privateChat?: boolean
   /** Splash's body, which the island measures to rise from and come back to. */
   ref: RefObject<HTMLElement | null>
   /** Splash is the island: it is not drawn at home. */
@@ -27,7 +28,7 @@ interface Props {
 
 /** Splash stays at the top of the screen. Its eyes follow the pointer,
  * keyboard focus and message caret. An open island takes its place. */
-export function Splash({ ref, away, working, fieldId }: Props) {
+export function Splash({ ref, away, working, fieldId, privateChat = false }: Props) {
   const drawer = useDrawer()
   const typing = useTyping(fieldId, working)
   const eyes = useLook(ref, fieldId, away)
@@ -37,13 +38,13 @@ export function Splash({ ref, away, working, fieldId }: Props) {
   return (
     <button
       type="button"
-      aria-label="Open apps"
-      title="Apps"
-      aria-haspopup="menu"
-      aria-expanded={drawer.open}
+      aria-label={privateChat ? 'Focus private message' : 'Open apps'}
+      title={privateChat ? 'Focus private message' : 'Apps'}
+      aria-haspopup={privateChat ? undefined : 'menu'}
+      aria-expanded={privateChat ? undefined : drawer.open}
       aria-hidden={away || undefined}
       tabIndex={away ? -1 : 0}
-      onClick={event => drawer.toggle(event.currentTarget)}
+      onClick={event => privateChat ? document.getElementById(fieldId)?.focus() : drawer.toggle(event.currentTarget)}
       onPointerDown={press}
       data-state={state}
       data-away={away ? '' : undefined}

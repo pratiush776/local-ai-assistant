@@ -161,7 +161,7 @@ export function Answer({
   // One column, every part one beat from the next (`.reply` in index.css): the reply is one group.
   return (
     <div className="reply flex max-w-measure flex-col gap-beat">
-      <Trail steps={steps} shown={lastShown(parts)} live={live && !finished} onShow={onShow} />
+      <Trail steps={steps} shown={onShow ? lastShown(parts) : undefined} live={live && !finished} onShow={onShow} />
       {own.length > 0 && <AttachmentList threadId={threadId} attachments={own} side="answer" recorded />}
       {said.map((part, index) => {
         if (part.type === 'text') {

@@ -2314,6 +2314,7 @@ def test_the_sweeps_run_while_the_app_is_up(db, start, model_server, names, ran)
             name: (job.func, job.trigger.interval) for name, job in jobs.items()
         } == {
             "conversation-retirement": (api._retire_idle, every),
+            "conversation-expiry": (api.storage_management.expire, every),
             "today-calendar": (api._prepare_calendar, timedelta(hours=1)),
             "conversation-harvest": (api._harvest_retired, every),
             "mail-sync": (api._sync_mail, timedelta(minutes=api.MAIL_SYNC_MINUTES)),
@@ -2321,7 +2322,10 @@ def test_the_sweeps_run_while_the_app_is_up(db, start, model_server, names, ran)
                 reminder_alerts.poll,
                 timedelta(seconds=reminder_alerts.POLL_SECONDS),
             ),
-        }  # the long-TTL delete is not scheduled: a chat is deleted by its user only
+        }
+        expiry = jobs["conversation-expiry"]
+        assert expiry.args[0] == db
+        assert expiry.coalesce and expiry.max_instances == 1
         alerts = jobs["reminder-alerts"]
         assert alerts.args[0] == db
         assert alerts.coalesce and alerts.max_instances == 1

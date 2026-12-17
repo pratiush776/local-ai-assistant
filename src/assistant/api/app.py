@@ -9,7 +9,7 @@ begins with, and starts the two sweeps that save chats to memory: idle chats are
 retired, retired chats are harvested (`_sweeps`). The same scheduler checks for
 timed reminders independently of open browser windows. At shutdown it stops the
 sweeps and the turns still running, so each turn is recorded as stopped. Scheduled
-model jobs and long-TTL deletion stay off. Only the user deletes a chat.
+model jobs stay off. Processed, unpinned chats expire after 30 idle days.
 
 A space is made in Knowledge by hand (`POST /v0/apps/knowledge/spaces`), and a file is
 added to it by hand (`POST /v0/apps/knowledge/files`, one of
@@ -122,7 +122,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from assistant import app_view, apps, clock, ingest, knowledge_view, mail_copy, mcp
 from assistant import voice as speech_engines
 from assistant.agent import engine, snapshot
-from assistant.api import labels, runs
+from assistant.api import labels, private_chat, runs, storage_management
 from assistant.api.speech import Speech
 from assistant.conversations import attachments as files
 from assistant.conversations import distiller, harvest, record, retirement
@@ -854,6 +854,16 @@ def _sweeps(
         id="conversation-harvest",
     )
     sweeps.add_job(
+        storage_management.expire,
+        "interval",
+        minutes=retirement.SWEEP_INTERVAL_MINUTES,
+        args=[db_path, live, keeper],
+        id="conversation-expiry",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=None,
+    )
+    sweeps.add_job(
         _sync_mail,
         "interval",
         minutes=MAIL_SYNC_MINUTES,
@@ -1269,7 +1279,12 @@ def create_app(
 
     status = ModelStatus()
     # the door, the models and the voice, while a video is made
-    keeper = Keeper(running=lambda: live.any_running(), warm=status.warm_up)
+    keeper = Keeper(
+        running=lambda: (
+            live.any_running() or (sessions is not None and sessions.any_running())
+        ),
+        warm=status.warm_up,
+    )
 
     def away() -> bool:
         return keeper.away() is not None
@@ -1372,6 +1387,18 @@ def create_app(
     # tool, or its stand-in that says where to switch pictures on
     picture_groups: dict[bool, tuple] = {}
 
+    sessions = (
+        None
+        if scoped_chat
+        else private_chat.Sessions(
+            db_path, live, drawing, can_draw, lambda: chosen.get("pictures_on", False)
+        )
+    )
+
+    def runtime():
+        session = private_chat.current()
+        return (session.path, session.live) if session else (db_path, live)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if scoped_chat:
@@ -1425,12 +1452,14 @@ def create_app(
             _behind(lambda: _sync_mail(keeper))
             _read_ahead(None, db_path, keeper)
             app.state.sweeps = _sweeps(db_path, distill, live, harvesting, keeper)
+            sessions.start()
             app.state.sweeps.start()
             yield
             closing.set()  # a save waiting for the model stops waiting
             app.state.sweeps.shutdown(wait=False)
             await asyncio.to_thread(live.stop_all)
         finally:
+            await asyncio.to_thread(sessions.shutdown)
             if today_reader and installed_reader:
                 if previous_reader:
                     registry.swap(today_reader.source, *previous_reader)
@@ -1446,6 +1475,10 @@ def create_app(
 
     app = FastAPI(title="assistant", version=VERSION, lifespan=lifespan)
 
+    if sessions is not None:
+        storage_management.install(app, db_path, machine, live)
+        sessions.install(app)
+        app.state.private_sessions = sessions
     app.add_middleware(LocalOnly)
     if morning_demo:
         # Only the explicitly launched fictional profile has a demo clock.
@@ -1457,12 +1490,15 @@ def create_app(
 
     def chat(thread_id: str) -> conversations.Thread | None:
         """The thread, when it exists and is not deleted."""
+        db_path, _ = runtime()
         thread = conversations.get_thread(thread_id, db_path=db_path)
         return thread if thread is not None and thread.status != "deleted" else None
 
     def memory(thread: conversations.Thread, stored: str) -> dict:
         """Only pending chats can need a retry. A manual save takes precedence
         as soon as it holds the chat, before the worker claims it."""
+        if private_chat.current() is not None:
+            return {"memory": "none"}
         if stored == "pending":
             if live.held(thread.thread_id):
                 return {"memory": "saving"}
@@ -1560,6 +1596,7 @@ def create_app(
         thread's last turn, until the question is answered or the next message is
         sent. A change that was said yes to and has no result while no turn is
         `running` in the chat reads ``uncertain``: Splash stopped while making it."""
+        db_path, _ = runtime()
         found = engine.turns(thread_id, db_path=db_path)
         made: dict[str, list[media_jobs.Job]] = {}
         for job in media_jobs.of_thread(thread_id, db_path=db_path):
@@ -1578,6 +1615,7 @@ def create_app(
                 for part in turn["parts"]:
                     if part["type"] == "decision" and part["outcome"] == "doing":
                         part["outcome"] = "uncertain"
+        storage_management.hide_removed(found, thread_id, db_path)
         return found
 
     @app.get(f"{API}/status")
@@ -1585,6 +1623,16 @@ def create_app(
         """Is the model ready, the version, and while Splash is away, the video it is
         away for (`Keeper.away`), else null."""
         held = keeper.away()
+        if (
+            held
+            and sessions
+            and sessions.owns(held["thread_id"])
+            and (
+                private_chat.current() is None
+                or private_chat.current().thread_id != held["thread_id"]
+            )
+        ):
+            held = {**held, "thread_id": "private", "job_id": "private"}
         return {
             # The scoped handler is ready without warming the general model.
             "model": "ready" if scoped_chat else status.read(heal=held is None),
@@ -1863,6 +1911,7 @@ def create_app(
                 {
                     "thread_id": thread.thread_id,
                     "title": thread.title,
+                    **({"pinned": True} if thread.pinned else {}),
                     "last_message_at": thread.last_message_at,
                     "running": live.running(thread.thread_id),
                     "naming": live.naming(thread.thread_id),
@@ -1879,16 +1928,23 @@ def create_app(
 
     @app.get(f"{API}/threads/{{thread_id}}")
     def get_thread(thread_id: str):
+        db_path, live = runtime()
         thread = chat(thread_id)
         if thread is None:
             return _not_found()
         running = live.running(thread_id)
-        if not scoped_chat and not running:
+        if (
+            not scoped_chat
+            and not running
+            and not live.deleting(thread_id)
+            and private_chat.current() is None
+        ):
             _read_ahead(thread_id, db_path, keeper)
         stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
         return {
             "thread_id": thread_id,
             "title": thread.title,
+            **({"pinned": True} if thread.pinned else {}),
             "turns": turns(thread_id, running),
             "running": running,
             "naming": live.naming(thread_id),
@@ -2003,6 +2059,7 @@ def create_app(
         (one with no words in `apps.APPS`); a message with no `screen` at
         all is from a surface with no screen (`snapshot.NO_SCREEN`). 409 ``away`` while
         Splash is away, ``busy`` while a turn runs in the chat or it is held."""
+        db_path, live = runtime()
         text = message.text.strip()
         ids = message.attachments
         if message.animate and (
@@ -2035,7 +2092,11 @@ def create_app(
         on_screen: (
             snapshot.Snapshot | snapshot.NoScreen | chat_context.Selection | None
         ) = snapshot.NO_SCREEN
-        if not scoped_chat and "screen" in message.model_fields_set:
+        if (
+            not scoped_chat
+            and private_chat.current() is None
+            and "screen" in message.model_fields_set
+        ):
             on_screen = None
             if (
                 isinstance(message.screen, dict)
@@ -2082,6 +2143,7 @@ def create_app(
         is no such chat; 409 ``{"error": "busy"}`` while it is being deleted. A chat
         deleted while its file was saved keeps nothing: it is looked at again once the
         file is saved (its delete has erased its row before it removes its files)."""
+        db_path, live = runtime()
         if scoped_chat:
             return JSONResponse({"error": scoped_chat}, status_code=409)
         if await asyncio.to_thread(chat, thread_id) is None:
@@ -2124,6 +2186,7 @@ def create_app(
         (`Range: bytes=a-b`, `a-` or `-n`) is answered 206 with its `Content-Range`, as
         a video player seeks; a range that starts past the end is 416; any other
         `Range` is answered with the whole file."""
+        db_path, _ = runtime()
         if not files.is_id(attachment_id) or chat(thread_id) is None:
             return _not_found()
         try:
@@ -2155,6 +2218,7 @@ def create_app(
     @app.get(f"{API}/jobs/{{job_id}}")
     def get_job(job_id: str):
         """A picture job (web/API.md, Job); 404 when there is none."""
+        db_path, _ = runtime()
         job = media_jobs.get(job_id, db_path=db_path)
         if job is None:
             return _not_found()
@@ -2164,6 +2228,7 @@ def create_app(
     def cancel_job(job_id: str):
         """Cancel a picture job that waits or works (its engine is stopped); an ended
         one is left as it is. The job as it is afterwards; 404 when there is none."""
+        db_path, _ = runtime()
         job = media_jobs.cancel(job_id, db_path=db_path)
         if job is None:
             return _not_found()
@@ -2173,6 +2238,7 @@ def create_app(
     def decide(thread_id: str, request_id: str, body: Answer):
         """Answer the question a turn waits on (web/API.md, "Answering"): the rest of
         that turn, run like a message's turn (`runs.Runs.answer`)."""
+        _, live = runtime()
         if scoped_chat:
             return JSONResponse({"error": scoped_chat}, status_code=409)
         if body.answer not in ("yes", "no"):
@@ -2511,6 +2577,7 @@ def create_app(
 
     @app.get(f"{API}/threads/{{thread_id}}/events")
     def join(thread_id: str, after: Annotated[int, Query(ge=0)] = 0):
+        _, live = runtime()
         run = live.get(thread_id)
         if run is None:
             return Response(status_code=204)
@@ -2525,6 +2592,7 @@ def create_app(
 
     @app.post(f"{API}/threads/{{thread_id}}/stop")
     def stop(thread_id: str) -> dict:
+        _, live = runtime()
         return {"stopped": live.stop(thread_id)}
 
     @app.get(f"{API}/threads/{{thread_id}}/speech")
@@ -2532,6 +2600,7 @@ def create_app(
         """The answer of the run that the message `client_id` started in the chat, read
         aloud (`_speech_stream`). 404 when that run is not known here or is not
         spoken; 409 when its speech has a reader already."""
+        _, live = runtime()
         run = live.get(thread_id)
         if run is None or run.client_id != client_id or run.speech is None:
             return _not_found()
@@ -2545,6 +2614,7 @@ def create_app(
         started in the chat, or stopped it (`Speech.played`): a picture or a video
         held for it may start. 404 when that run is not known here or is not
         spoken."""
+        _, live = runtime()
         run = live.get(thread_id)
         if run is None or run.client_id != client_id or run.speech is None:
             return _not_found()
@@ -2560,6 +2630,7 @@ def create_app(
         ``voice_off`` while voice is not switched on or its engines are not loaded;
         ``busy`` while a turn runs in its chat or its chat's answer is still being
         spoken; ``spoken`` once it was read aloud."""
+        db_path, live = runtime()
         job = await asyncio.to_thread(media_jobs.get, job_id, db_path=db_path)
         line = None if job is None else media_jobs.said(job)
         if line is None or not speaking:
@@ -2576,10 +2647,12 @@ def create_app(
             return JSONResponse({"error": "voice_off"}, status_code=409)
         if live.running(job.thread_id) or not live.speech_over(job.thread_id):
             return JSONResponse({"error": "busy"}, status_code=409)
+        session = private_chat.current()
+        spoken_jobs = session.spoken if session else said_aloud
         with said_aloud_lock:
-            if job_id in said_aloud:
+            if job_id in spoken_jobs:
                 return JSONResponse({"error": "spoken"}, status_code=409)
-            said_aloud.add(job_id)
+            spoken_jobs.add(job_id)
         spoken = Speech(time.monotonic(), voice_saved())
         spoken.speaker.feed(line)
         spoken.speaker.end()
@@ -2646,6 +2719,8 @@ def create_app(
     def timings(body: Timings) -> None:
         """Append the stopwatch of a spoken turn to `TIMINGS_FILE`, with the time it
         came."""
+        if private_chat.current() is not None:
+            return
         line = {
             "at": datetime.now(UTC).isoformat(),
             **body.model_dump(exclude_none=True),

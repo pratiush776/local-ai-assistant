@@ -63,6 +63,44 @@ happen. Nothing changes without a yes.
 - **Light and dark themes** from the first build, behind one switch, so a theme is never a
   later refactor. The dark theme is a soft, warm black with a warm white.
 
+## Storage and versions
+
+Ordinary chats save as the conversation progresses. After 30 days without
+a new message, Splash can remove a chat and its media once it has finished
+processing the chat for memory. **Pin chat** in Chat options protects the
+whole conversation from this cleanup. Unpinning an older chat can make it
+eligible immediately. Manual deletion still works while pinned.
+
+**Settings → Storage** shows the space used by this profile and the local
+media and speech models, along with free space on the Mac. The bar compares
+videos, edits, generated pictures and uploads. Expand **Other storage** to
+see Knowledge files, the database and logs, temporary files, local media and
+voice models, and any files retained outside chats. Chat models managed by
+Ollama are excluded. Below 10 GB free, Today offers a shortcut to review
+storage. Low space alone never authorizes deletion.
+
+Open a conversation in Storage to see its expiry or pin status and review
+its files. To continue creating, open a picture within the chat or choose
+**Versions** under a clip. Select a thumbnail to see its source and size.
+**Compare** places another picture alongside the selected version. Choosing
+**Edit** or **Animate** on an earlier picture starts from that picture and
+leaves later results intact.
+
+- **Save** downloads a copy to the device. Splash cannot remove that copy.
+- **Keep** retains the file in **Settings → Storage → Kept files**, even when
+  the original chat expires or is deleted. Shared media counts once. In a
+  demo, the entire profile, including kept files, lasts for the session.
+- **Remove from chat** affects the selected file everywhere it appears in
+  that chat. Other edits, completed clips and messages remain. A kept file
+  still takes up space until removed from **Kept files** too.
+
+Deleting a conversation leaves previously saved memories in Knowledge.
+**Delete without saving** skips any messages still awaiting memory processing.
+Use **Knowledge → Memories** to erase an individual memory.
+
+Private chats have no **Keep** action and never appear in Storage. A file
+explicitly downloaded from a private chat remains on the device.
+
 ## Brand Commitments
 
 - **Name:** **Splash.** It appears once, as the wordmark at the top of the chats panel, and

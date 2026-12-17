@@ -30,6 +30,7 @@ export type Memory = 'none' | 'pending' | 'saving' | 'saved'
 
 export interface ThreadSummary {
   thread_id: string
+  pinned?: true
   title: string
   /** ISO 8601, UTC. */
   last_message_at: string
@@ -780,6 +781,7 @@ export type MessageScreen = Screen | TodayScreen
 
 export interface Thread {
   thread_id: string
+  pinned?: true
   title: string
   turns: Turn[]
   running: boolean

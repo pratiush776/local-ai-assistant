@@ -175,6 +175,48 @@ The chat stays.
 such chat. While it is being saved, a message sent to the chat is refused with `409`
 `{"error": "busy"}`. If the saving fails the chat is `"pending"` again.
 
+## Storage, versions and retention
+
+The regular profile checks every 15 minutes for unpinned conversations with
+successful memory processing and **more than 30 days** since the last user
+message or assistant reply. Pending and failed memory saves stay. A new
+message resets eligibility. Expiration skips a chat with an active turn or
+render, waits for background summaries to stop and rechecks eligibility in
+the deletion transaction. Saved facts and files explicitly marked Keep survive.
+The thread list and individual chat responses include `"pinned": true` for
+pinned chats. Private sessions have no storage access.
+
+| Endpoint | Result |
+|---|---|
+| `GET /v0/storage` | Byte counts, free space, `threads` sorted by decreasing media size and `kept` media |
+| `GET /v0/storage/pressure` | `free_bytes` and `low_space` (under the video engine's 10 GB floor), without indexing files |
+| `GET /v0/storage/threads/{id}` | A single thread's inventory |
+| `PUT /v0/storage/threads/{id}/pin` | `{"pinned": true}` exempts a chat from expiry. Passing false restores the previous deadline |
+| `PUT /v0/storage/threads/{id}/files/{key}/keep` | Keep this file independently of the chat |
+| `DELETE /v0/storage/threads/{id}/files/{key}` | Remove the chat's version only. Completed edits and videos remain available |
+| `GET /v0/storage/kept/{key}` | A kept file with range support and `Cache-Control: no-store` |
+| `DELETE /v0/storage/kept/{key}` | Remove the independent link. Any remaining chat link survives |
+
+Storage reports `total_bytes` as the sum of `media_bytes` (chat files),
+`kept_bytes` (files held solely by Keep), `knowledge_bytes` (index and source
+files), `temporary_bytes` (media processing), `models_bytes` (installed local
+media and voice models, excluding the separate chat server), and `other_bytes`
+(shared database, settings and logs). These are logical file sizes. Keep uses
+a hard link to immutable media in the same profile, so the bytes count once
+and a kept file has no separate copy of the chat's title or prompt.
+
+An inventory includes `thread_id`, `title`, `pinned`, `expires_at` (ISO time,
+null while pinned), `extracted`, `bytes` and `files` oldest first. Each file is
+an Attachment with `bytes`, `created_at`, `kept`, `origin` (upload, generation,
+edit, video or kept) and ordered `source_ids`. A chat file's `root_id` connects
+forks through removed intermediate versions. Only the first source establishes
+parentage. Kept files have no ancestry outside their original chat.
+
+Successful updates return 204. Missing files or threads return 404. A chat
+in use, an unfinished rendering or an input awaiting a decision can return
+409. A failed filesystem change returns 500. Removed versions disappear from
+turn previews but messages stay until the conversation is deleted.
+
 ## Deleting a chat
 
 A deleted chat is gone from the list and reads as `404`, and nothing of it is left to
@@ -182,7 +224,7 @@ retrieve: its row and its conversation are erased from the database (and overwri
 the database file), with its pictures, sent or not, its picture jobs, its per-turn trace
 records (`data/traces`) and the records of its model calls (`data/traces/model_calls`),
 and the marks of the memories erased from it (see `POST /v0/apps/{app}/items/{id}/act`).
-What was saved to memory from it stays (that is what saving is for).
+Existing memories, separate People notes and files marked Keep remain.
 
 If the chat is deleted but something of it could not be erased, the answer is `500`
 `{"error": "leftovers"}`: the chat is gone all the same, and deleting it again (which
@@ -196,7 +238,7 @@ What `DELETE /v0/threads/{id}` does depends on the chat's `memory`:
 | `memory` | no `unsaved` | `unsaved=discard` | `unsaved=save` |
 |---|---|---|---|
 | `"none"`, `"saved"` | deleted, `204` | deleted, `204` | deleted, `204` |
-| `"pending"` | `409` `{"error": "not_saved"}`: nothing is deleted | deleted with nothing saved, `204` | `202` `{"memory": "saving"}`: saved in the background, then deleted |
+| `"pending"` | `409` `{"error": "not_saved"}`: nothing is deleted | deleted without saving pending changes, `204` | `202` `{"memory": "saving"}`: saved in the background, then deleted |
 | `"saving"` | `409` `{"error": "saving"}` | `409` `{"error": "saving"}` | `202` if this chat's delete is already under way, else `409` `{"error": "saving"}` |
 
 - A chat is never deleted unsaved by accident: that takes the explicit `unsaved=discard`.
@@ -294,8 +336,8 @@ backend reads what it is from the file's own first bytes, and the `Content-Type`
 name the same type (anything else, SVG included, is `415`). A picture is read back with
 `GET /v0/threads/{id}/attachments/{attachment_id}` (served `inline`, never sniffed as
 another type, and never stored by the browser, so a deleted chat's pictures are not left
-in its cache). An upload that is never sent stays until its chat is deleted; deleting a
-chat deletes its pictures, whether the user deletes it or its time is up.
+in its cache). Storage can remove even an upload that was never sent. Deleting or
+expiring a chat removes its files except those explicitly marked Keep.
 
 For visual questions the model is chosen in Settings, and **what it takes comes from the model
 server** (`takes` of `GET /v0/models`):
@@ -335,7 +377,7 @@ files still match at approval and execution. Each approved edit uses the usual
 picture job events and cancellation. Edit jobs include `source_ids` and return
 a new PNG attachment on success. Following the first source back through earlier
 jobs gives the revision history. Generated and uploaded pictures are both valid
-sources. Deleting a chat removes its revisions.
+sources. Deleting a chat removes its revisions except those explicitly marked Keep.
 
 When Pictures is installed, `GET /v0/features` includes `pictures.editing`
 for the generative editing engine. Simple adjustments can still run locally
@@ -1762,3 +1804,36 @@ otherwise, measured on the page's clock from the release of the microphone:
 | `waits` | int: times the sound had ended before a new sentence's first piece came. |
 | `longest_gap_ms` | The longest time the sound ran dry. |
 | `first_gap_piece` | int: the `seq` of the first piece that came late inside a sentence. |
+
+## Private sessions
+
+Start before uploading, recording or composing a private message. A successful
+`POST /v0/private` returns 201 and `{thread_id, token}`. Keep both in this
+tab's memory. Send the token only as `X-Splash-Private` on requests to the
+local API. Never put it in a URL or retry without it. A stale token returns
+410. An endpoint outside its scope returns 403. Private responses use
+`Cache-Control: no-store`.
+
+The token permits the matching thread's messages, decisions, events, stop,
+uploads and media, private jobs, speech and transcription, and read-only
+status, settings, features and voice. A private thread has no profile route,
+title generation, transcript traces, model call records, voice timings,
+indexing, memory extraction or Keep. Conversation entries and media job
+records live in an in-memory SQLite connection. Media and temporary audio
+can require local files under the profile's restricted `.private` directory.
+Private mode does not guarantee anonymity or forensic erasure.
+
+- `PATCH /v0/private` with `{"knowledge": true}` permits read-only Knowledge
+  lookups for this session. The default is false. Revoking access stops future
+  lookups. End the chat to discard facts already present in the conversation.
+- `DELETE /v0/private` invalidates the session and requests disposal. A 204
+  confirms cleanup. A 503 indicates that a reader has not finished releasing
+  files yet. End the session on page exit, including navigation to another chat.
+- The server also closes abandoned sessions after 30 minutes since the last
+  action. Status and job polling cannot extend this deadline. Shutdown disposes
+  live sessions. Startup cleans abandoned scratch left by a previous process.
+
+External searches, page visits, connected services and changes that survive
+the chat require review. Downloads, approved actions and copies held by the
+other services can survive the session. Regular history and learned memories
+are independent of these sessions.

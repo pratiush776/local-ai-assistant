@@ -78,6 +78,14 @@ def _folder(thread_id: str, db_path: Path) -> Path | None:
     return db_path.parent / FOLDER / thread_id
 
 
+def folder_for_review(thread_id: str, *, db_path: Path) -> Path | None:
+    """Only a chat's own directory is eligible for inventory or Keep."""
+    path = _folder(thread_id, db_path)
+    if path is None or path.is_symlink() or path.parent.is_symlink():
+        return None
+    return path
+
+
 def save(thread_id: str, data: bytes, *, db_path: Path) -> dict:
     """Keep `data` as a file of the chat `thread_id`: ``{"id", "kind", "media_type",
     "bytes"}``. ValueError, with nothing kept, when its first bytes are none of

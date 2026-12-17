@@ -84,7 +84,7 @@ from pathlib import Path
 
 import httpx
 
-from assistant import app_view, apps, clock
+from assistant import app_view, apps, clock, volatile
 from assistant.agent import (
     availability,
     between_turns,
@@ -127,6 +127,7 @@ from assistant.tools import videos as video_tools
 from assistant.tools.tool import ToolResult, in_turn
 
 log = logging.getLogger(__name__)
+log.addFilter(volatile.public_record)
 
 # ---------- the one instruction text ----------
 
@@ -205,9 +206,17 @@ def instructions_for(model: str, *, core: str | None = None) -> str:
     then today's date line. A turn and a read-ahead both build it here, so the
     read-ahead primes the default instructions. Guides apply only to the turn."""
     if core is None:
-        reader = registry.get("read_today")
+        reader = registry.get("read_today") if volatile.current.get() is None else None
         core = {"today": _WITH_TODAY, "local_today": _LOCAL_TODAY}.get(
             reader.source if reader else None, INSTRUCTIONS
+        )
+    privacy = volatile.current.get()
+    if privacy is not None:
+        core += "\nPrivate chat. Never promise to remember anything. Ask before sharing data or saving changes outside chat."
+        core += (
+            " Knowledge access is read-only."
+            if privacy.knowledge
+            else " Knowledge and personal memories are unavailable."
         )
     end = gateway.model_facts(model).instructions_end
     if end is None:
@@ -475,6 +484,7 @@ _running_lock = threading.Lock()
 # after a later part started is stopped at once (`_background_slot`).
 _background: dict[_Running, str | None] = {}
 _background_lock = threading.Lock()
+_background_changed = threading.Condition(_background_lock)
 _parts_started = 0
 
 
@@ -508,6 +518,25 @@ def _stop_background() -> None:
         slot.cancel()
 
 
+def settle_background(thread_id: str, *, timeout: float = 10) -> bool:
+    """Stop this chat's summaries/read-ahead before automatic expiration.
+
+    Don't interrupt a foreground turn. A cancellation request by itself is
+    insufficient: its final model call record may still be waiting to be written.
+    """
+    with _running_lock:
+        if thread_id in _running:
+            return False
+    with _background_lock:
+        stopping = [slot for slot, owner in _background.items() if owner == thread_id]
+    for slot in stopping:
+        slot.cancel()
+    with _background_changed:
+        return _background_changed.wait_for(
+            lambda: thread_id not in _background.values(), timeout=timeout
+        )
+
+
 @contextmanager
 def _background_slot(thread_id: str | None, since: int) -> Iterator[_Running]:
     """Register work done while nobody waits (the summaries written after a turn, a
@@ -525,8 +554,9 @@ def _background_slot(thread_id: str | None, since: int) -> Iterator[_Running]:
     try:
         yield slot
     finally:
-        with _background_lock:
+        with _background_changed:
             _background.pop(slot, None)
+            _background_changed.notify_all()
 
 
 class _Part:
@@ -1142,7 +1172,8 @@ def run_turn(
             )
         mail_reads = None
         today_enabled = (
-            not turn.today_selection
+            volatile.current.get() is None
+            and not turn.today_selection
             and surface == "web"
             and scope is None
             and not attachments
@@ -1206,7 +1237,12 @@ def run_turn(
             if settings.tools is None:
                 if chat_intent.decline(text):
                     return turn, _coded_answer(turn, "Understood. I’ll leave it there.")
-                if surface == "web" and not local and not turn.today_selection:
+                if (
+                    surface == "web"
+                    and not local
+                    and not turn.today_selection
+                    and volatile.current.get() is None
+                ):
                     day_reply = today_chat.lookup(text, db_path)
                     if isinstance(day_reply, str):
                         return turn, _coded_answer(turn, day_reply)
@@ -1881,7 +1917,7 @@ def _hold_thread(
             raise
     finally:
         part.end()
-    if ended and summarize:
+    if ended and summarize and volatile.current.get() is None:
         yield from _after_turn(turn)
 
 
@@ -3522,6 +3558,8 @@ def _decision(
     # it carries no warning.
     read = _read(_read_by(own))
     warning = security.taint_warning(tool, read=read) if tool else None
+    if disclosure := registry.consent(request["name"]):
+        warning = " ".join(filter(None, (warning, disclosure)))
     replaced = _replaced([e for e in entries if e.id < own[0].id], request)
     earlier = {}
     if replaced is not None:
@@ -3952,7 +3990,15 @@ def _piece(evidence, n: int, db_path: Path) -> dict:
     reads the stores; when that fails the piece keeps its number and passage with a
     plain name (`sources.unresolved`), and the turn goes on."""
     try:
-        return sources.piece(evidence, n, db_path=db_path)
+        privacy = volatile.current.get()
+        if (
+            privacy
+            and not privacy.knowledge
+            and not evidence.id.startswith(("http://", "https://"))
+        ):
+            # Even a mail citation can otherwise consult People to name the sender.
+            return sources.unresolved(evidence, n)
+        return sources.piece(evidence, n, db_path=APP_DB_PATH if privacy else db_path)
     except Exception:  # a failed resolve never fails a turn
         log.warning("a source of the turn could not be resolved", exc_info=True)
         return sources.unresolved(evidence, n)

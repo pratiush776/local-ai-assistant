@@ -38,7 +38,7 @@ export function SourcePanelBody({
   closeRef?: RefObject<HTMLButtonElement | null>
   inset?: boolean
   onClose: () => void
-  onOpenLook: (look: Look) => void
+  onOpenLook?: (look: Look) => void
 }) {
   const open = sourceOpen(source)
   const strong = source.kind === 'mail' || source.kind === 'web'
@@ -88,7 +88,7 @@ export function SourcePanelBody({
             </a>
             <span className="min-w-0 text-meta text-ink-muted wrap-anywhere">{open.host}</span>
           </div>
-        ) : (
+        ) : onOpenLook && (
           <button type="button" onClick={() => onOpenLook(open.look)} className={`${OPEN_CONTROL} self-start`}>
             {open.label}
             <ChevronRightIcon />
@@ -108,7 +108,7 @@ interface Props {
   /** Closes the panel. */
   onClose: () => void
   /** Open pressed for an item: it opens in the chat's island, the focus coming back to `opener` when the island closes. */
-  onOpenLook: (look: Look, opener: HTMLElement) => void
+  onOpenLook?: (look: Look, opener: HTMLElement) => void
 }
 
 /**
@@ -154,10 +154,10 @@ function SourceAside({ opened, onClose, onOpenLook }: FormProps & { opened: Open
         source={source}
         closeRef={closeRef}
         onClose={close}
-        onOpenLook={(look) => {
+        onOpenLook={onOpenLook && ((look) => {
           onClose()
           onOpenLook(look, opener)
-        }}
+        })}
       />
     </aside>
   )
@@ -192,11 +192,11 @@ function SourceSheet({ opened, onClose, onOpenLook }: FormProps & { opened: Open
               closeRef={closeRef}
               inset
               onClose={onClose}
-              onOpenLook={(look) => {
+              onOpenLook={onOpenLook && ((look) => {
                 focusBack.current = false
                 onClose()
                 onOpenLook(look, shown.opener)
-              }}
+              })}
             />
           )}
         </Dialog.Popup>

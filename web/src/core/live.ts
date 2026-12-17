@@ -100,6 +100,12 @@ export class LiveTurns {
     this.hooks = hooks
   }
 
+  /** Drop private turn payloads and prevent reconnects once their transport closes. */
+  dispose(): void {
+    this.entries.clear()
+    this.listeners.clear()
+  }
+
   get = (threadId: string): LiveEntry | undefined => this.entries.get(threadId)
 
   subscribe = (listener: () => void): (() => void) => {

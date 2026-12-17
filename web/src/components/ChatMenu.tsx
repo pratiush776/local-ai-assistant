@@ -7,6 +7,7 @@ import { POPUP_MOTION } from '../theme/motion'
 import { rem } from '../theme/rem'
 import { DeleteChat } from './DeleteChat'
 import { DotsIcon, TickIcon } from './Icons'
+import { storageProblem, useStorageChange } from './useStorageChange'
 
 const STILL_ANSWERING = 'This chat is still answering'
 const BEING_SAVED = 'Saving this chat to memory'
@@ -26,7 +27,7 @@ interface Props {
 }
 
 /**
- * A chat row's menu button and its menu: the chat's memory (saving it now), then Delete,
+ * A chat row's menu button and its menu: the chat's memory (saving it now), pin, then Delete,
  * which opens the delete dialog. The menu opens beside the chats panel, level with the row,
  * so it never covers the list; in the sheet, under the button. The button is off while the
  * chat is being saved to memory or deleted.
@@ -35,6 +36,7 @@ export function ChatMenu({ thread, isOpen, answering, sheet }: Props) {
   const { api, saves } = useServices()
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
+  const [open, setOpen] = useState(false)
   const button = useRef<HTMLButtonElement>(null)
   const id = thread.thread_id
   const listKey = threadsQuery(api).queryKey
@@ -65,7 +67,7 @@ export function ChatMenu({ thread, isOpen, answering, sheet }: Props) {
 
   return (
     <>
-      <Menu.Root>
+      <Menu.Root open={open} onOpenChange={setOpen}>
         <Menu.Trigger
           ref={button}
           aria-label="Chat options"
@@ -113,6 +115,7 @@ export function ChatMenu({ thread, isOpen, answering, sheet }: Props) {
                       : 'Nothing to save'}
                 </Menu.Item>
               )}
+              <PinChat thread={thread} close={() => setOpen(false)} />
               <Menu.Item
                 disabled={deleteOff !== null}
                 title={deleteOff ?? undefined}
@@ -134,4 +137,28 @@ export function ChatMenu({ thread, isOpen, answering, sheet }: Props) {
       />
     </>
   )
+}
+
+function PinChat({ thread, close }: { thread: ThreadSummary; close: () => void }) {
+  const change = useStorageChange()
+  const [warn, setWarn] = useState(false)
+  return <>
+    <Menu.Item
+      closeOnClick={false}
+      className={MENU_ITEM}
+      disabled={change.isPending}
+      onClick={() => {
+        if (thread.pinned && !warn) { setWarn(true); return }
+        change.mutate({ type: 'pin', thread: thread.thread_id, pinned: !thread.pinned }, { onSuccess: close })
+      }}
+    >
+      {thread.pinned ? warn ? 'Confirm unpin' : 'Unpin chat' : 'Pin chat'}
+    </Menu.Item>
+    {warn && <p role="status" className="px-4 pb-1 text-meta text-ink-muted">
+      After 30 idle days, processed chats can expire immediately when unpinned.
+    </p>}
+    {change.error && <p role="alert" className="px-4 pb-1 text-meta text-danger">
+      {storageProblem(change.error)}
+    </p>}
+  </>
 }

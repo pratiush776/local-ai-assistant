@@ -29,10 +29,12 @@ import logging
 import sqlite3
 import uuid
 from collections.abc import Iterator, Sequence
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from assistant import volatile
 
 from ..media import jobs
 from ..models import gateway
@@ -82,8 +84,7 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
     when the block ends and rolls back if it raises. What it deletes or overwrites is
     overwritten with zeros in the file (``secure_delete``), so a deleted chat's text is
     not left in the file's free space."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path)) as db, db:
+    with volatile.connection(path) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA secure_delete = ON")
         db.execute("""

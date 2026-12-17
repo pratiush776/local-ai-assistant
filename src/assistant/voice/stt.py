@@ -20,11 +20,15 @@ import logging
 import os
 import tempfile
 import wave
+from contextvars import copy_context
+
+from assistant import volatile
 
 from .runtime import NotLoaded
 from .runtime import pool as _pool
 
 log = logging.getLogger(__name__)
+log.addFilter(volatile.public_record)
 
 # The model that listens (the machine file's `voice.listening_model`), set once at the
 # start (`use`), before it is loaded.
@@ -97,7 +101,8 @@ def _normalise_to_wav(audio, sample_rate: int) -> tuple[str, bool]:
     ndarray (int16, or float in [-1, 1]) is written to a temp wav at `sample_rate`."""
     if isinstance(audio, (str, os.PathLike)):
         return os.fspath(audio), False
-    fd, path = tempfile.mkstemp(suffix=".wav")
+    private = volatile.current.get()
+    fd, path = tempfile.mkstemp(suffix=".wav", dir=private.folder if private else None)
     os.close(fd)
     if isinstance(audio, (bytes, bytearray)):
         with open(path, "wb") as f:
@@ -141,7 +146,9 @@ def recognize(audio, sample_rate: int = 16000) -> str:
     if isinstance(audio, (str, bytes, bytearray)) and len(audio) == 0:
         return ""
     try:
-        return _pool.submit(_recognise_blocking, audio, sample_rate).result()
+        return _pool.submit(
+            copy_context().run, _recognise_blocking, audio, sample_rate
+        ).result()
     except NotLoaded:
         raise
     except Exception:  # a bad clip must never break the turn

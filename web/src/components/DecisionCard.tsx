@@ -4,7 +4,7 @@ import type { Decision, Outcome } from '../core/types'
 import { curve, motionMs } from '../theme/motion'
 import { AlertIcon, DoneIcon, KindIcon, ShieldIcon } from './Icons'
 import { WorkingLine } from './WorkingLine'
-import { useServices } from '../services'
+import { useAttachmentUrl } from '../services'
 import { Selection } from './RegionPicker'
 
 /** How long a new card's live region stays empty before the question is put in it. */
@@ -135,19 +135,26 @@ const MOTION = {
 }
 
 function SourcePreview({ decision, threadId }: { decision: Decision; threadId: string }) {
-  const { api } = useServices()
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2">
       {decision.source_ids?.map((id, index) => (
-        <div className="relative overflow-hidden rounded-row" key={id}>
-          <img
-            alt={decision.kind === 'video' ? 'Picture to animate' : index === 0 ? 'Picture to edit' : `Reference ${index}`}
-            src={api.attachmentUrl(threadId, id)}
-            className={index === 0 ? 'max-h-32 max-w-44' : 'max-h-16 max-w-20'}
-          />
-          {index === 0 && decision.region && <Selection region={decision.region} />}
-        </div>
+        <PreviewPicture key={id} threadId={threadId} id={id} index={index} decision={decision} />
       ))}
+    </div>
+  )
+}
+
+function PreviewPicture({ decision, threadId, id, index }: { decision: Decision; threadId: string; id: string; index: number }) {
+  const src = useAttachmentUrl(threadId, id)
+  if (!src) return null
+  return (
+    <div className="relative overflow-hidden rounded-row">
+      <img
+        alt={decision.kind === 'video' ? 'Picture to animate' : index === 0 ? 'Picture to edit' : `Reference ${index}`}
+        src={src}
+        className={index === 0 ? 'max-h-32 max-w-44' : 'max-h-16 max-w-20'}
+      />
+      {index === 0 && decision.region && <Selection region={decision.region} />}
     </div>
   )
 }

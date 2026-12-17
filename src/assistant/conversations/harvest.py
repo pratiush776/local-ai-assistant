@@ -108,17 +108,29 @@ def harvest_chat(
 
 
 def delete_expired(
-    now: datetime, *, long_ttl: timedelta = LONG_TTL, db_path: Path = APP_DB_PATH
+    now: datetime,
+    *,
+    long_ttl: timedelta = LONG_TTL,
+    db_path: Path = APP_DB_PATH,
+    remove: Callable[[str, str], bool] | None = None,
 ) -> list[str]:
     """Delete the harvested threads idle past `long_ttl` (pinned exempt), leaving
     nothing of them but what was saved to memory. It can NEVER touch an un-harvested
-    thread — the `extracted_at` gate is the D4 safety rule. Returns the ids deleted."""
+    thread — the `extracted_at` gate is the D4 safety rule. Returns the ids deleted.
+    The web host supplies a guarded remove that holds and drains each run first."""
     cutoff = (now - long_ttl).isoformat()
     cleared: list[str] = []
     for thread_id in store.deletable_thread_ids(cutoff, db_path=db_path):
-        # delete_thread_content re-checks eligibility against `cutoff` inside its own
-        # transaction, so a thread that changed since the scan is skipped (returns False).
-        if store.delete_thread_content(thread_id, cutoff=cutoff, db_path=db_path):
+        if remove is not None:
+            deleted = remove(thread_id, cutoff)
+        else:
+            from ..agent import engine
+
+            # The legacy host also has post-turn work, even without a web run.
+            deleted = engine.settle_background(
+                thread_id
+            ) and store.delete_thread_content(thread_id, cutoff=cutoff, db_path=db_path)
+        if deleted:
             cleared.append(thread_id)
     return cleared
 

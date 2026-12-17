@@ -48,10 +48,11 @@ import logging
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
 
-from assistant import surface
+from assistant import surface, volatile
 from assistant.agent import engine, snapshot
 from assistant.api import labels
 from assistant.api.speech import Speech
@@ -64,6 +65,7 @@ from assistant.trace import recorder
 from assistant.voice.tts import DEFAULT_TTS, TTSConfig
 
 log = logging.getLogger(__name__)
+log.addFilter(volatile.public_record)
 
 KEEP_SECONDS = 60.0  # how long an ended run can still be joined
 HEARTBEAT_SECONDS = 10.0  # the longest silence on a stream before a comment line
@@ -507,8 +509,8 @@ class Runs:
     def _begin(self, run: Run, stream: Iterator[Event]) -> None:
         """Read `stream`, the run's engine generator, on a worker thread (`_work`)."""
         worker = threading.Thread(
-            target=self._work,
-            args=(run, stream),
+            target=copy_context().run,
+            args=(self._work, run, stream),
             name=f"turn-{run.thread_id}",
             daemon=True,
         )
@@ -559,7 +561,7 @@ class Runs:
         asked: dict[str, object] = {}  # each request's arguments, by its id
         # The trial keeps its transcript without copying it into diagnostics
         # or sending old answers to a title or read-ahead model.
-        regular_chat = self.scoped_answer is None
+        regular_chat = self.scoped_answer is None and volatile.current.get() is None
         answered = regular_chat and self._replied(run.thread_id, otherwise=True)
         naming = False
         try:

@@ -2,20 +2,12 @@ import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'r
 import { Dialog } from '@base-ui/react/dialog'
 import type { Attachment } from '../core/types'
 import { pictureHistory } from '../core/pictures'
-import { useServices } from '../services'
-import { CloseIcon, DownloadIcon, KindIcon, PencilIcon } from './Icons'
+import { useAttachmentUrl, useServices } from '../services'
+import { KindIcon, PencilIcon } from './Icons'
+import { Download, ManageClip, MediaPopup, ThreadVersions } from './MediaVersions'
 import { PictureActions } from './pictureActions'
 
 const ACTION = 'inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-meta font-semibold text-ink-muted pointer-fine:hover:text-ink'
-
-function Download({ src, picture }: { src: string; picture: Attachment }) {
-  const ext = picture.media_type.split('/')[1]
-  return (
-    <a href={src} download={`Splash-${picture.id}.${ext}`} className={ACTION}>
-      <DownloadIcon /> Save
-    </a>
-  )
-}
 
 interface Props {
   threadId: string
@@ -36,7 +28,6 @@ export function AttachmentList({
   side,
   recorded = false,
 }: Props) {
-  const { api } = useServices()
   const pictures = attachments.filter((attachment) => attachment.kind === 'image')
   const sounds = attachments.filter((attachment) => attachment.kind === 'audio')
   const videos = attachments.filter((attachment) => attachment.kind === 'video')
@@ -59,11 +50,11 @@ export function AttachmentList({
           )
         }
         return (
-          <MediaPlayer
+          <AttachmentPlayer
             key={attachment.id}
-            kind={attachment.kind}
+            threadId={threadId}
+            attachment={attachment}
             label={attachment.kind === 'audio' ? label(sounds, 'Sound', attachment) : label(videos, 'Video', attachment)}
-            src={api.attachmentUrl(threadId, attachment.id)}
           />
         )
       })}
@@ -78,11 +69,11 @@ export function AttachmentList({
  * the picture does not flash as it changes source.
  */
 function usePictureSource(threadId: string, id: string, recorded: boolean): string {
-  const { api, pictures } = useServices()
+  const { pictures } = useServices()
   const local = useSyncExternalStore(pictures.subscribe, () => pictures.get(id))
-  const server = api.attachmentUrl(threadId, id)
+  const server = useAttachmentUrl(threadId, id)
   useEffect(() => {
-    if (!recorded || local === undefined) return
+    if (!server || !recorded || local === undefined) return
     let gone = false
     const ready = new Image()
     ready.src = server
@@ -125,7 +116,7 @@ export function Picture({
   result?: boolean
   parent?: string
 }) {
-  const { api } = useServices()
+  const { privateSession } = useServices()
   const actions = useContext(PictureActions)
   const src = usePictureSource(threadId, attachment.id, recorded)
   // Whether it came in on this screen is taken once: it keeps fading in when the chat is
@@ -138,7 +129,8 @@ export function Picture({
   const [index, setIndex] = useState(0)
   const afterClose = useRef<(() => void) | null>(null)
   const current = versions[index] ?? attachment
-  const url = current.id === attachment.id ? src : api.attachmentUrl(threadId, current.id)
+  const previous = useAttachmentUrl(threadId, current.id === attachment.id ? undefined : current.id)
+  const url = current.id === attachment.id ? src : previous
   function show(next: boolean) {
     if (next) {
       afterClose.current = null
@@ -148,6 +140,47 @@ export function Picture({
     }
     setOpen(next)
   }
+  const localViewer = (
+    <>
+      <div className="relative grid min-w-0 place-items-center">
+        <img
+          src={url || undefined}
+          alt={label}
+          className="block h-auto max-h-[calc(100dvh-14rem)] w-auto max-w-full rounded-panel border border-rule bg-paper object-contain"
+        />
+      </div>
+      <div className="mt-2 flex max-w-full flex-wrap items-center justify-center gap-x-2 rounded-card border border-rule bg-paper px-1.5 py-1">
+        {versions.length > 1 && (
+          <div className="flex max-w-full overflow-x-auto rounded-full bg-tint" role="group" aria-label="Picture versions">
+            {versions.map((version, i) => (
+              <button
+                key={version.id}
+                type="button"
+                aria-pressed={index === i}
+                onClick={() => setIndex(i)}
+                className={`${ACTION} shrink-0 aria-pressed:bg-ink aria-pressed:text-paper aria-pressed:hover:text-paper`}
+              >
+                {i === versions.length - 1 ? 'After' : i === versions.length - 2 ? 'Before' : i === 0 ? 'Original' : `Edit ${i}`}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-center">
+          {actions && (
+            <Dialog.Close className={ACTION} onClick={() => { afterClose.current = () => actions.edit(current) }}>
+              <PencilIcon /> Edit
+            </Dialog.Close>
+          )}
+          {actions?.animate && (
+            <Dialog.Close className={ACTION} onClick={() => { afterClose.current = () => actions.animate?.(current) }}>
+              <KindIcon kind="video" /> Animate
+            </Dialog.Close>
+          )}
+          {url && <Download src={url} picture={current} />}
+        </div>
+      </div>
+    </>
+  )
   return (
     <Dialog.Root open={open} onOpenChange={show} onOpenChangeComplete={visible => {
       if (!visible) afterClose.current?.()
@@ -159,7 +192,7 @@ export function Picture({
           }}
           onLoad={() => setSettled(true)}
           onError={() => setSettled(true)}
-          src={src}
+          src={src || undefined}
           alt={label}
           loading="lazy"
           decoding="async"
@@ -181,63 +214,30 @@ export function Picture({
             </button>
           )}
           {parent && <button type="button" className={ACTION} onClick={() => show(true)}>Compare</button>}
-          <Download src={src} picture={attachment} />
+          {src && <Download src={src} picture={attachment} />}
         </div>
       )}
-      <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 bg-bone/80 transition-opacity duration-(--motion-base) ease-out data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:opacity-0" />
-        {/* Grows into place as it fades in, from its own centre; leaves the same way, faster. */}
-        <Dialog.Popup
-          finalFocus={() => !afterClose.current}
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:scale-96 data-starting-style:opacity-0"
-        >
-          <Dialog.Title className="sr-only">{label}</Dialog.Title>
-          <div className="relative grid min-w-[min(16rem,90vw)] place-items-center">
-            <img
-              src={url}
-              alt={label}
-              className="block h-auto max-h-[calc(100dvh-10rem)] w-auto max-w-[calc(100vw-2rem)] rounded-panel border border-rule bg-paper object-contain"
-            />
-          </div>
-          <div className="mt-2 flex max-w-[calc(100vw-2rem)] flex-wrap items-center justify-center gap-x-2 rounded-card border border-rule bg-paper px-1.5 py-1">
-            {versions.length > 1 && (
-              <div className="flex max-w-full overflow-x-auto rounded-full bg-tint" role="group" aria-label="Picture versions">
-                {versions.map((version, i) => (
-                  <button
-                    key={version.id}
-                    type="button"
-                    aria-pressed={index === i}
-                    onClick={() => setIndex(i)}
-                    className={`${ACTION} shrink-0 aria-pressed:bg-ink aria-pressed:text-paper aria-pressed:hover:text-paper`}
-                  >
-                    {i === versions.length - 1 ? 'After' : i === versions.length - 2 ? 'Before' : i === 0 ? 'Original' : `Edit ${i}`}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="flex flex-wrap items-center justify-center">
-              {actions && (
-                <Dialog.Close className={ACTION} onClick={() => { afterClose.current = () => actions.edit(current) }}>
-                  <PencilIcon /> Edit
-                </Dialog.Close>
-              )}
-              {actions?.animate && (
-                <Dialog.Close className={ACTION} onClick={() => { afterClose.current = () => actions.animate?.(current) }}>
-                  <KindIcon kind="video" /> Animate
-                </Dialog.Close>
-              )}
-              <Download src={url} picture={current} />
-            </div>
-          </div>
-          <Dialog.Close
-            aria-label="Close"
-            className="absolute top-2 right-2 grid size-11 cursor-pointer place-items-center rounded-full border border-rule bg-paper text-ink"
-          >
-            <CloseIcon />
-          </Dialog.Close>
-        </Dialog.Popup>
-      </Dialog.Portal>
+      <MediaPopup title={label} finalFocus={() => !afterClose.current}>
+        {privateSession || !recorded ? localViewer : (
+          <ThreadVersions id={threadId} focus={attachment.id} label={label}
+            fallback={localViewer} onRemove={() => show(false)}
+            afterClose={callback => { afterClose.current = callback }} />
+        )}
+      </MediaPopup>
     </Dialog.Root>
+  )
+}
+
+export function AttachmentPlayer({ threadId, attachment, label, tile }: {
+  threadId: string; attachment: Attachment; label: string; tile?: 'square' | 'wide'
+}) {
+  const src = useAttachmentUrl(threadId, attachment.id)
+  if (!src || attachment.kind === 'image') return null
+  return (
+    <>
+      <MediaPlayer kind={attachment.kind} label={label} tile={tile} src={src} />
+      {attachment.kind === 'video' && <ManageClip threadId={threadId} clip={attachment} src={src} />}
+    </>
   )
 }
 

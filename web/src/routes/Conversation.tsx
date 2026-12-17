@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
 import { PictureActions } from '../components/pictureActions'
+import { PrivateTools } from '../components/PrivateChat'
 import { DrawerIsland } from '../components/AppsMenu'
 import { DRAWER, useDrawer } from '../components/useDrawer'
 import { ChatApp } from '../components/ChatApp'
@@ -64,8 +65,8 @@ type AnswerCard = (
   answer: 'yes' | 'no',
 ) => void
 
-function ConversationView({ threadId }: { threadId: string }) {
-  const { api, live, looks, voice, waiting } = useServices()
+export function ConversationView({ threadId }: { threadId: string }) {
+  const { api, live, looks, voice, waiting, privateSession } = useServices()
   const { data: features } = useQuery(featuresQuery(api))
   const replyVoice = useReplyVoice()
   const messagesWait = useMessagesWait()
@@ -175,7 +176,7 @@ function ConversationView({ threadId }: { threadId: string }) {
   if (!thread) {
     return (
       <div className="flex flex-1 items-center justify-center">
-        <Splash ref={splash} away={false} working={false} fieldId={MESSAGE_FIELD_ID} />
+        <Splash ref={splash} away={false} working={false} fieldId={MESSAGE_FIELD_ID} privateChat={!!privateSession} />
         {readError ?? <p role="status" className="text-meta text-ink-muted">Opening chat…</p>}
       </div>
     )
@@ -277,7 +278,7 @@ function ConversationView({ threadId }: { threadId: string }) {
 
   return (
     <>
-      <Splash ref={splash} away={phase !== 'closed'} working={running} fieldId={MESSAGE_FIELD_ID} />
+      <Splash ref={splash} away={phase !== 'closed'} working={running} fieldId={MESSAGE_FIELD_ID} privateChat={!!privateSession} />
       {readError}
       <div
         ref={scroller}
@@ -294,6 +295,13 @@ function ConversationView({ threadId }: { threadId: string }) {
         }`}
       >
         {/* The newest reply stays just above the composer. */}
+        {privateSession && !entry && !recorded.length && (
+          <div className="mx-auto mt-auto flex w-full max-w-sm flex-col items-center gap-2.5 px-2 py-5 text-center">
+            <h1 className="font-display text-panel-title text-ink">Private chat</h1>
+            <p className="text-message text-ink-muted">No chat history or new memories. This chat ends after 30 minutes of inactivity or when you leave.</p>
+            <p className="text-meta text-ink-muted">Downloads and actions you approve can leave records outside this chat.</p>
+          </div>
+        )}
         <div
           ref={column}
           className="mx-auto mt-auto flex w-full max-w-column flex-col gap-turn pt-4 pb-5 wide:pt-6"
@@ -328,7 +336,7 @@ function ConversationView({ threadId }: { threadId: string }) {
                     last ? (requestId, choice) => answer(turn, index, requestId, choice) : undefined
                   }
                   pressed={pressed}
-                  onShow={showList}
+                  onShow={privateSession ? undefined : showList}
                   pressedSource={pressedAt(index)}
                   onSource={sourceOf(index, turn.sources)}
                 />
@@ -346,7 +354,7 @@ function ConversationView({ threadId }: { threadId: string }) {
               })}
               onAnswer={(requestId, choice) => answer(entry.turn, entry.base, requestId, choice)}
               pressed={pressed}
-              onShow={showList}
+              onShow={privateSession ? undefined : showList}
               pressedSource={pressedAt(entry.base)}
               onSource={sourceOf(entry.base, entry.turn.sources)}
             />
@@ -358,12 +366,13 @@ function ConversationView({ threadId }: { threadId: string }) {
       <div className="composer-dock">
         <div className="mx-auto w-full max-w-column">
           <WaitingStack threadId={threadId} kind={messagesWait.kind} />
+          {privateSession && <PrivateTools session={privateSession} running={running} />}
           <Composer
             ref={composer}
             running={running}
             answered={entry !== undefined && entry.turn.early !== null}
             saving={saving}
-            placeholder={messagesWait.placeholder ?? (asking ? 'Or say what to change' : undefined)}
+            placeholder={messagesWait.placeholder ?? (asking ? 'Or say what to change' : privateSession ? 'Message privately' : undefined)}
             chat={() => Promise.resolve(threadId)}
             onSend={send}
             onStop={() => void live.stop(threadId)}
@@ -376,7 +385,7 @@ function ConversationView({ threadId }: { threadId: string }) {
         wide={wide}
         slot={sourceSlot}
         onClose={() => setOpened(null)}
-        onOpenLook={openLook}
+        onOpenLook={privateSession ? undefined : openLook}
       />
 
       {phase !== 'closed' && shown !== null && (
@@ -434,7 +443,7 @@ function LiveTurnView({
   onRetry: () => void
   onAnswer: (requestId: string, answer: 'yes' | 'no') => void
   pressed: string | null
-  onShow: (show: ShownList, opener: HTMLElement) => void
+  onShow?: (show: ShownList, opener: HTMLElement) => void
   pressedSource: number | null
   onSource: OpenSource
 }) {

@@ -20,7 +20,7 @@ import { turnEnded } from '../core/held'
 import { Tray } from '../core/tray'
 import type { Attachment, PictureIntent } from '../core/types'
 import { featuresQuery, useServices, useVoice, voiceQuery } from '../services'
-import { Glyph, MicIcon, PlusIcon, SendIcon, StopIcon } from './Icons'
+import { Glyph, LockIcon, MicIcon, PlusIcon, SendIcon, StopIcon } from './Icons'
 import { PictureTray } from './PictureTray'
 
 const NOTICE_MS = 4000
@@ -58,6 +58,8 @@ export interface MessageOptions extends PictureIntent {
 }
 
 interface Props {
+  /** Only on Today, before entering any message, voice note or file. */
+  onPrivate?: () => void
   /** A turn runs in this chat: the one button is Stop, and Enter does not send (but see `answered`). */
   running: boolean
   /**
@@ -111,9 +113,10 @@ export function Composer({
   chat,
   onSend,
   onStop,
+  onPrivate,
   ref,
 }: Props) {
-  const { api, voice, pictures: local } = useServices()
+  const { api, voice, pictures: local, privateSession } = useServices()
   const { data: ability } = useQuery(voiceQuery(api))
   const { data: features } = useQuery(featuresQuery(api))
   const { speaking, last } = useVoice()
@@ -138,8 +141,8 @@ export function Composer({
         chat,
         prepare: preparePicture,
         upload: api.upload,
-        preview: (file) => URL.createObjectURL(file),
-        revoke: (url) => URL.revokeObjectURL(url),
+        preview: privateSession?.preview ?? ((file) => URL.createObjectURL(file)),
+        revoke: privateSession?.revoke ?? ((url) => URL.revokeObjectURL(url)),
         notice: setNotice,
         local,
       }),
@@ -162,12 +165,14 @@ export function Composer({
     showBusy: () => setNotice(BUSY),
     choosePicture(attachment, action) {
       if (saving) return
-      void chat().then(threadId => {
-        tray.reuse(attachment, api.attachmentUrl(threadId, attachment.id), action)
+      void chat().then(async threadId => {
+        const url = api.attachmentUrl(threadId, attachment.id)
+        const source = privateSession ? await privateSession.media(url) : url
+        tray.reuse(attachment, source, action)
         field.current?.focus()
-      })
+      }).catch(() => setNotice('Couldn’t load this picture. Try again.'))
     },
-  }), [api, chat, saving, tray])
+  }), [api, chat, saving, tray, privateSession])
 
   useLayoutEffect(() => {
     runningNow.current = running
@@ -441,6 +446,7 @@ export function Composer({
       {/* Pictures dropped anywhere on the box are attached; while a file is dragged over it,
           its edge turns ink on tint. The tray of pictures sits above the field, inside it. */}
       <form
+        autoComplete={privateSession ? 'off' : undefined}
         onSubmit={(event) => {
           event.preventDefault()
           void send()
@@ -513,6 +519,9 @@ export function Composer({
           </label>
           <textarea
             id={MESSAGE_FIELD_ID}
+            autoComplete={privateSession ? 'off' : undefined}
+            autoCorrect={privateSession ? 'off' : undefined}
+            spellCheck={privateSession ? false : undefined}
             ref={field}
             rows={1}
             value={text}
@@ -523,6 +532,24 @@ export function Composer({
             onPaste={onPaste}
             className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
           />
+          {onPrivate && (
+            <button
+              type="button"
+              aria-label="Start private chat"
+              title="Start private chat"
+              disabled={sending || hold !== 'idle' || free !== 'off'}
+              onClick={() => {
+                if (text.trim() || pictures.length) {
+                  setNotice('Clear this draft and its attachments before starting a private chat.')
+                  return
+                }
+                onPrivate()
+              }}
+              className="grid size-send shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink disabled:cursor-default [&>svg]:size-4.5"
+            >
+              <LockIcon />
+            </button>
+          )}
           {/* Held to talk. A pointer over it, or the keyboard's focus on it, opens the
               microphone ahead of the press, so the first words are not lost to its opening. */}
           {ability?.listen && (
@@ -601,7 +628,7 @@ export function Composer({
           freeShown && <p className="pt-2">{FREE_LINE[freeShown]}</p>
         )}
       </div>
-      {TIMINGS_SHOWN && last && <p className="px-5.5 pt-1 text-chip text-ink-muted">{timingsLine(last)}</p>}
+      {TIMINGS_SHOWN && !privateSession && last && <p className="px-5.5 pt-1 text-chip text-ink-muted">{timingsLine(last)}</p>}
     </div>
   )
 }

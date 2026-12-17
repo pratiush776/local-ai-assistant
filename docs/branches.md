@@ -18,6 +18,7 @@ From the prepared demo checkout, start Ollama and double-click **Start Splash De
 4. Try adding a reminder ten minutes from now. Check its time and confirm it. Both Reminders and Today should reflect the change. Explore the sample inbox and search the approved notes in Knowledge. A draft always needs confirmation.
 5. Open **Plan** beside the demo clock. Preview and accept a work block, return to Today and check its effect on free time in Schedule and chat. A plan never books Calendar by itself.
 6. In **Settings**, switch on **Voice** or **Pictures**. Try a voice preview and a public web search. Only approve a rendering job when ready for local GPU work. A video temporarily puts chat and speech away.
+7. With disposable media, open **Settings → Storage**. Pin and unpin the conversation. Open a version, keep one result and remove an intermediate edit. Check that completed descendants still open. After deleting the sample conversation, verify the kept file is still available in Storage. Remove the kept link when finished. Only unpinned, successfully processed chats expire after 30 idle days. Saved memories remain.
 
 Both launchers load the Mac’s installed speech, picture and video engines. The demo uses sample records, a stepped clock, local Ollama models, a local test mailbox and a fresh temporary profile. It keeps personal accounts, external mail delivery and Mac reminder notifications out of the rehearsal. Mail access for the prepared brief is a separate permission and begins off. Web search sends terms to the search provider. Reading a page contacts that website. Use fictional content only.
 
@@ -62,8 +63,15 @@ first frame with the generated still. Without `--render` it declines both.
 Run from a clean candidate after installing dependencies. Include extra checks for the specific changes.
 
 ```sh
-.venv/bin/python -m pytest -q tests/test_demo_launcher.py tests/test_demo_mail.py tests/test_product_knowledge.py tests/test_today_chat_context.py tests/test_api_app.py tests/test_ren_profile.py tests/test_conversation_intents.py tests/test_conversation_plan.py tests/test_initiative_chat.py tests/test_morning_api.py tests/test_today_api.py tests/test_product_day.py
+.venv/bin/python -m pytest -q tests/test_demo_launcher.py tests/test_demo_mail.py tests/test_product_knowledge.py tests/test_today_chat_context.py tests/test_api_app.py tests/test_ren_profile.py tests/test_conversation_intents.py tests/test_conversation_plan.py tests/test_initiative_chat.py tests/test_morning_api.py tests/test_today_api.py tests/test_product_day.py tests/test_storage_management.py tests/test_delete_leaves_nothing.py
 (cd web && npm run test -- tests/dayIsland.test.tsx tests/findingChat.test.tsx tests/morning.test.tsx tests/practicalToday.test.tsx tests/newChat.test.tsx tests/apps.test.tsx && npm run build)
 ```
 
 Check the live page as well. Ren starts at 8:48 AM with 97 minutes free, the 24-minute suggestion selected, a seven-minute alternative and no nudge. At 9:18 AM only 14 minutes remain and the seven-minute suggestion is selected.
+
+For private chat rehearsal, use fictional content. On Today, start private
+chat, enable and disable Knowledge, send a distinctive sample phrase and
+check the URL and sidebar. Decline a web search before it contacts a provider.
+End the chat and confirm the sample phrase is absent from history and the
+profile. Repeat with a small attachment and refresh to check cleanup.
+Run `tests/test_private_chat.py` plus the Chromium private and storage specs.

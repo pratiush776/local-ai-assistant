@@ -22,7 +22,15 @@ function explanation(error: unknown) {
 type Mode = 'view' | 'edit' | 'fresh' | 'review' | 'clear'
 
 export function Today({ screen }: { screen: RefObject<(() => Screen | null) | null> }) {
-  const { api } = useServices()
+  const { api, privateSession } = useServices()
+  const { data: pressure } = useQuery({
+    queryKey: ['storage', 'pressure'],
+    queryFn: ({ signal }) => api.storage.pressure(signal),
+    enabled: !privateSession,
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+    retry: false,
+  })
   const sample = useQuery(statusQuery(api)).data?.demo_at
   const client = useQueryClient()
   const [offset, setOffset] = useState<0 | 1>(0)
@@ -162,7 +170,8 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
         </div>
         {!day && !error && <p role="status">Opening your day…</p>}
         {morning ? !error && (
-          <MorningView morning={morning} disabled={busy} change={change} />
+          <MorningView morning={morning} disabled={busy} change={change}
+            lowSpace={!privateSession && pressure?.low_space ? pressure.free_bytes : undefined} />
         ) : day && (
           <DayView key={`${offset}-${version}`} day={day} disabled={busy || !!error}
             mode={mode} show={show} change={change} tomorrow={() => open(1)} latest={() => open(offset)} />

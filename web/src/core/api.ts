@@ -37,6 +37,8 @@ import type {
 import type { Day, DayChange, FindingSource, MorningAction } from './day'
 import type { VoiceTimings } from './stopwatch'
 import { pictureIntent } from './pictures'
+import { PrivateSession } from './private'
+import { storageApi } from './storage'
 
 export interface FindingReply {
   answer: string
@@ -271,7 +273,9 @@ export type SendResult =
  * page's own origin. The four streaming calls return the raw response, because their
  * status codes (204, 404, 409) are part of the conversation, not errors.
  */
-export function createApi(base: string) {
+export function createApi(base: string, session?: PrivateSession) {
+  const fetch = (url: string, init?: RequestInit) =>
+    session ? session.request(url, init) : globalThis.fetch(url, init)
   const url = (path: string) => base + path
   const thread = (id: string) => `/v0/threads/${encodeURIComponent(id)}`
   const job = (id: string) => `/v0/jobs/${encodeURIComponent(id)}`
@@ -350,6 +354,8 @@ export function createApi(base: string) {
   const app = (name: AppId) => `/v0/apps/${encodeURIComponent(name)}`
 
   return {
+    startPrivate: (expired: () => void) => PrivateSession.start(base, expired),
+    storage: storageApi(session ? () => { throw new Error('Storage unavailable in private chat') } : url),
     day: (offset: 0 | 1, signal?: AbortSignal, overview?: boolean) =>
       read<Day>(`/v0/day?offset=${offset}${!offset && overview !== undefined ? '&overview=' + overview : ''}`, { signal, cache: 'no-store' }),
     askFinding: (revision: number, id: string, version: string, question: string, prior_report?: string) =>
@@ -816,6 +822,7 @@ export function createApi(base: string) {
 
     /** A spoken turn's stopwatch, appended to the backend's file of them. */
     timings: async (record: VoiceTimings) => {
+      if (session) return
       const res = await fetch(url('/v0/voice/timings'), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },

@@ -109,14 +109,12 @@ export function DeleteChat({ thread, isOpen, open, onOpenChange, returnFocus }: 
         >
           <div className="flex flex-col gap-2">
             <AlertDialog.Title className="font-display text-panel-title">
-              {unsaved ? "This chat isn't in memory yet" : 'Delete this chat?'}
+              {unsaved ? 'Save the latest messages to memory first?' : 'Delete this chat?'}
             </AlertDialog.Title>
             <AlertDialog.Description className="text-message text-ink-muted">
               {unsaved
-                ? "Splash hasn't saved anything from this chat to memory. If you delete it now, nothing from it will be remembered."
-                : thread.memory === 'none'
-                  ? 'The conversation is removed.'
-                  : 'The conversation is removed. What Splash learned from it stays in memory.'}
+                ? 'Deleting without saving skips the latest messages. Previously saved memories and files marked Keep will stay.'
+                : 'This removes the conversation and its attachments. Saved memories and files marked Keep will stay.'}
             </AlertDialog.Description>
           </div>
           {failed && (

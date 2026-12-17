@@ -53,10 +53,11 @@ from typing import Literal
 
 import httpx
 
-from assistant import machine
+from assistant import machine, volatile
 from assistant.trace import lines
 
 log = logging.getLogger(__name__)
+log.addFilter(volatile.public_record)
 
 Lane = Literal["foreground", "background"]
 # foreground: someone is waiting on this call. background: nobody is. Also the order in
@@ -282,6 +283,8 @@ def _emit(record: CallRecord) -> dict:
     """Hand the finished record to every listener. Best-effort by contract: a listener
     that fails (a full disk, a bug) is logged and never fails the call it describes."""
     data = asdict(record)
+    if volatile.current.get() is not None:
+        return data
     for listener in tuple(_listeners):
         try:
             listener(dict(data))

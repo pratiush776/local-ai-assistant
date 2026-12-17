@@ -13,8 +13,10 @@ import { ToastStack, type Toast } from './ToastStack'
 import { dayPrompt, toastKey, useDayIsland } from './dayNotices'
 import { useDaySwipe } from './useDaySwipe'
 import { useDrawer } from './useDrawer'
+import { bytes } from '../core/storage'
+import { openSettings } from './settingsDoor'
 
-type Props = { heading: ReactNode; footer: ReactNode; morning: Morning; disabled: boolean; change: (action: MorningAction) => void }
+type Props = { heading: ReactNode; footer: ReactNode; morning: Morning; disabled: boolean; change: (action: MorningAction) => void; lowSpace?: number }
 type Entry = DayEntry | CalendarInsight
 type Open = (entry: Entry) => void
 
@@ -224,8 +226,8 @@ function currentIdea(morning: Morning) {
   return ready.find(i => i.id === morning.nudge) ?? ready[0]
 }
 
-function Overview({ morning, remaining, insights, open }: {
-  morning: Morning; remaining: MorningItem[]; insights: CalendarInsight[]; open: Open
+function Overview({ morning, remaining, insights, open, lowSpace }: {
+  morning: Morning; remaining: MorningItem[]; insights: CalendarInsight[]; open: Open; lowSpace?: number
 }) {
   const { offeredId } = useDayIsland()
   const { at, phase, exercise } = morning
@@ -239,7 +241,11 @@ function Overview({ morning, remaining, insights, open }: {
   // short rationale attached to the current suggestion or its own summary.
   const rationale = suggested && morning.findings?.find(f =>
     f.kind === 'personal' && f.idea_id === suggested.id && f.expires_at > at)?.personal?.rationale
-  const toasts: Toast<DayEntry>[] = []
+  const toasts: Toast<DayEntry | 'storage'>[] = []
+  if (lowSpace !== undefined) toasts.push({
+    id: 'low-space', entry: 'storage', icon: 'storage', label: 'Storage',
+    title: 'Running low on space', line: bytes(lowSpace) + ' free on this Mac', timing: 'Review storage',
+  })
   if (next) toasts.push({
     id: JSON.stringify([next.kind, next.item_id ?? next.idea_id, next.start, next.end, next.leave_at, next.update?.received]),
     entry: next, label: next.start <= at ? 'Now' : 'Up next', title: next.title,
@@ -257,7 +263,8 @@ function Overview({ morning, remaining, insights, open }: {
   })
   return <>
     <Brief morning={morning} remaining={remaining} insights={insights} open={open} />
-    <ToastStack items={toasts} storageKey={toastKey(morning)} open={open} />
+    <ToastStack items={toasts} storageKey={toastKey(morning)}
+      open={entry => entry === 'storage' ? openSettings('storage') : open(entry)} />
   </>
 }
 
@@ -306,7 +313,7 @@ function useDayHeader() {
   return header
 }
 
-export function PracticalDay({ heading, footer, morning, disabled, change }: Props) {
+export function PracticalDay({ heading, footer, morning, disabled, change, lowSpace }: Props) {
   const { setBusy, viewRequest, showPanel, recordChatOpen } = useDayIsland()
   const header = useDayHeader()
   const id = useId()
@@ -390,7 +397,7 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
         </div>
       </header>
       <div role="tabpanel" ref={swipe.panel} id={id} aria-labelledby={id + tab} className="mt-7 flex min-h-0 min-w-0 flex-1 flex-col gap-3 @min-[34rem]:mt-9 @min-[34rem]:gap-5 [@media(max-height:44rem)]:mt-5 [@media(max-height:44rem)]:gap-3">
-        {tab === 'Overview' ? <Overview morning={morning} remaining={remaining} insights={insights} open={open} /> :
+        {tab === 'Overview' ? <Overview morning={morning} remaining={remaining} insights={insights} open={open} lowSpace={lowSpace} /> :
           <DayAgenda initialMinute={anchor} onDrag={swipe.onDrag} morning={morning} disabled={disabled} change={change} openDetail={open} />}
         {footer}
       </div>

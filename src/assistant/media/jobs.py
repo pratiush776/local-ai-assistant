@@ -71,13 +71,14 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
+from contextvars import copy_context
 from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from assistant import machine, picture_ops
+from assistant import machine, picture_ops, volatile
 from assistant.conversations import attachments
 from assistant.media import editing
 
@@ -85,6 +86,7 @@ if TYPE_CHECKING:
     from assistant.media.keeper import Keeper
 
 log = logging.getLogger(__name__)
+log.addFilter(volatile.public_record)
 
 # The picture engine's command line, as the engine on this Mac (mflux) takes it: the
 # engine, its model folder, base model, schedule and fixed flags are the machine
@@ -126,6 +128,7 @@ OUTPUT_LINES = 20  # the last lines of a failed engine's output that are logged
 PROGRESS_BYTES = 4096  # how much of the end of the engine's output is read for its step
 # Where the jobs make what they make on the way, beside the database: a folder per job.
 SCRATCH = "media-scratch"
+_RENDER = threading.Lock()
 
 # The video engine's launcher, shipped with the app and run with the engine's Python:
 # it reads the description in two steps, which needs far less memory.
@@ -147,6 +150,7 @@ _SOURCE_IDS = "source_ids TEXT NOT NULL DEFAULT '[]'"
 _SOURCE_HASHES = "source_hashes TEXT NOT NULL DEFAULT '[]'"
 _REGION = "region TEXT"
 _SOURCE_JOB_ID = "source_job_id TEXT"
+_REMOVED_ID = "removed_id TEXT"  # keeps the lineage, never a readable attachment
 _ADDED = {
     "step_ends": _STEP_ENDS,
     "stage": _STAGE,
@@ -156,6 +160,7 @@ _ADDED = {
     "source_hashes": _SOURCE_HASHES,
     "region": _REGION,
     "source_job_id": _SOURCE_JOB_ID,
+    "removed_id": _REMOVED_ID,
 }
 
 # The sentence the person reads for each way a job fails.
@@ -352,8 +357,7 @@ def video_usable(video: machine.Video) -> bool:
 
 @contextmanager
 def _connect(path: Path) -> Iterator[sqlite3.Connection]:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path)) as db, db:
+    with volatile.connection(path) as db, db:
         db.row_factory = sqlite3.Row
         # a job's description is the chat's: what is deleted is overwritten with zeros
         db.execute("PRAGMA secure_delete = ON")
@@ -378,6 +382,7 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 {_SOURCE_HASHES},
                 {_REGION},
                 {_SOURCE_JOB_ID},
+                {_REMOVED_ID},
                 made_at       TEXT NOT NULL,
                 started_at    TEXT,
                 ended_at      TEXT,
@@ -498,7 +503,9 @@ def make(
 def get(job_id: str, *, db_path: Path) -> Job | None:
     """The job `job_id`, or None."""
     with _connect(db_path) as db:
-        row = db.execute("SELECT * FROM media_jobs WHERE id = ?", (job_id,)).fetchone()
+        row = db.execute(
+            "SELECT * FROM media_jobs WHERE id = ? AND removed_id IS NULL", (job_id,)
+        ).fetchone()
     return None if row is None else _job(row)
 
 
@@ -520,10 +527,64 @@ def with_ahead(thread_id: str, *, db_path: Path) -> list[tuple[Job, int]]:
             " SELECT COUNT(*) FROM media_jobs AS other"
             " WHERE other.state IN (?, ?) AND other.n < job.n"
             ") ELSE 0 END AS ahead "
-            "FROM media_jobs AS job WHERE job.thread_id = ? ORDER BY job.n",
+            "FROM media_jobs AS job WHERE job.thread_id = ? "
+            "AND job.removed_id IS NULL ORDER BY job.n",
             (*UNFINISHED, thread_id),
         ).fetchall()
     return [(_job(row), row["ahead"]) for row in rows]
+
+
+def outputs(
+    *, db_path: Path, thread_id: str | None = None
+) -> dict[tuple[str, str], list[str]]:
+    """First-source lineage survives an intermediate file's removal. No prompts or bytes."""
+    sql = (
+        "SELECT thread_id, COALESCE(attachment_id,removed_id), source_ids FROM media_jobs "
+        "WHERE state = 'done'"
+    )
+    with _connect(db_path) as db:
+        rows = (
+            db.execute(sql)
+            if thread_id is None
+            else db.execute(sql + " AND thread_id = ?", (thread_id,))
+        )
+        return {(row[0], row[1]): json.loads(row[2]) for row in rows if row[1]}
+
+
+def _busy(db: sqlite3.Connection, thread_id: str) -> bool:
+    return (
+        db.execute(
+            "SELECT 1 FROM media_jobs WHERE thread_id = ? AND state IN (?, ?) LIMIT 1",
+            (thread_id, *UNFINISHED),
+        ).fetchone()
+        is not None
+    )
+
+
+def unfinished(thread_id: str, *, db_path: Path) -> bool:
+    """True while any output or input of this chat could be in use."""
+    with _connect(db_path) as db:
+        return _busy(db, thread_id)
+
+
+def remove_file(thread_id: str, attachment_id: str, *, db_path: Path) -> bool:
+    """Detach one result or upload, leaving independent descendants alone.
+
+    Called under the chat's hold. Keep a completed job with a NULL output in
+    of_thread so a follow-up edit can never silently fall back to its input.
+    The history page and model omit this removed result.
+    """
+    with _connect(db_path) as db:
+        db.execute("BEGIN IMMEDIATE")
+        if _busy(db, thread_id):
+            return False
+        db.execute(
+            "UPDATE media_jobs SET removed_id = attachment_id, attachment_id = NULL "
+            "WHERE thread_id = ? AND attachment_id = ? AND state = 'done'",
+            (thread_id, attachment_id),
+        )
+        attachments.discard(thread_id, attachment_id, db_path=db_path)
+    return True
 
 
 def cancel(job_id: str, *, db_path: Path) -> Job | None:
@@ -1009,9 +1070,17 @@ class Worker:
 
     def start(self) -> None:
         self._thread = threading.Thread(
-            target=self._loop, name="media-jobs", daemon=True
+            target=copy_context().run,
+            args=(self._loop,),
+            name="media-jobs",
+            daemon=True,
         )
         self._thread.start()
+
+    def wait_stopped(self) -> None:
+        """Wait for the last renderer to relinquish private workspace files."""
+        if self._thread is not None:
+            self._thread.join()
 
     def stop(self) -> None:
         """Stop the worker: the engine of the job working is stopped, and that job is
@@ -1170,30 +1239,40 @@ class Worker:
                 self._wake.wait(HOLD_SECONDS)
                 self._wake.clear()
                 continue
-            job = _take(first.id, self.db_path)
-            if job is None:
-                continue  # cancelled or gone meanwhile: the next in line is asked about
-            began = time.monotonic()
-            folder = self.db_path.parent / SCRATCH / job.id
+            # Session workers have separate queues but share one GPU and keeper.
+            if not _RENDER.acquire(timeout=HOLD_SECONDS):
+                continue
             try:
-                folder.mkdir(mode=0o700, parents=True)
-                if job.kind == VIDEO:
-                    self._kept(job, folder, began, self._film)
-                elif job.source_ids:
-                    if job.steps == 1:
-                        self._edit(job, folder, began)
-                    else:
-                        self._kept(job, folder, began, self._edit)
-                elif self.engine.put_away:
-                    self._kept(job, folder, began, self._draw)
-                else:
-                    self._draw(job, folder, began)
-            except Exception:
-                log.exception("the %s job %s failed", job.kind, job.id)
-                _fail(job.id, _failed(job), _since(began), self.db_path)
+                if not self._stopping.is_set():
+                    self._process(first)
             finally:
-                shutil.rmtree(folder, ignore_errors=True)
-            self._ended(job.id)
+                _RENDER.release()
+
+    def _process(self, first: Job) -> None:
+        job = _take(first.id, self.db_path)
+        if job is None:
+            return  # cancelled or gone meanwhile
+        began = time.monotonic()
+        folder = self.db_path.parent / SCRATCH / job.id
+        try:
+            folder.mkdir(mode=0o700, parents=True)
+            if job.kind == VIDEO:
+                self._kept(job, folder, began, self._film)
+            elif job.source_ids:
+                if job.steps == 1:
+                    self._edit(job, folder, began)
+                else:
+                    self._kept(job, folder, began, self._edit)
+            elif self.engine.put_away:
+                self._kept(job, folder, began, self._draw)
+            else:
+                self._draw(job, folder, began)
+        except Exception:
+            log.exception("the %s job %s failed", job.kind, job.id)
+            _fail(job.id, _failed(job), _since(began), self.db_path)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        self._ended(job.id)
 
     def _ended(self, job_id: str) -> None:
         """Hand the job, as it ended, to `on_end` when it ended ``done`` or ``failed``.
@@ -1373,7 +1452,9 @@ class Worker:
             "the picture engine failed on job %s (exit %s):\n%s",
             job.id,
             process.returncode,
-            "edit output withheld" if job.source_ids else said,
+            "edit output withheld"
+            if job.source_ids or isinstance(self.db_path, volatile.PrivatePath)
+            else said,
         )
         if job.source_ids:
             error = EDIT_NO_MEMORY if _OUT_OF_MEMORY.search(said) else EDIT_FAILED
@@ -1530,7 +1611,9 @@ class Worker:
                     n + 1,
                     job.id,
                     process.returncode,
-                    "image-to-video output withheld" if job.source_ids else said,
+                    "image-to-video output withheld"
+                    if job.source_ids or isinstance(self.db_path, volatile.PrivatePath)
+                    else said,
                 )
                 error = VIDEO_NO_MEMORY if _OUT_OF_MEMORY.search(said) else VIDEO_FAILED
                 _fail(job.id, error, _since(began), self.db_path)

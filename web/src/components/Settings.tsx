@@ -51,6 +51,7 @@ import { ChevronIcon, CloseIcon, SettingsIcon, TickIcon } from './Icons'
 import { FIELD } from './RowEdit'
 import { openSettings, SETTINGS_DOOR } from './settingsDoor'
 import { SwitchRow } from './SwitchRow'
+import { StorageSection } from './Storage'
 
 /** The sections, in the order the dialog lists them. */
 const SECTIONS = [
@@ -79,6 +80,7 @@ const SECTIONS = [
     title: 'Connections',
     description: 'The services Splash reads for you.',
   },
+  { id: 'storage', title: 'Storage', description: 'Review conversations and files on this Mac.' },
   { id: 'about', title: 'About', description: 'This copy of Splash.' },
 ] as const
 
@@ -168,7 +170,7 @@ function SettingsPopup({ first }: { first: SectionId }) {
 
 /**
  * The section list and the sections: beside each other from a window 40em wide (in `em`, so
- * zoom moves it too), one page of all six under it. It opens on `first`: shown beside the
+ * zoom moves it too), one page of all sections under it. It opens on `first`: shown beside the
  * list, or scrolled to on the one page.
  */
 function SettingsBody({ first }: { first: SectionId }) {
@@ -183,6 +185,7 @@ function SettingsBody({ first }: { first: SectionId }) {
     voice: <VoiceSection />,
     pictures: <PicturesSection />,
     connections: <ConnectionsSection />,
+    storage: <StorageSection selected={shown === 'storage'} />,
     about: <AboutSection />,
   }
 

@@ -43,6 +43,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from assistant import volatile
 from assistant.agent import security
 from assistant.knowledge.evidence import Evidence
 from assistant.tools.tool import Failure, Tool, ToolResult, numbering, tag, turn
@@ -329,11 +330,16 @@ def _has_address(url: str) -> bool:
 _failed_fetches: dict[str, tuple[str, int]] = {}
 
 
+def _failures() -> dict[str, tuple[str, int]]:
+    private = volatile.current.get()
+    return private.failed_fetches if private else _failed_fetches
+
+
 def _failed_in_turn(place: tuple[str, str]) -> int:
     """How many web_fetch calls have failed in the turn `place` (``(thread_id,
     turn_id)``)."""
     thread_id, turn_id = place
-    seen = _failed_fetches.get(thread_id)
+    seen = _failures().get(thread_id)
     return seen[1] if seen is not None and seen[0] == turn_id else 0
 
 
@@ -444,7 +450,7 @@ def _web_fetch(url: str, query: str = "") -> ToolResult:
     try:
         return _fetch(url, query)
     except Failure:
-        _failed_fetches[place[0]] = (place[1], _failed_in_turn(place) + 1)
+        _failures()[place[0]] = (place[1], _failed_in_turn(place) + 1)
         raise
 
 
