@@ -13,6 +13,7 @@ import base64
 import io
 import json
 import subprocess
+import tempfile
 import time
 import wave
 from collections import defaultdict
@@ -380,35 +381,42 @@ def animate(api, approve):
         True,
     )
     data = api.get(f"{thread}/attachments/{clip}").raise_for_status().content
-    pixels = subprocess.run(
-        [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-i",
-            "pipe:0",
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=32:20",
-            "-pix_fmt",
-            "rgb24",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ],
-        check=True,
-        input=data,
-        capture_output=True,
-        timeout=20,
-    ).stdout
+    check_first_frame(data)
+    print("PASS edited picture to video, decoded first frame and restored chat")
+
+
+def check_first_frame(data):
+    # The MP4 index can follow the media. FFmpeg needs a seekable source.
+    with tempfile.NamedTemporaryFile(suffix=".mp4") as movie:
+        movie.write(data)
+        movie.flush()
+        pixels = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                movie.name,
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=32:20",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=20,
+        ).stdout
     frame = Image.frombytes("RGB", (32, 20), pixels)
     left, right = frame.getpixel((8, 10)), frame.getpixel((24, 10))
     require(
         left[2] > left[0] and right[0] > right[2],
         "First frame does not follow the flipped version",
     )
-    print("PASS edited picture to video, decoded first frame and restored chat")
 
 
 def main():
