@@ -79,8 +79,11 @@ function clipOf(locator: Locator) {
     let box = element.parentElement
     while (box && getComputedStyle(box).overflowY === 'visible') box = box.parentElement
     if (!box) throw new Error('nothing clips it')
-    const { left } = box.getBoundingClientRect()
-    return { left: left + box.clientLeft, right: left + box.clientLeft + box.clientWidth }
+    // Preserve both fractional edges. clientWidth rounds to a whole pixel,
+    // so use it only to measure the inset from borders and the scrollbar.
+    const { left, right } = box.getBoundingClientRect()
+    const rightInset = box.offsetWidth - box.clientWidth - box.clientLeft
+    return { left: left + box.clientLeft, right: right - rightInset }
   })
 }
 
