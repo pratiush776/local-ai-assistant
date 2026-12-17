@@ -219,7 +219,7 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
             </ol>
           </div>
           <div ref={marker} data-now-line="" aria-hidden="true" style={{ top: offset(now) }}
-            className={gutter + ' pointer-events-none z-2 border-t-2 border-dotted border-now-line'} />
+            className={gutter + ' pointer-events-none z-2 text-now-line opacity-35'} />
           {drag && preview && <div data-preview={hhmm(preview.start)}
             className={gutter + ' pointer-events-none z-10 flex min-h-10 items-start gap-2 rounded-row bg-paper px-3 py-2 text-chip shadow-sm ring-1 ' +
               (preview.error ? 'text-danger ring-danger' : 'ring-ink-muted')}
