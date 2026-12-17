@@ -71,9 +71,9 @@ You need macOS, [Ollama](https://ollama.com), [uv](https://docs.astral.sh/uv/) a
 ```sh
 ollama pull maternion/spark-x2.6:4b
 ollama pull nomic-embed-text
-uv sync --locked
+uv sync --locked --extra voice
 (cd web && npm ci && npm run build)
-uv run python -m assistant.api        # Splash at http://127.0.0.1:8000
+.venv/bin/python -m assistant.api     # Splash at http://127.0.0.1:8000
 ```
 
 Once set up, double-click **Start Splash.command** in this checkout. It opens
@@ -85,8 +85,23 @@ and keeps your data. Use the same checkout for subsequent launches.
 your local calendar, reminders and accepted plan. Select a brief item, notification
 or Schedule entry and ask about it in the message box. **Plan** keeps your saved
 work and lets you plan tomorrow. Accepting a plan reserves time on Today without
-adding calendar events. The brief does not read Mail. The fictional demo has its
-own clock, sample activities and overnight research in a temporary profile.
+adding calendar events. Today checks changed event times against earlier local
+calendar checks. Yesterday’s check-in and reminders due today without a set time
+can offer short work sessions. Completing a session leaves the reminder open.
+
+**Voice, pictures and video.** Both launchers load the engines configured in
+[`machine.toml`](docs/machine.example.toml) on this Mac. The voice extra installs
+the speech libraries. The model files and rendering tools need to be present too.
+Enable **Settings → Voice** or **Settings → Pictures** in each new profile.
+Video needs its own installed engine. Web searches and opening public pages
+contact external services.
+
+**Sample data.** [Start Splash Demo.command](Start%20Splash%20Demo.command) opens the same app
+on port 8091 with a stepped clock, a temporary profile and a sample mailbox.
+Its prepared projects and overnight research use approved fictional sources.
+The personal brief never assumes access to Mail or permission to research
+your conversations. Ordinary mail tools still use the account you connect.
+See the [demo walkthrough](docs/branches.md) for the complete flow.
 
 Other ways in include `uv run assistant` (CLI) and `uv run assistant-gui` (developer UI). Use `/claude <message>` to send one turn to Claude. Everything else works without an Anthropic API key.
 
@@ -119,7 +134,7 @@ uv run connections logout gmail   # revokes at Google where it can, forgets the 
 
 The client and tokens live in the macOS Keychain, never in the settings. The app never opens a browser by itself. A sign-in it can't renew shows as `needs sign-in`.
 
-**Checks.** CI runs `uv run --locked ruff check`, `ruff format --check` and `pytest` (about 2,000 tests). The web app has `npm test` and Playwright browser tests.
+**Checks.** Run `.venv/bin/ruff check`, `.venv/bin/ruff format --check` and `.venv/bin/python -m pytest`. The web app has `npm test` and Playwright browser tests.
 
 ## Repository
 

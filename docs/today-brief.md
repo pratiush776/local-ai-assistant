@@ -20,7 +20,7 @@ Use [Finding](../src/assistant/today/findings.py) for evidence and [Morning](../
 | `kind`, `summary` | One concrete fact and its consequence or deadline, in ordinary language. Avoid duplicating an event description. A saved answer can include evidence after the topic separator. Never print the evidence portion on the page. |
 | `initiative` | The server decides `brief` or `context`, explains relevance in `reason`, and supplies a specific question if a reply is needed. Do not print internal ranking explanations or raw source material as a headline. |
 | `sources` | Original evidence with a recognisable label, text and any known date or safe link. Preserve provenance and conflicting information. Do not invent a second source. |
-| `schedule_change` | For a verified move, supply title, previous start, new start and end, and received time from the same calendar notice. Use ISO local wall times on the displayed day. Omit when unavailable. |
+| `schedule_change` | Supply title, previous start, new start and end as ISO local wall times. A verified calendar notice supplies the receipt time. For a comparison of two local checks, leave receipt time null and cite the earlier observation. |
 | `logistics`, `research`, `comparison`, `practice` | Supply the applicable structured reason, uncertainty, supporting observations, question or next step. Use existing actions only. |
 
 ## What a tap adds
@@ -32,6 +32,14 @@ Use [Finding](../src/assistant/today/findings.py) for evidence and [Morning](../
 | Planning window | Length and endpoints of the longest remaining bounded gap. | Compare the alternatives and see which commitment, departure or reminder ends each one. Jump to the highlighted window. |
 | Decision or research | The decision, blocker or deadline. | Relevant source, reasoning, limitations, and an applicable reply or action. |
 | Saved progress | The question and source, or just the topic when checks are incomplete or quiet. | Dated note, correction if any, and why Splash checked. |
+
+## Sources shared by both profiles
+
+While background jobs are enabled, Splash checks the local calendar at launch and hourly. It keeps only times and digests for today and tomorrow. A changed start for the same local event can lead the brief until the event ends. Renamed, deleted or reverted events cannot support that claim.
+
+Yesterday’s explicit next step can supply a short starter until the user makes or dismisses a plan. Reminders due today without a time can offer a five-minute start. Show at most three unscheduled starters. Check slots against commitments and plan blocks again when scheduling. Completing one of these sessions leaves the reminder and the plan intact. If no next commitment bounds the opening, omit finish and spare-time estimates.
+
+The prepared sample records include fictional evidence and permissions for additional activities. Personal profiles never inherit those permissions. They do not read Mail, mine chat history or launch public searches for the brief.
 
 ## Overview notifications
 

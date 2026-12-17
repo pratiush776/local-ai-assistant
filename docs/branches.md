@@ -16,8 +16,10 @@ From the prepared demo checkout, start Ollama and double-click **Start Splash De
 2. Choose **Today** in the sidebar. The conversation appears just below it. Open the longest gap and ask how much time it gives you. In Schedule, select the reminder to leave and ask what to bring. Check that the answer uses the note. Return to Today. Choose **Felt stars** directly below the brief and expand **Why I checked**. The information button beside the brief explains overnight Mail coverage. Use the message box to ask what fits before the next commitment, then ask why. The assistant can consult the same live Today data.
 3. Return to **Today** and advance the demo clock to 9:18 AM. An earlier delivery changes which activity fits. Ask again in chat. Open the app drawer from Splash or **Apps** and compare with Calendar. Use the Calendar title to switch directly to Reminders.
 4. Try adding a reminder ten minutes from now. Check its time and confirm it. Both Reminders and Today should reflect the change. Explore the sample inbox and search the approved notes in Knowledge. A draft always needs confirmation.
+5. Open **Plan** beside the demo clock. Preview and accept a work block, return to Today and check its effect on free time in Schedule and chat. A plan never books Calendar by itself.
+6. In **Settings**, switch on **Voice** or **Pictures**. Try a voice preview and a public web search. Only approve a rendering job when ready for local GPU work. A video temporarily puts chat and speech away.
 
-The launch uses the standard app lifecycle, tool approvals, file reader and chat memory in a fresh temporary profile. The fictional clock and sample records let you rehearse the same morning. Messages in Mail use the local test mailbox. Mail access for overnight work is a separate permission and begins off. The demo has no personal accounts, external delivery, device notifications or live web access. It does not load personal machine settings for optional voice and media engines. Use fictional content only.
+Both launchers load the Mac’s installed speech, picture and video engines. The demo uses sample records, a stepped clock, local Ollama models, a local test mailbox and a fresh temporary profile. It keeps personal accounts, external mail delivery and Mac reminder notifications out of the rehearsal. Mail access for the prepared brief is a separate permission and begins off. Web search sends terms to the search provider. Reading a page contacts that website. Use fictional content only.
 
 Keep scoped research handlers in the individual experiments. A working demo must be able to leave Today, hold an unrelated conversation, and come back to the same data. A successful morning preparation alone does not qualify a build for presentation.
 
@@ -26,12 +28,14 @@ Keep scoped research handlers in the individual experiments. A working demo must
 Use Python 3.13 with uv, a current Node.js and npm, and Ollama. On a fresh checkout, install the demo dependencies and build the page from the repository root.
 
 ```sh
-uv sync --locked
+uv sync --locked --extra voice
 (cd web && npm ci && npm run build)
 ollama list
 ```
 
 The default chat model is `maternion/spark-x2.6:4b`. Knowledge uses the local `nomic-embed-text` embedding model. Install both in Ollama before presenting. Document uploads use the locally cached Docling assets and tokenizer. To use another installed tool-capable Ollama chat model, run `./Start\ Splash\ Demo.command --model NAME`. Only Spark has been rehearsed. Pass `--no-open` to serve without opening a browser. Startup checks the morning and waits for the general model to be ready. If port 8091 is in use, check the existing demo before starting another.
+
+For an optional installed-engine check, run `.venv/bin/python -IBu experiments/splash_demo.py --port 8094 --no-open` in a separate Terminal. Run `.venv/bin/python -Iu experiments/product_check.py` in the same checkout. This uses a temporary profile and public web requests. The default check declines media jobs. Add `--render` to generate a draft and short video. Stop the temporary instance afterward.
 
 ## Promote a candidate
 
@@ -45,7 +49,7 @@ The default chat model is `maternion/spark-x2.6:4b`. Knowledge uses the local `n
 Run from a clean candidate after installing dependencies. Include extra checks for the specific changes.
 
 ```sh
-.venv/bin/python -m pytest -q tests/test_demo_launcher.py tests/test_demo_mail.py tests/test_product_knowledge.py tests/test_today_chat_context.py tests/test_api_app.py tests/test_ren_profile.py tests/test_conversation_intents.py tests/test_conversation_plan.py tests/test_initiative_chat.py tests/test_morning_api.py
+.venv/bin/python -m pytest -q tests/test_demo_launcher.py tests/test_demo_mail.py tests/test_product_knowledge.py tests/test_today_chat_context.py tests/test_api_app.py tests/test_ren_profile.py tests/test_conversation_intents.py tests/test_conversation_plan.py tests/test_initiative_chat.py tests/test_morning_api.py tests/test_today_api.py tests/test_product_day.py
 (cd web && npm run test -- tests/dayIsland.test.tsx tests/findingChat.test.tsx tests/morning.test.tsx tests/practicalToday.test.tsx tests/newChat.test.tsx tests/apps.test.tsx && npm run build)
 ```
 

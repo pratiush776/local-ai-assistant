@@ -1,0 +1,284 @@
+"""Exercise installed Splash engines in a *disposable* Ren demo on port 8094.
+
+Start .venv/bin/python -IBu experiments/splash_demo.py --port 8094 --no-open,
+then run .venv/bin/python -Iu experiments/product_check.py. Web checks make real
+public Python documentation requests. The media checks decline by default.
+Pass --render to approve one small draft and one four-second video, if selected.
+The sample chats disappear when the demo is stopped.
+"""
+
+import argparse
+import base64
+import io
+import json
+import time
+import wave
+from collections import defaultdict
+from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import httpx
+
+CHECKS = ("apps", "voice", "web", "picture", "video")
+
+
+def require(ok, reason):
+    if not ok:
+        raise RuntimeError(reason)
+
+
+def read(api, path):
+    return api.get(path).raise_for_status().json()
+
+
+def check_profile(api):
+    status = read(api, "status")
+    require(status.get("demo_at"), "Refusing to run outside a demo")
+    data = Path(read(api, "about")["data_folder"]).resolve()
+    profile = data.parent
+    require(
+        data.name == "data"
+        and profile.name == "profile"
+        and profile.parent.name.startswith("splash-ren-")
+        and (profile / ".splash-mira").is_file()
+        and not (profile / "connections.json").exists()
+        and not read(api, "connections")["connections"],
+        "Refusing to run outside an isolated Ren profile",
+    )
+    require(not status["away"] and status["model"] == "ready", "Chat unavailable")
+
+
+def apps(api):
+    drawer = read(api, "apps")["apps"]
+    expected = {"mail", "reminders", "calendar", "clock", "knowledge"}
+    require(expected <= {entry["app"] for entry in drawer}, "Missing app in drawer")
+    for entry in drawer:
+        app = entry["app"]
+        tabs = [f"?tab={tab['id']}" for tab in entry["tabs"]] or [""]
+        for query in tabs:
+            page = read(api, f"apps/{app}/items{query}")
+            require(isinstance(page["rows"], list), f"Missing {app} list")
+        print(f"PASS {app} ({len(tabs)} lists)")
+
+
+def events(response, last="done"):
+    result = defaultdict(list)
+    name = None
+    for line in response.raise_for_status().iter_lines():
+        if line.startswith("event:"):
+            name = line[6:].strip()
+        elif line.startswith("data:"):
+            result[name].append(json.loads(line[5:]))
+    require(name == last and result[last], f"Missing {last} event")
+    return result
+
+
+def ask(api, text, *, speak=False):
+    thread = "threads/" + api.post("threads").raise_for_status().json()["thread_id"]
+    body = {"text": text, "client_id": uuid4().hex, "speak": speak}
+    result = events(api.post(f"{thread}/messages", json=body))
+    stopped = result["done"][-1]["stopped"]
+    require(
+        stopped == ("needs_decision" if result["decision"] else None),
+        f"Unexpected chat stop: {stopped}",
+    )
+    return thread, result
+
+
+def web(api, tool, prompt):
+    _, result = ask(api, prompt)
+    steps = [s["name"] for s in result["tool_result"] if s["ok"]]
+    require(tool in steps, f"Expected {tool}, successful tools: {steps}")
+    require(result["delta"], "No web answer")
+    urls = [
+        s["url"]
+        for group in result["sources"]
+        for s in group["sources"]
+        if s["kind"] == "web" and s["url"] and s["text"]
+    ]
+    require(urls, "No web sources")
+    if tool == "web_fetch":
+        require(
+            any(
+                urlsplit(url).hostname in {"www.python.org", "python.org"}
+                for url in urls
+            ),
+            "Missing Python page",
+        )
+    print(f"PASS {tool} ({len(urls)} sources)")
+
+
+def switch(api, feature, on):
+    # A reply may already be complete when Splash is still naming the chat.
+    deadline = time.monotonic() + 90
+    while True:
+        response = api.put(f"features/{feature}", json={"on": on})
+        if response.status_code != 409 or time.monotonic() >= deadline:
+            result = response.raise_for_status().json()[feature]
+            require(result["on"] is on, f"{feature} switch did not change")
+            return
+        time.sleep(1)
+
+
+def wait_ready(api, voice):
+    deadline = time.monotonic() + 150
+    while time.monotonic() < deadline:
+        status = read(api, "status")
+        if not status["away"] and status["model"] == "ready":
+            if not voice:
+                return
+            state = read(api, "voice")
+            require(state["state"] != "failed", "Voice engines failed to load")
+            if state["listen"] and state["speak"] and state["state"] == "ready":
+                return
+        time.sleep(1)
+    raise RuntimeError("Engines did not return to ready")
+
+
+def audio(response):
+    pieces = events(response, "end")["audio"]
+    require(pieces, "No audio")
+    clip = io.BytesIO()
+    with wave.open(clip, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(pieces[0]["sample_rate"])
+        for piece in pieces:
+            wav.writeframes(base64.b64decode(piece["pcm"], validate=True))
+        require(wav.getnframes(), "Empty speech")
+    return clip.getvalue()
+
+
+def speech(api):
+    wait_ready(api, True)
+    preview = audio(api.post("voice/preview"))
+    heard = api.post(
+        "voice/transcribe", content=preview, headers={"Content-Type": "audio/wav"}
+    )
+    transcript = heard.raise_for_status().json()["text"].lower()
+    require(
+        "splash" in transcript and "talk" in transcript, "Preview was not understood"
+    )
+    thread, result = ask(api, "Say hello in five words.", speak=True)
+    query = {"client_id": result["turn"][0]["client_id"]}
+    reply = audio(api.get(f"{thread}/speech", params=query))
+    api.post(f"{thread}/speech/played", params=query).raise_for_status()
+    require(result["delta"], "Missing spoken answer text")
+    print(f"PASS voice preview, transcription and spoken reply ({len(reply)} bytes)")
+
+
+def render(api, thread, job):
+    kind = job["kind"]
+    deadline = time.monotonic() + 1200
+    progress = None
+    while job["state"] in ("working", "waiting"):
+        require(time.monotonic() < deadline, f"{kind} timed out")
+        current = (job.get("stage", job["state"]), job["step"])
+        if current != progress:
+            print(f"{kind} {current[0]} {current[1]}/{job['steps']}")
+            progress = current
+        time.sleep(2)
+        try:
+            job = read(api, f"jobs/{job['id']}")
+        except httpx.TransportError:
+            # A long video step can outlast a keep-alive connection. Poll the
+            # same job again within the original deadline, never resubmit it.
+            if time.monotonic() >= deadline:
+                raise
+            print(f"Retrying {kind} progress")
+    require(job["state"] == "done", job["error"] or f"{kind} job did not finish")
+    wait_ready(api, read(api, "features")["voice"]["on"])
+    item = job["attachment"]
+    require(
+        item in read(api, thread)["turns"][-1]["reply_attachments"],
+        "Attachment missing from reopened chat",
+    )
+    response = api.get(f"{thread}/attachments/{item['id']}").raise_for_status()
+    data = response.content
+    require(
+        response.headers["content-type"] == item["media_type"], "Wrong attachment type"
+    )
+    if kind == "video":
+        require(job["length_s"] == 4 and data[4:8] == b"ftyp", "Expected 4s MP4")
+    else:
+        require(data.startswith(b"\x89PNG\r\n\x1a\n"), "Expected PNG")
+    print(f"PASS {kind} rendered and reopened ({len(data)} bytes)")
+
+
+def media(api, kind, approve):
+    task = (
+        "Draw a small picture at quick quality"
+        if kind == "picture"
+        else "Make a 4-second video"
+    )
+    thread, result = ask(
+        api, f"{task} of a blue paper boat floating on a calm pond at dawn."
+    )
+    require(
+        len(result["decision"]) == 1 and not result["job"], "Expected one approval card"
+    )
+    card = result["decision"][0]
+    require(card["kind"] == kind, f"Unexpected approval type for {kind}")
+    rows = {row["label"]: row["value"] for row in card["rows"]}
+    subject = rows[kind.capitalize()].lower()
+    require("blue" in subject and "boat" in subject, "Unexpected subject")
+    if kind == "picture":
+        require(
+            rows["Size"] == "Small" and rows["Quality"] == "Quick",
+            "Expected small quick draft",
+        )
+    else:
+        require(rows["Length"] == "4 seconds", "Expected 4 seconds")
+    answer = "yes" if approve else "no"
+    path = f"{thread}/decisions/{card['request_id']}"
+    reply = events(api.post(path, json={"answer": answer}))
+    outcome = reply["outcome"][0]["outcome"]
+    if approve:
+        require(outcome == "done" and len(reply["job"]) == 1, "Job did not start")
+        render(api, thread, reply["job"][0])
+    else:
+        require(outcome == "declined" and not reply["job"], "Unexpected job")
+        print(f"PASS {kind} approval and decline (render skipped)")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, choices=(8092, 8094), default=8094)
+    parser.add_argument("--render", action="store_true", help="Run selected media jobs")
+    parser.add_argument("--checks", nargs="+", choices=CHECKS, default=CHECKS)
+    args = parser.parse_args()
+    with httpx.Client(
+        base_url=f"http://127.0.0.1:{args.port}/v0/", trust_env=False, timeout=180
+    ) as api:
+        check_profile(api)
+        if "apps" in args.checks:
+            apps(api)
+        original = read(api, "features")
+        changed = []
+        try:
+            for check, feature in [("voice", "voice"), ("picture", "pictures")]:
+                if check in args.checks:
+                    require(original[feature]["installed"], f"{feature} not installed")
+                    if not original[feature]["on"]:
+                        switch(api, feature, True)
+                        changed.append(feature)
+            if "voice" in args.checks:
+                speech(api)
+            if "web" in args.checks:
+                web(api, "web_search", "Search the web for Python documentation")
+                web(
+                    api,
+                    "web_fetch",
+                    "Open https://www.python.org/ and tell me how the page describes Python.",
+                )
+            for kind in ("picture", "video"):
+                if kind in args.checks:
+                    media(api, kind, args.render)
+        finally:
+            for feature in reversed(changed):
+                switch(api, feature, False)
+
+
+if __name__ == "__main__":
+    main()

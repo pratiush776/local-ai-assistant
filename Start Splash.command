@@ -2,6 +2,8 @@
 set -eu
 umask 077
 cd "${0:A:h}"
+# Finder may start Terminal without the Homebrew paths needed for ffmpeg.
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 if [[ ! -x .venv/bin/python || ! -f web/dist/index.html ]]; then
     print -u2 'Finish setup first. See Run it in README.md.'
     exit 1
