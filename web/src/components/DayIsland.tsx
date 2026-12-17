@@ -418,7 +418,7 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
       contextOpen: !covered && !panel?.closing && !!(topic || panel), topic,
     }}>
       {(morning?.practical || planner) && <div ref={setDockSlot} inert={covered} hidden={covered}
-        className="absolute end-(--spacing-side) top-4 z-15 wide:end-1 wide:top-0">{planner}</div>}
+        className="absolute end-(--spacing-side) top-4 z-15 flex items-center wide:end-1 wide:top-0">{planner}</div>}
       <Splash ref={home} away={away} working={false} fieldId={MESSAGE_FIELD_ID} />
       {(away || opened.length > 0) && (
         <div data-day-overlay="" className="pointer-events-none absolute inset-0 z-20" hidden={!away}>

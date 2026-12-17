@@ -82,7 +82,7 @@ export interface FindingSource {
   text: string
 }
 export interface Finding {
-  schedule_change?: { title: string; previous_start: string; start: string; end: string; received: string } | null
+  schedule_change?: { title: string; previous_start: string; start: string; end: string; received: string | null } | null
   record?: 'answer' | 'question' | null
   correction?: { text: string; at: string } | null
   linked_idea?: string | null

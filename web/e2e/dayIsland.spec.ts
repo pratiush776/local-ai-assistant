@@ -3,7 +3,7 @@ import type { Day, Morning } from '../src/core/day'
 import { expect, test } from './fixtures'
 
 // The stand-in supplies Apps. Give Today a single upcoming event in the practical overview.
-async function openToday(page: Page, overrides: Partial<Morning> = {}) {
+async function openToday(page: Page, overrides: Partial<Morning> = {}, preview = /Open studio/) {
   const date = '2026-12-16'
   const day: Day = {
     date, today: date, now: '08:48', revision: 1, seed: null, review: null,
@@ -21,7 +21,7 @@ async function openToday(page: Page, overrides: Partial<Morning> = {}) {
   }
   await page.route('**/v0/day?offset=0&overview=true', (route) => route.fulfill({ json: day }))
   await page.goto('/today')
-  const card = page.getByRole('button', { name: /Open studio/ })
+  const card = page.getByRole('button', { name: preview })
   await expect(card).toBeVisible()
   return card
 }
@@ -52,6 +52,34 @@ test('local Today keeps a draft through tomorrow and returns to the live schedul
   await expect(box).toHaveValue('My draft')
   await page.getByRole('tab', { name: 'Schedule' }).click()
   await expect(page.locator('[data-appointment="10:00"]')).toBeVisible()
+})
+
+test('the sample profile keeps Plan beside the demo clock on a small phone', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 680 })
+  await page.route('**/v0/status', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...await response.json(), demo_at: '2026-12-16T08:48:00' } })
+  })
+  const card = await openToday(page)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('Demo clock').click()
+  await expect(button('Reset demo')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await button('Plan').click()
+  await button('Tomorrow').click()
+  await expect(button('Tomorrow')).toHaveAttribute('aria-pressed', 'true')
+  await button('Back to Today').click()
+  await expect(card).toBeVisible()
+  await expect(button('Demo clock')).toBeVisible()
+})
+
+test('a starter needs no invented free time or finish estimate', async ({ page }) => {
+  const starter = await openToday(page, { live: true, name: '', minutes_free: null, suggested_id: 'notes',
+    items: [], ideas }, /Suggested.*Study notes/)
+  await expect(starter).toBeVisible()
+  await expect(starter).not.toContainText('Finish at')
+  await starter.click()
+  await expect(page.getByRole('button', { name: 'Add to calendar' })).toBeVisible()
 })
 
 test('a commitment opens its Island and can jump to the matching Schedule entry', async ({ page }) => {

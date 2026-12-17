@@ -1138,7 +1138,8 @@ function AboutSection() {
           <p className="text-row font-medium">You’re using a temporary demo profile.</p>
           <p className="text-meta text-ink-muted">
             The example data is fictional. Your chats and changes last for this session.
-            No personal accounts are connected.
+            No personal accounts are connected. Web searches send terms to a search provider.
+            Opening a web page contacts that site.
           </p>
         </> : <>
           <p className="text-row font-medium">Your chat history is stored on this Mac.</p>

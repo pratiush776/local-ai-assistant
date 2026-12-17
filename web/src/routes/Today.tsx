@@ -9,7 +9,7 @@ import { TodayIcon } from '../components/Icons'
 import { ApiError } from '../core/api'
 import { blankIntent, dateName, dayChange, type Day, type DayAction, type DayChange, type Morning, type MorningAction } from '../core/day'
 import type { Screen } from '../core/types'
-import { syncDemoClock, useServices } from '../services'
+import { statusQuery, syncDemoClock, useServices } from '../services'
 
 function explanation(error: unknown) {
   if (!(error instanceof ApiError)) return null
@@ -23,6 +23,7 @@ type Mode = 'view' | 'edit' | 'fresh' | 'review' | 'clear'
 
 export function Today({ screen }: { screen: RefObject<(() => Screen | null) | null> }) {
   const { api } = useServices()
+  const sample = useQuery(statusQuery(api)).data?.demo_at
   const client = useQueryClient()
   const [offset, setOffset] = useState<0 | 1>(0)
   const [planning, setPlanning] = useState(false)
@@ -171,14 +172,16 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
   )
   return (
     <DayIsland key={date ? date + '/' + version : 'planner'}
-      planner={(morning?.live || planning) && <button type="button" disabled={busy}
-        className="flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full bg-paper px-3.5 text-chip font-semibold text-ink-muted hover:text-ink"
+      planner={(morning?.live || (sample && morning?.practical) || planning) && <button type="button" disabled={busy}
+        aria-label={planning ? 'Back to Today' : 'Plan'}
+        title={planning ? 'Back to Today' : 'Plan'}
+        className="flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-paper px-2 text-chip font-semibold text-ink-muted hover:text-ink sm:px-3.5"
         onClick={() => {
           setPlanning(!planning)
           setReceipt(null)
           open(0)
         }}>
-        <TodayIcon />{planning ? 'Back to Today' : 'Plan'}
+        <TodayIcon /><span className={sample && !planning ? 'max-sm:sr-only' : ''}>{planning ? 'Back to Today' : 'Plan'}</span>
       </button>}
       screenRef={screen} morning={morning} receipt={receipt} unavailable={!!error} disabled={busy} change={change}>
       {content}

@@ -134,11 +134,11 @@ describe('day transitions', () => {
     const api = createApi('')
     const edit = { action: 'edit_item', item_id: 'token', time: '14:00' } as const
     await api.day(0, undefined, true)
-    await api.day(0)
+    await api.day(0, undefined, false)
     await api.changeMorning(2, edit, true)
     await api.changeMorning(2, edit)
     expect(fetch.mock.calls.map(([path]) => path)).toEqual([
-      '/v0/day?offset=0&overview=true', '/v0/day?offset=0', '/v0/day/schedule', '/v0/day/morning',
+      '/v0/day?offset=0&overview=true', '/v0/day?offset=0&overview=false', '/v0/day/schedule', '/v0/day/morning',
     ])
     expect(JSON.parse(String(fetch.mock.calls[2][1].body))).toEqual({ ...edit, revision: 2 })
   })

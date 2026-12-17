@@ -80,7 +80,7 @@ function Brief({ morning, remaining, insights, open }: {
   // A prepared activity already has a home and its own evidence in details.
   const findings = (morning.findings ?? []).filter(item => item.kind !== 'personal' && item.expires_at > at)
   const quiet = morning.brief_quiet || morning.phase === 'quiet'
-  const priority = (item: Finding) => item.kind === 'update' || (!quiet && item.record !== 'answer' &&
+  const priority = (item: Finding) => item.kind === 'update' || item.kind === 'reminder' || (!quiet && item.record !== 'answer' &&
     (item.initiative ? item.initiative.surface === 'brief' : !item.carried))
   const first = findings.filter(priority).sort((a, b) => Number(b.kind === 'update') - Number(a.kind === 'update'))
   const context = findings.filter(item => !priority(item))
@@ -132,7 +132,7 @@ function Brief({ morning, remaining, insights, open }: {
           </button>
           <p id={sources} popover="auto"
             className="fixed m-auto h-fit w-[min(18rem,100vw-1.5rem)] rounded-row border border-rule bg-paper px-4 py-3 text-row text-ink [position-try-fallbacks:flip-block] supports-[position-area:bottom]:inset-auto supports-[position-area:bottom]:[position-area:bottom]">
-            {morning.live ? 'This brief uses your local calendar, reminders and accepted plan. It doesn’t read Mail.'
+            {morning.live ? 'This brief uses your local calendar, reminders, accepted plan and check-in. It doesn’t read Mail.'
               : 'I didn’t check Mail overnight. This brief doesn’t include email updates.'}
           </p>
         </>}
@@ -214,8 +214,7 @@ function countdown(item: MorningItem, at: string) {
 function currentIdea(morning: Morning) {
   const { at, phase, minutes_free: free, night_status: status } = morning
   const choices = morning.ideas.filter(i => !i.completed && !i.scheduled_at && (!i.expires_at || i.expires_at > at))
-  if (free == null) return
-  const ready = choices.filter(i => i.can_start && i.minutes <= free)
+  const ready = choices.filter(i => i.can_start && (free == null ? i.id === morning.suggested_id : i.minutes <= free))
   // Saved progress stays in Schedule if the exercise cannot resume now.
   if (phase === 'paused') return ready.find(i => i.id === 'bridge')
   if (morning.brief_quiet || morning.suggestions_paused || phase === 'quiet' || phase === 'later' ||

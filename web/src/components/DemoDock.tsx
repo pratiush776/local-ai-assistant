@@ -22,8 +22,8 @@ export function DemoDock({ morning, disabled, change }: {
   const dock = (
     <fieldset disabled={disabled} className="min-w-0">
       <button type="button" popoverTarget={id} aria-label="Demo clock" title="Demo clock"
-        className="flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-paper px-3.5 text-chip font-semibold text-ink-muted hover:text-ink">
-        <AppIcon app="clock" /> Demo
+        className="flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-paper px-2 text-chip font-semibold text-ink-muted hover:text-ink sm:px-3.5">
+        <AppIcon app="clock" /><span className="max-sm:sr-only">Demo</span>
       </button>
       <div popover="auto" ref={menu} id={id} role="group" aria-label="Demo controls"
         className="fixed inset-auto end-3 top-16 m-0 max-h-[calc(100dvh-5rem)] w-[min(17rem,100vw-1.5rem)] origin-top-right overflow-y-auto overscroll-contain rounded-card border border-rule bg-paper p-2 text-ink motion-safe:transition-[opacity,scale] motion-safe:duration-(--motion-fast) starting:scale-95 starting:opacity-0">

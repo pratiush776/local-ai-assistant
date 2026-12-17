@@ -108,7 +108,9 @@ function TimeChange({ change, at }: { change: NonNullable<Finding['schedule_chan
     <section className="grid gap-1 rounded-row bg-tint px-4 py-3">
       <p className="text-row text-ink-muted">Previously <Time at={change.previous_start} /></p>
       <p className="font-semibold"><Time at={change.start} /> – <Time at={change.end} /></p>
-      <p className="text-chip text-ink-muted">Calendar updated at <Time at={change.received} /></p>
+      <p className="text-chip text-ink-muted">{change.received
+        ? <>Calendar updated at <Time at={change.received} /></>
+        : 'Compared with an earlier check of your calendar'}</p>
     </section>
     <p>{until > 0 ? `Starts in ${duration(until)}.` : 'Already in progress.'}</p>
   </>

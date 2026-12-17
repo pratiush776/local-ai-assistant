@@ -342,8 +342,8 @@ export function createApi(base: string) {
   const app = (name: AppId) => `/v0/apps/${encodeURIComponent(name)}`
 
   return {
-    day: (offset: 0 | 1, signal?: AbortSignal, overview = false) =>
-      read<Day>(`/v0/day?offset=${offset}${overview ? '&overview=true' : ''}`, { signal, cache: 'no-store' }),
+    day: (offset: 0 | 1, signal?: AbortSignal, overview?: boolean) =>
+      read<Day>(`/v0/day?offset=${offset}${!offset && overview !== undefined ? '&overview=' + overview : ''}`, { signal, cache: 'no-store' }),
     askFinding: (revision: number, id: string, version: string, question: string, prior_report?: string) =>
       read<FindingReply>('/v0/day/ask', {
         method: 'POST',

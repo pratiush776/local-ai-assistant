@@ -23,9 +23,9 @@ always groups activity by the device's local date, even during a demo.
 
 | Call | Does | Returns |
 |---|---|---|
-| `GET /v0/day?offset=0` | Read today (0) or tomorrow (1) on this Mac. | A [Day](#today) |
+| `GET /v0/day?offset=0&overview=false` | Read today's plan (0) or tomorrow's (1) on the profile clock. | A [Day](#today) |
 | `GET /v0/day?offset=0&overview=true` | Read Today with its brief and schedule. | A [Day](#today) with `morning` |
-| `POST /v0/day/schedule` | Edit a local entry on the regular Today screen. | Updated Day and morning, 409 for a stale entry, 422 for invalid input |
+| `POST /v0/day/schedule` | Edit an entry or schedule a proposed activity in either profile. | Updated Day and morning, 409 for a stale entry, 422 for invalid input |
 | `POST /v0/day` | Preview or change one local plan. | The updated [Day](#today) |
 | `GET /v0/status` | Is the model ready, and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>", "reminder_alerts": boolean, "away": null \| {"job_id", "thread_id", "kind": "video" \| "picture"}}` |
 | `GET /v0/threads` | All chats with a user message, pinned first and then by most recent activity. Excludes background jobs. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
@@ -129,8 +129,13 @@ the view identifier stays valid for unchanged entries.
 Use `POST /v0/day/schedule` only for an explicit local edit. Send
 `action: "edit_item"`, the displayed `revision`, the entry’s opaque `item_id`,
 and `time`. A new `title` is optional. Only calendar events take `minutes`.
-Read the updated snapshot after a conflict. The fictional demo keeps its
-own `/v0/day/morning` endpoint and clock controls.
+For an activity, send the displayed morning revision, `idea_id` and either
+`place` with a time and optional minutes, `remove`, or `complete`. Completing
+a starter leaves the source reminder and plan unchanged. Read the updated
+snapshot after a conflict. The sample profile retains `/v0/day/morning`
+for its stepped clock and prepared sample activities. For older clients
+that omit `overview`, offset zero returns the overview in the sample
+profile and the plan in a personal profile.
 
 Each `POST /v0/day` includes the displayed `date`, `revision`, a fresh `action_id` and one `action`.
 Reuse that ID only to retry the same request after losing its response.
