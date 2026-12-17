@@ -195,14 +195,27 @@ export function MorningView({ morning, disabled, change }: { morning: Morning; d
   const active = phase === 'active' && exercise?.prompt
   const welcome = greeting(new Date(at), name)
   const overview = morning.practical && !active
-  const heading = (
-    <div>
-      <p className={`flex flex-wrap items-center gap-x-2 text-row text-ink-muted ${overview ? 'justify-center' : ''}`}>
+  const date = at.slice(0, 10)
+  const heading = overview ? (
+    <div className="min-w-0">
+      <h1 tabIndex={-1} className="text-balance font-display text-[1.125rem] leading-tight font-semibold tracking-tight @min-[34rem]:text-[1.375rem]">{welcome}</h1>
+      <p className="mt-1 flex items-center gap-x-1.5 text-chip text-ink-muted @max-[34rem]:[&>svg]:hidden">
         <TodayIcon />
-        <time dateTime={at}>{dateName(at.slice(0, 10))} · {clock(at.slice(11, 16))}</time>
+        <time dateTime={at}>
+          <span className="hidden @min-[34rem]:inline">{dateName(date)}</span>
+          <span className="@min-[34rem]:hidden">{dateName(date, 'short')}</span>
+          {' · '}<span className="whitespace-nowrap">{clock(at.slice(11, 16))}</span>
+        </time>
       </p>
-      <h1 tabIndex={-1} className={`mt-1.5 text-balance font-display ${overview ? 'text-[1.875rem] leading-tight font-semibold tracking-tight' : 'text-display'}`}>{active ? exercise.title : welcome}</h1>
-      {!active && !morning.practical && <Brief morning={morning} change={change} />}
+    </div>
+  ) : (
+    <div>
+      <p className="flex flex-wrap items-center gap-x-2 text-row text-ink-muted">
+        <TodayIcon />
+        <time dateTime={at}>{dateName(date)} · {clock(at.slice(11, 16))}</time>
+      </p>
+      <h1 tabIndex={-1} className="mt-1.5 text-balance font-display text-display">{active ? exercise.title : welcome}</h1>
+      {!active && <Brief morning={morning} change={change} />}
     </div>
   )
   if (overview) return (

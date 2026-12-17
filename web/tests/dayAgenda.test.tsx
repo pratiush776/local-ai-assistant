@@ -128,21 +128,39 @@ describe('Practical morning', () => {
 
   it('separates the commitment, the opening before departure and the optional duration', () => {
     const result = overview({ at: date + '08:48:00', minutes_free: 62 })
-    expect(result).toMatch(/Up next.*Design studio.*Suggested.*1 h 2 min before you leave.*Sketch.*8 min/)
+    expect(result).toMatch(/Up next.*Leave in 1 h 2 min.*Design studio.*Suggested.*8 min.*Sketch/)
+    expect(result).toContain('dateTime="08:56"')
+    expect(result).toContain('54 min to spare')
     expect(result).not.toContain('aria-haspopup="dialog"')
   })
 
   it('uses the first real boundary when a reminder interrupts a longer gap', () => {
     const first = { ...library, start: date + '09:38:00' }
-    expect(overview({ items: [studio, first], minutes_free: 20 })).toContain('20 min until your reminder')
-    expect(overview({ items: [{ ...studio, leave_at: null }], minutes_free: 42 })).toContain('42 min until your next event')
+    expect(overview({ items: [studio, first], minutes_free: 20 })).toMatch(/In 20 min.*Library.*Due .*12 min to spare/)
+    expect(overview({ items: [{ ...studio, leave_at: null }], minutes_free: 42 })).toMatch(/In 42 min.*Design studio.*34 min to spare/)
   })
 
   it('prioritizes the departure even if a reminder is due on the way', () => {
     const result = overview({ items: [{ ...library, start: date + '09:55:00' }, studio] })
     expect(result).toContain(studio.title)
-    expect(result).toContain('32 min before you leave')
+    expect(result).toContain('Leave in 32 min')
+    expect(result).toContain('24 min to spare')
     expect(result).not.toContain(library.title)
+  })
+
+  it('describes an exact fit and active or imminent commitments without empty intervals', () => {
+    const exact = overview({ at: date + '09:42:00', minutes_free: 8 })
+    expect(exact).toContain('dateTime="09:50"')
+    expect(exact).toContain('No time to spare')
+    expect(overview({ at: date + '09:50:00', minutes_free: 0 })).toContain('Leave now')
+    expect(overview({ at: date + '10:12:00', minutes_free: 0 })).toContain('Ends in 48 min')
+    expect(overview({ at: library.start, minutes_free: 0 })).toMatch(/Now.*Library.*Due /)
+  })
+
+  it('keeps the countdown independent of an unverified opening or unavailable suggestion', () => {
+    const result = overview({ minutes_free: null, ideas: [] })
+    expect(result).toContain('Leave in 32 min')
+    expect(result).not.toMatch(/Suggested|Finish at|to spare/)
   })
 
   it('avoids spurious free time on an empty calendar, inconsistent budget or delayed option', () => {
@@ -153,7 +171,7 @@ describe('Practical morning', () => {
       { ideas: [{ ...sketch, can_start: false }] },
       { at: date + '10:12:00', minutes_free: 0 },
     ]) {
-      expect(overview(changes)).not.toMatch(/before you leave|until your (reminder|next event)/)
+      expect(overview(changes)).not.toMatch(/Finish at|to spare/)
     }
   })
 

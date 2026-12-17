@@ -253,7 +253,7 @@ there is no uppercase and no letter-spaced label.
   at most 78% of it (84% in a narrow window); answers align left at a 40rem measure.
 - **Rhythm:** 2rem between turns; 0.875rem between an answer and its source tags.
 - **Composer:** the same 54rem column, pinned to the bottom of Today, history and each conversation.
-- **Today** opens at launch. A compact pair of icon tabs sits below the centred greeting. An ink pill marks the active view and slides between Overview and Schedule. The brief leads with changes and decisions. Related items are direct links under a divider. The information button explains missing overnight Mail coverage. Failed checks remain in the brief. Up next comes before Suggested. Both cards share the composer’s edges. The day scrolls above the composer. Sending the first message opens a conversation.
+- **Today** opens at launch. The greeting and local date sit on the left, opposite a single lightly tinted pill for Overview and Schedule. The selected segment slides across the pill. On small screens the date shortens and the tabs keep their labels. The header sits just above the panel it changes. The brief leads with changes and decisions. Related items are direct links under a divider. Their padded hover and the brief rows use the same faint paper tint. The information button explains missing overnight Mail coverage. Failed checks remain in the brief. Up next comes before Suggested. Both cards share the composer’s edges and use message-sized titles. Up next shows the countdown to a departure, start or end alongside the calendar time. Suggested pairs the duration with a short rationale or summary. A verified opening adds the estimated finish if started now and time left before the next commitment. The day scrolls above the composer. Sending the first message opens a conversation.
 - **Splash** stays at the top centre, follows the message field and shows when a turn is running. The island takes this same position for day details, questions and apps. An outside click or tap closes it. Typing in the composer keeps it open.
 - **Density:** low in the conversation, compact in the list (2.75rem rows, 3rem in a
   narrow window).
@@ -300,7 +300,7 @@ at least 16px to avoid zooming the page when the field takes focus.
 | 56rem and wider | docked at the left; can be closed | chat title on the left, Splash in the centre, chat details at right. When the panel is closed, Chats and Today are in reach. |
 
 - The conversation column is fluid up to 45rem, with side padding `clamp(1rem, 4vw * var(--ui-scale), 2rem)`.
-- Today uses a 1.875rem semibold greeting. The larger display scale remains available to standalone views.
+- Today uses a 1.375rem semibold greeting, or 1.125rem in a column narrower than 34rem. The larger display scale remains available to standalone views.
 - **Nothing scrolls sideways** at any width from 320px up. Long words and addresses wrap;
   a table or a code block scrolls inside its own box.
 - **Hover is an extra, never the only way.** What shows on hover (the copy button, a
@@ -630,7 +630,7 @@ so nothing moves within a minute. Nothing else. The island is as high as this, w
 as it turns.
 
 ### The app drawer
-Splash and the sidebar Apps button open the same grid under an Apps title that shares the other apps’ header. Five small icons form one row when space permits, with three over two on narrow screens. All are launch actions, so the drawer has no selected item. The Today header fades out to make room without moving the brief. Arrows move between tiles, Enter opens an app, and Escape restores the previous view.
+Splash and the sidebar Apps button open the same grid under an Apps title that shares the other apps’ header. Five small icons form one row when space permits, with three over two on narrow screens. All are launch actions, so the drawer has no selected item. Hover inverts just the icon tile. The Today header fades out to make room without moving the brief. Arrows move between tiles, Enter opens an app, and Escape restores the previous view.
 
 An open app’s title offers a compact menu directly beneath it. The current app has a checkmark here. Switching follows the same draft safeguards as opening another app from the sidebar. Dismissing the menu leaves the app in place.
 

@@ -189,7 +189,7 @@ export function AppGrid({ current, onChoose, phase }: {
                 drawer.close(current === id)
                 if (current !== id) onChoose(id)
               }}
-              className="group col-span-2 flex min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-row py-2 text-meta font-medium transition-colors hover:bg-tint focus-visible:-outline-offset-2 @max-[30rem]:nth-4:col-start-2 @min-[30rem]:col-span-1">
+              className="group col-span-2 flex min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-row py-2 text-meta font-medium focus-visible:-outline-offset-2 @max-[30rem]:nth-4:col-start-2 @min-[30rem]:col-span-1">
               <span className="grid size-9 place-items-center rounded-row bg-ink/10 text-ink motion-safe:transition-colors group-hover:bg-ink group-hover:text-paper [&>svg]:size-4.5">
                 <AppIcon app={id} />
               </span>

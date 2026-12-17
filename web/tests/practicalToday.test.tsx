@@ -61,6 +61,20 @@ describe('Practical Today', () => {
     expect(html).not.toContain('min-h-0 overflow-y-auto')
   })
 
+  it('explains a suggestion with its current short rationale and keeps source material in details', () => {
+    const personal = { title: idea.title, minutes: idea.minutes, steps: [], material: 'Saved excerpt.', rationale: 'Build confidence before class.' }
+    const source: Finding = { ...update, kind: 'personal', id: 'learn', idea_id: idea.id, personal }
+    const preview = draw({ findings: [source] })
+    expect(preview).toContain(personal.rationale)
+    expect(preview).not.toContain(personal.material)
+    expect(preview).not.toContain(idea.reason)
+    for (const other of [{ ...source, expires_at: morning.at }, { ...source, idea_id: 'other' }]) {
+      const fallback = draw({ findings: [other] })
+      expect(fallback).toContain(idea.summary)
+      expect(fallback).not.toContain(personal.rationale)
+    }
+  })
+
   it('does not fill a deliberate gap in Overview or guess a replacement for a withdrawn option', () => {
     for (const suggested_id of [null, 'withdrawn']) {
       const day = { ...morning, continuity: true, suggested_id }

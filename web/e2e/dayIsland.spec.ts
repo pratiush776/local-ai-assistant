@@ -132,7 +132,10 @@ test('Today, Splash and the open Island share the compact scale', async ({ page 
   await page.setViewportSize({ width: 1440, height: 900 })
   const card = await openToday(page)
   const greeting = page.getByRole('heading', { level: 1 })
-  expect(parseFloat(await greeting.evaluate(el => getComputedStyle(el).fontSize))).toBeCloseTo(27, 1)
+  const greetingSize = await greeting.evaluate(el =>
+    parseFloat(getComputedStyle(el).fontSize) / parseFloat(getComputedStyle(document.documentElement).fontSize))
+  expect(greetingSize).toBeGreaterThanOrEqual(1)
+  expect(greetingSize).toBeLessThanOrEqual(1.5)
   expect((await page.locator('.splash-body').boundingBox())!.width).toBeCloseTo(30.24, 1)
   expect((await page.getByRole('tabpanel').boundingBox())!.width).toBeCloseTo(777.6, 1)
   await card.click()
@@ -217,7 +220,52 @@ test('Apps switches the open Today island to Clock and back to the same details'
   await expect(card).toBeFocused()
 })
 
-test('the Today toggle separates the greeting and the brief, with direct links and optional source details', async ({ page }) => {
+test('brief and related rows have a padded translucent hover without changing the type or layout', async ({ page }) => {
+  const finding = {
+    kind: 'study' as const, idea_id: null, expires_at: '2026-12-18T09:00:00', version: 'v3', sources: [],
+  }
+  await openToday(page, { findings: [
+    { ...finding, id: 'notes', summary: 'Review your notes.' },
+    { ...finding, id: 'guide', summary: 'Compare two methods.', carried: true },
+  ] })
+  const brief = page.getByRole('region', { name: 'Morning brief' })
+  const related = brief.getByRole('list', { name: 'Related items' })
+  for (const row of [brief.getByRole('button', { name: 'Review your notes.' }), related.getByRole('button')]) {
+    const appearance = () => row.evaluate(el => {
+      const style = getComputedStyle(el)
+      return {
+        padding: Math.min(...[style.paddingLeft, style.paddingRight, style.paddingTop, style.paddingBottom].map(parseFloat)),
+        font: style.fontSize, weight: style.fontWeight, color: style.color, height: el.getBoundingClientRect().height,
+      }
+    })
+    const before = await appearance()
+    expect(before.padding).toBeGreaterThan(0)
+    await expect(row).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await row.hover()
+    // Chromium serialises translucent backgrounds as rgba(..., 0.x) or color(... / 0.x).
+    await expect(row).toHaveCSS('background-color', /[,/] 0\.\d+\)$/)
+    expect(await appearance()).toEqual(before)
+  }
+})
+
+test('Today keeps the short heading and card timing readable on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 750 })
+  const card = await openToday(page, { ideas })
+  const greeting = await page.getByRole('heading', { level: 1 }).boundingBox()
+  const tabs = await page.getByRole('tablist', { name: 'Today' }).boundingBox()
+  expect(tabs!.x).toBeGreaterThanOrEqual(greeting!.x + greeting!.width)
+  expect(tabs!.y).toBeLessThan(greeting!.y + greeting!.height)
+  await expect(card).toContainText('In 1 h 12 min')
+  const suggested = page.getByRole('button', { name: /Suggested/ })
+  await expect(suggested).toContainText('7 min')
+  await expect(suggested.locator('time')).toHaveAttribute('datetime', '08:55')
+  await expect(suggested).toContainText('1 h 5 min to spare')
+  for (const row of [card, suggested]) {
+    expect(await row.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+  }
+})
+
+test('the Today pill slides beside the greeting and switches the content directly below', async ({ page }) => {
   await openToday(page, {
     ideas, mail_available: false, findings: [{
       id: 'guide', kind: 'study', idea_id: null, summary: 'Compare two methods.', carried: true,
@@ -230,8 +278,21 @@ test('the Today toggle separates the greeting and the brief, with direct links a
   const greeting = await page.getByRole('heading', { level: 1 }).boundingBox()
   const brief = page.getByRole('heading', { name: 'Morning brief' })
   const tabs = await toggle.boundingBox()
-  expect(tabs!.y).toBeGreaterThan(greeting!.y + greeting!.height)
-  expect((await brief.boundingBox())!.y).toBeGreaterThan(tabs!.y + tabs!.height)
+  expect(tabs!.x).toBeGreaterThanOrEqual(greeting!.x + greeting!.width)
+  expect(tabs!.y).toBeLessThan(greeting!.y + greeting!.height)
+  expect(tabs!.y + tabs!.height).toBeGreaterThan(greeting!.y)
+  const gap = (await brief.boundingBox())!.y - (tabs!.y + tabs!.height)
+  expect(gap).toBeGreaterThanOrEqual(0)
+  expect(gap).toBeLessThan(tabs!.height)
+  await expect(toggle).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  const indicator = toggle.locator('span[aria-hidden="true"]')
+  const center = (part: typeof toggle) => part.evaluate(el => {
+    const box = el.getBoundingClientRect()
+    return box.x + box.width / 2
+  })
+  await expect(indicator).toBeVisible()
+  await expect.poll(() => center(indicator)).toBeCloseTo(await center(overview), 0)
+  expect((await overview.boundingBox())!.width).toBeCloseTo((await schedule.boundingBox())!.width, 0)
   await expect(page.getByText('More to explore')).toHaveCount(0)
   const coverage = page.getByText(/didn’t check Mail overnight/)
   await expect(coverage).toBeHidden()
@@ -243,9 +304,13 @@ test('the Today toggle separates the greeting and the brief, with direct links a
   await field.fill('Draft')
   await overview.press('ArrowRight')
   await expect(schedule).toHaveAttribute('aria-selected', 'true')
+  await expect(schedule).toBeFocused()
+  await expect.poll(() => center(indicator)).toBeCloseTo(await center(schedule), 0)
   await expect(brief).toBeHidden()
   await schedule.press('ArrowLeft')
   await expect(overview).toHaveAttribute('aria-selected', 'true')
+  await expect(overview).toBeFocused()
+  await expect.poll(() => center(indicator)).toBeCloseTo(await center(overview), 0)
   await expect(field).toHaveValue('Draft')
   const next = await page.getByRole('button', { name: /Up next/ }).boundingBox()
   const suggestion = await page.getByRole('button', { name: /Suggested/ }).boundingBox()

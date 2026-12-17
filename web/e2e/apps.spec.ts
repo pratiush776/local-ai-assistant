@@ -229,6 +229,21 @@ test('the sidebar drawer switches apps in the same island and preserves the curr
   expect(sent).toEqual([])
 })
 
+test('hovering an Apps tile inverts only its icon', async ({ page }) => {
+  await openNewChat(page)
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
+  await grown(page)
+  const tile = island(page, 'Apps').getByRole('menuitem', { name: 'Mail' })
+  const icon = tile.locator('span')
+  const background = await tile.evaluate(el => getComputedStyle(el).backgroundColor)
+  const ink = await icon.evaluate(el => getComputedStyle(el).color)
+  await tile.hover()
+  await expect(icon).toHaveCSS('background-color', ink)
+  await expect(icon).not.toHaveCSS('color', ink)
+  await expect(tile).toHaveCSS('background-color', background)
+  await expect(tile).toHaveCSS('color', ink)
+})
+
 test('the narrow Apps grid follows its visual rows and columns from the keyboard', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 760 })
   await openNewChat(page)

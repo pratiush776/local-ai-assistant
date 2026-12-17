@@ -139,9 +139,9 @@ function Brief({ morning, remaining, open }: { morning: Morning; remaining: Morn
         {status === 'missed' && <p className="py-1 text-row">I missed last night’s check. Here’s what I can still verify.</p>}
         {status === 'partial' && <p className="py-1 text-row">I couldn’t finish every check. Here’s what I verified.</p>}
         {visible.length ? <ul>{visible.map(({ entry, line }) => (
-          <li key={entryKey(entry)}>
+          <li key={entryKey(entry)} className="-mx-2">
             <button type="button" onClick={() => open(entry)}
-              className="group flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-row py-1 pe-1 text-start text-message hover:bg-paper focus-visible:-outline-offset-2 @min-[34rem]:gap-3 @min-[34rem]:py-2.5 @min-[34rem]:text-body">
+              className="group flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-row px-2 py-2 text-start text-message pointer-fine:hover:bg-paper/50 focus-visible:-outline-offset-2 @min-[34rem]:gap-3 @min-[34rem]:py-2.5 @min-[34rem]:text-body">
               <span className="min-w-0 max-w-measure flex-1 text-pretty [&_time]:whitespace-nowrap [&_time]:font-semibold">
                 {line}
               </span>
@@ -153,11 +153,11 @@ function Brief({ morning, remaining, open }: { morning: Morning; remaining: Morn
           <p className="py-1 text-chip text-ink-muted">I didn’t check Mail overnight.</p>
         )}
         {context.length > 0 && <ul aria-label="Related items"
-          className="mt-2 grid gap-x-3 border-t border-rule pt-1 @min-[22rem]:grid-cols-2 @min-[36rem]:gap-x-6">
+          className="mt-2 grid gap-x-6 border-t border-rule pt-1 @min-[22rem]:grid-cols-2">
           {context.map(item => (
-            <li key={entryKey(item)} className="min-w-0">
+            <li key={entryKey(item)} className="-mx-2 min-w-0">
               <button type="button" onClick={() => open(item)}
-                className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-row py-1.5 pe-1 text-start text-row font-medium text-ink-muted hover:bg-paper hover:text-ink focus-visible:-outline-offset-2">
+                className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-row px-2 py-2 text-start text-row font-medium text-ink-muted pointer-fine:hover:bg-paper/50 focus-visible:-outline-offset-2">
                 <span className="min-w-0 text-pretty">{contextLine(item)}</span>
                 <span className="shrink-0 transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
               </button>
@@ -179,27 +179,45 @@ function opening(morning: Morning, idea: Activity) {
   const gap = plan[index]
   const stop = plan[index + 1]
   if (!gap || gap.kind !== 'opening' || gap.afterReminder || !stop || stop.kind === 'opening' || gap.end - gap.start !== free) return
-  const until = stop.kind === 'travel' ? 'before you leave' : stop.item.kind === 'reminder' ? 'until your reminder' : 'until your next event'
-  return duration(free) + ' ' + until
+  const finish = gap.start + idea.minutes
+  return { finish: hhmm(finish), spare: gap.end - finish }
 }
 
-function Card({ label, icon, entry, timing, line, open, available }: {
-  label: string; icon: string; entry: MorningItem | Activity; timing: ReactNode; line?: string | null; open: Open; available?: string
+// A countdown is about one calendar timestamp, not a claim that the time is
+// free. Keep departures and ongoing events useful even without a suggestion.
+function countdown(item: MorningItem, at: string) {
+  const active = item.start <= at
+  const leaving = !active && item.leave_at && item.leave_at >= at
+  const stamp = active ? item.end : leaving ? item.leave_at : item.start
+  if (!stamp || stamp.slice(0, 10) !== at.slice(0, 10)) return
+  const minutes = Math.ceil((Date.parse(stamp + 'Z') - Date.parse(at + 'Z')) / 60000)
+  if (leaving && minutes === 0) return 'Leave now'
+  if (!(minutes > 0)) return
+  return (active ? 'Ends in ' : leaving ? 'Leave in ' : 'In ') + duration(minutes)
+}
+
+function Card({ label, icon, entry, timing, line, open, interval, note }: {
+  label: string; icon: string; entry: MorningItem | Activity; timing?: ReactNode
+  line?: string | null; open: Open; interval?: string; note?: string
 }) {
-  const idea = 'minutes' in entry
   return (
     <button type="button" onClick={() => open(entry)}
-      className={`group flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-card px-3 py-2 text-start focus-visible:-outline-offset-2 @min-[36rem]:gap-4 @min-[36rem]:px-5 @min-[36rem]:py-3 [@media(min-height:48rem)]:@min-[36rem]:py-5 ${idea ? 'bg-ink/5 hover:bg-ink/10' : 'bg-paper hover:bg-paper/75'}`}>
-      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1 @min-[36rem]:flex-nowrap @min-[36rem]:gap-5">
-        <span className="flex items-center gap-2 text-chip font-semibold text-ink-muted @min-[36rem]:w-28 @min-[36rem]:shrink-0 @min-[36rem]:text-row">
-          <AppIcon app={icon} />{label}
+      className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-card bg-paper px-3.5 py-3 text-start text-chip focus-visible:-outline-offset-2 pointer-fine:hover:bg-paper/70 @min-[38rem]:gap-4 @min-[38rem]:px-5 @min-[38rem]:py-4">
+      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 @min-[38rem]:flex-nowrap @min-[38rem]:gap-4">
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ink-muted @min-[38rem]:w-32 @min-[38rem]:shrink-0">
+          <span className="flex items-center gap-1.5 font-semibold"><AppIcon app={icon} />{label}</span>
+          {interval && <span className="tabular-nums @min-[38rem]:basis-full @min-[38rem]:ps-5.5">
+            <span aria-hidden="true" className="@min-[38rem]:hidden">· </span>{interval}
+          </span>}
         </span>
-        <span className="order-last grid min-w-0 basis-full gap-0.5 @min-[36rem]:gap-1 @min-[36rem]:order-none @min-[36rem]:flex-1">
-          {available && <span className="text-chip font-semibold text-ink-muted @min-[36rem]:text-row">{available}</span>}
-          <span className="text-balance font-display text-panel-title">{entry.title}</span>
-          {line && <span className="text-row text-pretty text-ink-muted">{line}</span>}
+        <span className="order-last grid min-w-0 basis-full gap-0.5 @min-[38rem]:order-none @min-[38rem]:flex-1">
+          <span className="text-message font-semibold text-pretty">{entry.title}</span>
+          {line && <span className="text-pretty text-ink-muted">{line}</span>}
         </span>
-        <span className="text-row font-semibold tabular-nums @min-[36rem]:text-message [&_time]:whitespace-nowrap">{timing}</span>
+        {timing && <span className="grid gap-0.5 text-end tabular-nums @min-[38rem]:shrink-0 [&_time]:whitespace-nowrap">
+          <span className="font-medium">{timing}</span>
+          {note && <span className="text-ink-muted">{note}</span>}
+        </span>}
       </span>
       <span className="shrink-0 text-ink-muted transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
     </button>
@@ -228,17 +246,23 @@ function Overview({ morning, open }: { morning: Morning; open: Open }) {
   const scheduled = morning.ideas.find(i => i.id === next?.idea_id)
   const paused = phase === 'paused'
   const candidate = currentIdea(morning)
-  const available = candidate && opening(morning, candidate)
-  const suggested = candidate?.id === offeredId || (next && !available) ? undefined : candidate
+  const gap = candidate && opening(morning, candidate)
+  const suggested = candidate?.id === offeredId || (next && !gap) ? undefined : candidate
+  // The full reason can contain excerpts from the user's notes. Use the
+  // short rationale attached to the current suggestion or its own summary.
+  const rationale = suggested && morning.findings?.find(f =>
+    f.kind === 'personal' && f.idea_id === suggested.id && f.expires_at > at)?.personal?.rationale
   return <>
     <Brief morning={morning} remaining={remaining} open={open} />
-    {(next || suggested) && <div className="grid min-w-0 shrink-0 gap-3 [@media(min-height:48rem)]:@min-[36rem]:gap-4">
+    {(next || suggested) && <div className="grid min-w-0 shrink-0 gap-2.5">
       {next && <Card label={next.start <= at ? 'Now' : 'Up next'} icon={next.kind === 'reminder' ? 'reminders' : 'calendar'}
-        entry={next} timing={<EventTime item={next} />} open={open}
+        entry={next} interval={countdown(next, at)} timing={<EventTime item={next} />} open={open}
         line={scheduled?.summary ?? next.update?.location ?? next.location} />}
       {suggested && <Card label={paused ? 'Paused' : 'Suggested'} icon="clock"
-        entry={suggested} available={available} timing={<>{suggested.minutes} min</>} open={open}
-        line={paused && exercise ? 'Question ' + (exercise.index + 1) + ' of ' + exercise.total : suggested.summary} />}
+        entry={suggested} interval={duration(suggested.minutes)} open={open}
+        timing={gap && <>Finish at <time dateTime={gap.finish}>{clock(gap.finish)}</time><span className="sr-only"> if you start now</span></>}
+        note={gap && (gap.spare ? duration(gap.spare) + ' to spare' : 'No time to spare')}
+        line={paused && exercise ? 'Question ' + (exercise.index + 1) + ' of ' + exercise.total : rationale || suggested.summary} />}
     </div>}
   </>
 }
@@ -296,16 +320,15 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
   }
   return (
     <div className="flex h-full min-w-0 flex-col wrap-anywhere">
-      {/* The launcher covers the welcome and part of the tabs. Keep their
-          space so the brief stays still, and skip covered controls on Tab. */}
-      <header inert={drawer.open} className="flex shrink-0 flex-col items-center gap-3 text-center inert:opacity-0 motion-safe:transition-opacity motion-safe:duration-(--motion-fast) @min-[34rem]:gap-4 [@media(max-height:44rem)]:gap-3">
+      {/* Keep the panel still and covered controls out of the tab order while Apps is open. */}
+      <header inert={drawer.open} className="flex shrink-0 items-center justify-between gap-2 inert:opacity-0 motion-safe:transition-opacity motion-safe:duration-(--motion-fast) @min-[54rem]:-mx-5">
         {heading}
-        <div role="tablist" aria-label="Today" className="relative isolate grid max-w-full grid-cols-2">
+        <div role="tablist" aria-label="Today" className="relative isolate grid shrink-0 grid-cols-2 rounded-full bg-ink/8 p-0.75">
           <span aria-hidden="true"
-            className={`pointer-events-none absolute inset-y-1 start-0 -z-10 w-1/2 rounded-full bg-ink motion-safe:transition-transform motion-safe:duration-(--motion-base) motion-safe:ease-out ${tab === 'Schedule' ? 'translate-x-full' : ''}`} />
+            className={`pointer-events-none absolute inset-y-0.75 start-0.75 -z-10 w-[calc(50%-0.1875rem)] rounded-full bg-paper ring-1 ring-ink/5 [[data-theme=dark]_&]:bg-ink/15 motion-safe:transition-transform motion-safe:duration-(--motion-base) motion-safe:ease-out ${tab === 'Schedule' ? 'translate-x-full' : ''}`} />
           {tabs.map(name => <button type="button" role="tab" key={name} id={id + name}
             aria-controls={id} aria-selected={tab === name} tabIndex={tab === name ? 0 : -1}
-            className="flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3.5 text-chip font-semibold text-ink-muted hover:text-ink aria-selected:text-paper motion-safe:transition-colors motion-safe:duration-(--motion-fast) @min-[34rem]:px-4"
+            className="flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-chip font-semibold text-ink-muted hover:text-ink aria-selected:text-ink pointer-coarse:min-h-11 @max-[34rem]:[&>svg]:hidden @min-[34rem]:px-4"
             onClick={() => changeTab(name)} onKeyDown={event => {
               const { key } = event
               if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(key)) return
@@ -323,7 +346,7 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
           </button>)}
         </div>
       </header>
-      <div role="tabpanel" id={id} aria-labelledby={id + tab} className="mt-5 flex min-h-0 min-w-0 flex-1 flex-col gap-3 @min-[34rem]:mt-9 @min-[34rem]:gap-7 [@media(max-height:44rem)]:mt-4 [@media(max-height:44rem)]:gap-3">
+      <div role="tabpanel" id={id} aria-labelledby={id + tab} className="mt-4 flex min-h-0 min-w-0 flex-1 flex-col gap-3 @min-[34rem]:gap-5 [@media(max-height:44rem)]:mt-3 [@media(max-height:44rem)]:gap-3">
         {tab === 'Overview' ? <Overview morning={morning} open={open} /> :
           <DayAgenda onDrag={setBusy} morning={morning} disabled={disabled} change={change} openDetail={open} />}
         {footer}

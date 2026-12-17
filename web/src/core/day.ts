@@ -203,9 +203,9 @@ export function blankIntent(day: Day): Intent {
   }
 }
 
-export function dateName(date: string): string {
+export function dateName(date: string, style: 'long' | 'short' = 'long'): string {
   return new Intl.DateTimeFormat(undefined, {
-    timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric',
+    timeZone: 'UTC', weekday: style, month: style, day: 'numeric',
   }).format(new Date(date + 'T00:00:00Z'))
 }
 
