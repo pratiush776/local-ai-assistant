@@ -173,6 +173,7 @@ def _project(day: morning.Morning) -> str | None:
         "overnight": day.night_status,
         "mail_available_to_brief": day.mail_available,
         "brief": [],
+        "background_notes": [],
         "suggested_now": _activity(selected, findings.get(selected.id))
         if selected
         else None,
@@ -192,7 +193,12 @@ def _project(day: morning.Morning) -> str | None:
         include("schedule", _slot(item, day.at))
     for f in findings.values():
         if not f.personal and (not quiet or f.kind == "update"):
-            include("brief", _brief(f))
+            # Evidence for follow-ups isn't a new headline in the morning brief.
+            primary = f.initiative.surface == "brief" if f.initiative else not f.carried
+            if f.kind == "update" or (primary and f.record != "answer"):
+                include("brief", _brief(f))
+            else:
+                include("background_notes", _brief(f))
     for item in remaining[4:]:
         include("schedule", _slot(item, day.at))
     if not paused:

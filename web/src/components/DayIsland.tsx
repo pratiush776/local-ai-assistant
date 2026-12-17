@@ -13,25 +13,24 @@ import { FindingSources } from './FindingSources'
 import { CloseIcon, SendIcon } from './Icons'
 import { Island, IslandScroll } from './Island'
 import { Splash } from './Splash'
-import { DayControls, useDayIsland, TODAY_PLACE, dayPrompt, seen, promptKey, rememberPrompt, type DayReceipt } from './dayNotices'
+import { DayControls, useDayIsland, TODAY_PLACE, dayPrompt, seen, promptKey, rememberPrompt, type DayPanelState, type DayReceipt } from './dayNotices'
 
 type Change = (action: MorningAction, recover?: (current?: Morning | null) => boolean) => void
 
 const plain = 'min-h-11 cursor-pointer rounded-full px-2 text-row font-semibold hover:text-ink-muted disabled:cursor-default'
 const primary = 'min-h-11 cursor-pointer rounded-full bg-ink px-4 text-row font-semibold text-paper disabled:opacity-50'
 
-function Notices({ morning, receipt, change, suspended, disabled, onOffer, onView }: {
-  onView: (id: string) => void
-  onOffer: (id?: string) => void
-  morning: Morning; receipt: DayReceipt | null; change: Change; suspended: boolean; disabled: boolean
+function useNotice({ morning, receipt, change, suspended, disabled, onView }: {
+  onView: (request: { id: string; revision: number }) => void
+  morning?: Morning | null; receipt: DayReceipt | null; change: Change; suspended: boolean; disabled: boolean
 }) {
-  const key = promptKey(morning)
-  const [visited, setVisited] = useState<string | null>(() => seen(key) ? 'spent' : null)
+  const key = morning ? promptKey(morning) : ''
+  const [visited, setVisited] = useState<string | null>(() => key && seen(key) ? 'spent' : null)
   const [finished, setFinished] = useState<DayReceipt | null>(null)
-  const offer = dayPrompt(morning)
-  const note = receipt && receipt.revision === morning.revision && receipt !== finished &&
+  const offer = morning && dayPrompt(morning)
+  const note = morning && receipt && receipt.revision === morning.revision && receipt !== finished &&
     (!receipt.undo || morning.ideas.some(i => i.id === receipt.undo && i.scheduled_at)) ? receipt : null
-  const stamp = offer && morning.at + '/' + offer.id
+  const stamp = morning && offer && morning.at + '/' + offer.id
   const show = !!stamp && !suspended && !disabled && !note
   // Once seen, an interrupted prompt never queues up behind a newer task.
   if (visited && visited !== 'spent' && (!show || stamp !== visited)) setVisited('spent')
@@ -50,15 +49,10 @@ function Notices({ morning, receipt, change, suspended, disabled, onOffer, onVie
 
   // Only the visible prompt takes the suggestion's place. A spent or
   // suppressed nudge must never remove a card on a later visit.
-  const visibleId = morning.practical && show && visited !== 'spent' ? offer?.id : undefined
-  useLayoutEffect(() => {
-    if (!visibleId) return
-    onOffer(visibleId)
-    return () => onOffer(undefined)
-  }, [visibleId, onOffer])
-  if (suspended || (!note && (!show || !offer || visited === 'spent'))) return null
-  return (
-    <Compact label="Today">
+  if (!morning || suspended || (!note && (!show || !offer || visited === 'spent'))) return {}
+  return {
+    offeredId: morning.practical && !note ? offer?.id : undefined,
+    notice: (
       <div className="flex min-h-11 flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 py-1.5">
         <span role="status" className="text-row font-medium">
           {note ? note.message : (morning.minutes_free ?? 0) > 120
@@ -71,79 +65,81 @@ function Notices({ morning, receipt, change, suspended, disabled, onOffer, onVie
         ) : (
           <div className="flex flex-wrap items-center justify-center gap-1">
             {offer && morning.continuity && offer.id !== 'bridge'
-              ? <button type="button" className={primary} onClick={() => onView(offer.id)}>View</button>
+              ? <button type="button" className={primary} onClick={() => onView({ id: offer.id, revision: morning.revision })}>View</button>
               : <button type="button" className={primary} onClick={() => change('start')}>Start</button>}
             <button type="button" className={plain} onClick={() => change('later')}>Later</button>
             <button type="button" className={plain} onClick={() => change('quiet')}>Quiet today</button>
           </div>
         )}
       </div>
-    </Compact>
-  )
-}
-
-/** The host is positioned above the day. Only the visible island takes pointer input. */
-function Compact({ label, children }: { label: string; children: ReactNode }) {
-  const section = useRef<HTMLElement>(null)
-  return (
-    <div className="mx-auto w-full max-w-measure origin-top motion-safe:transition-[opacity,scale] motion-safe:duration-(--motion-base) starting:scale-95 starting:opacity-0 [&_.island-wrap]:static [&_.island-wrap]:[--island-cap:min(72dvh,100dvh_-_8rem)] [&_.island]:h-auto [&_.island-face]:flex-none [&_.island-content]:pb-0">
-      <Island ref={section} label={label} phase="open" folded={false} unfolding={false} fits>{children}</Island>
-    </div>
-  )
+    ),
+  }
 }
 
 /** A card keeps its selection in Today and renders into the same slot as
  * invitations and questions. No copy of the evidence lives in the Island.
  * A refresh that withdraws the selection also unmounts the whole panel. */
-export function DayPanel({ title, label, close, children }: {
-  title: string; label: 'Details' | 'Add to calendar'; close: () => void; children: ReactNode
+export function DayPanel({ title, label, close, back = false, children }: {
+  title: string; label: DayPanelState['label']; close: () => void; back?: boolean; children: ReactNode
 }) {
-  const { panelSlot, showPanel } = useDayIsland()
+  const { panelSlot, showPanel, setPanel, panelActive } = useDayIsland()
+  const standalone = useRef<HTMLElement>(null)
+  const source = useRef<Element | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
 
   useLayoutEffect(() => {
-    const source = document.activeElement
-    const panel = box.current!
+    source.current = document.activeElement
     showPanel?.()
-    const focus = () => heading.current?.focus({ preventScroll: true })
-    // A time picker can also open from a day with a question in the slot.
-    const frame = panel.closest('[hidden]') ? requestAnimationFrame(focus) : undefined
-    if (frame === undefined) focus()
+    setPanel?.({ label })
+    return () => setPanel?.(null)
+  }, [label, setPanel, showPanel])
+
+  useLayoutEffect(() => {
+    const panel = box.current
     return () => {
-      if (frame !== undefined) cancelAnimationFrame(frame)
       // A tab, a different card, or a full app can already own focus.
-      if (panel.contains(document.activeElement) && source instanceof HTMLElement) {
-        source.focus({ preventScroll: true })
+      if (panel?.contains(document.activeElement) && source.current instanceof HTMLElement) {
+        source.current.focus({ preventScroll: true })
       }
     }
-  }, [panelSlot, showPanel])
+  }, [panelSlot])
+
+  useLayoutEffect(() => {
+    if (panelActive) heading.current?.focus({ preventScroll: true })
+  }, [panelActive, panelSlot])
+
+  function dismiss() {
+    if (back || !setPanel) return close()
+    // A closing Island is inert. Give focus back before the fold starts.
+    if (source.current instanceof HTMLElement) source.current.focus({ preventScroll: true })
+    setPanel({ label, dismiss: close })
+  }
 
   const panel = (
-    <Compact label={label}>
-      <div ref={box} className="flex min-h-0 flex-col wrap-anywhere"
-        onKeyDown={event => {
-          if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
-            event.stopPropagation()
-            close()
-          }
-        }}>
-        <div className="flex shrink-0 items-start gap-3 px-5 pt-4 pb-2 @min-[26rem]:px-6 @min-[26rem]:pt-5">
-          <h2 tabIndex={-1} ref={heading} className="focus:outline-none max-h-[20dvh] min-w-0 flex-1 overflow-y-auto overscroll-contain text-balance font-display text-panel-title">{title}</h2>
-          <button type="button" aria-label={label === 'Details' ? 'Close details' : 'Close time picker'}
-            className="-me-2 -mt-2 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-tint" onClick={close}>
-            <CloseIcon />
-          </button>
-        </div>
-        <IslandScroll className="overscroll-contain">
-          <div className="grid min-w-0 gap-4 px-5 pb-4 text-message text-pretty @min-[26rem]:px-6 @min-[26rem]:pb-5">
-            {children}
-          </div>
-        </IslandScroll>
+    <div ref={box} className="flex min-h-0 flex-col wrap-anywhere"
+      onKeyDown={event => {
+        if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+          event.stopPropagation()
+          dismiss()
+        }
+      }}>
+      <div className="flex shrink-0 items-start gap-3 px-5 pt-4 pb-2 @min-[26rem]:px-6 @min-[26rem]:pt-5">
+        <h2 tabIndex={-1} ref={heading} className="focus:outline-none max-h-[20dvh] min-w-0 flex-1 overflow-y-auto overscroll-contain text-balance font-display text-panel-title">{title}</h2>
+        <button type="button" aria-label={label === 'Details' ? 'Close details' : 'Close time picker'}
+          className="-me-2 -mt-2 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-tint" onClick={dismiss}>
+          <CloseIcon />
+        </button>
       </div>
-    </Compact>
+      <IslandScroll className="overscroll-contain">
+        <div className="grid min-w-0 gap-4 px-5 pb-4 text-message text-pretty @min-[26rem]:px-6 @min-[26rem]:pb-5">
+          {children}
+        </div>
+      </IslandScroll>
+    </div>
   )
-  return panelSlot ? createPortal(panel, panelSlot) : panel
+  if (setPanel) return panelSlot && createPortal(panel, panelSlot)
+  return <Island ref={standalone} label={label} phase="open" folded={false} unfolding={false} fits>{panel}</Island>
 }
 
 const findingKey = (finding: Finding, revision: number) =>
@@ -282,47 +278,47 @@ function FindingChat({ finding, morning, close, disabled, active, change }: {
   }
 
   return (
-    <Compact label="Ask Splash">
-      <div className="flex min-h-0 w-measure max-w-full flex-col px-4 py-3 wrap-anywhere"
-        onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) close() }}>
-        <div className="flex shrink-0 items-center justify-between gap-2">
-          <h2 className="font-display text-title">Ask Splash</h2>
-          <button className={plain} type="button" aria-label="Close question" onClick={close}><CloseIcon /></button>
-        </div>
-        {gap && <div className="flex shrink-0 items-baseline justify-between gap-2 text-row">
-            <p className="font-semibold">{gap}</p>
-            <button className={plain + ' shrink-0'} type="button" disabled={pending || disabled}
-              onClick={() => change({ action: 'skip_gap', ...reply })}>Not yet</button>
-        </div>}
-        {timing && <p className="font-semibold">{timing}</p>}
-        <div ref={feed} className="max-h-[26dvh] min-h-0 overflow-y-auto overscroll-contain text-row">
-          {timing ? <p className="text-meta text-ink-muted">Reply with a time today, such as 11:30 AM, to recheck both options.</p>
-            : gap ? turns.length === 0 && <p className="text-meta text-ink-muted">Reply with a score like 7/10 to use it in this comparison, or ask a question.</p>
-            : <p className="text-ink-muted">{finding.summary}</p>}
-          <FindingChatLog turns={turns} record={finding.record} corrected={!!finding.correction} />
-          {!pending && !error && !draft.trim() && <KeepReport turns={turns} finding={finding} disabled={!active || disabled} change={keep} />}
-          {pending && <p role="status">Checking…</p>}
-          {error && <p role="alert">{error}</p>}
-        </div>
-        <form className="mt-3 flex shrink-0 items-center gap-2 rounded-panel bg-tint p-1.5 ps-3"
-          onSubmit={e => { e.preventDefault(); void send() }}>
-          <textarea id={active ? 'day-question' : undefined} ref={field} rows={1} maxLength={500} aria-label="Ask about this finding"
-            placeholder={gap || timing ? 'Reply or ask Splash…' : finding.record ? 'Ask about the note or share an update…' : finding.practice ? 'Tell me how it went or ask a question…' : 'Ask about this finding…'} value={draft} readOnly={pending || disabled}
-            className="max-h-24 min-w-0 flex-1 resize-none text-message field-sizing-content placeholder:text-ink-muted"
-            onChange={e => setDraft(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                void send()
-              }
-            }} />
-          <button type="submit" className={primary} aria-label="Send question"
-            disabled={disabled || pending || !draft.trim()}><SendIcon /></button>
-        </form>
+    <div className="flex min-h-0 w-measure max-w-full flex-col px-4 py-3 wrap-anywhere"
+      onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) close() }}>
+      <div className="flex shrink-0 items-center justify-between gap-2">
+        <h2 className="font-display text-title">Ask Splash</h2>
+        <button className={plain} type="button" aria-label="Close question" onClick={close}><CloseIcon /></button>
       </div>
-    </Compact>
+      {gap && <div className="flex shrink-0 items-baseline justify-between gap-2 text-row">
+          <p className="font-semibold">{gap}</p>
+          <button className={plain + ' shrink-0'} type="button" disabled={pending || disabled}
+            onClick={() => change({ action: 'skip_gap', ...reply })}>Not yet</button>
+      </div>}
+      {timing && <p className="font-semibold">{timing}</p>}
+      <div ref={feed} className="max-h-[26dvh] min-h-0 overflow-y-auto overscroll-contain text-row">
+        {timing ? <p className="text-meta text-ink-muted">Reply with a time today, such as 11:30 AM, to recheck both options.</p>
+          : gap ? turns.length === 0 && <p className="text-meta text-ink-muted">Reply with a score like 7/10 to use it in this comparison, or ask a question.</p>
+          : <p className="text-ink-muted">{finding.summary}</p>}
+        <FindingChatLog turns={turns} record={finding.record} corrected={!!finding.correction} />
+        {!pending && !error && !draft.trim() && <KeepReport turns={turns} finding={finding} disabled={!active || disabled} change={keep} />}
+        {pending && <p role="status">Checking…</p>}
+        {error && <p role="alert">{error}</p>}
+      </div>
+      <form className="mt-3 flex shrink-0 items-center gap-2 rounded-panel bg-tint p-1.5 ps-3"
+        onSubmit={e => { e.preventDefault(); void send() }}>
+        <textarea id={active ? 'day-question' : undefined} ref={field} rows={1} maxLength={500} aria-label="Ask about this finding"
+          placeholder={gap || timing ? 'Reply or ask Splash…' : finding.record ? 'Ask about the note or share an update…' : finding.practice ? 'Tell me how it went or ask a question…' : 'Ask about this finding…'} value={draft} readOnly={pending || disabled}
+          className="max-h-24 min-w-0 flex-1 resize-none text-message field-sizing-content placeholder:text-ink-muted"
+          onChange={e => setDraft(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              void send()
+            }
+          }} />
+        <button type="submit" className={primary} aria-label="Send question"
+          disabled={disabled || pending || !draft.trim()}><SendIcon /></button>
+      </form>
+    </div>
   )
 }
+
+const TODAY_PANEL = { app: 'today' } as const
 
 export function DayIsland({ morning, receipt, disabled, unavailable, change, children }: {
   morning?: Morning | null; receipt: DayReceipt | null; disabled: boolean; unavailable?: boolean
@@ -334,18 +330,37 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
   const screen = useRef<(() => Screen | null) | null>(null)
   const opener = useRef<HTMLElement | null>(null)
   const returning = useRef(false)
-  const app = useIsland(look, home)
-  const away = app.phase !== 'closed'
-  const covered = away || !!unavailable
   const [busy, setBusy] = useState(false)
   const [viewRequest, setViewRequest] = useState<{ id: string; revision: number }>()
-  const [offeredId, setOfferedId] = useState<string>()
   const [dockSlot, setDockSlot] = useState<HTMLDivElement | null>(null)
   const [panelSlot, setPanelSlot] = useState<HTMLDivElement | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
-  const showPanel = useCallback(() => setSelected(null), [])
+  const [panel, setPanel] = useState<DayPanelState | null>(null)
+  const showPanel = useCallback(() => {
+    setSelected(null)
+    setPanel(current => current?.dismiss ? { label: current.label } : current)
+  }, [])
   const [opened, setOpened] = useState<string[]>([])
   const topic = morning?.findings?.find(f => findingKey(f, morning.revision) === selected)
+  const { notice, offeredId } = useNotice({
+    morning, receipt, change, disabled, onView: setViewRequest,
+    suspended: busy || !!topic || !!panel || !!look || !!unavailable,
+  })
+
+  // One surface grows from Splash. Changing between the day and an app uses
+  // the same fold as switching apps. A day panel stays mounted under the app.
+  const day = !unavailable && (topic || (panel && !panel.dismiss) || notice)
+  const { island, phase, shown, folded, unfolding } = useIsland(look ?? (day ? TODAY_PANEL : null), home)
+  const away = phase !== 'closed'
+  const app = !away || shown?.app === 'today' ? null : shown
+  const covered = !!look || !!app || !!unavailable
+  const active = !covered && phase === 'open'
+
+  // Only an explicit close waits for the fade. Revoked evidence and changed
+  // selections unmount immediately, as they do without an animation.
+  useLayoutEffect(() => {
+    if (!away || covered) panel?.dismiss?.()
+  }, [away, covered, panel])
   const ask = (finding: Finding, trigger?: HTMLElement) => {
     if (!morning) return
     opener.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
@@ -368,7 +383,10 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
   }, [selected])
 
   return (
-    <DayControls.Provider value={{ ask, recordChatOpen: !!topic?.record, setBusy, offeredId, viewRequest, dockSlot, panelSlot, showPanel }}>
+    <DayControls.Provider value={{
+      ask, recordChatOpen: !!topic?.record, setBusy, offeredId, viewRequest, dockSlot, panelSlot, showPanel,
+      setPanel, panelActive: active && !topic,
+    }}>
       {morning?.practical && <div ref={setDockSlot} inert={covered} hidden={covered}
         className="absolute end-[calc(var(--spacing-side)+3.25rem)] top-4 z-15 wide:end-1 wide:top-0" />}
       {/* The resting face alone reserves space. Notices, details and the composer
@@ -377,31 +395,30 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
         <div className="absolute start-1/2 top-0 z-0 -translate-x-1/2 [&_.splash]:static">
           <Splash ref={home} place="home" away={away} working={false} fieldId="day-question" />
         </div>
-        <div data-day-overlay="" className={`pointer-events-none absolute inset-x-0 top-0 px-2 wide:px-24 ${covered ? 'invisible' : ''}`} hidden={unavailable}>
-          <Notices key={promptKey(morning)} morning={morning} receipt={receipt} onOffer={setOfferedId}
-            onView={id => setViewRequest({ id, revision: morning.revision })}
-            disabled={disabled} change={change} suspended={busy || !!topic || covered} />
-          <div ref={setPanelSlot} hidden={!!topic} />
-          {morning.findings?.map(finding => {
-            const key = findingKey(finding, morning.revision)
-            // Closing a record ends that conversation. Never replay a report
-            // from a stale day or from another version of the evidence.
-            if (finding.record ? key !== selected || unavailable : !opened.includes(key)) return null
-            return <div key={key} hidden={key !== selected}>
-              <FindingChat finding={finding} morning={morning} change={change} active={key === selected && !covered}
-                disabled={disabled} close={close} />
-            </div>
-          })}
-        </div>
       </div>}
-      {children}
-      {away && app.shown && (
-        <Island ref={app.island} phase={app.phase} unfolding={app.unfolding} folded={app.folded}
-          label={appName(app.shown.app)} fits={fitsContent(app.shown.app)}>
-          <ChatApp place={TODAY_PLACE} threadId={null} look={app.shown} island={app.island}
-            phase={app.phase} screenRef={screen} />
-        </Island>
+      {(away || opened.length > 0) && (
+        <div data-day-overlay="" className="pointer-events-none absolute inset-0 top-[4.75rem] z-20 wide:top-0" hidden={!away}>
+          <Island ref={island} phase={phase} unfolding={unfolding} folded={folded}
+            label={app ? appName(app.app) : topic ? 'Ask Splash' : panel?.label ?? 'Today'}
+            fits={!app || fitsContent(app.app)} day={!app}>
+            {app && <ChatApp place={TODAY_PLACE} threadId={null} look={app} island={island}
+              phase={phase} screenRef={screen} />}
+            {!app && notice}
+            <div ref={setPanelSlot} hidden={!!app || !!topic || unavailable} className="flex min-h-0 flex-col" />
+            {morning?.findings?.map(finding => {
+              const key = findingKey(finding, morning.revision)
+              // Closing a record ends that conversation. Never replay a report
+              // from a stale day or from another version of the evidence.
+              if (finding.record ? key !== selected || unavailable : !opened.includes(key)) return null
+              return <div key={key} hidden={!!app || key !== selected || unavailable} className="flex min-h-0 flex-col">
+                <FindingChat finding={finding} morning={morning} change={change} active={key === selected && active}
+                  disabled={disabled} close={close} />
+              </div>
+            })}
+          </Island>
+        </div>
       )}
+      {children}
     </DayControls.Provider>
   )
 }

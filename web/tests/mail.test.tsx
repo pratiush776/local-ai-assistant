@@ -355,6 +355,13 @@ describe('the island', () => {
     expect(islandAfter(unfolding, unread)).toEqual({ ...unfolding, shown: unread })
   })
 
+  it('keeps Today visible until the fold, and reverses a closing panel in place', () => {
+    const day = { app: 'today' } as const
+    const open = arrivedIsland<Look | typeof day>(day)
+    expect(islandAfter(open, mailLook)).toEqual({ ...open, phase: 'pill' })
+    expect(islandAfter(islandAfter(open, null), day)).toEqual(open)
+  })
+
   it('folds into the pill for another app, still drawing the one leaving, and draws the newest once folded', () => {
     expect(islandAfter(state('open', mailLook), reminders)).toEqual(state('pill', mailLook))
     // From the middle of opening out of a pill, too.
@@ -455,6 +462,8 @@ describe('the island', () => {
   it('has one size rule: laid out at the cap, shown as high as its content, held between a floor and the cap', () => {
     expect(rule('.island-wrap')).toContain('--island-cap: min(62dvh, 100dvh - 14rem);')
     expect(rule('.island-wrap')).toContain('--island-floor: 20rem;')
+    expect(rule('.island-wrap')).toContain('--island-inset: 0rem;')
+    expect(rule('.island-wrap[data-day] .island-face')).toContain('padding-inline: var(--island-inset);')
     expect(rule('.island-wrap')).toContain('--island-tall: min(80dvh, 100dvh - 9rem);')
     // A Knowledge page (it carries its trail) takes the taller cap, and is laid out at it;
     // every other app is laid out at its own cap, so nothing of it lies under the clip.
@@ -470,10 +479,10 @@ describe('the island', () => {
     expect(rule('.island-content')).toContain('min-height: min(var(--island-floor), var(--island-cap));')
     expect(rule('.island-content')).toContain('max-height: min(100%, var(--island-cap));')
     expect(rule(".island-wrap[data-phase='open'] .island")).toContain(
-      'clip-path: inset(0 0 calc(100% - var(--island-h, 100%)) round 1.75rem);',
+      'clip-path: inset(0 var(--island-inset) calc(100% - var(--island-h, 100%)) round 1.75rem);',
     )
     expect(rule(".island-wrap[data-phase='open'] .island-face")).toContain(
-      'clip-path: inset(1px 1px calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));',
+      'clip-path: inset(1px calc(var(--island-inset) + 1px) calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));',
     )
   })
 
@@ -593,7 +602,7 @@ describe('Splash', () => {
     expect(reduced).toMatch(/\.island \{\s*transform: none !important;/)
     // Switching app it keeps its size, and the app fades out while Splash's eyes show, still.
     expect(reduced).toMatch(
-      /\.island-wrap\[data-phase='pill'\] \.island \{\s*clip-path: inset\(0 0 calc\(100% - var\(--island-h, 100%\)\) round 1\.75rem\);/,
+      /\.island-wrap\[data-phase='pill'\] \.island \{\s*clip-path: inset\(0 var\(--island-inset\) calc\(100% - var\(--island-h, 100%\)\) round 1\.75rem\);/,
     )
     expect(reduced).toMatch(/\.island-wrap\[data-phase='pill'\] \.island-content \{\s*opacity: 0;/)
     expect(reduced).toMatch(/\.island-wrap\[data-phase='pill'\] \.splash-eye,[^{]*\{\s*animation: none;/)

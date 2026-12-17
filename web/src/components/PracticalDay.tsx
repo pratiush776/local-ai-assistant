@@ -17,6 +17,12 @@ function isEventUpdate(finding: Finding, event: MorningItem) {
 }
 
 function summaryLine(item: Finding) {
+  // The second half of a saved answer is a verbatim source excerpt. Keep
+  // that in the Island where the speaker, source and date are visible.
+  if (item.record === 'answer') {
+    const topic = item.summary.split(' · ')[0]
+    return <>{topic} <span className="text-row text-ink-muted">· {item.correction ? 'Your update' : item.sources[1]?.title || 'Saved note'}</span></>
+  }
   const at = item.logistics?.last_start
   if (!at) return item.summary
   const stamp = clock(at.slice(11, 16))
@@ -44,31 +50,69 @@ function quietBrief(morning: Morning) {
   return 'No new changes to today’s commitments.'
 }
 
-function Brief({ morning, next, open }: { morning: Morning; next?: MorningItem; open: Open }) {
+function laterLine(item: MorningItem, previous: MorningItem, afterNext: boolean, at: string) {
+  const start = <Time at={item.start} />
+  // Compare wall times on the same calendar date, independent of browser
+  // time zone. This is a gap between two times, not a promise of free time.
+  const end = previous.end
+  const gap = end && item.start.slice(0, 10) === end.slice(0, 10)
+    ? (Date.parse(item.start + 'Z') - Date.parse(end + 'Z')) / 60000 : 0
+  const interval = gap > 0 && gap <= 120 && Number.isInteger(gap)
+    ? gap + (gap === 1 ? ' minute' : ' minutes') : null
+  const before = afterNext ? (previous.start <= at ? 'your current event' : 'your next event') : previous.title
+  if (item.kind === 'reminder') {
+    return <><strong className="font-semibold">{item.title}</strong> is set for {start}
+      {interval && <>, {interval} after {before} ends</>}.</>
+  }
+  const place = item.update?.location || item.location
+  if (interval && !item.leave_at) {
+    return <>{item.title} starts at {start}, {interval} after {before} ends.</>
+  }
+  return <>{item.title}{place && <> at {place}</>}
+    {item.end && item.end.slice(0, 10) === item.start.slice(0, 10)
+      ? <> runs from {start} to <Time at={item.end} />.</>
+      : <> starts at {start}.</>}
+    {item.leave_at && item.leave_at > at && <> Leave by <Time at={item.leave_at} />.</>}</>
+}
+
+function Brief({ morning, remaining, open }: { morning: Morning; remaining: MorningItem[]; open: Open }) {
   const { night_status: status, at } = morning
+  const [next] = remaining
   // A prepared activity already has a home and its own evidence in details.
   const findings = (morning.findings ?? []).filter(item => item.kind !== 'personal' && item.expires_at > at)
   const quiet = morning.brief_quiet || morning.phase === 'quiet'
-  const priority = (item: Finding) => item.kind === 'update' || (!quiet && item.initiative?.surface === 'brief')
+  const priority = (item: Finding) => item.kind === 'update' || (!quiet && item.record !== 'answer' &&
+    (item.initiative ? item.initiative.surface === 'brief' : !item.carried))
   const first = findings.filter(priority)
   const context = findings.filter(item => !priority(item))
-  const fold = quiet || status === 'missed'
-  const visible = fold ? first : [...first, ...context]
+  // Changes and decisions lead. Only round out a sparse brief with today's
+  // later commitments. The first one already has its own card below.
+  type Row = { entry: Finding | MorningItem; line: ReactNode }
+  function findingRow(item: Finding): Row {
+    // The destination belongs on the next event card. Explain what changed here.
+    if (!next?.location || !isEventUpdate(item, next)) return { entry: item, line: summaryLine(item) }
+    return { entry: next, line: <>
+      {next.start <= at ? 'Your current event' : 'Your next event'} changed rooms.
+      {next.leave_at && next.leave_at >= at && <> <strong className="inline-block font-semibold">Leave by <Time at={next.leave_at} />.</strong></>}
+    </> }
+  }
+  const visible = first.map(findingRow)
+  if (!quiet && status === 'ready' && first.length < 2) {
+    for (let i = 1; i < remaining.length && visible.length < 3; i++) {
+      const item = remaining[i]
+      if (item.start <= at || first.some(f => isEventUpdate(f, item))) continue
+      visible.push({ entry: item, line: laterLine(item, remaining[i - 1], i === 1, at) })
+    }
+  }
   const heading = at.slice(11, 16) < '12:00' ? 'Morning brief' : 'Day brief'
-  function bullets(items: Finding[]) {
-    return <ul>{items.map(item => {
-      // The destination belongs on the next event card. Explain what changed here.
-      const moved = next && next.location && isEventUpdate(item, next)
+  function rows(items: Row[]) {
+    return <ul>{items.map(({ entry, line }) => {
       return (
-        <li key={item.id}>
-          <button type="button" onClick={() => open(moved ? next : item)}
+        <li key={entryKey(entry)}>
+          <button type="button" onClick={() => open(entry)}
             className="group flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-row py-2 pe-1 text-start text-message hover:bg-paper focus-visible:-outline-offset-2 @min-[34rem]:gap-3 @min-[34rem]:py-2.5 @min-[34rem]:text-body">
-            <span aria-hidden="true" className="ms-1 mt-2.5 size-1.5 shrink-0 rounded-full bg-ink-muted" />
-            <span className="min-w-0 max-w-measure flex-1 text-pretty">
-              {moved ? <>
-                {next.start <= at ? 'Your current event' : 'Your next event'} changed rooms.
-                {next.leave_at && next.leave_at >= at && <> <span className="inline-block max-w-full font-semibold [&_time]:whitespace-nowrap">Leave by <Time at={next.leave_at} />.</span></>}
-              </> : summaryLine(item)}
+            <span className="min-w-0 max-w-measure flex-1 text-pretty [&_time]:whitespace-nowrap [&_time]:font-semibold">
+              {line}
             </span>
             <span className="ms-auto mt-1 shrink-0 text-ink-muted transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
           </button>
@@ -83,17 +127,17 @@ function Brief({ morning, next, open }: { morning: Morning; next?: MorningItem; 
       <div className="min-h-0 overflow-y-auto">
         {status === 'missed' && <p className="py-1 text-row">I missed last night’s check. Here’s what I can still verify.</p>}
         {status === 'partial' && <p className="py-1 text-row">I couldn’t finish every check. Here’s what I verified.</p>}
+        {visible.length ? rows(visible) : status === 'ready' && (morning.continuity || morning.mail_available) && <p className="py-1 text-row text-ink-muted">{quietBrief(morning)}</p>}
         {!morning.mail_available && status !== 'missed' && (
-          <p className="py-1 text-row">I checked your calendar and reminders. I didn’t check Mail overnight.</p>
+          <p className="py-1 text-chip text-ink-muted">I didn’t check Mail overnight.</p>
         )}
-        {visible.length ? bullets(visible) : status === 'ready' && morning.mail_available && <p className="py-1 text-row text-ink-muted">{quietBrief(morning)}</p>}
-        {fold && context.length > 0 && <details className="group/more" onToggle={e => {
+        {context.length > 0 && <details className="group/more" onToggle={e => {
           if (e.currentTarget.open) e.currentTarget.querySelector('li')?.scrollIntoView({ block: 'nearest' })
         }}>
           <summary className="flex min-h-11 w-fit cursor-pointer items-center gap-2 rounded-row text-chip font-semibold text-ink-muted hover:text-ink focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
             More to explore ({context.length}) <span className="group-open/more:rotate-180"><ChevronIcon /></span>
           </summary>
-          {bullets(context)}
+          {rows(context.map(findingRow))}
         </details>}
       </div>
     </section>
@@ -154,14 +198,15 @@ function currentIdea(morning: Morning) {
 function Overview({ morning, open }: { morning: Morning; open: Open }) {
   const { offeredId } = useDayIsland()
   const { at, phase, exercise } = morning
-  const next = commitments(morning)[0]
+  const remaining = commitments(morning)
+  const next = remaining[0]
   const scheduled = morning.ideas.find(i => i.id === next?.idea_id)
   const paused = phase === 'paused'
   const candidate = currentIdea(morning)
   const available = candidate && opening(morning, candidate)
   const suggested = candidate?.id === offeredId || (next && !available) ? undefined : candidate
   return <>
-    <Brief morning={morning} next={next} open={open} />
+    <Brief morning={morning} remaining={remaining} open={open} />
     {(next || suggested) && <div className="grid min-w-0 shrink-0 gap-3 @min-[36rem]:gap-4">
       {suggested && <Card label={paused ? 'Paused' : 'Suggested'} icon="clock"
         entry={suggested} available={available} timing={<>{suggested.minutes} min</>} open={open}

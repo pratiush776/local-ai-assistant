@@ -136,7 +136,8 @@ export function ActivityDetail({ idea, morning, change, pick, actions }: {
 }) {
   const [started, setStarted] = useState(false)
   const study = idea.id === 'bridge'
-  const timing = morning.findings?.find(f => f.idea_id === idea.id)?.personal?.timing
+  const personal = morning.findings?.find(f => f.idea_id === idea.id)?.personal
+  const timing = personal?.timing
   const paused = study && morning.phase === 'paused'
   if (idea.completed) return <><p>Completed today.</p><div className="mt-3 flex flex-wrap items-center gap-2">{actions}</div></>
   const steps = study && !idea.steps.length
@@ -144,7 +145,7 @@ export function ActivityDetail({ idea, morning, change, pick, actions }: {
     : idea.steps
   return (
     <>
-      <p>{idea.reason}</p>
+      <p>{personal?.rationale || idea.reason}</p>
       {steps.length > 0 && <>
         <h3 className="mt-4 text-row font-semibold">Plan</h3>
         <ol aria-label="Plan" className="mt-2 list-decimal space-y-2 ps-5">

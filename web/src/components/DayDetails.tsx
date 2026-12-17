@@ -119,7 +119,7 @@ export function DayDetails({ entry, update, morning, change, close, pick }: {
     setEditing(false)
   }
   if (event && editing) return (
-    <DayPanel label="Details" title={event.kind === 'reminder' ? 'Edit reminder' : 'Edit calendar entry'} close={cancelEdit}>
+    <DayPanel label="Details" title={event.kind === 'reminder' ? 'Edit reminder' : 'Edit calendar entry'} close={cancelEdit} back>
       <div ref={form}>
         <EditScheduleItem item={event} morning={morning} change={change} cancel={cancelEdit} />
       </div>

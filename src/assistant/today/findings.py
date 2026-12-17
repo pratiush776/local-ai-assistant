@@ -90,6 +90,8 @@ class Logistics(Record):
 
 
 class Personal(Record):
+    # Short calendar context for the activity card, derived alongside timing.
+    occasion: str = Field(default="", exclude=True)
     rationale: str = ""
     timing: str = ""
     title: str

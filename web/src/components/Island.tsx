@@ -13,6 +13,8 @@ interface Props {
   label: string
   /** The app is as high as its own content, with no floor (`fitsContent`: the Clock). */
   fits?: boolean
+  /** Today's details and questions keep a readable line length and a taller cap. */
+  day?: boolean
   /**
    * On the new-chat screen, where the Splash in sight is the one beside the greeting: the
    * island changes colour while that one is out of sight (index.css).
@@ -36,7 +38,7 @@ interface Props {
  * droplets). It is placed against the screen beside the chats panel (Shell), so it covers
  * the top bar too. Off (inert) unless it is open.
  */
-export function Island({ ref, phase, unfolding, folded, label, fits = false, welcome = false, children }: Props) {
+export function Island({ ref, phase, unfolding, folded, label, fits = false, day = false, welcome = false, children }: Props) {
   const content = useRef<HTMLDivElement>(null)
   useIslandHeight(ref, content)
   const grown = useGrown(ref, phase)
@@ -56,6 +58,7 @@ export function Island({ ref, phase, unfolding, folded, label, fits = false, wel
       data-cheer={cheering ? '' : undefined}
       data-welcome={welcome ? '' : undefined}
       data-fits={fits ? '' : undefined}
+      data-day={day ? '' : undefined}
       inert={phase !== 'open'}
     >
       <section ref={ref} aria-label={`Splash island: ${label}`} className="island">

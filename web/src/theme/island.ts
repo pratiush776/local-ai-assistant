@@ -31,14 +31,17 @@ export const ISLAND_TITLE = '[data-island-title]'
  */
 export const IslandCheer = createContext<() => void>(() => {})
 
+/** A Today panel shares the island's motion without becoming an app in the chat's history. */
+type IslandView = { app: string }
+
 /** The island as drawn. */
-export interface IslandState {
+export interface IslandState<View extends IslandView = Look> {
   phase: IslandPhase
   /**
    * The look it draws: the place's, except that the app leaving is drawn until the pill
    * has folded over it; closed or closing, the last one it drew.
    */
-  shown: Look | null
+  shown: View | null
   /**
    * In the pill: it has folded, and draws the newest look from then on, out of sight; the
    * next app opens out of it once the pill has held its beat.
@@ -49,7 +52,7 @@ export interface IslandState {
 }
 
 /** The island as it is drawn on arriving in a place: open with its look, or closed. */
-export function arrivedIsland(view: Look | null): IslandState {
+export function arrivedIsland<View extends IslandView>(view: View | null): IslandState<View> {
   return { phase: view ? 'open' : 'closed', shown: view, folded: false, unfolding: false }
 }
 
@@ -61,7 +64,7 @@ export function arrivedIsland(view: Look | null): IslandState {
  * it opens out of the pill once the pill has held its beat (`useIsland`). A look of the
  * same app is drawn in place.
  */
-export function islandAfter(state: IslandState, view: Look | null): IslandState {
+export function islandAfter<View extends IslandView>(state: IslandState<View>, view: View | null): IslandState<View> {
   const settled = { folded: false, unfolding: false }
   if (view === null) {
     const home = state.phase === 'closed' || state.phase === 'home'
@@ -94,10 +97,10 @@ export function islandAfter(state: IslandState, view: Look | null): IslandState 
  * (index.css), so a change of mind turns them back from where they are. `island` is for
  * the island's section.
  */
-export function useIsland(
-  view: Look | null,
+export function useIsland<View extends IslandView>(
+  view: View | null,
   splash: RefObject<HTMLElement | null>,
-): IslandState & { island: RefObject<HTMLElement | null> } {
+): IslandState<View> & { island: RefObject<HTMLElement | null> } {
   const island = useRef<HTMLElement>(null)
   const [state, setState] = useState(() => arrivedIsland(view))
   const [was, setWas] = useState(view)

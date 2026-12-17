@@ -701,6 +701,7 @@
     --island-tall: min(80dvh, 100dvh - 9rem);
     --island-cap: min(62dvh, 100dvh - 14rem);
     --island-floor: 20rem;
+    --island-inset: 0rem;
     /* Splash's own colours, the page's (taken here, outside the island's set). */
     --home-paper: var(--color-paper);
     --home-rule: var(--color-rule);
@@ -720,6 +721,23 @@
   }
   .island-wrap[data-fits] {
     --island-floor: 0rem;
+  }
+  /* Keep the same box under the clip while switching between Today and
+     an app. Narrow the reading area and leave room for the demo controls. */
+  .island-wrap[data-day] {
+    --island-cap: min(72dvh, 100dvh - 8rem);
+    --island-inset: max(0rem, 50% - var(--container-measure) / 2);
+  }
+  @media (width >= 56rem) {
+    .island-wrap[data-day] {
+      --island-inset: 5rem;
+    }
+  }
+  .island-wrap[data-day] .island-face {
+    padding-inline: var(--island-inset);
+  }
+  .island-wrap[data-day] .island-content {
+    padding-bottom: 0;
   }
   .island-wrap:has([data-island-tall]) {
     --island-cap: var(--island-tall);
@@ -832,7 +850,7 @@
       scale 300ms var(--ease-out);
   }
   .island-wrap[data-phase='open'] .island {
-    clip-path: inset(0 0 calc(100% - var(--island-h, 100%)) round 1.75rem);
+    clip-path: inset(0 var(--island-inset) calc(100% - var(--island-h, 100%)) round 1.75rem);
     pointer-events: auto;
     transition:
       clip-path var(--motion-island-open) var(--ease-in-out-expo),
@@ -840,7 +858,7 @@
       background-color var(--island-own-colour);
   }
   .island-wrap[data-phase='open'] .island-face {
-    clip-path: inset(1px 1px calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));
+    clip-path: inset(1px calc(var(--island-inset) + 1px) calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));
     transition:
       clip-path var(--motion-island-open) var(--ease-in-out-expo),
       background-color var(--island-own-colour);
@@ -1058,12 +1076,12 @@
     .island,
     .island-wrap[data-phase='open'] .island,
     .island-wrap[data-phase='pill'] .island {
-      clip-path: inset(0 0 calc(100% - var(--island-h, 100%)) round 1.75rem);
+      clip-path: inset(0 var(--island-inset) calc(100% - var(--island-h, 100%)) round 1.75rem);
     }
     .island-face,
     .island-wrap[data-phase='open'] .island-face,
     .island-wrap[data-phase='pill'] .island-face {
-      clip-path: inset(1px 1px calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));
+      clip-path: inset(1px calc(var(--island-inset) + 1px) calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));
     }
     .island-wrap[data-phase='open'] .island,
     .island-wrap[data-phase='pill'] .island {

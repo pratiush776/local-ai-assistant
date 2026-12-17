@@ -368,14 +368,16 @@ def _project_one(
         free=facts["minutes_free"],
         items=facts["items"],
     )
+    occasion = ""
     if "occasion" in goal and not booked:
-        timing += (
-            " "
-            + goal["occasion"]["title"]
-            + " starts "
-            + until.strftime("%A at %I:%M %p").replace(" 0", " ")
-            + "."
-        )
+        # Only an unambiguous live match is an occasion. Other expiry times
+        # can simply be the boundary of the evidence we have permission to use.
+        title = goal["occasion"]["title"]
+        clock = until.strftime("%I:%M %p").lstrip("0")
+        days = (until.date() - at.date()).days
+        when = "today" if days == 0 else "tomorrow" if days == 1 else f"on {until:%A}"
+        occasion = f"{title} starts {when} at {clock}."
+        timing += f" {title} starts {until:%A} at {clock}."
     elif scoped and not booked and "quote" not in goal:
         timing += (
             " This option is available until "
@@ -383,6 +385,7 @@ def _project_one(
             + "."
         )
     plan = Personal(
+        occasion=occasion,
         title=heading,
         minutes=minutes,
         material=example,

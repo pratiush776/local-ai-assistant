@@ -35,7 +35,8 @@ def test_current_proposal_reason_and_updated_opening(owner):
     assert view["free_minutes"] == 97
     assert view["schedule"][0]["start"].endswith("10:25")
     assert {item["kind"] for item in view["schedule"]} == {"event", "reminder"}
-    assert {item["summary"] for item in view["brief"]} == {
+    assert view["brief"] == []
+    assert {item["summary"] for item in view["background_notes"]} == {
         f.summary for f in day.findings if not f.personal
     }
     selected = view["suggested_now"]
@@ -51,6 +52,7 @@ def test_current_proposal_reason_and_updated_opening(owner):
     changed = read(owner)
     assert changed["now"].endswith("09:18") and changed["free_minutes"] == 14
     assert changed["schedule"][0]["start"].endswith("09:32")
+    assert len(changed["brief"]) == 1 and "9:32" in changed["brief"][0]["summary"]
     assert changed["schedule"][0]["status"] == "upcoming"
     assert changed["schedule"][0]["minutes_until_start"] == 14
     assert changed["free_until"] == changed["schedule"][0]["start"]

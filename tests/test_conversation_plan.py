@@ -74,6 +74,10 @@ def test_only_preparation_can_read_an_approved_chat(owner):
     result = day(owner)
     assert result.night_status == "ready" and not result.nudge
     assert len(result.ideas) == 2 and len(result.findings) == 4
+    assert {idea.summary for idea in result.ideas} == {
+        "Moonrise backdrop rehearsal starts tomorrow at 11:15 AM.",
+        "Harbour puppet show starts tomorrow at 5:00 PM.",
+    }
     assert "I want to sew" not in str(result)
     assert "laundry basket" not in str(result)
     for finding in result.findings:
@@ -108,11 +112,13 @@ def test_event_edit_recomputes_window_without_model_or_fabricated_deadline(owner
     with store.connect() as db:
         db.execute("UPDATE events SET start='2026-12-17T10:30:00' WHERE id='b8ai'")
     assert "10:30 AM" in timing()
+    assert any("tomorrow at 10:30 AM" in idea.summary for idea in day(owner).ideas)
     with store.connect() as db:
         db.execute(
             "UPDATE events SET title='Moonrise backdrop meeting' WHERE id='z6qe'"
         )
     assert "Thursday" not in timing() and "until" not in timing()
+    assert all("10:30 AM" not in idea.summary for idea in day(owner).ideas)
     assert conversation_intents.discover.call_count == 1
 
 

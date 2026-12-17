@@ -13,7 +13,7 @@ These are local conventions. No server rule enforces them. Keep development and 
 From the prepared demo checkout, start Ollama and double-click **Start Splash Demo.command**. It prepares a new fictional morning using the local model and opens [Today](http://127.0.0.1:8091/today) once the suggestions are ready. Leave Terminal open. Control-C stops this instance and discards its temporary data. The next launch starts at the beginning.
 
 1. Start in **New chat** with an ordinary greeting. Try a creative question or ask Splash what it knows about your day. The app uses its regular assistant with the selected local model.
-2. Open **Felt stars** on **Today** and expand **Why I checked**. Ask in chat what fits before the next commitment, then ask why. The assistant can consult the same live Today data.
+2. On **Today**, check the time between the delivery and the reminder to leave. Open **More to explore**, then **Felt stars** and expand **Why I checked**. Ask in chat what fits before the next commitment, then ask why. The assistant can consult the same live Today data.
 3. Advance the demo clock to 9:18 AM. An earlier delivery changes which activity fits. Ask again in chat and compare with Calendar.
 4. Try adding a reminder ten minutes from now. Check its time and confirm it. Both Reminders and Today should reflect the change. Explore the sample inbox and search the approved notes in Knowledge. A draft always needs confirmation.
 

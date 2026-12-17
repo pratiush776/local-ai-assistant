@@ -1,0 +1,101 @@
+import type { Page } from '@playwright/test'
+import type { Day } from '../src/core/day'
+import { expect, test } from './fixtures'
+
+// The stand-in supplies Apps. Give Today a single upcoming event in the practical overview.
+async function openToday(page: Page) {
+  const date = '2026-12-16'
+  const day: Day = {
+    date, today: date, now: '08:48', revision: 1, seed: null, review: null,
+    proposal: null, accepted: null, proposal_stale: false, accepted_stale: false,
+    morning: {
+      practical: true, name: 'Mira', at: date + 'T08:48:00', revision: 1, phase: 'brief',
+      ideas: [], exercise: null, nudge: null, next_time: null, can_start: false, minutes_free: 72,
+      mail_available: true, night_status: 'ready',
+      items: [{
+        kind: 'event', title: 'Open studio', start: date + 'T10:00:00', end: date + 'T11:00:00',
+        location: 'Workshop 2', leave_at: null, update: null,
+      }],
+    },
+  }
+  await page.route('**/v0/day?offset=0', (route) => route.fulfill({ json: day }))
+  await page.goto('/today')
+  const card = page.getByRole('button', { name: /Open studio/ })
+  await expect(card).toBeVisible()
+  return card
+}
+
+async function openClock(page: Page) {
+  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('menuitem', { name: 'Clock' }).click()
+}
+
+for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+  test(`Today details and Apps open and close with the same motion (${reducedMotion})`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion })
+    const card = await openToday(page)
+    const wrap = page.locator('.island-wrap')
+    const splash = page.locator('.splash')
+    // Record completed changes to the shell. A phase alone can pass even if nothing moves.
+    const moves = await page.evaluateHandle(() => {
+      const seen: { phase: string | null; property: string; duration: number }[] = []
+      document.addEventListener('transitionend', (event) => {
+        const section = event.target
+        if (!(section instanceof Element) || !section.matches('.island')) return
+        if (!['clip-path', 'opacity'].includes(event.propertyName)) return
+        seen.push({
+          phase: section.closest('.island-wrap')!.getAttribute('data-phase'),
+          property: event.propertyName,
+          duration: event.elapsedTime,
+        })
+      })
+      return seen
+    })
+    const property = reducedMotion === 'reduce' ? 'opacity' : 'clip-path'
+    const timings = []
+    for (const name of ['Details', 'Clock']) {
+      if (name === 'Details') await card.click()
+      else await openClock(page)
+      const region = page.getByRole('region', { name })
+      await expect(region).toBeVisible()
+      await expect(wrap).toHaveAttribute('data-grown', '')
+      await expect(splash).toHaveAttribute('data-away', '')
+      await region.getByRole('button', { name: 'Close ' + name }).click()
+      await expect(wrap).toHaveCount(0)
+      await expect(splash).not.toHaveAttribute('data-away', '')
+      if (name === 'Details') await expect(card).toBeFocused()
+      const changes = await moves.evaluate(seen => seen.splice(0))
+      expect(changes.map(change => [change.phase, change.property]), name).toEqual([
+        ['open', property], ['closing', property],
+      ])
+      timings.push(changes.map(change => change.duration))
+    }
+    expect(timings[0]).toEqual(timings[1])
+  })
+}
+
+test('Apps switches the open Today island to Clock and back to the same details', async ({ page }) => {
+  const card = await openToday(page)
+  await card.click()
+  const wrap = page.locator('.island-wrap')
+  const heading = page.getByRole('heading', { name: 'Open studio' })
+  await expect(heading).toBeFocused()
+  await expect(wrap).toHaveAttribute('data-grown', '')
+  const phases = await wrap.evaluateHandle((element) => {
+    const seen: string[] = []
+    new MutationObserver(() => seen.push(element.getAttribute('data-phase')!))
+      .observe(element, { attributes: true, attributeFilter: ['data-phase'] })
+    return seen
+  })
+  await openClock(page)
+  const close = page.getByRole('button', { name: 'Close Clock' })
+  await expect(close).toBeVisible()
+  await expect(wrap).toHaveAttribute('data-grown', '')
+  await close.click()
+  await expect(heading).toBeFocused()
+  await expect(wrap).toHaveAttribute('data-grown', '')
+  expect(await phases.jsonValue()).toEqual(['pill', 'open', 'pill', 'open'])
+  await page.keyboard.press('Escape')
+  await expect(wrap).toHaveCount(0)
+  await expect(card).toBeFocused()
+})

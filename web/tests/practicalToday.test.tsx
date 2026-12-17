@@ -192,10 +192,11 @@ describe('Practical Today', () => {
     expect(html).not.toContain('Mail is unavailable.')
     expect(html).not.toContain('No new findings')
     expect(draw({ mail_available: false, night_status: 'missed' })).not.toContain('I checked')
-    expect(draw({ findings: [] })).toContain('No new findings')
+    expect(draw({ findings: [] })).toContain(reminder.title)
+    expect(draw({ findings: [], items: [] })).toContain('No new findings')
   })
 
-  it('shows all current findings inline in priority order and picks just one available activity', () => {
+  it('keeps background evidence folded on ordinary days and picks just one available activity', () => {
     const html = draw({
       findings: [
         { ...finding, initiative: { surface: 'context', reason: 'Saved.', question: null } },
@@ -208,13 +209,38 @@ describe('Practical Today', () => {
         { ...idea, title: 'Long session', id: 'z', can_start: false }, idea,
       ],
     })
-    expect(html).toMatch(/changed rooms.*The workshop closes early.*Suggested/)
-    expect(html).not.toMatch(/<details|Stale result|No new findings/)
+    expect(html).toMatch(/changed rooms.*<details[^>]*>.*More to explore.*The workshop closes early.*<\/details>.*Suggested/)
+    expect(html).not.toMatch(/<details open|Stale result|No new findings/)
     expect(html).toContain(idea.title)
     expect(html).not.toMatch(/Timed|Finished|Long session/)
   })
 
-  it('keeps optional context folded for quiet or missed checks and shows verified results after a partial check', () => {
+  it('summarizes later commitments without quoting a diary or duplicating the next card', () => {
+    const progress: Finding = {
+      ...update, kind: 'investigation', record: 'answer', summary: 'Travel kit · “I packed the blue bag.”',
+      initiative: { surface: 'context', reason: 'A note.', question: null },
+      sources: [{ title: 'Progress check', text: 'Did I pack?' }, { title: 'Trip diary', text: 'I packed the blue bag.' }],
+    }
+    const train = { ...event, title: 'Train home', update: null, location: 'Central', leave_at: day + '13:10:00',
+      start: day + '13:25:00', end: day + '14:20:00' }
+    const later = { ...reminder, start: day + '11:50:00' }
+    const base = { continuity: true, findings: [progress], items: [later, train, event], mail_available: false }
+    const html = draw(base)
+    const [lead, background] = html.split('More to explore')
+    expect(lead).toMatch(/Renew membership.*11:50 AM.*50 minutes.*Train home at Central.*1:25 PM.*2:20 PM.*Leave by.*1:10 PM/)
+    expect(lead).not.toMatch(/Travel kit|Trip diary|Open studio|Workshop 4/)
+    expect(background).toMatch(/Travel kit.*Trip diary.*Up next.*Open studio/)
+    expect(html).not.toMatch(/packed the blue bag|<details open/)
+    expect(details(progress)).toContain('I packed the blue bag.')
+    const changed = draw({ ...base, items: [{ ...event, end: day + '11:55:00' }, later] })
+    expect(changed).toContain('Renew membership')
+    expect(changed).not.toContain('minutes after')
+    expect(draw({ ...base, at: day + '11:30:00' })).not.toMatch(/Open studio|minutes after/)
+    const meal = { ...train, leave_at: null, title: 'Dinner', start: day + '14:55:00', end: day + '15:30:00' }
+    expect(draw({ ...base, items: [event, train, meal] })).toContain('35 minutes after Train home ends')
+  })
+
+  it('keeps optional context folded for quiet, missed or partial checks', () => {
     const context: Finding = { ...finding, initiative: { surface: 'context', reason: 'Saved.', question: null } }
     const base = { findings: [context, update], continuity: true, suggested_id: idea.id }
     for (const change of [{ brief_quiet: true }, { night_status: 'missed' as const }]) {
@@ -224,7 +250,7 @@ describe('Practical Today', () => {
     }
     const partial = draw({ ...base, night_status: 'partial' })
     expect(partial).toMatch(/couldn’t finish every check.*changed rooms.*The workshop closes early/)
-    expect(partial).not.toMatch(/<details|Suggested/)
+    expect(partial).not.toMatch(/<details open|Suggested/)
   })
 
   it('uses the local day clock for active and elapsed events and leaves an empty day empty', () => {
@@ -272,6 +298,10 @@ describe('Practical Today', () => {
     }
     expect(panel).not.toContain(note.summary)
     expect(panel).not.toContain('<details open')
+    const personal = { ...idea, rationale: 'To see how the shadow changes.', material: 'I have a sketchbook.' }
+    const plan = render({ ...note, personal })
+    expect(plan).toContain(personal.rationale)
+    expect(plan).not.toContain(idea.reason)
     const different = render({ ...note, idea_id: 'retired' })
     expect(different).not.toMatch(/Workshop notes|Ask Splash|Dismiss/)
     const study = render({ ...note, kind: 'study' })

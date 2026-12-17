@@ -273,7 +273,7 @@ def _choices(
             {
                 "id": personal.id,
                 "title": plan.title,
-                "summary": plan.material,
+                "summary": plan.occasion or plan.rationale or plan.material,
                 "minutes": plan.minutes,
                 "reason": (plan.rationale + " " + plan.material)
                 if plan.rationale
