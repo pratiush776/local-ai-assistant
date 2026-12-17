@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useDrawer } from './useDrawer'
 
 /** How Splash looks, by what goes on. */
 type State = 'rest' | 'typing' | 'working'
@@ -27,14 +28,22 @@ interface Props {
 /** Splash stays at the top of the screen. Its eyes follow the pointer,
  * keyboard focus and message caret. An open island takes its place. */
 export function Splash({ ref, away, working, fieldId }: Props) {
+  const drawer = useDrawer()
   const typing = useTyping(fieldId, working)
   const eyes = useLook(ref, fieldId, away)
   const [pressed, press] = usePress()
   const state: State = working ? 'working' : typing ? 'typing' : 'rest'
 
   return (
-    <div
-      aria-hidden="true"
+    <button
+      type="button"
+      aria-label="Open apps"
+      title="Apps"
+      aria-haspopup="menu"
+      aria-expanded={!!drawer.source}
+      aria-hidden={away || undefined}
+      tabIndex={away ? -1 : 0}
+      onClick={event => drawer.toggle('splash', event.currentTarget)}
       onPointerDown={press}
       data-state={state}
       data-away={away ? '' : undefined}
@@ -59,7 +68,7 @@ export function Splash({ ref, away, working, fieldId }: Props) {
           </span>
         </span>
       </span>
-    </div>
+    </button>
   )
 }
 

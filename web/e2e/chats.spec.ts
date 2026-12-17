@@ -46,6 +46,19 @@ async function answeredChat(page: Page, message: string): Promise<string> {
 test.describe('in a wide window', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
+  test('opening chat options dismisses the Apps drawer and keeps the chat closed', async ({ page }) => {
+    await page.goto('/today')
+    await panel(page).getByRole('button', { name: 'Apps', exact: true }).click()
+    const drawer = page.locator('.island-wrap').getByRole('menu', { name: 'Apps' })
+    await expect(drawer.getByRole('menuitem', { name: 'Mail' })).toBeVisible()
+    await rowByTitle(page, 'Travel policy changes').getByRole('button', { name: 'Chat options' }).click()
+    await expect(drawer).toBeHidden()
+    await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect(page).toHaveURL('/today')
+  })
+
   test("a saved chat's menu says so, and it deletes from the menu after its warning", async ({ page }) => {
     await page.goto('/')
     const saved = rowByTitle(page, "Ideas for Maya's birthday")

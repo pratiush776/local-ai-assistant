@@ -194,18 +194,19 @@ export function MorningView({ morning, disabled, change }: { morning: Morning; d
   const { at, exercise, name, phase } = morning
   const active = phase === 'active' && exercise?.prompt
   const welcome = greeting(new Date(at), name)
+  const overview = morning.practical && !active
   const heading = (
     <div>
-      <p className="flex flex-wrap items-center gap-x-2 text-row text-ink-muted">
+      <p className={`flex flex-wrap items-center gap-x-2 text-row text-ink-muted ${overview ? 'justify-center' : ''}`}>
         <TodayIcon />
         <time dateTime={at}>{dateName(at.slice(0, 10))} · {clock(at.slice(11, 16))}</time>
       </p>
-      <h1 tabIndex={-1} className="mt-1.5 text-balance font-display text-display">{active ? exercise.title : welcome}</h1>
+      <h1 tabIndex={-1} className={`mt-1.5 text-balance font-display ${overview ? 'text-[1.875rem] leading-tight font-semibold tracking-tight' : 'text-display'}`}>{active ? exercise.title : welcome}</h1>
       {!active && !morning.practical && <Brief morning={morning} change={change} />}
     </div>
   )
-  if (morning.practical && !active) return (
-    <fieldset disabled={disabled} className="h-full min-w-0 pt-3 @min-[34rem]:pt-5">
+  if (overview) return (
+    <fieldset disabled={disabled} className="h-full min-w-0 pt-2 @min-[34rem]:pt-3">
       <PracticalDay key={at.slice(0, 10)} heading={heading} morning={morning} disabled={disabled} change={change}
         footer={<DemoDock morning={morning} disabled={disabled} change={change} />} />
     </fieldset>

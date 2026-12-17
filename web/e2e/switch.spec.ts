@@ -21,11 +21,11 @@ const wrap = (page: Page) => page.locator('.island-wrap')
 
 /** An app from the Apps menu of the docked panel, by mouse. */
 async function openApp(page: Page, name: string) {
-  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await page.getByRole('menuitem', { name }).click()
 }
 
-/** Another app from the menu under the open app's name, by mouse. */
+/** Another app from the drawer opened by the current app's name, by mouse. */
 async function switchTo(page: Page, from: string, to: string) {
   await island(page, from).getByRole('button', { name: `Switch app, current: ${from}` }).click()
   await page.getByRole('menuitemradio', { name: to }).click()
@@ -60,6 +60,7 @@ function writesSent(page: Page): string[] {
 interface Frame {
   phase: string
   unfolding: boolean
+  drawer: boolean
   /** The app the island draws (its region's name). */
   app: string
   /** The box its clip shows, in px, on the page. */
@@ -150,6 +151,7 @@ async function frameTools(page: Page) {
             phase: wrapper.getAttribute('data-phase'),
             unfolding: wrapper.hasAttribute('data-unfolding'),
             folded: wrapper.hasAttribute('data-folded'),
+            drawer: wrapper.hasAttribute('data-drawer'),
             app: section.getAttribute('aria-label')?.replace('Splash island: ', ''),
             ...w.islandBox(),
             content: Number(getComputedStyle(section.querySelector('.island-content')!).opacity),
@@ -227,7 +229,7 @@ async function switchAndHold(page: Page, from: string, to: string, folding?: () 
   await item.click()
   await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
   await folding?.()
-  await expect(wrap(page)).toHaveAttribute('data-folded', '', { timeout: 20_000 })
+  await page.waitForSelector('.island-wrap[data-folded]', { state: 'attached', timeout: 20_000 })
   await slowMotion(page, 0)
   return { release: () => slowMotion(page, 1) }
 }
@@ -320,7 +322,8 @@ test('switching app folds the island in its place into its own title, holds ther
   const frames = await framesOf(page)
   const drawn = frames.filter((frame): frame is Frame => frame !== null)
   // It opened out of Reminders' title, and never travelled or grew past where it was.
-  const opened = drawn.findIndex((frame) => frame.unfolding)
+  const opened = drawn.findIndex((frame) => frame.app === 'Reminders' && frame.phase === 'open' && frame.unfolding)
+  expect(opened).toBeGreaterThan(0)
   sameBox(drawn[opened - 1], reminders, 'the pill it opened out of is Reminders’ title')
   expect(drawn[opened - 1].phase).toBe('pill')
   expect(Math.min(...drawn.map((frame) => frame.width))).toBeGreaterThanOrEqual(mail.width - 1)
@@ -370,7 +373,7 @@ test('the assistant replacing one app with another goes through the pill too', a
   expect(drawn[opened].t - drawn[folded].t).toBeGreaterThanOrEqual(100)
 })
 
-test('a third app chosen while the island is the pill takes the second one’s place: the last one wins', async ({ page }) => {
+test('opening Apps during a switch reveals the drawer before the next app and lets another choice win', async ({ page }) => {
   await frameTools(page)
   await openNewChat(page)
   await openApp(page, 'Mail')
@@ -378,13 +381,17 @@ test('a third app chosen while the island is the pill takes the second one’s p
   await recordFrames(page)
 
   const held = await switchAndHold(page, 'Mail', 'Reminders')
-  // The island is off while it is the pill: the third comes from the chats panel.
-  await openApp(page, 'Calendar')
+  // The drawer is in the island itself. It becomes interactive as the pill opens.
+  const trigger = page.getByRole('button', { name: 'Apps', exact: true })
+  await trigger.click()
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true')
   await held.release()
+  await wrap(page).getByRole('menuitem', { name: 'Calendar' }).click()
   await expect(island(page, 'Calendar').getByText('Dentist', { exact: true })).toBeVisible()
   await grown(page)
-  // Reminders was never opened out: the island went from the pill to Calendar.
-  const apps = (await framesOf(page)).filter((frame) => frame?.phase === 'open').map((frame) => frame!.app)
+  const apps = (await framesOf(page))
+    .filter((frame) => frame?.phase === 'open' && !frame.drawer)
+    .map((frame) => frame!.app)
   expect(new Set(apps)).toEqual(new Set(['Mail', 'Calendar']))
 })
 
@@ -396,9 +403,10 @@ test('a choice while it opens out of the pill turns it back from where it is, wi
   // Every transition at a tenth of its speed, so the next choice lands mid-way.
   await slowMotion(page, 0.1)
   await switchTo(page, 'Mail', 'Reminders')
-  await expect(wrap(page)).toHaveAttribute('data-unfolding', '', { timeout: 15_000 })
+  await expect(island(page, 'Reminders')).toBeVisible({ timeout: 15_000 })
+  await expect(wrap(page)).toHaveAttribute('data-phase', 'open')
   await recordFrames(page)
-  // About half-way through the opening (250ms of its 520).
+  // About half-way through the opening (250ms of its 560).
   await page.waitForTimeout(2500)
   await openApp(page, 'Calendar')
   await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
@@ -453,7 +461,8 @@ test('closing while it opens out of the pill closes it from where it is', async 
   await grown(page)
   await slowMotion(page, 0.1)
   await switchTo(page, 'Mail', 'Reminders')
-  await expect(wrap(page)).toHaveAttribute('data-unfolding', '', { timeout: 15_000 })
+  await expect(island(page, 'Reminders')).toBeVisible({ timeout: 15_000 })
+  await expect(wrap(page)).toHaveAttribute('data-phase', 'open')
   await page.waitForTimeout(500)
   await page.mouse.click(700, 560)
   await expect(wrap(page)).toHaveAttribute('data-phase', 'closing')
@@ -485,7 +494,7 @@ test.describe('on a phone', () => {
   })
 })
 
-test('where motion is reduced the island keeps its size: the app fades out, Splash’s eyes show, the next fades in, and the height snaps', async ({ page }) => {
+test('reduced motion fades through Splash’s eyes and snaps between app and drawer sizes', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await frameTools(page)
   await openNewChat(page)
@@ -494,8 +503,10 @@ test('where motion is reduced the island keeps its size: the app fades out, Spla
   await settled(page)
   const mail = await islandBox(page)
   await recordFrames(page)
-
-  await switchTo(page, 'Mail', 'Reminders')
+  await island(page, 'Mail').getByRole('button', { name: 'Switch app, current: Mail' }).click()
+  await settled(page)
+  const drawer = await islandBox(page)
+  await page.getByRole('menuitemradio', { name: 'Reminders' }).click()
   await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
   const fading = await timings(page)
   expect(fading['island-content opacity']).toEqual({ duration: 150, delay: 0, easing: 'linear' })
@@ -507,23 +518,25 @@ test('where motion is reduced the island keeps its size: the app fades out, Spla
   const frames = (await framesOf(page)).filter((frame): frame is Frame => frame !== null)
   // In between, a frame of the eyes alone: the app gone, Splash's eyes shown.
   expect(frames.some((frame) => frame.phase === 'pill' && frame.content === 0 && frame.eyes > 0)).toBe(true)
-  // Never the pill, never a moving clip: the width held, and the height went straight from
-  // Mail's to Reminders'.
-  expect(frames.every((frame) => Math.abs(frame.width - mail.width) < 0.5)).toBe(true)
+  // Each of the three views has its own size. There is no movement between those sizes.
+  const reminders = await islandBox(page)
   expect(frames.some((frame) => frame.clipping)).toBe(false)
-  const heights = [...new Set(frames.map((frame) => Math.round(frame.height)))]
-  expect(heights).toHaveLength(2)
-  expect(heights[0]).toBe(Math.round(mail.height))
+  for (const side of ['width', 'height'] as const) {
+    const sizes = (boxes: Array<Frame | Box>) => new Set(boxes.map((box) => Math.round(box[side])))
+    expect(sizes(frames), side).toEqual(sizes([mail, drawer, reminders]))
+  }
 })
 
-test('chosen by keyboard from the menu under the app’s name, the focus is on the new app’s name once it has opened', async ({ page }) => {
+test('chosen by keyboard from the app drawer, the focus is on the new app’s name once it has opened', async ({ page }) => {
   await openNewChat(page)
   await openApp(page, 'Mail')
   await grown(page)
   await island(page, 'Mail').getByRole('button', { name: 'Switch app, current: Mail' }).focus()
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('menuitemradio')).toHaveCount(5)
-  await page.keyboard.press('ArrowDown')
+  const menu = wrap(page).getByRole('menu', { name: 'Apps' })
+  await expect(menu.getByRole('menuitemradio')).toHaveCount(5)
+  await expect(menu.getByRole('menuitemradio', { name: 'Mail' })).toBeFocused()
+  await page.keyboard.press('ArrowRight')
   await expect(page.getByRole('menuitemradio', { name: 'Reminders' })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
@@ -645,7 +658,7 @@ async function openAppAnyWidth(page: Page, name: string) {
   const sheet = page.getByRole('button', { name: 'Chats', exact: true })
   if (await sheet.isVisible()) {
     await sheet.click()
-    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps' }).click()
+    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps', exact: true }).click()
     await page.getByRole('menuitem', { name }).click()
   } else {
     await openApp(page, name)

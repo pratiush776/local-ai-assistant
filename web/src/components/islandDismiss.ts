@@ -1,6 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import type { IslandPhase } from '../theme/island'
-import { APPS_MENU } from './AppsMenu'
 import { MESSAGE_FIELD_ID } from './Composer'
 
 /**
@@ -10,6 +9,9 @@ import { MESSAGE_FIELD_ID } from './Composer'
  * between and around the turns is the page.
  */
 export const TRANSCRIPT = 'data-transcript'
+
+// A drawer trigger belongs to the Island even when it lives in the sidebar.
+export const APPS_MENU = 'data-apps-menu'
 
 /**
  * Closes the current island (`close`, with where the focus goes, `null` to leave it where it

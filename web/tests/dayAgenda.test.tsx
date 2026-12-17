@@ -128,7 +128,7 @@ describe('Practical morning', () => {
 
   it('separates the commitment, the opening before departure and the optional duration', () => {
     const result = overview({ at: date + '08:48:00', minutes_free: 62 })
-    expect(result).toMatch(/Suggested.*1 h 2 min before you leave.*Sketch.*8 min.*Up next.*Design studio/)
+    expect(result).toMatch(/Up next.*Design studio.*Suggested.*1 h 2 min before you leave.*Sketch.*8 min/)
     expect(result).not.toContain('aria-haspopup="dialog"')
   })
 

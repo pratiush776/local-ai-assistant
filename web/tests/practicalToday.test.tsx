@@ -46,18 +46,18 @@ function details(entry: DayEntry, at = morning.at) {
 }
 
 describe('Practical Today', () => {
-  it('keeps the brief, selected opportunity and next commitment in reading order, without duplicate evidence', () => {
+  it('shows the next commitment before the suggestion, without duplicate evidence', () => {
     const other = { ...idea, id: 'other', title: 'Piano break' }
     const source: Finding = {
       ...update, kind: 'personal', id: 'learn', idea_id: idea.id, summary: 'Details belong with the activity.',
       initiative: { surface: 'context', reason: 'Activity evidence.', question: null },
     }
     const html = draw({ continuity: true, suggested_id: idea.id, ideas: [other, idea], findings: [update, source] })
-    expect(html).toMatch(/changed rooms.*Suggested.*Light and shade.*Up next.*Open studio/)
+    expect(html).toMatch(/changed rooms.*Up next.*Open studio.*Suggested.*Light and shade/)
     expect(html).not.toContain(other.title)
     expect(html).not.toContain(source.summary)
     expect(html).not.toContain('More to explore')
-    expect(html).not.toContain('grid-cols-2')
+    expect(html.split('role="tabpanel"')[1]).not.toContain('grid-cols-2')
     expect(html).not.toContain('min-h-0 overflow-y-auto')
   })
 
@@ -186,17 +186,24 @@ describe('Practical Today', () => {
     expect(draw({ ...clear, night_status: 'missed' })).not.toContain('calendar is clear')
   })
 
-  it('distinguishes a missed inbox check from a quiet brief', () => {
+  it('keeps Mail coverage in a sources popover on a ready day, with incomplete checks visible', () => {
     const html = draw({ findings: [], mail_available: false })
-    expect(html).toContain('I didn’t check Mail overnight.')
+    expect(html).toMatch(/Morning brief<\/h2>.*aria-label="Brief sources"[^>]*popovertarget="([^"]+)".*<p id="\1" popover="auto"[^>]*>I didn’t check Mail overnight\..*<\/p>/i)
+    expect(html.match(/I didn’t check Mail overnight\./g)).toHaveLength(1)
     expect(html).not.toContain('Mail is unavailable.')
     expect(html).not.toContain('No new findings')
-    expect(draw({ mail_available: false, night_status: 'missed' })).not.toContain('I checked')
+    const missed = draw({ mail_available: false, night_status: 'missed' })
+    expect(missed).toContain('I missed last night’s check.')
+    expect(missed).not.toMatch(/Brief sources|I checked/)
+    const partial = draw({ mail_available: false, night_status: 'partial' })
+    expect(partial).toMatch(/couldn’t finish every check.*I didn’t check Mail overnight\./)
+    expect(partial).not.toContain('Brief sources')
+    expect(draw()).not.toContain('Brief sources')
     expect(draw({ findings: [] })).toContain(reminder.title)
     expect(draw({ findings: [], items: [] })).toContain('No new findings')
   })
 
-  it('keeps background evidence folded on ordinary days and picks just one available activity', () => {
+  it('links current related items directly after the main brief and picks just one activity', () => {
     const html = draw({
       findings: [
         { ...finding, initiative: { surface: 'context', reason: 'Saved.', question: null } },
@@ -209,8 +216,8 @@ describe('Practical Today', () => {
         { ...idea, title: 'Long session', id: 'z', can_start: false }, idea,
       ],
     })
-    expect(html).toMatch(/changed rooms.*<details[^>]*>.*More to explore.*The workshop closes early.*<\/details>.*Suggested/)
-    expect(html).not.toMatch(/<details open|Stale result|No new findings/)
+    expect(html).toMatch(/changed rooms.*aria-label="Related items".*<button.*The workshop closes early.*<\/button>.*Up next.*Suggested/)
+    expect(html).not.toMatch(/More to explore|<details|Stale result|No new findings|Open until noon/)
     expect(html).toContain(idea.title)
     expect(html).not.toMatch(/Timed|Finished|Long session/)
   })
@@ -226,11 +233,11 @@ describe('Practical Today', () => {
     const later = { ...reminder, start: day + '11:50:00' }
     const base = { continuity: true, findings: [progress], items: [later, train, event], mail_available: false }
     const html = draw(base)
-    const [lead, background] = html.split('More to explore')
+    const [lead, background] = html.split('aria-label="Related items"')
     expect(lead).toMatch(/Renew membership.*11:50 AM.*50 minutes.*Train home at Central.*1:25 PM.*2:20 PM.*Leave by.*1:10 PM/)
     expect(lead).not.toMatch(/Travel kit|Trip diary|Open studio|Workshop 4/)
     expect(background).toMatch(/Travel kit.*Trip diary.*Up next.*Open studio/)
-    expect(html).not.toMatch(/packed the blue bag|<details open/)
+    expect(html).not.toMatch(/packed the blue bag|<details|More to explore/)
     expect(details(progress)).toContain('I packed the blue bag.')
     const changed = draw({ ...base, items: [{ ...event, end: day + '11:55:00' }, later] })
     expect(changed).toContain('Renew membership')
@@ -240,17 +247,14 @@ describe('Practical Today', () => {
     expect(draw({ ...base, items: [event, train, meal] })).toContain('35 minutes after Train home ends')
   })
 
-  it('keeps optional context folded for quiet, missed or partial checks', () => {
+  it('offers just the topic for optional items on quiet, missed and partial days', () => {
     const context: Finding = { ...finding, initiative: { surface: 'context', reason: 'Saved.', question: null } }
     const base = { findings: [context, update], continuity: true, suggested_id: idea.id }
-    for (const change of [{ brief_quiet: true }, { night_status: 'missed' as const }]) {
+    for (const change of [{ brief_quiet: true }, { phase: 'quiet' as const }, { night_status: 'missed' as const }, { night_status: 'partial' as const }]) {
       const html = draw({ ...base, ...change })
-      expect(html).toMatch(/changed rooms.*<details[^>]*>.*More to explore \(1\).*The workshop closes early.*<\/details>/)
-      expect(html).not.toMatch(/<details open|Suggested/)
+      expect(html).toMatch(/changed rooms.*aria-label="Related items".*<button.*Poster pickup.*<\/button>/)
+      expect(html).not.toMatch(/The workshop closes early|Try the library|Suggested|More to explore/)
     }
-    const partial = draw({ ...base, night_status: 'partial' })
-    expect(partial).toMatch(/couldn’t finish every check.*changed rooms.*The workshop closes early/)
-    expect(partial).not.toMatch(/<details open|Suggested/)
   })
 
   it('uses the local day clock for active and elapsed events and leaves an empty day empty', () => {

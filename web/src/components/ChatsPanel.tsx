@@ -1,11 +1,11 @@
 import { useId, useSyncExternalStore, type ReactNode } from 'react'
 import { Link, NavLink, useMatch } from 'react-router'
 import { chatTitle, type ChatGroup } from '../core/time'
-import type { AppId, ThreadSummary } from '../core/types'
+import type { ThreadSummary } from '../core/types'
 import { useAnswering, usePendingMessage } from '../services'
 import { chooseExpanded, groupExpanded, subscribeGroups } from '../theme/chatGroups'
 import { choosePanel, CLOSE_CHATS_ID, handFocusTo, OPEN_CHATS_ID, ROW_HOVER } from '../theme/panel'
-import { AppsMenu } from './AppsMenu'
+import { AppsButton } from './AppsMenu'
 import { ChatMenu } from './ChatMenu'
 import { AppIcon, LockIcon, PanelIcon, RowChevronIcon, TodayIcon } from './Icons'
 import { SettingsButton } from './Settings'
@@ -22,11 +22,9 @@ interface Props {
   extra?: ReactNode
   /** Called after a chat, a period or an app is chosen. */
   onChoose?: () => void
-  /** An app from the Apps menu. */
-  onOpenApp: (app: AppId) => void
 }
 
-export function ChatsPanel({ variant, extra, onChoose, onOpenApp }: Props) {
+export function ChatsPanel({ variant, extra, onChoose }: Props) {
   const openId = useMatch('/c/:threadId')?.params.threadId
   const { groups } = useChatGroups()
   const sheet = variant === 'sheet'
@@ -64,14 +62,7 @@ export function ChatsPanel({ variant, extra, onChoose, onOpenApp }: Props) {
       </div>
 
       <div className="mt-3 flex flex-col">
-        <AppsMenu
-          size={rowSize}
-          sheet={sheet}
-          onOpenApp={(app) => {
-            onOpenApp(app)
-            onChoose?.()
-          }}
-        />
+        <AppsButton size={rowSize} onChoose={onChoose} />
       </div>
 
       <div className="mt-1 flex items-center justify-between gap-2 pl-3">
@@ -100,15 +91,18 @@ function PeriodSection({ group, openId, size, sheet, onChoose }: {
   const read = () => groupExpanded(period)
   const expanded = useSyncExternalStore(subscribeGroups, read, read)
   const containsOpen = !expanded && threads.some((thread) => thread.thread_id === openId)
+  const tab = today
+    ? 'ring-1 ring-rule aria-[current=page]:ring-ink-muted/40 pointer-fine:hover:ring-ink-muted/60'
+    : ''
   return (
     <section className="contents">
       <div className={today ? 'sticky top-0 z-10 bg-paper py-1' : 'py-1'}>
-        <div className={`flex rounded-row has-[[aria-current=page]]:bg-tint ${containsOpen ? 'bg-tint' : ''}`}>
-          <h2 className="min-w-0 flex-1">
+        <div className="flex gap-1">
+          <h2 className={`min-w-0 flex-1 rounded-row ${today ? 'bg-tint/60' : ''}`}>
             <NavLink
               to={today ? '/today' : `/history/${period}`}
               onClick={onChoose}
-              className={`flex items-center gap-2 rounded-row px-3 font-semibold hover:text-ink-muted ${ROW_HOVER} pointer-fine:active:bg-tint ${size}`}
+              className={`flex cursor-pointer items-center gap-2 rounded-row px-3 font-semibold aria-[current=page]:bg-tint aria-[current=page]:font-bold ${tab} ${containsOpen ? 'bg-tint' : ROW_HOVER} pointer-fine:active:bg-tint ${size}`}
             >
               {today ? <TodayIcon /> : <AppIcon app="calendar" />}
               {label}
@@ -130,7 +124,7 @@ function PeriodSection({ group, openId, size, sheet, onChoose }: {
           )}
         </div>
       </div>
-      <div id={listId} hidden={!expanded} className="ms-5 space-y-0.5 border-s border-rule ps-2">
+      <div id={listId} hidden={!expanded} className="ms-3 space-y-0.5">
         {expanded && threads.map((thread) => (
           <ChatRow
             key={thread.thread_id}

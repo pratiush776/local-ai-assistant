@@ -20,7 +20,7 @@ const island = (page: Page, name: string) => page.getByRole('region', { name })
 
 /** An app from the Apps menu of the docked panel, by mouse. */
 async function openApp(page: Page, name: string) {
-  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await page.getByRole('menuitem', { name }).click()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
 }

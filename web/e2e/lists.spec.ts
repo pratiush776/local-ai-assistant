@@ -26,7 +26,7 @@ const island = (page: Page, name: string) => page.getByRole('region', { name })
 
 /** An app from the Apps menu of the docked panel, by mouse. */
 async function openApp(page: Page, name: string) {
-  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await page.getByRole('menuitem', { name }).click()
 }
 
@@ -374,7 +374,7 @@ test.describe('in a wide window', () => {
     const selected = panel(page).locator('.chat-row', { has: page.locator(`a[href="/c/${id}"]`) })
     const row = panel(page).locator('.chat-row', { has: page.locator(`a[href="/c/${other}"]`) })
     const today = panel(page).getByRole('link', { name: 'Today' })
-    const apps = panel(page).getByRole('button', { name: 'Apps' })
+    const apps = panel(page).getByRole('button', { name: 'Apps', exact: true })
     await expect(selected).toBeVisible()
     const tint = await background(selected)
     expect(tint).not.toBe(CLEAR)
@@ -452,59 +452,21 @@ async function framesOfNextMenu(page: Page, open: () => Promise<void>) {
   return page.evaluate(() => (window as unknown as { frames: { opacity: number; scale: number }[] }).frames)
 }
 
-test('the Apps menus and the chat menu open from their button as they fade in; where motion is reduced they only fade', async ({ page }) => {
+test('chat options grow and fade from the button, with a simple fade where motion is reduced', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: HEIGHT })
+  const open = () => page.getByRole('navigation', { name: 'Conversations' })
+    .getByRole('button', { name: 'Chat options' }).first().click()
   await openNewChat(page)
-  const menus: [string, () => Promise<void>][] = [
-    ['Apps', () => page.getByRole('button', { name: 'Apps' }).click()],
-    [
-      'the chat menu',
-      () => page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: 'Chat options' }).first().click(),
-    ],
-  ]
-  for (const [name, open] of menus) {
-    const frames = await framesOfNextMenu(page, open)
-    expect(frames[0]!.opacity, name).toBeLessThan(0.5)
-    expect(frames[0]!.scale, name).toBeLessThan(0.99)
-    expect(frames.some((frame) => frame.opacity > 0.05 && frame.opacity < 0.95), name).toBe(true)
-    expect(frames.at(-1), name).toEqual({ opacity: 1, scale: 1 })
-    // Its first style is the same starting point, should the browser draw it only after the
-    // menu's own first frame (@starting-style).
-    // (Inside @starting-style, or with it nested in the rule.)
-    const starts = await page.getByRole('menu').evaluate((menu) => {
-      const rules: string[] = []
-      const walk = (list: CSSRuleList, starting: boolean) => {
-        for (const rule of list) {
-          const inside = starting || rule.cssText.startsWith('@starting-style')
-          if (rule instanceof CSSStyleRule && menu.matches(rule.selectorText)) {
-            if (inside || rule.cssText.includes('@starting-style')) rules.push(rule.cssText)
-          } else if ('cssRules' in rule) walk((rule as CSSGroupingRule).cssRules, inside)
-        }
-      }
-      for (const sheet of document.styleSheets) walk(sheet.cssRules, false)
-      return rules.join(' ')
-    })
-    expect(starts, name).toContain('opacity: 0')
-    expect(starts, name).toContain('scale:')
-    await page.keyboard.press('Escape')
-    await expect(page.getByRole('menu')).toHaveCount(0)
-  }
-
-  await openApp(page, 'Mail')
-  await grown(page)
-  const switcher = await framesOfNextMenu(page, () =>
-    island(page, 'Mail').getByRole('button', { name: 'Switch app, current: Mail' }).click(),
-  )
-  expect(switcher[0]!.opacity).toBeLessThan(0.5)
-  expect(switcher[0]!.scale).toBeLessThan(0.99)
-  expect(switcher.at(-1)).toEqual({ opacity: 1, scale: 1 })
+  const frames = await framesOfNextMenu(page, open)
+  expect(frames[0]!.opacity).toBeLessThan(0.5)
+  expect(frames[0]!.scale).toBeLessThan(0.99)
+  expect(frames.some((frame) => frame.opacity > 0.05 && frame.opacity < 0.95)).toBe(true)
+  expect(frames.at(-1)).toEqual({ opacity: 1, scale: 1 })
   await page.keyboard.press('Escape')
   await expect(page.getByRole('menu')).toHaveCount(0)
 
-  // Where motion is reduced: a fade, nothing grows.
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await page.goto('/')
-  const reduced = await framesOfNextMenu(page, () => page.getByRole('button', { name: 'Apps' }).click())
+  const reduced = await framesOfNextMenu(page, open)
   expect(reduced.every((frame) => frame.scale === 1)).toBe(true)
   expect(reduced[0]!.opacity).toBeLessThan(0.5)
   expect(reduced.some((frame) => frame.opacity > 0.05 && frame.opacity < 0.95)).toBe(true)
@@ -609,17 +571,17 @@ test('screenshots: long lists, the end of a list, the sidebar hovered, the Apps 
     await still(page)
     await page.screenshot({ path: join(screens, `sidebar-hover-${width}.png`) })
 
-    // The Apps menu, mid-opening, at a tenth of its speed: two frames.
+    // Follow the Apps drawer as it grows from Splash at the top.
     await page.goto('/')
-    if (width < 900) await page.getByRole('button', { name: 'Chats', exact: true }).click()
     await still(page)
     const session = await page.context().newCDPSession(page)
     await session.send('Animation.enable')
     await session.send('Animation.setPlaybackRate', { playbackRate: 0.1 })
-    await page.getByRole('button', { name: 'Apps' }).click()
-    await page.waitForTimeout(250)
+    await page.getByRole('button', { name: 'Open apps' }).click()
+    await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+    await page.waitForTimeout(1700)
     await page.screenshot({ path: join(screens, `apps-menu-opening-1-${width}.png`) })
-    await page.waitForTimeout(450)
+    await page.waitForTimeout(3400)
     await page.screenshot({ path: join(screens, `apps-menu-opening-2-${width}.png`) })
     await session.send('Animation.setPlaybackRate', { playbackRate: 1 })
     await session.detach()

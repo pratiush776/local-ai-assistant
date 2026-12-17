@@ -13,6 +13,8 @@ import { appsQuery, awayQuery, itemQuery, itemsQuery, rowsOf, useLiveTurn, useSe
 import type { IslandPhase } from '../theme/island'
 import { handFocusTo } from '../theme/panel'
 import type { ListFeed } from './AppList'
+import { AppGrid } from './AppsMenu'
+import { useDrawer } from './useDrawer'
 import { AppShell, type RowWait } from './AppShell'
 import { MESSAGE_FIELD_ID } from './Composer'
 import { useIslandDismiss } from './islandDismiss'
@@ -41,16 +43,14 @@ const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1
  *
  * The app closes from its close button, from Escape while the focus is inside the island,
  * and from a press anywhere outside the island (`island`), the message box, the chat's
- * turns and the Apps menus while the island is open or the pill: on the page around them.
+ * turns and the drawer triggers while the island is open or the pill: on the page around them.
  * The button and Escape hand the focus to the message field, or back to the Open button
  * or the source the island was opened from (`opener`); a press outside leaves it where the
  * press put it.
  * A press on the message box is not outside: an app is open to be looked at while you type
  * about it. Nor is a press on a turn (`TRANSCRIPT`): a card answered, or a message
- * selected, beside the app it is about. A press on an Apps menu is not outside either:
- * another app chosen there takes this one's place in the island, through the pill; chosen
- * from the menu under the app's name, the focus is back on that name once the island is
- * open again.
+ * selected, beside the app it is about. The drawer can cover an app without losing
+ * its edits. A switch uses the same unsaved-draft check from either entry point.
  *
  * The list loads its next batch as it scrolls, up to the ceiling; a polite line says how
  * many came. The rows in sight are watched (AppList), and `screenRef` is set to what says
@@ -240,9 +240,9 @@ export function ChatApp({
     if (scroller) scroller.scrollTop = kept.top
   }, [look, island])
 
-  // Another app was chosen from the menu under the app's name: its name takes the focus
-  // once the island is open again.
-  const refocus = useRef(false)
+  // The standalone drawer hands off to a newly mounted app halfway through
+  // the fold. Later switches reuse this component and set the same flag.
+  const refocus = useRef(phase === 'pill')
   useEffect(() => {
     if (phase === 'open' && refocus.current) handFocusTo(APP_SWITCHER_ID)
     if (phase !== 'pill') refocus.current = false
@@ -341,70 +341,80 @@ export function ChatApp({
       appName(look.app),
   )
 
-  useIslandDismiss(island, phase, (focus) => show(null, focus))
+  const drawer = useDrawer()
+  const choosing = !!drawer.source && phase === 'open'
+  useIslandDismiss(island, phase, focus => {
+    if (choosing) drawer.close(focus !== null)
+    else show(null, focus)
+  })
 
   return (
     // Gmail's own question about a draft's send is answered from the draft's foot (MailDrafts).
     <DraftAnswers.Provider value={(draft, answer) => changeDraft(draft, 'send_answer', undefined, answer)}>
-      <AppShell
-        look={look}
-        name={drawnName}
-        status={status.isError ? undefined : status.data}
-        rows={rows}
-        rowsIn={shownList !== null || listIn || before}
-        tabs={tabs}
-        chosen={chosen}
-        more={ask !== null && items.hasNextPage}
-        back={back}
-        trail={trailBefore(look, tabs, shownList ? capital(shownList.what?.label ?? appName(look.app)) : null)}
-        onJump={(stop) => {
-          setArriving(null)
-          show(stop.to, stop.focus)
-        }}
-        open={open}
-        conversation={conversation}
-        arriving={look.open !== null && arriving === refKey(look.open.ref)}
-        failure={failure}
-        notConnected={notConnected}
-        feed={feed}
-        wait={wait}
-        changing={changing}
-        onOpen={openRow}
-        onFollow={(ref, from) => {
-          setArriving(refKey(ref))
-          show(followed(look, ref, from), null)
-        }}
-        onOpenChat={(id) => void navigate(`/c/${encodeURIComponent(id)}`)}
-        onTick={tick}
-        onReminder={changeReminder}
-        onEvent={changeEvent}
-        onChange={change}
-        onDraft={changeDraft}
-        leavingRef={leavingRef}
-        adding={adding}
-        onAddFile={(file) => void addFile(file)}
-        spaces={spaces}
-        heard={heard}
-        onBack={goBack}
-        // The focus stays on the tab, or in the search box. A search made on a tab that
-        // keeps it chosen (Spaces) ends on that tab too.
-        onTab={(tab) => {
-          if (tab !== chosen || 'q' in look.list) show({ ...look, list: { tab }, open: null }, null)
-        }}
-        // A search keeps the tab it was made from, through each change of its words.
-        onSearch={(q) => {
-          const from = 'tab' in look.list ? look.list.tab : 'q' in look.list ? look.list.from : null
-          show({ ...look, list: { q, from }, open: null }, null)
-        }}
-        onSwitch={(app) => {
+      {choosing && <AppGrid current={look.app} phase={phase}
+        onChoose={(app) => {
           const go = () => {
             refocus.current = true
             openApp(app)
           }
           if (!leavingRef.current?.(go)) go()
         }}
-        onClose={() => show(null, MESSAGE_FIELD_ID)}
-      />
+      />}
+      {/* Retain edits, selection and scroll position when dismissing the drawer. */}
+      <div className="contents" hidden={choosing}>
+        <AppShell
+          look={look}
+          name={drawnName}
+          status={status.isError ? undefined : status.data}
+          rows={rows}
+          rowsIn={shownList !== null || listIn || before}
+          tabs={tabs}
+          chosen={chosen}
+          more={ask !== null && items.hasNextPage}
+          back={back}
+          trail={trailBefore(look, tabs, shownList ? capital(shownList.what?.label ?? appName(look.app)) : null)}
+          onJump={(stop) => {
+            setArriving(null)
+            show(stop.to, stop.focus)
+          }}
+          open={open}
+          conversation={conversation}
+          arriving={look.open !== null && arriving === refKey(look.open.ref)}
+          failure={failure}
+          notConnected={notConnected}
+          feed={feed}
+          wait={wait}
+          changing={changing}
+          onOpen={openRow}
+          onFollow={(ref, from) => {
+            setArriving(refKey(ref))
+            show(followed(look, ref, from), null)
+          }}
+          onOpenChat={(id) => void navigate(`/c/${encodeURIComponent(id)}`)}
+          onTick={tick}
+          onReminder={changeReminder}
+          onEvent={changeEvent}
+          onChange={change}
+          onDraft={changeDraft}
+          leavingRef={leavingRef}
+          adding={adding}
+          onAddFile={(file) => void addFile(file)}
+          spaces={spaces}
+          heard={heard}
+          onBack={goBack}
+          // The focus stays on the tab, or in the search box. A search made on a tab that
+          // keeps it chosen (Spaces) ends on that tab too.
+          onTab={(tab) => {
+            if (tab !== chosen || 'q' in look.list) show({ ...look, list: { tab }, open: null }, null)
+          }}
+          // A search keeps the tab it was made from, through each change of its words.
+          onSearch={(q) => {
+            const from = 'tab' in look.list ? look.list.tab : 'q' in look.list ? look.list.from : null
+            show({ ...look, list: { q, from }, open: null }, null)
+          }}
+          onClose={() => show(null, MESSAGE_FIELD_ID)}
+        />
+      </div>
     </DraftAnswers.Provider>
   )
 }

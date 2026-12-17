@@ -190,13 +190,6 @@
   .chat-row:has(> a:active) {
     scale: 0.97;
   }
-  /* A button that opens a menu loses `:active` as the menu opens on the press: its press is
-     drawn from code (`data-dipped`, AppsMenu.tsx), and not at all where motion is reduced. */
-  @media (prefers-reduced-motion: no-preference) {
-    button[data-dipped] {
-      scale: 0.97;
-    }
-  }
   /* A hover colour eases in. Only the element under the pointer takes it, so switching the
      theme still changes every colour at once. */
   @media (hover: hover) {
@@ -530,6 +523,7 @@
    * with the island on Today, in history and throughout a conversation.
    */
   .splash {
+    cursor: pointer;
     position: absolute;
     top: 1rem;
     left: 50%;
@@ -537,8 +531,8 @@
     z-index: 10;
     display: grid;
     place-items: center;
-    width: 2.75rem;
-    height: 2.75rem;
+    width: var(--spacing-11);
+    height: var(--spacing-11);
     border-radius: 50%;
     -webkit-tap-highlight-color: transparent;
     transition: scale var(--motion-base) var(--ease-out);
@@ -739,6 +733,12 @@
       --island-inset: 5rem;
     }
   }
+  .island-wrap[data-drawer] {
+    --island-inset: max(0rem, 50% - 15rem);
+    --island-floor: 0rem;
+    --island-cap: min(72dvh, 100dvh - 11rem);
+  }
+  .island-wrap[data-drawer] .island-face,
   .island-wrap[data-day] .island-face {
     padding-inline: var(--island-inset);
   }

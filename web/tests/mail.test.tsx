@@ -92,7 +92,6 @@ function mail(options: Drawn = {}) {
       onBack={noop}
       onTab={noop}
       onSearch={noop}
-      onSwitch={noop}
       onClose={noop}
     />,
   )
@@ -463,7 +462,7 @@ describe('the island', () => {
     expect(rule('.island-wrap')).toContain('--island-cap: min(62dvh, 100dvh - 14rem);')
     expect(rule('.island-wrap')).toContain('--island-floor: 20rem;')
     expect(rule('.island-wrap')).toContain('--island-inset: 0rem;')
-    expect(rule('.island-wrap[data-day] .island-face')).toContain('padding-inline: var(--island-inset);')
+    expect(rule('.island-wrap[data-drawer] .island-face,\n  .island-wrap[data-day] .island-face')).toContain('padding-inline: var(--island-inset);')
     expect(rule('.island-wrap')).toContain('--island-tall: min(80dvh, 100dvh - 9rem);')
     // A Knowledge page (it carries its trail) takes the taller cap, and is laid out at it;
     // every other app is laid out at its own cap, so nothing of it lies under the clip.
@@ -538,11 +537,12 @@ describe('Splash', () => {
     )
   }
 
-  it('is decorative and no launcher: no button, nothing read out, nothing it opens', () => {
+  it('opens the app drawer from a labelled, keyboard-accessible button at rest', () => {
     const html = splash()
-    expect(html).toMatch(/^<div aria-hidden="true" data-state="rest" class="splash">/)
-    expect(html).not.toContain('<button')
-    expect(html).not.toMatch(/aria-label|role=|tabindex|Open Mail/i)
+    expect(html).toMatch(/^<button type="button" aria-label="Open apps"/)
+    expect(html).toContain('aria-haspopup="menu" aria-expanded="false"')
+    expect(html).toContain('data-state="rest" class="splash"')
+    expect(html).not.toContain('aria-hidden="true"')
   })
 
   it('answers a press only with a squish and a blink', () => {

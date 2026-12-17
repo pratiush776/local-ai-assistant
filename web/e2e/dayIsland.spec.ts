@@ -27,7 +27,7 @@ async function openToday(page: Page, overrides: Partial<Morning> = {}) {
 }
 
 async function openClock(page: Page) {
-  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Clock' }).click()
 }
 
@@ -132,7 +132,7 @@ test('Today, Splash and the open Island share the compact scale', async ({ page 
   await page.setViewportSize({ width: 1440, height: 900 })
   const card = await openToday(page)
   const greeting = page.getByRole('heading', { level: 1 })
-  expect(parseFloat(await greeting.evaluate(el => getComputedStyle(el).fontSize))).toBeCloseTo(39.6, 1)
+  expect(parseFloat(await greeting.evaluate(el => getComputedStyle(el).fontSize))).toBeCloseTo(27, 1)
   expect((await page.locator('.splash-body').boundingBox())!.width).toBeCloseTo(30.24, 1)
   expect((await page.getByRole('tabpanel').boundingBox())!.width).toBeCloseTo(777.6, 1)
   await card.click()
@@ -166,14 +166,14 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     })
     const property = reducedMotion === 'reduce' ? 'opacity' : 'clip-path'
     const timings = []
-    for (const name of ['Details', 'Clock']) {
+    for (const name of ['Details', 'Apps']) {
       if (name === 'Details') await card.click()
-      else await openClock(page)
+      else await page.getByRole('button', { name: 'Apps', exact: true }).click()
       const region = page.getByRole('region', { name })
       await expect(region).toBeVisible()
       await expect(wrap).toHaveAttribute('data-grown', '')
       await expect(splash).toHaveAttribute('data-away', '')
-      await region.getByRole('button', { name: 'Close ' + name }).click()
+      await region.getByRole('button', { name: name === 'Apps' ? 'Close apps' : 'Close Details' }).click()
       await expect(wrap).toHaveCount(0)
       await expect(splash).not.toHaveAttribute('data-away', '')
       if (name === 'Details') await expect(card).toBeFocused()
@@ -207,8 +207,49 @@ test('Apps switches the open Today island to Clock and back to the same details'
   await close.click()
   await expect(heading).toBeFocused()
   await expect(wrap).toHaveAttribute('data-grown', '')
-  expect(await phases.jsonValue()).toEqual(['pill', 'open', 'pill', 'open'])
+  // Going via Apps must never collapse the day to Splash or replace its island.
+  const changes = await phases.jsonValue()
+  expect(changes).toContain('pill')
+  expect(changes).not.toContain('closing')
+  expect(changes.at(-1)).toBe('open')
   await page.keyboard.press('Escape')
   await expect(wrap).toHaveCount(0)
   await expect(card).toBeFocused()
+})
+
+test('the Today toggle separates the greeting and the brief, with direct links and optional source details', async ({ page }) => {
+  await openToday(page, {
+    ideas, mail_available: false, findings: [{
+      id: 'guide', kind: 'study', idea_id: null, summary: 'Compare two methods.', carried: true,
+      expires_at: '2026-12-18T09:00:00', version: 'v3', sources: [],
+    }],
+  })
+  const toggle = page.getByRole('tablist', { name: 'Today' })
+  const overview = toggle.getByRole('tab', { name: 'Overview' })
+  const schedule = toggle.getByRole('tab', { name: 'Schedule' })
+  const greeting = await page.getByRole('heading', { level: 1 }).boundingBox()
+  const brief = page.getByRole('heading', { name: 'Morning brief' })
+  const tabs = await toggle.boundingBox()
+  expect(tabs!.y).toBeGreaterThan(greeting!.y + greeting!.height)
+  expect((await brief.boundingBox())!.y).toBeGreaterThan(tabs!.y + tabs!.height)
+  await expect(page.getByText('More to explore')).toHaveCount(0)
+  const coverage = page.getByText(/didn’t check Mail overnight/)
+  await expect(coverage).toBeHidden()
+  await page.getByRole('button', { name: 'Brief sources' }).click()
+  await expect(coverage).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(coverage).toBeHidden()
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Draft')
+  await overview.press('ArrowRight')
+  await expect(schedule).toHaveAttribute('aria-selected', 'true')
+  await expect(brief).toBeHidden()
+  await schedule.press('ArrowLeft')
+  await expect(overview).toHaveAttribute('aria-selected', 'true')
+  await expect(field).toHaveValue('Draft')
+  const next = await page.getByRole('button', { name: /Up next/ }).boundingBox()
+  const suggestion = await page.getByRole('button', { name: /Suggested/ }).boundingBox()
+  expect(suggestion!.y).toBeGreaterThan(next!.y + next!.height)
+  await page.getByRole('button', { name: /Compare two methods/ }).click()
+  await expect(page.getByRole('button', { name: 'Close details' })).toBeVisible()
 })

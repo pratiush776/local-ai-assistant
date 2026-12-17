@@ -15,6 +15,7 @@ interface Props {
   fits?: boolean
   /** Today's details and questions keep a readable line length and a taller cap. */
   day?: boolean
+  drawer?: boolean
   children: ReactNode
 }
 
@@ -33,7 +34,7 @@ interface Props {
  * droplets). It is placed against the screen beside the chats panel (Shell), so it covers
  * the top bar too. Off (inert) unless it is open.
  */
-export function Island({ ref, phase, unfolding, folded, label, fits = false, day = false, children }: Props) {
+export function Island({ ref, phase, unfolding, folded, label, fits = false, day = false, drawer = false, children }: Props) {
   const content = useRef<HTMLDivElement>(null)
   useIslandHeight(ref, content)
   const grown = useGrown(ref, phase)
@@ -53,6 +54,7 @@ export function Island({ ref, phase, unfolding, folded, label, fits = false, day
       data-cheer={cheering ? '' : undefined}
       data-fits={fits ? '' : undefined}
       data-day={day ? '' : undefined}
+      data-drawer={drawer ? '' : undefined}
       inert={phase !== 'open'}
     >
       <section ref={ref} aria-label={`Splash island: ${label}`} className="island">

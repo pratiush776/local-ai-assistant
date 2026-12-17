@@ -253,7 +253,7 @@ there is no uppercase and no letter-spaced label.
   at most 78% of it (84% in a narrow window); answers align left at a 40rem measure.
 - **Rhythm:** 2rem between turns; 0.875rem between an answer and its source tags.
 - **Composer:** the same 54rem column, pinned to the bottom of Today, history and each conversation.
-- **Today** opens at launch. The brief, suggested activity and next commitment share the composer’s edges. The day scrolls above the composer. Sending the first message opens a conversation.
+- **Today** opens at launch. A smaller centred greeting sits above a separate Overview and Schedule toggle. The brief leads with changes and decisions. Related items are direct links under a divider. The information button explains missing overnight Mail coverage. Failed checks remain in the brief. Up next comes before Suggested. Both cards share the composer’s edges. The day scrolls above the composer. Sending the first message opens a conversation.
 - **Splash** stays at the top centre, follows the message field and shows when a turn is running. The island takes this same position for day details, questions and apps. An outside click or tap closes it. Typing in the composer keeps it open.
 - **Density:** low in the conversation, compact in the list (2.75rem rows, 3rem in a
   narrow window).
@@ -300,7 +300,7 @@ at least 16px to avoid zooming the page when the field takes focus.
 | 56rem and wider | docked at the left; can be closed | chat title on the left, Splash in the centre, chat details at right. When the panel is closed, Chats and Today are in reach. |
 
 - The conversation column is fluid up to 45rem, with side padding `clamp(1rem, 4vw * var(--ui-scale), 2rem)`.
-- The greeting scales by its own rule (`display`), from 2rem to 2.75rem.
+- Today uses a 1.875rem semibold greeting. The larger display scale remains available to standalone views.
 - **Nothing scrolls sideways** at any width from 320px up. Long words and addresses wrap;
   a table or a code block scrolls inside its own box.
 - **Hover is an extra, never the only way.** What shows on hover (the copy button, a
@@ -372,9 +372,9 @@ Top to bottom, each part with room around it:
 
 1. **The head:** the wordmark, and at its right one ghost circle that closes the panel
    (the sheet: its close button). Nothing else.
-2. **Today** stays at the top while the conversations scroll. Its name opens Today, and the adjacent arrow collapses or expands the indented threads.
+2. **Today** stays at the top while the conversations scroll. The outlined tab opens Today. A separate arrow collapses or expands the threads, grouped by a slight indent.
 3. **Yesterday, This week, Last week and Earlier** appear when they have conversations. The last message determines the local date, with weeks starting Monday and Yesterday shown separately. A heading opens a recap with the dated threads and outstanding questions. Each group starts expanded and remembers its own setting on this device.
-4. **Apps** stays above the privacy label and Settings.
+4. **Apps** stays above the privacy label and Settings. It opens the same drawer as pressing Splash.
 
 Closing the dock leaves Chats at the top left to reopen it and a shortcut to Today on the right. On a narrow screen Chats opens the full sheet.
 
@@ -628,6 +628,9 @@ The time is the hero, centred under the island's title with 0.5rem of room above
 one width, on one line at every width, its AM or PM at 0.4em in `ink-muted`; no seconds,
 so nothing moves within a minute. Nothing else. The island is as high as this, with no floor (the Clock is no list), and it is not read out
 as it turns.
+
+### The app drawer
+Splash grows into a grid of five labelled tiles. The grid uses the island’s own ink and paper. Pressing the open app’s title brings back the grid with a tick on that app. Arrows move between tiles, Enter opens an app, and Escape restores the previous view. Dismissing the drawer preserves the underlying app’s selection and unfinished edits.
 
 ### The island's state is the page's
 Which app is open in a chat's island, its tab or search words, the email open, and each

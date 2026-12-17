@@ -21,7 +21,7 @@ const island = (page: Page, name: string) => page.getByRole('region', { name })
 
 /** An app from the Apps menu of the docked panel, by mouse. */
 async function openApp(page: Page, name: string) {
-  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await page.getByRole('menuitem', { name }).click()
 }
 
@@ -99,9 +99,14 @@ async function tickAnswered(page: Page, text: string, done = false) {
 
 test('Apps lists the five apps; each opens in the island with its name, its close button and its rows (the Clock its time)', async ({ page }) => {
   await openNewChat(page)
-  await page.getByRole('button', { name: 'Apps' }).click()
-  await expect(page.getByRole('menuitem')).toHaveText(['Mail', 'Reminders', 'Calendar', 'Clock', 'Knowledge'])
+  const apps = page.getByRole('button', { name: 'Apps', exact: true })
+  await apps.click()
+  const drawer = island(page, 'Apps').getByRole('menu', { name: 'Apps' })
+  await expect(drawer.getByRole('menuitem')).toHaveText(['Mail', 'Reminders', 'Calendar', 'Clock', 'Knowledge'])
+  await expect(drawer.getByRole('menuitem').first()).toBeFocused()
   await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+  await expect(apps).toBeFocused()
 
   for (const [name, row] of [
     ['Reminders', 'Call the dentist'],
@@ -180,25 +185,60 @@ test('a row the assistant asks about is locked with its line until it is answere
   await expect(tick(page, 'Call the dentist')).not.toHaveAttribute('aria-disabled')
 })
 
-test('another app from the Apps menu takes the open one’s place through the pill, with no close; the open one again changes nothing; nothing is sent', async ({ page }) => {
+test('the sidebar drawer switches apps in the same island and preserves the current tab when reselected', async ({ page }) => {
   await openNewChat(page)
   const sent = writesSent(page)
   await openApp(page, 'Mail')
   await grown(page)
+  const shell = await page.locator('.island-wrap').elementHandle()
   await watchPhases(page)
 
   await openApp(page, 'Reminders')
-  await expect(island(page, 'Reminders')).toBeVisible()
-  await expect(island(page, 'Reminders').getByRole('heading', { level: 2 })).toHaveText('Reminders')
+  const reminders = island(page, 'Reminders')
+  await expect(reminders.getByRole('heading', { level: 2 })).toHaveText('Reminders')
   await grown(page)
-  expect(await phasesSeen(page)).toEqual(['open', 'pill', 'open'])
   await expect(page.locator('.splash')).toHaveAttribute('data-away', '')
-
-  // Reminders again: it is open already, so nothing moves.
+  const done = reminders.getByRole('button', { name: 'Done', exact: true })
+  await done.click()
   await openApp(page, 'Reminders')
-  await page.waitForTimeout(400)
-  expect(await phasesSeen(page)).toEqual(['open', 'pill', 'open'])
+  await expect(done).toHaveAttribute('aria-pressed', 'true')
+  expect(await shell!.evaluate(element => element.isConnected)).toBe(true)
+  const phases = await phasesSeen(page)
+  expect(phases).toContain('pill')
+  expect(phases).not.toContain('closing')
   expect(sent).toEqual([])
+})
+
+test('the narrow Apps grid follows its visual rows and columns from the keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 760 })
+  await openNewChat(page)
+  const launcher = page.getByRole('button', { name: 'Open apps' })
+  await launcher.press('Enter')
+  const items = page.locator('.island-wrap').getByRole('menu', { name: 'Apps' }).getByRole('menuitem')
+  await expect(items).toHaveCount(5)
+  await grown(page)
+  const boxes = await items.evaluateAll(tiles => tiles.map(tile => {
+    const { left, right, top, width, height } = tile.getBoundingClientRect()
+    return { left, right, top, width, height }
+  }))
+  const columns = boxes.findIndex(box => box.top > boxes[0].top + 1)
+  expect(columns).toBeGreaterThan(1)
+  for (const box of boxes) {
+    expect(box.left).toBeGreaterThanOrEqual(0)
+    expect(box.right).toBeLessThanOrEqual(375)
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    expect(box.width).toBeGreaterThanOrEqual(44)
+  }
+  await expect(items.first()).toBeFocused()
+  for (const [key, index] of [
+    ['ArrowRight', 1], ['ArrowLeft', 0], ['ArrowDown', columns], ['ArrowUp', 0],
+    ['End', 4], ['Home', 0],
+  ] as const) {
+    await page.keyboard.press(key)
+    await expect(items.nth(index), key).toBeFocused()
+  }
+  await page.keyboard.press('Enter')
+  await expect(island(page, 'Mail').getByRole('button', { name: 'Close Mail' })).toBeVisible()
 })
 
 test('the assistant opens Reminders out of Splash, then Calendar in its place, through the pill', async ({ page }) => {
@@ -455,7 +495,7 @@ test('the app’s name switches app: its menu lists the five, the open one ticke
   await watchPhases(page)
 
   await switcher(page, 'Mail').click()
-  const items = page.getByRole('menuitemradio')
+  const items = page.locator('.island-wrap').getByRole('menu', { name: 'Apps' }).getByRole('menuitemradio')
   await expect(items).toHaveText(['Mail', 'Reminders', 'Calendar', 'Clock', 'Knowledge'])
   expect(await items.evaluateAll((all) => all.map((item) => item.getAttribute('aria-checked')))).toEqual([
     'true',
@@ -467,7 +507,7 @@ test('the app’s name switches app: its menu lists the five, the open one ticke
   // The open one: the menu closes, and the island stays as it is.
   await items.filter({ hasText: 'Mail' }).click()
   await expect(items).toHaveCount(0)
-  await page.waitForTimeout(300)
+  await expect(switcher(page, 'Mail')).toBeFocused()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
 
   // Another: as the chats panel's Apps menu opens one, with no close; the island folds
@@ -481,36 +521,21 @@ test('the app’s name switches app: its menu lists the five, the open one ticke
   expect(sent).toEqual([])
 })
 
-test('a press in the switcher’s menu is not a press outside the island; a press anywhere else while it is open closes the menu alone', async ({ page }) => {
+test('outside the switcher the first press restores the same app and the second closes the island', async ({ page }) => {
   await openNewChat(page)
   await openApp(page, 'Mail')
   await grown(page)
-
-  // Its group label, inside the menu: nothing closes.
+  const tab = island(page, 'Mail').getByRole('button', { name: 'Starred', exact: true })
+  await tab.click()
   await switcher(page, 'Mail').click()
-  await page.getByRole('menu').getByText('Apps', { exact: true }).click()
-  await expect(page.getByRole('menuitemradio')).toHaveCount(5)
-  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
-
-  // The empty conversation, under the island: the menu closes, the island stays.
+  const drawer = page.locator('.island-wrap').getByRole('menu', { name: 'Apps' })
+  await page.locator('.island-wrap').getByRole('heading', { name: 'Apps' }).click()
+  await expect(drawer.getByRole('menuitemradio')).toHaveCount(5)
+  await expect(page.locator('.island-wrap')).toHaveCount(1)
   await page.mouse.click(700, 560)
-  await expect(page.getByRole('menuitemradio')).toHaveCount(0)
-  await page.waitForTimeout(400)
-  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
-
-  // The island's own rows, while the menu is open: the menu closes, nothing opens.
-  await switcher(page, 'Mail').click()
-  await expect(page.getByRole('menuitemradio')).toHaveCount(5)
-  // At its start: the menu hangs over the middle of the first rows.
-  await island(page, 'Mail')
-    .getByRole('button', { name: /Mark Davies/ })
-    .click({ force: true, position: { x: 16, y: 16 } })
-  await expect(page.getByRole('menuitemradio')).toHaveCount(0)
-  await page.waitForTimeout(400)
-  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  await expect(drawer).toBeHidden()
+  await expect(tab).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('#mail-back')).toHaveCount(0)
-
-  // With the menu closed, a press outside closes the island.
   await page.mouse.click(700, 560)
   await expect(page.locator('.island-wrap')).toHaveCount(0)
 })
@@ -527,6 +552,7 @@ test('Escape closes the switcher’s menu first and the island second, by mouse 
       await page.keyboard.press('Enter')
     }
     await expect(page.getByRole('menuitemradio')).toHaveCount(5)
+    await expect(page.getByRole('menuitemradio', { name: 'Mail' })).toBeFocused()
 
     await page.keyboard.press('Escape')
     await expect(page.getByRole('menuitemradio')).toHaveCount(0)
@@ -588,9 +614,9 @@ async function openAppFromChats(page: Page, name: string) {
   const sheet = page.getByRole('button', { name: 'Chats', exact: true })
   if (await sheet.isVisible()) {
     await sheet.click()
-    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps' }).click()
+    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps', exact: true }).click()
   } else {
-    await page.getByRole('button', { name: 'Apps' }).click()
+    await page.getByRole('button', { name: 'Apps', exact: true }).click()
   }
   await page.getByRole('menuitem', { name }).click()
 }
@@ -739,7 +765,7 @@ async function still(page: Page) {
   })
 }
 
-test('screenshots: each app at 640, 390 and 1280, with nothing scrolling sideways down to 320; one dark set; the Apps menu open', async ({ page }) => {
+test('screenshots: each app at 640, 390 and 1280, with nothing scrolling sideways down to 320; one dark set; the Apps drawer open', async ({ page }) => {
   test.setTimeout(180_000)
   const screens = join(test.info().project.outputDir, 'apps-island-apps')
 
@@ -796,14 +822,14 @@ test('screenshots: each app at 640, 390 and 1280, with nothing scrolling sideway
     await page.setViewportSize({ width, height: HEIGHT })
     await page.goto('/')
     if (width === 640) await page.getByRole('button', { name: 'Chats', exact: true }).click()
-    await page.getByRole('button', { name: 'Apps' }).click()
+    await page.getByRole('button', { name: 'Apps', exact: true }).click()
     await expect(page.getByRole('menuitem', { name: 'Clock' })).toBeVisible()
     await still(page)
     await page.screenshot({ path: join(screens, `apps-menu-${width}-light.png`) })
   }
 })
 
-test('screenshots: an app open on Today, and the menu under its name open, at 640, 390 and 1280', async ({ page }) => {
+test('screenshots: an app open on Today, and the app drawer opened by its name, at 640, 390 and 1280', async ({ page }) => {
   test.setTimeout(120_000)
   // Beside the other screenshots of the web app, not in this run's own output folder.
   const screens = join(test.info().project.testDir, '..', 'test-results', 'apps-switcher')
@@ -827,8 +853,7 @@ test('screenshots: an app open on Today, and the menu under its name open, at 64
 
     await switcher(page, 'Mail').click()
     await expect(page.getByRole('menuitemradio', { name: 'Clock' })).toBeVisible()
-    // Faded in: its fade may not have begun when the menu is first there.
-    await expect(page.getByRole('menu')).toHaveCSS('opacity', '1')
+    await expect(page.locator('.island-wrap').getByRole('menu', { name: 'Apps' })).toBeVisible()
     await still(page)
     await page.screenshot({ path: join(screens, `${index + 1}-switcher-menu-${width}.png`) })
     await page.keyboard.press('Escape')

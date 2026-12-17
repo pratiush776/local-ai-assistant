@@ -9,7 +9,6 @@ import { NEW_SPACE_ID, SPACES_HEADING, SPACES_TAB } from '../core/spaces'
 import { handFocusTo } from '../theme/panel'
 import type { ReminderFields } from '../core/reminders'
 import type {
-  AppId,
   AppTab,
   CalendarRow,
   DraftRow,
@@ -119,8 +118,6 @@ interface Props {
   onBack: () => void
   onTab: (tab: string) => void
   onSearch: (query: string) => void
-  /** Another app chosen from the menu under the app's name. */
-  onSwitch: (app: AppId) => void
   onClose: () => void
 }
 
@@ -167,7 +164,6 @@ export function AppShell({
   onBack,
   onTab,
   onSearch,
-  onSwitch,
   onClose,
 }: Props) {
   const list = { app: look.app, name, rows, tabs, chosen, more, failure, feed, onTab }
@@ -349,7 +345,7 @@ export function AppShell({
       {/* The name sits in the middle column, between two of the close button's width. */}
       <div className="grid shrink-0 grid-cols-[var(--spacing-11)_minmax(0,1fr)_var(--spacing-11)] items-center px-2 pt-2.5 @max-[32rem]:px-0.5 @max-[32rem]:pt-2">
         <h2 className="col-start-2 flex justify-self-center">
-          <AppSwitcher app={look.app} onOpenApp={onSwitch} />
+          <AppSwitcher app={look.app} />
         </h2>
         <button
           type="button"

@@ -71,9 +71,9 @@ async function openSpaces(page: Page) {
   const sheet = page.getByRole('button', { name: 'Chats', exact: true })
   if (await sheet.isVisible()) {
     await sheet.click()
-    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps' }).click()
+    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps', exact: true }).click()
   } else {
-    await page.getByRole('button', { name: 'Apps' }).click()
+    await page.getByRole('button', { name: 'Apps', exact: true }).click()
   }
   await page.getByRole('menuitem', { name: 'Knowledge' }).click()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')

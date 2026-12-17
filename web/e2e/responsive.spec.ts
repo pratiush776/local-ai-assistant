@@ -101,7 +101,7 @@ test('the layout and type follow the 90% fluid scale, with a 12px reading floor'
     await page.goto('/')
     const greeting = page.getByRole('heading', { level: 1 })
     await expect(greeting).toHaveText(/^Good /)
-    const display = Math.max(2 * base, Math.min(1.5 * base + width * 0.02, 2.75 * base))
+    const display = 1.875 * base
     expect(px(await greeting.evaluate(el => getComputedStyle(el).fontSize))).toBeCloseTo(display * 0.9, 2)
     if (width >= 896) {
       const panel = page.getByRole('navigation', { name: 'Conversations' })

@@ -3,7 +3,7 @@ import { clock, type Activity, type Finding, type Morning, type MorningAction, t
 import { duration, hhmm, timeline } from '../core/dayAgenda'
 import { DayAgenda, Time } from './DayAgenda'
 import { DayDetails, EventTime, type DayEntry } from './DayDetails'
-import { AppIcon, ChevronIcon, RowChevronIcon } from './Icons'
+import { AppIcon, RowChevronIcon } from './Icons'
 import { PickTime } from './ScheduleActivity'
 import { dayPrompt, useDayIsland } from './dayNotices'
 
@@ -76,6 +76,7 @@ function laterLine(item: MorningItem, previous: MorningItem, afterNext: boolean,
 }
 
 function Brief({ morning, remaining, open }: { morning: Morning; remaining: MorningItem[]; open: Open }) {
+  const sources = useId()
   const { night_status: status, at } = morning
   const [next] = remaining
   // A prepared activity already has a home and its own evidence in details.
@@ -105,40 +106,63 @@ function Brief({ morning, remaining, open }: { morning: Morning; remaining: Morn
     }
   }
   const heading = at.slice(11, 16) < '12:00' ? 'Morning brief' : 'Day brief'
-  function rows(items: Row[]) {
-    return <ul>{items.map(({ entry, line }) => {
-      return (
-        <li key={entryKey(entry)}>
-          <button type="button" onClick={() => open(entry)}
-            className="group flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-row py-1 pe-1 text-start text-message hover:bg-paper focus-visible:-outline-offset-2 @min-[34rem]:gap-3 @min-[34rem]:py-2.5 @min-[34rem]:text-body">
-            <span className="min-w-0 max-w-measure flex-1 text-pretty [&_time]:whitespace-nowrap [&_time]:font-semibold">
-              {line}
-            </span>
-            <span className="ms-auto mt-1 shrink-0 text-ink-muted transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
-          </button>
-        </li>
-      )
-    })}</ul>
+  // On quiet days and after incomplete checks, keep the evidence reachable
+  // by topic without volunteering a request, recommendation or source text.
+  function contextLine(item: Finding) {
+    if (!quiet && status === 'ready') return summaryLine(item)
+    if (item.logistics) return item.logistics.subject
+    if (item.kind === 'comparison') return 'Comparing your results'
+    if (item.kind === 'study') return 'Study guide'
+    return item.summary.split(' · ')[0]
   }
   return (
     <section aria-label={heading} className="flex min-w-0 grow shrink-0 flex-col">
-      <h2 className="mb-1.5 font-display text-title @min-[34rem]:text-panel-title">{heading}</h2>
+      <div className="mb-1.5 flex items-center">
+        <h2 className="font-display text-title @min-[34rem]:text-panel-title">{heading}</h2>
+        {!morning.mail_available && status === 'ready' && <>
+          <button type="button" aria-label="Brief sources" popoverTarget={sources}
+            className="-my-1.5 -ms-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted hover:text-ink">
+            <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+              <circle cx="8" cy="8" r="6.5" />
+              <path d="M8 7.5v3.5M8 5v.1" />
+            </svg>
+          </button>
+          <p id={sources} popover="auto"
+            className="fixed m-auto h-fit w-[min(18rem,100vw-1.5rem)] rounded-row border border-rule bg-paper px-4 py-3 text-row text-ink [position-try-fallbacks:flip-block] supports-[position-area:bottom]:inset-auto supports-[position-area:bottom]:[position-area:bottom]">
+            I didn’t check Mail overnight. This brief doesn’t include email updates.
+          </p>
+        </>}
+      </div>
       {/* A long brief scrolls with the cards, leaving the composer in reach. */}
       <div>
         {status === 'missed' && <p className="py-1 text-row">I missed last night’s check. Here’s what I can still verify.</p>}
         {status === 'partial' && <p className="py-1 text-row">I couldn’t finish every check. Here’s what I verified.</p>}
-        {visible.length ? rows(visible) : status === 'ready' && (morning.continuity || morning.mail_available) && <p className="py-1 text-row text-ink-muted">{quietBrief(morning)}</p>}
-        {!morning.mail_available && status !== 'missed' && (
+        {visible.length ? <ul>{visible.map(({ entry, line }) => (
+          <li key={entryKey(entry)}>
+            <button type="button" onClick={() => open(entry)}
+              className="group flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-row py-1 pe-1 text-start text-message hover:bg-paper focus-visible:-outline-offset-2 @min-[34rem]:gap-3 @min-[34rem]:py-2.5 @min-[34rem]:text-body">
+              <span className="min-w-0 max-w-measure flex-1 text-pretty [&_time]:whitespace-nowrap [&_time]:font-semibold">
+                {line}
+              </span>
+              <span className="ms-auto mt-1 shrink-0 text-ink-muted transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
+            </button>
+          </li>
+        ))}</ul> : status === 'ready' && (morning.continuity || morning.mail_available) && <p className="py-1 text-row text-ink-muted">{quietBrief(morning)}</p>}
+        {!morning.mail_available && status !== 'ready' && status !== 'missed' && (
           <p className="py-1 text-chip text-ink-muted">I didn’t check Mail overnight.</p>
         )}
-        {context.length > 0 && <details className="group/more" onToggle={e => {
-          if (e.currentTarget.open) e.currentTarget.querySelector('li')?.scrollIntoView({ block: 'nearest' })
-        }}>
-          <summary className="flex min-h-11 w-fit cursor-pointer items-center gap-2 rounded-row text-chip font-semibold text-ink-muted hover:text-ink focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
-            More to explore ({context.length}) <span className="group-open/more:rotate-180"><ChevronIcon /></span>
-          </summary>
-          {rows(context.map(findingRow))}
-        </details>}
+        {context.length > 0 && <ul aria-label="Related items"
+          className="mt-2 grid gap-x-3 border-t border-rule pt-1 @min-[22rem]:grid-cols-2 @min-[36rem]:gap-x-6">
+          {context.map(item => (
+            <li key={entryKey(item)} className="min-w-0">
+              <button type="button" onClick={() => open(item)}
+                className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-row py-1.5 pe-1 text-start text-row font-medium text-ink-muted hover:bg-paper hover:text-ink focus-visible:-outline-offset-2">
+                <span className="min-w-0 text-pretty">{contextLine(item)}</span>
+                <span className="shrink-0 transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
+              </button>
+            </li>
+          ))}
+        </ul>}
       </div>
     </section>
   )
@@ -164,12 +188,12 @@ function Card({ label, icon, entry, timing, line, open, available }: {
   const idea = 'minutes' in entry
   return (
     <button type="button" onClick={() => open(entry)}
-      className={`group flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-card p-3 text-start focus-visible:-outline-offset-2 @min-[36rem]:gap-4 @min-[36rem]:p-5 ${idea ? 'bg-ink/5 hover:bg-ink/10' : 'bg-paper hover:bg-paper/75'}`}>
+      className={`group flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-card px-3 py-2 text-start focus-visible:-outline-offset-2 @min-[36rem]:gap-4 @min-[36rem]:px-5 @min-[36rem]:py-3 [@media(min-height:48rem)]:@min-[36rem]:py-5 ${idea ? 'bg-ink/5 hover:bg-ink/10' : 'bg-paper hover:bg-paper/75'}`}>
       <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1 @min-[36rem]:flex-nowrap @min-[36rem]:gap-5">
         <span className="flex items-center gap-2 text-chip font-semibold text-ink-muted @min-[36rem]:w-28 @min-[36rem]:shrink-0 @min-[36rem]:text-row">
           <AppIcon app={icon} />{label}
         </span>
-        <span className="order-last grid min-w-0 basis-full gap-1 @min-[36rem]:order-none @min-[36rem]:flex-1">
+        <span className="order-last grid min-w-0 basis-full gap-0.5 @min-[36rem]:gap-1 @min-[36rem]:order-none @min-[36rem]:flex-1">
           {available && <span className="text-chip font-semibold text-ink-muted @min-[36rem]:text-row">{available}</span>}
           <span className="text-balance font-display text-panel-title">{entry.title}</span>
           {line && <span className="text-row text-pretty text-ink-muted">{line}</span>}
@@ -207,13 +231,13 @@ function Overview({ morning, open }: { morning: Morning; open: Open }) {
   const suggested = candidate?.id === offeredId || (next && !available) ? undefined : candidate
   return <>
     <Brief morning={morning} remaining={remaining} open={open} />
-    {(next || suggested) && <div className="grid min-w-0 shrink-0 gap-3 @min-[36rem]:gap-4">
-      {suggested && <Card label={paused ? 'Paused' : 'Suggested'} icon="clock"
-        entry={suggested} available={available} timing={<>{suggested.minutes} min</>} open={open}
-        line={paused && exercise ? 'Question ' + (exercise.index + 1) + ' of ' + exercise.total : suggested.summary} />}
+    {(next || suggested) && <div className="grid min-w-0 shrink-0 gap-3 [@media(min-height:48rem)]:@min-[36rem]:gap-4">
       {next && <Card label={next.start <= at ? 'Now' : 'Up next'} icon={next.kind === 'reminder' ? 'reminders' : 'calendar'}
         entry={next} timing={<EventTime item={next} />} open={open}
         line={scheduled?.summary ?? next.update?.location ?? next.location} />}
+      {suggested && <Card label={paused ? 'Paused' : 'Suggested'} icon="clock"
+        entry={suggested} available={available} timing={<>{suggested.minutes} min</>} open={open}
+        line={paused && exercise ? 'Question ' + (exercise.index + 1) + ' of ' + exercise.total : suggested.summary} />}
     </div>}
   </>
 }
@@ -270,12 +294,12 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
   }
   return (
     <div className="flex h-full min-w-0 flex-col wrap-anywhere">
-      <header className="flex shrink-0 flex-col gap-2 @min-[42rem]:flex-row @min-[42rem]:items-end @min-[42rem]:justify-between @min-[42rem]:gap-6">
-        <div className="min-w-0">{heading}</div>
-        <div role="tablist" aria-label="Today" className="flex shrink-0 gap-6">
+      <header className="flex shrink-0 flex-col items-center gap-3 text-center @min-[34rem]:gap-5 [@media(max-height:44rem)]:gap-3">
+        {heading}
+        <div role="tablist" aria-label="Today" className="grid max-w-full grid-cols-2 gap-1 rounded-full bg-ink/[.065] p-1">
           {tabs.map(name => <button type="button" role="tab" key={name} id={id + name}
             aria-controls={id} aria-selected={tab === name} tabIndex={tab === name ? 0 : -1}
-            className="min-h-11 cursor-pointer border-b-2 border-transparent text-row font-semibold text-ink-muted hover:text-ink aria-selected:border-ink aria-selected:text-ink @min-[42rem]:text-message"
+            className="min-h-11 min-w-0 cursor-pointer rounded-full px-5 text-row font-semibold text-ink-muted hover:text-ink aria-selected:bg-(--segment) aria-selected:text-ink aria-selected:inset-ring aria-selected:inset-ring-ink/5 @min-[34rem]:px-7"
             onClick={() => changeTab(name)} onKeyDown={event => {
               const { key } = event
               if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(key)) return
@@ -288,7 +312,7 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
           </button>)}
         </div>
       </header>
-      <div role="tabpanel" id={id} aria-labelledby={id + tab} className="mt-3 flex min-h-0 min-w-0 flex-1 flex-col gap-3 @min-[34rem]:mt-7 @min-[34rem]:gap-5 [@media(max-height:44rem)]:mt-3 [@media(max-height:44rem)]:gap-3">
+      <div role="tabpanel" id={id} aria-labelledby={id + tab} className="mt-5 flex min-h-0 min-w-0 flex-1 flex-col gap-3 @min-[34rem]:mt-9 @min-[34rem]:gap-7 [@media(max-height:44rem)]:mt-4 [@media(max-height:44rem)]:gap-3">
         {tab === 'Overview' ? <Overview morning={morning} open={open} /> :
           <DayAgenda onDrag={setBusy} morning={morning} disabled={disabled} change={change} openDetail={open} />}
         {footer}

@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { Link, useMatch } from 'react-router'
-import type { AppId } from '../core/types'
 import { afterTransitions } from '../theme/motion'
 import {
   choosePanel,
@@ -13,7 +12,7 @@ import {
   subscribePanel,
   subscribeWide,
 } from '../theme/panel'
-import { APPS_MENU } from './AppsMenu'
+import { APPS_MENU } from './islandDismiss'
 import { ChatDetails, type Details } from './ChatDetails'
 import { ChatsPanel } from './ChatsPanel'
 import { CloseIcon, PanelIcon, TodayIcon } from './Icons'
@@ -30,12 +29,10 @@ interface Props {
   title: string | null
   /** The open chat's details; `null` outside a conversation. */
   details: Details | null
-  /** An app from the Apps menu of the chats sheet. */
-  onOpenApp: (app: AppId) => void
 }
 
 /** Leave the centre of the bar free for Splash, including while a title changes. */
-export function TopBar({ title, details, onOpenApp }: Props) {
+export function TopBar({ title, details }: Props) {
   const [sheet, setSheet] = useState(false)
   const today = useMatch('/today')
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
@@ -85,7 +82,6 @@ export function TopBar({ title, details, onOpenApp }: Props) {
                 <ChatsPanel
                   variant="sheet"
                   onChoose={() => setSheet(false)}
-                  onOpenApp={onOpenApp}
                   extra={
                     <Dialog.Close aria-label="Close" className={roundButton}>
                       <CloseIcon />

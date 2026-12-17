@@ -31,7 +31,7 @@ const island = (page: Page) => page.getByRole('region', { name: 'Mail' })
 
 /** Mail from the Apps menu of the docked panel. */
 async function openMail(page: Page) {
-  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Mail' }).click()
   await expect(island(page)).toBeVisible()
 }
@@ -53,12 +53,23 @@ async function closed(page: Page) {
   await expect(page.locator('.splash')).not.toHaveAttribute('data-away', '')
 }
 
-test('Splash is no launcher: a press on it opens nothing', async ({ page }) => {
+test('Splash opens Apps in the island, Escape returns focus and an outside press dismisses it', async ({ page }) => {
   await openNewChat(page)
-  await page.locator('.splash').click()
-  await page.waitForTimeout(600)
-  await expect(page.locator('.island-wrap')).toHaveCount(0)
-  await expect(page.locator('.splash')).not.toHaveAttribute('role', /./)
+  const sent = writesSent(page)
+  const splash = page.getByRole('button', { name: 'Open apps' })
+  const drawer = page.locator('.island-wrap').getByRole('menu', { name: 'Apps' })
+  await splash.click()
+  await expect(drawer.getByRole('menuitem')).toHaveCount(5)
+  await grown(page)
+  await page.keyboard.press('Escape')
+  await closed(page)
+  await expect(splash).toBeFocused()
+  await splash.press('Enter')
+  await expect(drawer).toBeVisible()
+  await grown(page)
+  await page.mouse.click(700, 560)
+  await closed(page)
+  expect(sent).toEqual([])
 })
 
 test('Apps → Mail opens the island from Splash, with each sender by name; its close button closes it; nothing is sent', async ({ page }) => {
@@ -280,7 +291,7 @@ test.describe('in a short window', () => {
 
 test('a press while it grows turns it back home', async ({ page }) => {
   await openNewChat(page)
-  await openMail(page)
+  await page.getByRole('button', { name: 'Open apps' }).click()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
   await page.mouse.click(700, 400)
   await closed(page)
@@ -660,8 +671,7 @@ test('opening takes 680ms and closing 520ms, on the strong curves, the app fadin
   const IN_OUT = 'cubic-bezier(0.77,0,0.175,1)'
   const DRAWER = 'cubic-bezier(0.32,0.72,0,1)'
   const EXPO = 'cubic-bezier(0.87,0,0.13,1)'
-  await page.getByRole('button', { name: 'Apps' }).click()
-  await page.getByRole('menuitem', { name: 'Mail' }).click()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await page.waitForFunction(() =>
     document.querySelector('.island')?.getAnimations().some((a) => a instanceof CSSTransition),
   )
@@ -671,7 +681,7 @@ test('opening takes 680ms and closing 520ms, on the strong curves, the app fadin
   expect(opening['island-content opacity']).toMatchObject({ duration: 227, delay: 453 })
   await grown(page)
 
-  await island(page).getByRole('button', { name: 'Close Mail' }).click()
+  await page.getByRole('button', { name: 'Close apps' }).click()
   await page.waitForFunction(() =>
     document.querySelector('.island')?.getAnimations().some((a) => a instanceof CSSTransition),
   )
@@ -718,7 +728,7 @@ function layout(page: Page) {
   })
 }
 
-test('Mail grows from the top of Today and closes back onto Splash without moving the composer', async ({ page }) => {
+test('The Apps drawer grows from Splash and hands off to Mail without moving the composer', async ({ page }) => {
   await openToday(page)
   const start = await layout(page)
   const sent = writesSent(page)
@@ -735,12 +745,18 @@ test('Mail grows from the top of Today and closes back onto Splash without movin
     observer.observe(document.body, { subtree: true, childList: true })
     return point
   })
-  await openMail(page)
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await grown(page)
   const from = await origin.jsonValue()
   expect(from.x).toBeCloseTo(start.splashX, 0)
   expect(from.y).toBeCloseTo(start.splashY, 0)
   await expect(page.locator('.splash')).toHaveAttribute('data-away', '')
+  expect(await layout(page)).toEqual(start)
+  const shell = await page.locator('.island-wrap').elementHandle()
+  await page.getByRole('menuitem', { name: 'Mail' }).click()
+  await expect(island(page)).toBeVisible()
+  await grown(page)
+  expect(await shell!.evaluate((el) => el.isConnected)).toBe(true)
   expect(await layout(page)).toEqual(start)
   await island(page).getByRole('button', { name: 'Close Mail' }).click()
   await closed(page)
@@ -756,7 +772,7 @@ test('Today keeps the same draft and caret through Mail, including after an inte
   await field.fill('Remember the milk')
   await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(4, 4))
   const original = await field.elementHandle()
-  await openMail(page)
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
   await page.mouse.click(1240, 600)
   await closed(page)
@@ -770,7 +786,7 @@ test('Today keeps the same draft and caret through Mail, including after an inte
   expect(await field.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(4)
 })
 
-test('with reduced motion Mail fades over Today while Splash and the composer stay put', async ({ page }) => {
+test('with reduced motion Apps fades over Today while Splash and the composer stay put', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await openToday(page)
   const before = await layout(page)
@@ -781,10 +797,10 @@ test('with reduced motion Mail fades over Today while Splash and the composer st
     })
     return seen
   })
-  await openMail(page)
+  await page.getByRole('button', { name: 'Open apps' }).click()
   await grown(page)
   expect(await layout(page)).toEqual(before)
-  await island(page).getByRole('button', { name: 'Close Mail' }).click()
+  await page.getByRole('button', { name: 'Close apps' }).click()
   await closed(page)
   expect(await transitions.jsonValue()).toEqual(['opacity', 'opacity'])
   expect(await layout(page)).toEqual(before)
@@ -795,9 +811,10 @@ test('at 640 wide the chats sheet opens Mail over Today', async ({ page }) => {
   await openToday(page)
   await page.getByRole('button', { name: 'Chats', exact: true }).click()
   const sheet = page.getByRole('dialog', { name: 'Chats' })
-  await sheet.getByRole('button', { name: 'Apps' }).click()
-  await page.getByRole('menuitem', { name: 'Mail' }).click()
+  await sheet.getByRole('button', { name: 'Apps', exact: true }).click()
   await expect(sheet).toHaveCount(0)
+  await page.locator('.island-wrap').getByRole('menuitem', { name: 'Mail' }).click()
+  await expect(island(page)).toBeVisible()
   await grown(page)
   await expect(page).toHaveURL(/\/today$/)
   await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()

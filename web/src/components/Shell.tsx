@@ -18,6 +18,7 @@ import {
 } from '../services'
 import { afterTransitions, slideFrom } from '../theme/motion'
 import { currentPanel, subscribePanel } from '../theme/panel'
+import { DrawerContext, useAppDrawer } from './useDrawer'
 import { ChatsPanel } from './ChatsPanel'
 import { SettingsDoor } from './Settings'
 import { TopBar } from './TopBar'
@@ -33,6 +34,11 @@ const SAVE_FAILED_MS = 6000
  * over the top bar too.
  */
 export function Shell() {
+  const drawer = useAppDrawer()
+  return <DrawerContext value={drawer}><ShellLayout /></DrawerContext>
+}
+
+function ShellLayout() {
   const { api, saves, looks } = useServices()
   const queryClient = useQueryClient()
   const listHash = hashKey(threadsQuery(api).queryKey)
@@ -45,7 +51,7 @@ export function Shell() {
   useAwayFollower()
 
   /**
-   * An app, from an Apps menu: it opens in the island of the screen (the open chat's, or
+   * An app chosen from the drawer: it opens in the island of the screen (the open chat's, or
    * the one shared by Today and history), at its first tab; where another app is open, it
    * takes that one's place; where it is open already, nothing changes. No chat is made
    * and nothing is sent.
@@ -151,13 +157,13 @@ export function Shell() {
           data-leaving={leaving ? '' : undefined}
           className="chats-dock hidden w-panel shrink-0 wide:flex"
         >
-          <ChatsPanel variant="panel" onOpenApp={openApp} />
+          <ChatsPanel variant="panel" />
         </div>
       )}
       {/* `relative isolate`: the conversation's island and Splash are placed against the
           screen, and their layers stay inside it, under the sheets and menus of the page. */}
       <div ref={side} className="chats-side relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
-        <TopBar title={title} details={details} onOpenApp={openApp} />
+        <TopBar title={title} details={details} />
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {unreachable && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">

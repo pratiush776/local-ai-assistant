@@ -35,9 +35,9 @@ async function openApp(page: Page, name: string) {
   const sheet = page.getByRole('button', { name: 'Chats', exact: true })
   if (await sheet.isVisible()) {
     await sheet.click()
-    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps' }).click()
+    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps', exact: true }).click()
   } else {
-    await page.getByRole('button', { name: 'Apps' }).click()
+    await page.getByRole('button', { name: 'Apps', exact: true }).click()
   }
   await page.getByRole('menuitem', { name }).click()
 }
@@ -196,7 +196,7 @@ test.describe('Splash and the island', () => {
   test('the island grows out of Splash as one shape in its colours, takes its own over the first third, and comes home in Splash’s', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: HEIGHT })
     await openNewChat(page)
-    await openApp(page, 'Mail')
+    await page.getByRole('button', { name: 'Open apps' }).click()
     await holdMorph(page, 'open')
     const frames: Drawn[] = []
     for (const at of [0, OPEN_MS / 6, OPEN_MS / 3 + 20, OPEN_MS]) {
@@ -217,7 +217,7 @@ test.describe('Splash and the island', () => {
     await letGo(page)
     await grown(page)
 
-    await island(page, 'Mail').getByRole('button', { name: 'Close Mail' }).click()
+    await page.getByRole('button', { name: 'Close apps' }).click()
     await holdMorph(page, 'closing')
     await seek(page, (CLOSE_MS * 2) / 3 - 20)
     const late = await drawn(page)
@@ -244,7 +244,7 @@ test.describe('Splash and the island', () => {
       }
       await letGo(page)
     }
-    await openApp(page, 'Mail')
+    await page.getByRole('button', { name: 'Apps', exact: true }).click()
     await checkMorph('open', OPEN_MS)
     await grown(page)
     await page.mouse.click(1240, 600)

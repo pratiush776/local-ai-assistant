@@ -26,7 +26,7 @@ function panel(path: string, variant: 'panel' | 'sheet', empty = false) {
     <MemoryRouter initialEntries={[path]}>
       <ServicesContext value={{ api: createApi('') } as Services}>
         <QueryClientProvider client={client}>
-          <ChatsPanel variant={variant} onOpenApp={() => {}} />
+          <ChatsPanel variant={variant} />
         </QueryClientProvider>
       </ServicesContext>
     </MemoryRouter>,

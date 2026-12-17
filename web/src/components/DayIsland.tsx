@@ -10,6 +10,8 @@ import type { Screen } from '../core/types'
 import { useLook, useServices } from '../services'
 import { useIsland } from '../theme/island'
 import { handFocusTo } from '../theme/panel'
+import { DrawerIsland } from './AppsMenu'
+import { DRAWER, useDrawer } from './useDrawer'
 import { ChatApp } from './ChatApp'
 import { FindingSources } from './FindingSources'
 import { CloseIcon, SendIcon } from './Icons'
@@ -338,6 +340,7 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
   change: Change; children: ReactNode
 }) {
   const look = useLook(NEW_CHAT)
+  const drawer = useDrawer()
   const home = useRef<HTMLElement>(null)
   const screen = useRef<(() => Screen | null) | null>(null)
   const opener = useRef<HTMLElement | null>(null)
@@ -356,16 +359,16 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
   const topic = morning?.findings?.find(f => findingKey(f, morning.revision) === selected)
   const { notice, offeredId, dismissNotice } = useNotice({
     morning, receipt, change, disabled, onView: setViewRequest,
-    suspended: busy || !!topic || !!panel || !!look || !!unavailable,
+    suspended: busy || !!topic || !!panel || !!drawer.source || !!look || !!unavailable,
   })
 
   // One surface grows from Splash. Changing between the day and an app uses
   // the same fold as switching apps. A day panel stays mounted under the app.
   const day = !unavailable && !panel?.closing && (topic || panel || notice)
-  const { island, phase, shown, folded, unfolding } = useIsland(look ?? (day ? TODAY_PANEL : null), home)
+  const { island, phase, shown, folded, unfolding } = useIsland(look ?? (drawer.source ? DRAWER : day ? TODAY_PANEL : null), home)
   const away = phase !== 'closed'
   const app = !away || shown?.app === 'today' ? null : shown
-  const covered = !!look || !!app || !!unavailable
+  const covered = !!look || !!app || !!drawer.source || !!unavailable
   const active = !covered && phase === 'open'
 
   // Only an explicit close waits for the fade. Revoked evidence and changed
@@ -418,9 +421,11 @@ export function DayIsland({ morning, receipt, disabled, unavailable, change, chi
       {(away || opened.length > 0) && (
         <div data-day-overlay="" className="pointer-events-none absolute inset-0 z-20" hidden={!away}>
           <Island ref={island} phase={phase} unfolding={unfolding} folded={folded}
-            label={app ? appName(app.app) : topic ? 'Ask Splash' : panel?.label ?? 'Today'}
+            drawer={app?.app === 'drawer' || (!!app && !!drawer.source && phase === 'open')}
+            label={app?.app === 'drawer' ? 'Apps' : app ? appName(app.app) : topic ? 'Ask Splash' : panel?.label ?? 'Today'}
             fits={!app || fitsContent(app.app)} day={!app}>
-            {app && <ChatApp place={NEW_CHAT} threadId={null} look={app} island={island}
+            {app?.app === 'drawer' && <DrawerIsland island={island} phase={phase} />}
+            {app && app.app !== 'drawer' && <ChatApp place={NEW_CHAT} threadId={null} look={app} island={island}
               phase={phase} screenRef={screenRef ?? screen} />}
             {!app && notice}
             <div ref={setPanelSlot} hidden={!!app || !!topic || unavailable} className="flex min-h-0 flex-col" />

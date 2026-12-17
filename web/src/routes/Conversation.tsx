@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
+import { DrawerIsland } from '../components/AppsMenu'
+import { DRAWER, useDrawer } from '../components/useDrawer'
 import { ChatApp } from '../components/ChatApp'
 import {
   Composer,
@@ -87,10 +89,11 @@ function ConversationView({ threadId }: { threadId: string }) {
   // chat it looks as it did when you left. Closing, it still shows the app it had until it
   // is home. Arriving, it is drawn as it is, without the morph.
   const look = useLook(threadId)
+  const drawer = useDrawer()
   const splash = useRef<HTMLElement>(null)
   // What is on the screen, for a message (ChatApp); `null` while no app is drawn.
   const screen = useRef<(() => Screen | null) | null>(null)
-  const { phase, shown, folded, unfolding, island } = useIsland(look, splash)
+  const { phase, shown, folded, unfolding, island } = useIsland(look ?? (drawer.source ? DRAWER : null), splash)
 
   // Open pressed on a turn's line, or in a source's panel: once the island is open on what
   // it opened, the focus is on the app's name there, so a screen reader says the island and
@@ -366,10 +369,11 @@ function ConversationView({ threadId }: { threadId: string }) {
           phase={phase}
           unfolding={unfolding}
           folded={folded}
-          label={appName(shown.app)}
+          drawer={shown.app === 'drawer' || (!!drawer.source && phase === 'open')}
+          label={shown.app === 'drawer' ? 'Apps' : appName(shown.app)}
           fits={fitsContent(shown.app)}
         >
-          <ChatApp
+          {shown.app === 'drawer' ? <DrawerIsland island={island} phase={phase} /> : <ChatApp
             place={threadId}
             threadId={threadId}
             look={shown}
@@ -377,7 +381,7 @@ function ConversationView({ threadId }: { threadId: string }) {
             phase={phase}
             screenRef={screen}
             opener={shownFrom}
-          />
+          />}
         </Island>
       )}
     </>

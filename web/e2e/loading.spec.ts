@@ -24,7 +24,7 @@ const tab = (page: Page, name: string) => island(page).getByRole('group', { name
 
 /** An app from the Apps menu of the docked panel, by mouse. */
 async function openApp(page: Page, name: string) {
-  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await page.getByRole('menuitem', { name }).click()
 }
 
@@ -122,19 +122,6 @@ const seenTexts = (page: Page) =>
 const opacity = (locator: Locator) => locator.evaluate((element) => getComputedStyle(element).opacity)
 const scaleOf = (locator: Locator) => locator.evaluate((element) => getComputedStyle(element).scale)
 
-/** Records in the page when `button` starts and ends its dip, and each pointer lifted. */
-async function watchDips(button: Locator) {
-  await button.evaluate((element) => {
-    const log: { what: string; at: number }[] = []
-    ;(window as unknown as { dips: typeof log }).dips = log
-    new MutationObserver(() =>
-      log.push({ what: element.hasAttribute('data-dipped') ? 'dip' : 'back', at: performance.now() }),
-    ).observe(element, { attributes: true, attributeFilter: ['data-dipped'] })
-    window.addEventListener('pointerup', () => log.push({ what: 'lifted', at: performance.now() }), true)
-  })
-}
-const dips = (page: Page) => page.evaluate(() => (window as unknown as { dips: { what: string; at: number }[] }).dips)
-
 /** Presses the middle of `button` with the mouse, and keeps it pressed. */
 async function pressDown(page: Page, button: Locator) {
   const box = (await button.boundingBox())!
@@ -142,116 +129,83 @@ async function pressDown(page: Page, button: Locator) {
   await page.mouse.down()
 }
 
-test.describe('the button of a menu under a press', () => {
+test.describe('Apps drawer controls', () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: HEIGHT })
   })
 
-  test('Apps opens its menu on the press and dips all the same, held while the press is, and comes back after it', async ({ page }) => {
+  test('pressing Apps shows feedback and releasing opens the drawer', async ({ page }) => {
     await openNewChat(page)
-    const apps = page.getByRole('button', { name: 'Apps' })
-    await watchDips(apps)
+    const apps = page.getByRole('button', { name: 'Apps', exact: true })
+    const menu = page.locator('.island-wrap').getByRole('menu', { name: 'Apps' })
     await pressDown(page, apps)
-    // The menu opened on the press itself; Apps gives under it as the chats do.
-    await expect(page.getByRole('menu')).toBeVisible()
     await expect.poll(() => scaleOf(apps)).toBe('0.97')
-    await page.waitForTimeout(300)
-    expect(await scaleOf(apps)).toBe('0.97')
+    await expect(menu).toHaveCount(0)
     await page.mouse.up()
+    await expect(menu).toBeVisible()
+    await expect(apps).toHaveAttribute('aria-expanded', 'true')
     await expect.poll(() => scaleOf(apps)).toBe('none')
-    const [dip, lifted, back] = await dips(page)
-    expect([dip?.what, lifted?.what, back?.what]).toEqual(['dip', 'lifted', 'back'])
-    expect(lifted!.at - dip!.at).toBeGreaterThan(290)
-    expect(back!.at - lifted!.at).toBeLessThan(50)
+    await expect(menu.getByRole('menuitem').first()).toBeFocused()
     await page.keyboard.press('Escape')
-    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect(apps).toHaveAttribute('aria-expanded', 'false')
+    await expect(apps).toBeFocused()
   })
 
-  test('a quick click on Apps still dips it for the press motion’s time; Enter dips it once', async ({ page }) => {
+  test('quick click, Enter and Space each open one Apps grid and restore focus on close', async ({ page }) => {
     await openNewChat(page)
-    const apps = page.getByRole('button', { name: 'Apps' })
-    await watchDips(apps)
-    await pressDown(page, apps)
-    await page.mouse.up()
-    await expect.poll(async () => (await dips(page)).length).toBe(3)
-    const [dip, lifted, back] = await dips(page)
-    expect([dip?.what, lifted?.what, back?.what]).toEqual(['dip', 'lifted', 'back'])
-    expect(back!.at - dip!.at).toBeGreaterThanOrEqual(95)
-    await expect(page.getByRole('menu')).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(page.getByRole('menu')).toHaveCount(0)
-
-    await apps.focus()
-    await page.evaluate(() => (window as unknown as { dips: unknown[] }).dips.splice(0))
-    await page.keyboard.press('Enter')
-    await expect(page.getByRole('menu')).toBeVisible()
-    await expect.poll(async () => (await dips(page)).map((entry) => entry.what)).toEqual(['dip', 'back'])
-    const [down, up] = await dips(page)
-    expect(up!.at - down!.at).toBeGreaterThanOrEqual(95)
-    expect(up!.at - down!.at).toBeLessThan(250)
+    const apps = page.getByRole('button', { name: 'Apps', exact: true })
+    for (const action of ['click', 'Enter', 'Space']) {
+      if (action === 'click') await apps.click()
+      else await apps.press(action)
+      await expect(page.getByRole('menu', { name: 'Apps' })).toHaveCount(1)
+      await page.getByRole('button', { name: 'Close apps' }).click()
+      await expect(page.locator('.island-wrap')).toHaveCount(0)
+      await expect(apps).toBeFocused()
+    }
   })
 
-  test('the app switcher at the head of the island dips under its press the same way', async ({ page }) => {
+  test('the app switcher responds to a held press and Escape restores its focus', async ({ page }) => {
     await openMail(page)
     const switcher = island(page).getByRole('button', { name: 'Switch app, current: Mail' })
     await pressDown(page, switcher)
-    await expect(page.getByRole('menu')).toBeVisible()
     await expect.poll(() => scaleOf(switcher)).toBe('0.97')
     await page.mouse.up()
+    await expect(page.getByRole('menuitemradio', { name: 'Mail' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(switcher).toBeFocused()
     await expect.poll(() => scaleOf(switcher)).toBe('none')
-    await page.keyboard.press('Escape')
   })
 
-  test('an app chosen while the switcher is still dipped folds the island into its title at rest', async ({ page }) => {
+  test('choosing an app immediately after a switcher press keeps the island anchored', async ({ page }) => {
     await openMail(page)
-    const switcher = island(page).getByRole('button', { name: 'Switch app, current: Mail' })
     const section = page.locator('.island')
-    const head = (await section.boundingBox())!
-    const rest = (await island(page).locator('[data-island-title]').boundingBox())!
-    // The moment it starts to fold (the switch waits on nothing, so it is over in a beat),
-    // recorded in the page: whether the switcher was still dipped, and the box the pill
-    // folds into, in the island's own pixels.
-    await section.evaluate((element) => {
-      const wrap = element.closest('.island-wrap')!
-      const switcher = element.querySelector('[aria-label^="Switch app"]')!
-      new MutationObserver((_, observer) => {
-        if (wrap.getAttribute('data-phase') !== 'pill') return
-        observer.disconnect()
-        ;(window as unknown as { fold: unknown }).fold = {
-          scale: getComputedStyle(switcher).scale,
-          pill: ['--title-x', '--title-y', '--title-w', '--title-h'].map((name) =>
-            parseFloat((element as HTMLElement).style.getPropertyValue(name)),
-          ),
-        }
-      }).observe(wrap, { attributes: true, attributeFilter: ['data-phase'] })
-    })
-    await pressDown(page, switcher)
-    await expect.poll(() => scaleOf(switcher)).toBe('0.97')
-    await page.getByRole('menuitemradio', { name: 'Reminders' }).focus()
-    await page.keyboard.press('Enter')
-    const fold = await page.waitForFunction(() => (window as unknown as { fold?: { scale: string; pill: number[] } }).fold)
-    const { scale, pill } = (await fold.jsonValue())!
-    expect(scale).toBe('0.97')
-    const expected = [rest.x - head.x, rest.y - head.y, rest.width, rest.height]
-    pill.forEach((value, index) => expect(Math.abs(value - expected[index]!)).toBeLessThanOrEqual(0.5))
-    await page.mouse.up()
+    const original = await section.elementHandle()
+    const before = (await section.boundingBox())!
+    await island(page).getByRole('button', { name: 'Switch app, current: Mail' }).click()
+    await page.getByRole('menuitemradio', { name: 'Reminders' }).press('Enter')
     await expect(island(page, 'Reminders')).toBeVisible()
+    await grown(page)
+    expect(await original!.evaluate(el => el.isConnected)).toBe(true)
+    const after = (await section.boundingBox())!
+    expect(after.x).toBeCloseTo(before.x, 0)
+    expect(after.y).toBeCloseTo(before.y, 0)
   })
 
-  test('where motion is reduced, neither dips', async ({ page }) => {
+  test('where motion is reduced, neither drawer trigger animates its press', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await openMail(page)
     for (const button of [
-      page.getByRole('button', { name: 'Apps' }),
+      page.getByRole('button', { name: 'Apps', exact: true }),
       island(page).getByRole('button', { name: 'Switch app, current: Mail' }),
     ]) {
       await pressDown(page, button)
-      await expect(page.getByRole('menu')).toBeVisible()
-      await expect(button).toHaveAttribute('data-dipped', '')
-      expect(await scaleOf(button)).toBe('none')
+      await expect(button).toHaveCSS('transition-duration', '0s')
       await page.mouse.up()
+      await expect(page.getByRole('menu', { name: 'Apps' })).toBeVisible()
+      await expect(page.getByRole('menu').locator('[tabindex="0"]')).toBeFocused()
       await page.keyboard.press('Escape')
       await expect(page.getByRole('menu')).toHaveCount(0)
+      await expect(button).toBeFocused()
     }
   })
 })
@@ -431,9 +385,9 @@ test('screenshots: a tab on its way at 640, 390 and 1280; Apps mid-dip; "Email 3
   await page.emulateMedia({ colorScheme: 'light' })
   await page.setViewportSize({ width: 1280, height: HEIGHT })
 
-  // Apps, held down: its menu open, Apps dipped.
+  // The sidebar button gives under the pointer before release opens the drawer.
   await openNewChat(page)
-  const apps = page.getByRole('button', { name: 'Apps' })
+  const apps = page.getByRole('button', { name: 'Apps', exact: true })
   await pressDown(page, apps)
   await expect.poll(() => scaleOf(apps)).toBe('0.97')
   await page.screenshot({ path: join(screens, 'apps-dip-1280.png') })

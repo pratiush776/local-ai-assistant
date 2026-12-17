@@ -98,7 +98,6 @@ function mail(rows: DraftRow[], open: Look['open'] = null, item?: OpenDraft, rea
       onBack={noop}
       onTab={noop}
       onSearch={noop}
-      onSwitch={noop}
       onClose={noop}
     />,
   )
@@ -210,7 +209,6 @@ describe('a draft open', () => {
         onBack={noop}
         onTab={noop}
         onSearch={noop}
-        onSwitch={noop}
         onClose={noop}
       />,
     )

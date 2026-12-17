@@ -35,9 +35,9 @@ async function openApp(page: Page, name: string) {
   const sheet = page.getByRole('button', { name: 'Chats', exact: true })
   if (await sheet.isVisible()) {
     await sheet.click()
-    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps' }).click()
+    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps', exact: true }).click()
   } else {
-    await page.getByRole('button', { name: 'Apps' }).click()
+    await page.getByRole('button', { name: 'Apps', exact: true }).click()
   }
   await page.getByRole('menuitem', { name }).click()
 }
@@ -171,7 +171,7 @@ test('screenshots: Splash island’s apps, the switch pill, Splash at rest and T
   }
 })
 
-test('screenshots: Today opening and closing an app, eight frames each at equal steps, at 1280, light and dark', async ({ page }) => {
+test('screenshots: Today opening and closing the Apps drawer, eight frames each at equal steps, at 1280, light and dark', async ({ page }) => {
   test.setTimeout(240_000)
   const client = await page.context().newCDPSession(page)
   await client.send('Animation.enable')
@@ -193,16 +193,9 @@ test('screenshots: Today opening and closing an app, eight frames each at equal 
       ['closing', 520],
     ] as const) {
       // At a tenth of the speed, so each frame is taken at its time.
-      if (step === 'opening') {
-        await page.getByRole('button', { name: 'Apps' }).click()
-        await expect(page.getByRole('menuitem', { name: 'Mail' })).toBeVisible()
-        await still(page)
-        await client.send('Animation.setPlaybackRate', { playbackRate: 0.1 })
-        await page.getByRole('menuitem', { name: 'Mail' }).click()
-      } else {
-        await client.send('Animation.setPlaybackRate', { playbackRate: 0.1 })
-        await page.getByRole('button', { name: 'Close Mail' }).click()
-      }
+      await client.send('Animation.setPlaybackRate', { playbackRate: 0.1 })
+      const name = step === 'opening' ? 'Open apps' : 'Close apps'
+      await page.getByRole('button', { name, exact: true }).click()
       await page.waitForFunction(() =>
         document.querySelector('.island')?.getAnimations().some(a => a instanceof CSSTransition && a.transitionProperty === 'clip-path'),
       )

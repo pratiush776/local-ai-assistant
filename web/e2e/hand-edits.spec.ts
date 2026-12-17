@@ -65,7 +65,7 @@ async function still(page: Page) {
 
 /** Mail's Drafts tab, from the Apps menu of the docked panel. */
 async function openDrafts(page: Page) {
-  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Mail' }).click()
   await grown(page)
   await tab(page, 'Drafts').click()
@@ -419,7 +419,13 @@ test('leaving a draft with changes not saved asks once: Keep editing stays, Disc
   await expect(field(page, 'Body')).toHaveValue('Changed my mind.')
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
 
-  // Another app chosen from the menu under the app's name asks too.
+  // Opening and dismissing the drawer leaves the unsaved form in place.
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
+  await expect(page.getByRole('menuitem', { name: 'Mail' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(field(page, 'Body')).toHaveValue('Changed my mind.')
+
+  // Choosing another app from the drawer asks before dropping the edit.
   await button(page, 'Switch app, current: Mail').click()
   await page.getByRole('menuitemradio', { name: 'Clock' }).click()
   await expect(button(page, 'Keep editing')).toBeFocused()
@@ -521,7 +527,7 @@ const reminderField = (page: Page, label: string) => reminders(page).getByLabel(
 
 /** Reminders on its Today tab, from the Apps menu of the docked panel. */
 async function openReminders(page: Page) {
-  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Reminders' }).click()
   await grown(page)
   await expect(reminderRows(page)).toHaveCount(3)
@@ -761,7 +767,7 @@ test("a reminder deleted from its row: a filled bin and a cross in the controls'
 test("an event's row confirm in a list of one day: its column of controls does not widen, and no row moves", async ({ page }) => {
   await openChat(page)
   const sent = actsSent(page, 'calendar')
-  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Calendar' }).click()
   await grown(page)
   const calendar = page.getByRole('region', { name: 'Calendar' })
