@@ -112,7 +112,8 @@ export function NewChat() {
   const words = useRef<HTMLHeadingElement>(null)
   const greeterPlace = useRef<HTMLSpanElement>(null)
   const suggestions = useRef<HTMLDivElement>(null)
-  const [hello] = useState(() => greeting(new Date())) // by the hour the screen opened
+  const [deviceGreeting] = useState(() => greeting(new Date()))
+  const hello = status?.demo_at ? greeting(new Date(status.demo_at)) : deviceGreeting
 
   // The screen's app, in the island, drawn as a chat's is (Conversation): open exactly
   // while the screen has a look; as it was when you arrived it is drawn without the morph.

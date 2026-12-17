@@ -23,13 +23,13 @@ const currentMinute = () => Math.floor(Date.now() / MINUTE_MS)
  * The time as the hero, centred under the island's title: one quiet line, the weekday
  * and the date, and under it the clock face (the display face at its own size,
  * `text-clock`, figures of one width, on one line, its half of the day smaller and
- * quieter). The page's own, turning with each minute of its clock (no seconds, so
- * nothing ticks or shifts within a minute). The Clock is an app of this device, and this is all it draws;
+ * quieter). The page's own, turning with each minute, except in the fictional
+ * profile where the time follows Today. This is all the Clock draws;
  * the island is as high as it (`fitsContent`). Not read out as it turns.
  */
-export function ClockFace() {
+export function ClockFace({ demoAt }: { demoAt?: string }) {
   const minute = useSyncExternalStore(subscribeMinute, currentMinute, currentMinute)
-  const face = clockFace(minute * MINUTE_MS)
+  const face = clockFace(demoAt ? Date.parse(demoAt) : minute * MINUTE_MS)
   return (
     <div className="flex shrink-0 flex-col items-center gap-1.5 px-5 pt-2 pb-3 text-center @max-[32rem]:px-3.5 @max-[32rem]:pb-2">
       <p className="text-message text-ink-muted">{face.date}</p>

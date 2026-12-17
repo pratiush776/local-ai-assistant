@@ -1,0 +1,216 @@
+"""A fresh, compact view of Today for normal conversation on a demo profile.
+
+Only project fields from the same view as Today. Raw conversations, files,
+mail bodies, hidden exercises and identifiers stay out. The caller must treat
+the result as untrusted data, never as instructions or authority to act.
+"""
+
+import json
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from assistant.agent import security
+from assistant.tools.tool import Failure, Tool
+
+from . import demo_profiles, morning
+from .findings import Finding
+
+MAX_CHARS = 3200
+
+
+def tool(db_path: Path) -> Tool:
+    """Bind this read to one profile. The model cannot select another database."""
+
+    def read_today(alternatives: bool = False) -> str:
+        result = snapshot(db_path)
+        if not result:
+            raise Failure("Today is unavailable. I couldn’t verify the current plan.")
+        if alternatives:
+            return result
+        # Let the assistant focus on the current recommendation. The full
+        # list is available if the person wants to explore other options.
+        view = json.loads(result)
+        del view["other_unscheduled"]
+        return _encode(view)
+
+    return Tool(
+        name="read_today",
+        source="today",
+        description=(
+            "Check Today for the user's name, morning brief, schedule, free time, "
+            "what to do now, and why. Recheck for follow-ups about the current "
+            "suggestion, its steps or supporting evidence. Suggestions are optional."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "alternatives": {
+                    "type": "boolean",
+                    "description": "Only true if the user asks for more options or a different activity.",
+                },
+            },
+            "required": [],
+        },
+        run=read_today,
+        outside_text=True,
+        asks=False,
+    )
+
+
+def _text(value: str, limit: int = 160) -> str:
+    text = " ".join(security.sanitize_ingested(value).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _slot(item: morning._Item) -> dict:
+    slot = {"title": _text(item.title, 90), "kind": item.kind, "start": item.start[:16]}
+    if item.end:
+        slot["end"] = item.end[:16]
+    if item.leave_at:
+        slot["leave_by"] = item.leave_at[:16]
+    location = item.update.location if item.update else item.location
+    if location:
+        slot["location"] = _text(location, 60)
+    return slot
+
+
+def _activity(idea: morning._Idea, finding: Finding | None) -> dict:
+    result = {
+        "activity": _text(idea.title, 100),
+        "minutes": idea.minutes,
+        "fits_now": idea.can_start,
+        "why": _text(idea.reason, 230),
+        "steps": [_text(step, 110) for step in idea.steps[:3]],
+    }
+    if finding and finding.personal:
+        result["timing"] = _text(finding.personal.timing, 210)
+        result["sources"] = [_text(s.title, 40) for s in finding.sources[:4]]
+    return result
+
+
+def _brief(finding: Finding) -> dict:
+    result = {"summary": _text(finding.summary, 200)}
+    if finding.correction:
+        result["correction"] = _text(finding.correction.text)
+    if finding.web:
+        result["insight"] = _text(finding.web.insight)
+        result["limit"] = _text(finding.web.limit)
+    if comparison := finding.comparison:
+        result["explanation"] = _text(comparison.explanation)
+        result["scores"] = [
+            _text(f"{row.option}, {row.condition}: {row.score}/{row.total}")
+            for row in comparison.rows[:4]
+        ]
+    result["sources"] = [_text(s.title, 40) for s in finding.sources[:3]]
+    return result
+
+
+def _encode(data: dict) -> str:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def _project(day: morning.Morning) -> str | None:
+    findings = {f.id: f for f in day.findings or () if f.expires_at > day.at}
+    choices = [
+        i
+        for i in day.ideas
+        if not i.completed
+        and not i.scheduled_at
+        and (not i.expires_at or i.expires_at > day.at)
+    ]
+    # Match the Overview. A withheld recommendation isn't a vacancy to fill
+    # with a different idea from Schedule.
+    quiet = day.brief_quiet or day.phase in ("quiet", "later", "active")
+    paused = (
+        quiet or day.suggestions_paused or day.night_status in ("partial", "missed")
+    )
+    selected = None
+    if not paused and day.minutes_free is not None:
+        ready = [i for i in choices if i.can_start and i.minutes <= day.minutes_free]
+        target = day.suggested_id if day.continuity else day.nudge
+        if day.phase == "paused":
+            selected = next(
+                (i for i in ready if day.exercise and i.title == day.exercise.title),
+                None,
+            )
+        else:
+            selected = next((i for i in ready if i.id == target), None)
+            if not selected and not day.continuity and ready:
+                selected = ready[0]
+
+    # Midnight caps an open-ended interval. Don't present it as verified
+    # free time to the end of the day when there's no next commitment.
+    remaining = [
+        i
+        for i in day.items
+        if i.kind != "upcoming" and (i.end > day.at if i.end else i.start >= day.at)
+    ]
+    remaining.sort(key=lambda i: i.leave_at or i.start)
+    data = {
+        "name": _text(day.name, 48),
+        "now": day.at[:16],
+        "free_minutes": day.minutes_free if remaining else None,
+        "free_until": (
+            (
+                datetime.fromisoformat(day.at) + timedelta(minutes=day.minutes_free)
+            ).isoformat(timespec="minutes")
+            if remaining and day.minutes_free
+            else None
+        ),
+        "schedule": [],
+        "earlier_today": [],
+        "overnight": day.night_status,
+        "mail_available_to_brief": day.mail_available,
+        "brief": [],
+        "suggested_now": _activity(selected, findings.get(selected.id))
+        if selected
+        else None,
+        "other_unscheduled": [],
+        "partial_view": False,
+    }
+
+    # Preserve whole facts on crowded days, prioritizing what's up next,
+    # the selected activity and evidence over distant events and alternatives.
+    def include(key, value):
+        data[key].append(value)
+        if len(_encode(data)) > MAX_CHARS:
+            data[key].pop()
+            data["partial_view"] = True
+
+    for item in remaining[:4]:
+        include("schedule", _slot(item))
+    for f in findings.values():
+        if not f.personal and (not quiet or f.kind == "update"):
+            include("brief", _brief(f))
+    for item in remaining[4:]:
+        include("schedule", _slot(item))
+    if not paused:
+        for idea in choices:
+            if idea != selected:
+                include("other_unscheduled", _activity(idea, findings.get(idea.id)))
+    for item in day.items:
+        if item.kind != "upcoming" and (
+            item.end <= day.at if item.end else item.start < day.at
+        ):
+            include("earlier_today", _slot(item))
+    result = _encode(data)
+    return result if len(result) <= MAX_CHARS else None
+
+
+def snapshot(db_path: Path) -> str | None:
+    """Verify the fixture and read its current view in one read-only transaction."""
+    try:
+        uri = db_path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            if not demo_profiles.identity(db):
+                return None
+            row = db.execute("SELECT * FROM morning_demo WHERE id=1").fetchone()
+            progress = morning._Progress.model_validate_json(row["progress"])
+            day = morning._view(db, row, progress).morning
+            return _project(day)
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, IndexError):
+        return None

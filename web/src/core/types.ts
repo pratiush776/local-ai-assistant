@@ -3,6 +3,8 @@
 export type ModelState = 'waking' | 'ready' | 'unreachable'
 
 export interface Status {
+  /** Current local time in a fictional session, as an ISO date and time. */
+  demo_at?: string
   decision_chat?: boolean
   initiative_chat?: boolean
   model: ModelState

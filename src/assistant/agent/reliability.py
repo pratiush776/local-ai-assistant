@@ -4,6 +4,7 @@ Only the person's words can specify a search or a tab. The identity and state
 of the app come from snapshots, never the model's description of the screen.
 """
 
+import os
 import re
 from collections.abc import Sequence
 
@@ -96,6 +97,8 @@ def product_answer(text: str) -> str | None:
         context = _SEARCH_FIRST.fullmatch(question) or _SEARCH_LAST.fullmatch(question)
         core = context["question"] if context else question
         if _PRIVACY.fullmatch(core) or _RECIPIENT.fullmatch(core):
+            if os.environ.get("ASSISTANT_OFFLINE") == "1":
+                return "Live web access is off in this session. You can still search your saved files."
             return _WEB_PRIVACY
     if _CALENDAR_SYNC.fullmatch(question) and not honesty.other_writer():
         return (

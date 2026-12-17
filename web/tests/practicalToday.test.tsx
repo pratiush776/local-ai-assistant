@@ -188,8 +188,10 @@ describe('Practical Today', () => {
 
   it('distinguishes a missed inbox check from a quiet brief', () => {
     const html = draw({ findings: [], mail_available: false })
-    expect(html).toContain('Mail is unavailable.')
+    expect(html).toContain('I didn’t check Mail overnight.')
+    expect(html).not.toContain('Mail is unavailable.')
     expect(html).not.toContain('No new findings')
+    expect(draw({ mail_available: false, night_status: 'missed' })).not.toContain('I checked')
     expect(draw({ findings: [] })).toContain('No new findings')
   })
 

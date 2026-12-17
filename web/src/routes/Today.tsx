@@ -9,7 +9,7 @@ import { BackIcon } from '../components/Icons'
 import { MorningView } from '../components/MorningView'
 import { ApiError } from '../core/api'
 import { blankIntent, dateName, dayChange, type Day, type DayAction, type DayChange, type Morning, type MorningAction } from '../core/day'
-import { useServices } from '../services'
+import { syncDemoClock, useServices } from '../services'
 
 function explanation(error: unknown) {
   if (!(error instanceof ApiError)) return null
@@ -69,18 +69,13 @@ export function Today() {
   }
 
   const morning = offset === 0 ? day?.morning : null
-  const date = morning?.at.slice(0, 10)
-  const previousDate = useRef(date)
+  const at = morning?.at
+  const date = at?.slice(0, 10)
+  const previousTime = useRef(at)
   useEffect(() => {
-    if (previousDate.current && date && previousDate.current !== date) {
-      // These lists are normally cached for five minutes. A step of the demo clock
-      // can move a whole day, including when a different tab advances the day.
-      for (const app of ['calendar', 'reminders', 'clock', 'knowledge']) {
-        void client.invalidateQueries({ queryKey: ['items', app] })
-      }
-    }
-    previousDate.current = date
-  }, [client, date])
+    if (previousTime.current && at && previousTime.current !== at) void syncDemoClock(client, at)
+    previousTime.current = at
+  }, [client, at])
 
   async function change(action: DayAction | MorningAction, recover?: (current?: Morning | null) => boolean) {
     if (!day || saving.current || error) return

@@ -68,6 +68,7 @@ LANES: tuple[Lane, ...] = ("foreground", "background")
 
 SERVER_URL_ENV = "ASSISTANT_MODEL_SERVER_URL"
 DEFAULT_SERVER_URL = "http://localhost:11434"
+LOOPBACK_SERVER_URL = "http://127.0.0.1:11434"
 
 # The chat models (`machine.Chat`): the local model that answers unless Settings picks
 # another (`default_model`, see primary_model()), and what is known of each model the
@@ -1226,6 +1227,11 @@ def describe_models(*, purpose: str, timeout: float = 5.0) -> list[dict]:
                 model=name,
                 timeout=timeout,
             )
+        if os.environ.get("ASSISTANT_OFFLINE") == "1" and any(
+            item.get("remote_model") or item.get("remote_host")
+            for item in (listed, shown)
+        ):
+            continue
         capabilities = shown.get("capabilities") or []
         if "completion" not in capabilities:
             continue

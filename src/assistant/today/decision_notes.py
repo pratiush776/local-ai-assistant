@@ -1,8 +1,7 @@
 """Publish the fictional notes as real Knowledge on the demo clock.
 
-Only the reviewed snapshot may seed this trial. The zero-filled embedding is
-inert padding for the memory schema (768 float32 slots). No model, vector
-lookup or personal document is used.
+Only the reviewed snapshot may seed this trial. Standalone trials retain
+inert padding. The product demo indexes approved notes as they become due.
 A grant follows one version of a memory in its original active Space.
 """
 
@@ -12,7 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import numpy as np
+import sqlite_vec
+
 from assistant.memory import store as memory
+from assistant.models import gateway
 from assistant.spaces import store as spaces
 
 from . import demo_profiles
@@ -34,7 +37,17 @@ def _profile(db):
     return None
 
 
-def seed(path: Path, notes: list[dict]) -> None:
+def product_enabled(db: sqlite3.Connection) -> bool:
+    """The product must never serve a trial containing out-of-scope memories."""
+    return _exists(db, "product_knowledge") and bool(
+        db.execute(
+            "SELECT 1 FROM product_knowledge WHERE profile=?",
+            (demo_profiles.identity(db),),
+        ).fetchone()
+    )
+
+
+def seed(path: Path, notes: list[dict], *, product: bool = False) -> None:
     """Initialize once. Never replay a seed over deletions or revoked grants."""
     if not path.is_file():
         raise ValueError("Prepare the fictional morning first.")
@@ -42,11 +55,20 @@ def seed(path: Path, notes: list[dict]) -> None:
         if not _profile(db):
             raise ValueError("A fictional morning is required.")
         if _exists(db, "decision_notes"):
+            if product != product_enabled(db):
+                raise ValueError("Use a fresh fictional Knowledge profile.")
             return
         # Let the app initialize both stores before doing one atomic seed.
         if spaces.every(path=path) or memory.list_memories(path=path):
             raise ValueError("Use an empty fictional Knowledge profile.")
         db.execute("BEGIN IMMEDIATE")
+        if product:
+            db.execute(
+                "CREATE TABLE product_knowledge(profile TEXT PRIMARY KEY NOT NULL)"
+            )
+            db.execute(
+                "INSERT INTO product_knowledge VALUES(?)", (demo_profiles.identity(db),)
+            )
         db.execute("""CREATE TABLE decision_notes (
             id TEXT PRIMARY KEY NOT NULL, space_id INTEGER NOT NULL,
             available TEXT NOT NULL, approved INTEGER NOT NULL CHECK(approved IN (0,1)),
@@ -73,6 +95,7 @@ def add_fixture_notes(db: sqlite3.Connection, notes: list[dict]) -> None:
     """Add a reviewed batch to new Spaces in the caller's fictional transaction."""
     if not _profile(db) or not db.in_transaction:
         raise ValueError("A fictional seed transaction is required.")
+    product = product_enabled(db)
     ids = {}
     now = datetime.now(UTC).isoformat(timespec="microseconds")
     for note in notes:
@@ -92,6 +115,9 @@ def add_fixture_notes(db: sqlite3.Connection, notes: list[dict]) -> None:
             or stamp.isoformat(timespec="seconds") != available
         ):
             raise ValueError("Invalid fictional note.")
+        # Even a never-approved note's Space name must stay out of the app.
+        if product and not approved:
+            continue
         if name not in ids:
             ids[name] = db.execute(
                 """INSERT INTO spaces(name,name_key,made_at,changed_at)
@@ -110,6 +136,28 @@ def add_fixture_notes(db: sqlite3.Connection, notes: list[dict]) -> None:
                 fingerprint([key, sid, available, text]),
             ),
         )
+
+
+def _embeddings(texts: list[str]) -> list[bytes]:
+    """Use the local Knowledge writer's document prefix and vector format."""
+    if gateway.server_url() not in (
+        gateway.LOOPBACK_SERVER_URL,
+        gateway.DEFAULT_SERVER_URL,
+    ):
+        raise ValueError("The product demo needs the local model server.")
+    try:
+        vectors = np.asarray(memory.embed(texts, "search_document"), dtype=np.float32)
+    except Exception as exc:
+        raise ValueError(
+            "Could not index demo Knowledge with the local embedding model."
+        ) from exc
+    if (
+        vectors.shape != (len(texts), 768)
+        or not np.isfinite(vectors).all()
+        or not vectors.any(axis=1).all()
+    ):
+        raise ValueError("Invalid embeddings for demo Knowledge.")
+    return [sqlite_vec.serialize_float32(v) for v in vectors]
 
 
 def sync(path: Path | sqlite3.Connection, at: datetime) -> None:
@@ -145,15 +193,25 @@ def sync(path: Path | sqlite3.Connection, at: datetime) -> None:
         db.execute("DELETE FROM memories WHERE id=?", (mid,))
         db.execute("UPDATE spaces SET changed_at=? WHERE id=?", (modified, sid))
 
-    due = db.execute(
+    product = product_enabled(db)
+    rows = db.execute(
         """SELECT n.id,n.space_id,n.available,n.pending,n.digest
         FROM decision_notes n JOIN spaces s ON s.id=n.space_id AND s.state='active'
-        WHERE n.pending IS NOT NULL AND n.available<=? ORDER BY n.available,n.id""",
-        (cutoff,),
-    ).fetchall()
-    for key, sid, when, text, digest in due:
-        if fingerprint([key, sid, when, text]) != digest:
-            continue
+        WHERE n.pending IS NOT NULL AND n.available<=? AND (n.approved=1 OR ?=0)
+        ORDER BY n.available,n.id""",
+        (cutoff, product),
+    )
+    due = [
+        (key, sid, when, text)
+        for key, sid, when, text, digest in rows
+        if fingerprint([key, sid, when, text]) == digest
+    ]
+    if not due:
+        return
+    vectors = (
+        _embeddings([row[3] for row in due]) if product else [bytes(3072)] * len(due)
+    )
+    for (key, sid, when, text), vector in zip(due, vectors, strict=True):
         stamp = (
             datetime.fromisoformat(when)
             .replace(tzinfo=zone)
@@ -163,8 +221,8 @@ def sync(path: Path | sqlite3.Connection, at: datetime) -> None:
         row = db.execute(
             """INSERT INTO memories
             (essence,embedding,date,created_at,updated_at,observed_at,source_trace_id)
-            VALUES(?,zeroblob(3072),?,?,?,?,?) ON CONFLICT(essence) DO NOTHING RETURNING id""",
-            (text, when[:10], stamp, stamp, stamp, "decision:" + key),
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(essence) DO NOTHING RETURNING id""",
+            (text, vector, when[:10], stamp, stamp, stamp, "decision:" + key),
         ).fetchone()
         if row:
             db.execute("UPDATE spaces SET changed_at=? WHERE id=?", (modified, sid))

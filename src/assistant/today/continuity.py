@@ -38,7 +38,7 @@ def discovery_enabled(db):
     )
 
 
-def seed(path: Path, at: datetime, *, discovery: bool = False):
+def seed(path: Path, at: datetime, *, discovery: bool = False, product: bool = False):
     with closing(sqlite3.connect(path)) as db:
         if enabled(db):
             return
@@ -57,7 +57,7 @@ def seed(path: Path, at: datetime, *, discovery: bool = False):
     if fixture.get("conversation") and fixture["goals"]:
         raise ValueError("A conversation cannot supply prepared intentions.")
     notes = fixture.pop("notes")
-    decision_notes.seed(path, notes)
+    decision_notes.seed(path, notes, product=product)
     # Text lives exclusively in the Knowledge store. Keep only reviewed scope,
     # revision lineage and the duration estimate attached to the technique.
     fixture["catalog"] = {

@@ -16,6 +16,10 @@ to the backend (the page still calls its own origin).
 
 ## Calls
 
+The full-product demo adds `demo_at` to `GET /v0/status`, a local ISO date and time
+such as `2026-12-16T08:48:00`. The Clock and the new-chat greeting follow the same
+time as Today. Ordinary profiles omit this field and use the device clock.
+
 | Call | Does | Returns |
 |---|---|---|
 | `GET /v0/day?offset=0` | Read today (0) or tomorrow (1) on this Mac. | A [Day](#today) |

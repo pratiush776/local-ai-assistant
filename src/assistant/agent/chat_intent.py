@@ -153,6 +153,45 @@ def decline(text: str) -> bool:
     return bool(parts) and all(_PAUSE.fullmatch(s) for s in parts)
 
 
+def greeting(text: str) -> bool:
+    # A greeting on its own gives no reason to pull private information into
+    # the turn. Leave the words of the reply to the normal chat model.
+    return bool(
+        re.fullmatch(
+            r"(?:hi+|hey+|hello+|good (?:morning|afternoon|evening))(?:,? (?:there|splash))?[.!?]*",
+            _words(text),
+        )
+    )
+
+
+def revisit_today(
+    text: str, entries: Callable[[], Sequence[Entry]], current: str
+) -> bool:
+    """Refresh the last turn's evidence, never replay an old tool result."""
+    if not re.fullmatch(
+        r"(?:why(?: (?:this|that)(?: one| activity| suggestion| now)?| (?:did|would) you "
+        r"(?:suggest|pick|choose|recommend) (?:this|that|it))?|"
+        r"how (?:do|can|should) i (?:get started|start|do (?:this|that)))",
+        _words(text).rstrip("?.!"),
+    ):
+        return False
+    for entry in reversed(entries()):
+        if entry.turn_id == current:
+            continue
+        if entry.kind == "user" or (
+            entry.kind == "note" and entry.payload["what"] == "summary"
+        ):
+            return False
+        if entry.kind == "tool":
+            tool = entry.payload
+            return (
+                tool["tool_name"] == "read_today"
+                and tool["ms"] is not None
+                and not tool["is_error"]
+            )
+    return False
+
+
 def chat_only(text: str) -> bool:
     words = _words(text)
     # A quoted topic elsewhere in the question should not defeat a

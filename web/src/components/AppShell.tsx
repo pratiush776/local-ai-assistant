@@ -44,7 +44,7 @@ export type RowWait = (ref: Ref) => { onGoTo: (() => void) | null } | null
 
 interface Props {
   look: Look
-  alertStatus?: Status
+  status?: Status
   /** The list's name (`listName`). */
   name: string
   /** The list's rows, the same array until they change. */
@@ -133,7 +133,7 @@ interface Props {
  */
 export function AppShell({
   look,
-  alertStatus,
+  status,
   name,
   rows,
   rowsIn,
@@ -302,7 +302,7 @@ export function AppShell({
     case 'reminders':
       body = (
         // The rows say themselves when there are none: a row ticked off stays a moment first.
-        <AppList {...list} lead={<ReminderAlerts data={alertStatus} />} empty={null}>
+        <AppList {...list} lead={<ReminderAlerts data={status} />} empty={null}>
           {rowsIn && (
             <ReminderRows
               rows={rows as ReminderRow[]}
@@ -334,7 +334,7 @@ export function AppShell({
       break
     case 'clock':
       // The time only: none of its list is drawn, so no row of it is in sight.
-      body = <ClockFace />
+      body = <ClockFace demoAt={status?.demo_at} />
       break
     default:
       body = (

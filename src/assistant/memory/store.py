@@ -118,16 +118,25 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
         yield db
 
 
+def _nearest(db: sqlite3.Connection, embedding: bytes, limit: int) -> list[dict]:
+    # A note can be visible in its Space without a usable embedding. Its
+    # cosine distance is NULL, which would otherwise outrank every match.
+    rows = db.execute(
+        """
+        SELECT id, essence, observed_at, source_trace_id, date, points_to,
+               vec_distance_cosine(embedding, ?) AS distance
+        FROM memories
+        ORDER BY distance NULLS LAST, id LIMIT ?
+        """,
+        (embedding, limit),
+    )
+    return [dict(row) for row in rows if row["distance"] is not None]
+
+
 def _shortlist(path: Path, embedding: bytes) -> list[StoredFact]:
     with _connect(path) as db:
-        rows = db.execute(
-            """
-            SELECT id, essence, observed_at FROM memories
-            ORDER BY vec_distance_cosine(embedding, ?), id LIMIT ?
-            """,
-            (embedding, MATCH_LIMIT),
-        )
-        return [StoredFact.model_validate(dict(row)) for row in rows]
+        rows = _nearest(db, embedding, MATCH_LIMIT)
+    return [StoredFact.model_validate(row) for row in rows]
 
 
 def rank_memories(user_msg: str, *, path: Path = APP_DB_PATH) -> list[MemoryMatch]:
@@ -136,21 +145,16 @@ def rank_memories(user_msg: str, *, path: Path = APP_DB_PATH) -> list[MemoryMatc
         return []
 
     with _connect(path) as db:
-        if db.execute("SELECT 1 FROM memories LIMIT 1").fetchone() is None:
+        indexed = db.execute(
+            "SELECT 1 FROM memories WHERE embedding <> zeroblob(length(embedding)) LIMIT 1"
+        ).fetchone()
+        if indexed is None:
             return []
 
         vector = embed([user_msg], "search_query")[0]
         query_embedding = sqlite_vec.serialize_float32(vector)
-        rows = db.execute(
-            """
-            SELECT id, essence, observed_at, source_trace_id, date, points_to,
-                   vec_distance_cosine(embedding, ?) AS distance
-            FROM memories
-            ORDER BY distance, id LIMIT ?
-            """,
-            (query_embedding, RECALL_LIMIT),
-        ).fetchall()
-    return [MemoryMatch.model_validate(dict(row)) for row in rows]
+        rows = _nearest(db, query_embedding, RECALL_LIMIT)
+    return [MemoryMatch.model_validate(row) for row in rows]
 
 
 def recall(user_msg: str, *, path: Path = APP_DB_PATH) -> list[str]:

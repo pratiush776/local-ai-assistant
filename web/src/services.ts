@@ -36,6 +36,7 @@ import type {
   Ref,
   Show,
   ShowClosed,
+  Status,
   Thread,
   ThreadSummary,
 } from './core/types'
@@ -252,6 +253,15 @@ export const statusQuery = (api: Api) => queryOptions({ queryKey: ['status'], qu
  * turn's "Waking up" never reads it.
  */
 export const awayQuery = (api: Api) => queryOptions({ queryKey: ['away'], queryFn: api.status })
+
+/** Even a small step can change an appointment or reveal a new note.
+ * Clear the old app data and keep both cached status reads on Today's time. */
+export function syncDemoClock(client: QueryClient, at: string) {
+  for (const key of ['status', 'away']) {
+    client.setQueryData<Status>([key], status => status?.demo_at ? { ...status, demo_at: at } : status)
+  }
+  return client.resetQueries({ predicate: ({ queryKey }) => appOf(queryKey) !== null })
+}
 
 /** The composer's placeholder while Splash is away making a video. */
 export const AWAY_PLACEHOLDER = 'Message Splash: it waits for the video'

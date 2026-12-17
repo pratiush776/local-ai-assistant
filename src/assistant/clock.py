@@ -141,6 +141,8 @@ def now() -> datetime:
     so a pinned run's wall clock agrees with its calendar day."""
     pinned = os.environ.get("ASSISTANT_TODAY")
     if pinned:
+        if os.environ.get("ASSISTANT_LOCAL_TIME"):
+            return local_now().astimezone(UTC)
         return datetime.fromisoformat(pinned).replace(tzinfo=UTC)
     return datetime.now(UTC)
 
@@ -154,6 +156,11 @@ def local_now() -> datetime:
     """The local moment now, in the machine's time zone. In a run with
     ``ASSISTANT_TODAY`` pinned it is the pinned day at the real local time of day, so a
     pinned run's day is its pinned day and its time of day moves on as the clock does."""
+    # Only a stepped fictional clock pins both the date and the local time.
+    if os.environ.get("ASSISTANT_TODAY") and (
+        at := os.environ.get("ASSISTANT_LOCAL_TIME")
+    ):
+        return datetime.fromisoformat(f"{today()}T{at}").astimezone()
     real = _wall_clock()
     if not os.environ.get("ASSISTANT_TODAY"):
         return real

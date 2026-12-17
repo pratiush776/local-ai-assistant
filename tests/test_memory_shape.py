@@ -45,6 +45,24 @@ def test_self_contained_entry_has_no_pointer(db):
     assert rec.date is not None  # defaulted to the observed date
 
 
+def test_unindexed_notes_are_visible_but_cannot_displace_real_matches(db, monkeypatch):
+    zero = sqlite_vec.serialize_float32([0.0] * DIM)
+    vector = sqlite_vec.serialize_float32([1.0] * DIM)
+    for index in range(store.MATCH_LIMIT + 1):
+        store._save(db, f"Note {index}", zero, OBSERVED, "unindexed", None)
+    assert len(store.list_memories(path=db)) == store.MATCH_LIMIT + 1
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "embed", lambda *_: pytest.fail("No indexed notes"))
+        assert store.recall("my notes", path=db) == []
+    assert store._shortlist(db, vector) == []
+
+    indexed = store.add_entry(
+        "Bring the key", observed_at=OBSERVED, source_trace_id="chat", path=db
+    )
+    assert store.recall("key", path=db) == ["Bring the key"]
+    assert [row.id for row in store._shortlist(db, vector)] == [indexed]
+
+
 def test_pointer_entry_carries_its_scope_through_recall(db):
     store.add_entry(
         "Insurance — Aetna Gold PPO policy",

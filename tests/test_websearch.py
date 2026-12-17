@@ -27,6 +27,18 @@ def failure(run, *args) -> str:
 
 
 # --- web_search --------------------------------------------------------------
+def test_offline_session_never_contacts_either_provider(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_OFFLINE", "1")
+    monkeypatch.setattr(
+        web, "_provider_search", lambda *_: pytest.fail("search attempted")
+    )
+    monkeypatch.setattr(
+        web, "_provider_fetch", lambda *_: pytest.fail("fetch attempted")
+    )
+    assert "off in this session" in failure(web.web_search.run, "cable labels")
+    assert "off in this session" in failure(web.web_fetch.run, "https://example.org")
+
+
 def test_web_search_formats_hits_and_cites_urls(monkeypatch):
     monkeypatch.setattr(
         web,

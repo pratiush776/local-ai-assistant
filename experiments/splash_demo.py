@@ -21,11 +21,16 @@ URL = f"http://{HOST}:{PORT}/today"
 DEFAULT_MODEL = "maternion/spark-x2.6:4b"
 
 
-def local_get(port, path):
+def local_json(port, path, payload=None):
     # No environment proxies or redirects.
     conn = HTTPConnection(HOST, port, timeout=3)
     try:
-        conn.request("GET", path)
+        if payload is None:
+            conn.request("GET", path)
+        else:
+            conn.request(
+                "POST", path, json.dumps(payload), {"Content-Type": "application/json"}
+            )
         response = conn.getresponse()
         if response.status != 200:
             raise HTTPException(response.status)
@@ -48,21 +53,44 @@ def preflight(model):
                 f"Port {PORT} is in use. If this is your demo, open {URL}. Otherwise free the port first."
             ) from None
     try:
-        models = {item["name"] for item in local_get(11434, "/api/tags")["models"]}
+        models = {
+            item["name"]: item for item in local_json(11434, "/api/tags")["models"]
+        }
+        for name, needs in (
+            (model, {"completion", "tools"}),
+            ("nomic-embed-text", {"embedding"}),
+        ):
+            entry = models.get(name) or models.get(f"{name}:latest")
+            if not entry:
+                raise SystemExit(
+                    f"Install the local model with ollama pull {shlex.quote(name)} first."
+                )
+            shown = local_json(11434, "/api/show", {"model": entry["name"]})
+            if any(
+                item.get("remote_model") or item.get("remote_host")
+                for item in (entry, shown)
+            ):
+                raise SystemExit("Choose a locally installed model for the demo.")
+            if not needs.issubset(shown.get("capabilities", [])):
+                raise SystemExit(
+                    f"{name} needs these capabilities for the demo: {', '.join(sorted(needs))}."
+                )
     except (OSError, HTTPException, ValueError, KeyError, TypeError):
         raise SystemExit(
             "Start local Ollama at 127.0.0.1:11434 and try again."
         ) from None
-    if model not in models and f"{model}:latest" not in models:
-        raise SystemExit(
-            f"Install the local model with ollama pull {shlex.quote(model)} or choose an installed model with --model."
-        )
 
 
 @contextmanager
 def child(args, scratch):
     # Keep personal settings and credentials out of both preparation and serving.
     env = {"HOME": str(scratch), "PATH": os.defpath, "LANG": "en_US.UTF-8"}
+    # The offline document reader needs its installed tokenizer and PDF models.
+    # Reuse the model cache only. Keep the token store and settings isolated.
+    hub = Path.home() / ".cache/huggingface/hub"
+    if hub.is_dir():
+        env["HF_HUB_CACHE"] = str(hub)
+        env["HF_HUB_DISABLE_TELEMETRY"] = "1"
     process = subprocess.Popen(args, cwd=scratch, env=env)
     try:
         yield process
@@ -95,15 +123,29 @@ def ready(morning):
 
 
 def wait_ready(server):
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + 150
     while server.poll() is None and time.monotonic() < deadline:
         try:
-            morning = local_get(PORT, "/v0/day")["morning"]
+            morning = local_json(PORT, "/v0/day")["morning"]
+            status = local_json(PORT, "/v0/status")
         except (OSError, HTTPException):
             time.sleep(0.25)
             continue
         if morning.get("name") != "Ren" or server.poll() is not None:
             break
+        if (
+            not status.get("demo_at")
+            or status.get("initiative_chat")
+            or status.get("decision_chat")
+        ):
+            raise SystemExit("This server is not running the full Splash demo.")
+        if status.get("model") == "waking":
+            time.sleep(0.5)
+            continue
+        if status.get("model") != "ready":
+            raise SystemExit(
+                "Splash could not reach the chat model. Check local Ollama."
+            )
         if not ready(morning):
             raise SystemExit(
                 "The model did not prepare both demo activities. Check Ollama and retry with the default model."
@@ -130,6 +172,7 @@ def main():
             "--persona",
             "ren",
             "--local-project",
+            "--product",
             "--model",
             args.model,
         ]

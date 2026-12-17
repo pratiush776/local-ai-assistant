@@ -20,6 +20,15 @@ def test_today_honors_the_pin(monkeypatch):
     assert clock.today() == "2026-01-15"
 
 
+def test_demo_wall_time_and_timestamps_agree_across_a_clock_step(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_TODAY", "2026-12-16")
+    for at in ("08:48:00", "09:18:00"):
+        monkeypatch.setenv("ASSISTANT_LOCAL_TIME", at)
+        local = clock.local_now()
+        assert local.replace(tzinfo=None).isoformat() == f"2026-12-16T{at}"
+        assert clock.now() == local
+
+
 def test_pinned_sets_the_day_for_a_block_and_puts_back_what_was_there(monkeypatch):
     monkeypatch.setenv("ASSISTANT_TODAY", "2026-01-15")
     with clock.pinned("2024-05-15"):

@@ -56,6 +56,11 @@ def main():
     )
     parser.add_argument("--port", type=int, default=8072)
     parser.add_argument(
+        "--product",
+        action="store_true",
+        help="Serve the full app with the isolated Ren profile.",
+    )
+    parser.add_argument(
         "--decision",
         action="store_true",
         help="Use Mira’s separate Knowledge comparison and a chat scoped to this decision.",
@@ -92,6 +97,8 @@ def main():
     )
     parser.add_argument("--web", type=Path, default=ROOT / "web/dist")
     args = parser.parse_args()
+    if args.product and (args.persona != "ren" or not args.local_project):
+        parser.error("The product demo requires --persona ren --local-project.")
     args.discovery = args.discovery or args.persona != "mira"
     if args.local_project and not args.discovery:
         parser.error("Use --local-project with --discovery or a separate persona.")
@@ -120,6 +127,8 @@ def main():
     os.environ.update(
         ASSISTANT_DB_PATH=str(db),
         ASSISTANT_TODAY="2026-12-16",
+        ASSISTANT_CLOCK="us",
+        ASSISTANT_OFFLINE="1",
         ASSISTANT_REMINDER_ALERTS="0",
         ASSISTANT_CONNECTIONS=str(work / "connections.json"),
         ASSISTANT_MODEL_SERVER_URL="http://127.0.0.1:11434",
@@ -147,6 +156,7 @@ def main():
     from assistant.today import (
         continuity,
         decision,
+        decision_notes,
         demo_profiles,
         initiative,
         initiative_chat,
@@ -165,6 +175,7 @@ def main():
         with store.connect() as con:
             if (
                 demo_profiles.identity(con) != "demo-" + args.persona
+                or decision_notes.product_enabled(con) != args.product
                 or decision.enabled(con) != args.decision
                 or initiative.enabled(con) != args.initiative
                 or continuity.enabled(con) != args.continuity
@@ -182,6 +193,7 @@ def main():
                     db,
                     datetime.combine(week.FIRST, week.OPENING),
                     discovery=args.discovery,
+                    product=args.product,
                 )
             if args.decision:
                 decision.seed(db, datetime.combine(week.FIRST, week.OPENING))
@@ -224,6 +236,7 @@ def main():
         parser.error("Prepare the demo and build the web app first.")
     import uvicorn
 
+    from assistant import machine
     from assistant.api import app
 
     current = morning.access(db)
@@ -242,22 +255,47 @@ def main():
     def discuss(thread_id: str, text: str) -> str:
         return initiative_chat.answer(db, thread_id, text, model=args.model)
 
+    def pin_morning(at: str) -> None:
+        moment = datetime.fromisoformat(at)
+        os.environ["ASSISTANT_TODAY"] = moment.date().isoformat()
+        if args.product:
+            os.environ["ASSISTANT_LOCAL_TIME"] = moment.time().isoformat()
+
+    if args.week:
+        pin_morning(current.morning.at)
+    if args.product:
+        from assistant.today import demo_mail
+
+        demo_mail.seed(work, current.morning)
+
     api = app.create_app(
         db_path=db,
         web_dist=web,
+        machine=machine.Machine(chat=machine.Chat(default=args.model))
+        if args.product and args.model
+        else machine.Machine(),
         morning_demo=True,
+        product_demo=args.product,
         decision_answer=reply if args.decision else None,
-        initiative_answer=discuss if args.initiative or args.continuity else None,
+        initiative_answer=discuss
+        if not args.product and (args.initiative or args.continuity)
+        else None,
     )
-    api.state.week_model = args.model
+    # The full app follows model changes made in Settings.
+    api.state.week_model = None if args.product else args.model
     api.state.local_project = args.local_project
     if args.week:
         # This launcher owns a single fictional profile in its own process.
-        os.environ["ASSISTANT_TODAY"] = current.date
-        api.state.pin_week = lambda day: os.environ.update(ASSISTANT_TODAY=day)
+        api.state.pin_morning = pin_morning
     print(f"Open http://127.0.0.1:{args.port}/today · fictional data")
-    # No startup sweeps, account sync, tool servers, worker or model warm-up.
-    uvicorn.run(api, host="127.0.0.1", port=args.port, lifespan="off", access_log=False)
+    uvicorn.run(
+        api,
+        host="127.0.0.1",
+        port=args.port,
+        lifespan="on" if args.product else "off",
+        timeout_graceful_shutdown=1,
+        access_log=False,
+    )
 
 
 if __name__ == "__main__":

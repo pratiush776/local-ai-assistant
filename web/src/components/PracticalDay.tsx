@@ -83,7 +83,9 @@ function Brief({ morning, next, open }: { morning: Morning; next?: MorningItem; 
       <div className="min-h-0 overflow-y-auto">
         {status === 'missed' && <p className="py-1 text-row">I missed last night’s check. Here’s what I can still verify.</p>}
         {status === 'partial' && <p className="py-1 text-row">I couldn’t finish every check. Here’s what I verified.</p>}
-        {!morning.mail_available && <p className="py-1 text-row">Mail is unavailable. I couldn’t check for changes.</p>}
+        {!morning.mail_available && status !== 'missed' && (
+          <p className="py-1 text-row">I checked your calendar and reminders. I didn’t check Mail overnight.</p>
+        )}
         {visible.length ? bullets(visible) : status === 'ready' && morning.mail_available && <p className="py-1 text-row text-ink-muted">{quietBrief(morning)}</p>}
         {fold && context.length > 0 && <details className="group/more" onToggle={e => {
           if (e.currentTarget.open) e.currentTarget.querySelector('li')?.scrollIntoView({ block: 'nearest' })

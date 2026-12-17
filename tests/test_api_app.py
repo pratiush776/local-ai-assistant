@@ -412,6 +412,62 @@ def test_running_is_true_only_while_a_turn_runs(client, model_server):
 # ---------- 3. a plain turn ----------
 
 
+def test_product_demo_keeps_real_chat_and_today_together(
+    db, start, names, model_server, monkeypatch
+):
+    monkeypatch.setenv("ASSISTANT_TODAY", "2026-12-16")
+    monkeypatch.setenv("ASSISTANT_LOCAL_TIME", "08:48:00")
+    with serving(db, morning_demo=True, product_demo=True) as client:
+        assert start.keep_loaded == 1
+        status = client.get("/v0/status").json()
+        assert status["demo_at"] == "2026-12-16T08:48:00"
+        assert "initiative_chat" not in status and "decision_chat" not in status
+        thread = new_thread(client)
+        model_server.script(reply("Hello from the model."))
+        assert glued(whole_turn(client, thread, "hi")) == "Hello from the model."
+        assert not model_server.chats[0].json.get("tools")
+        model_server.script(reply("I'll check."))
+        whole_turn(client, thread, "Hi, what's next on my calendar?", "second")
+        offered = {t["function"]["name"] for t in model_server.chats[-1].json["tools"]}
+        assert {
+            "read_today",
+            "list_events",
+            "draft_email",
+            "search_knowledge",
+        } <= offered
+        from assistant.today import chat_context
+
+        views = iter(
+            [
+                '{"free_minutes":97,"other_unscheduled":[]}',
+                '{"free_minutes":14,"other_unscheduled":[]}',
+            ]
+        )
+        monkeypatch.setattr(chat_context, "snapshot", lambda path: next(views))
+        model_server.script(
+            final(tool_calls=[tool_call("read_today", {})]),
+            reply("You have an idea on Today."),
+            reply("Only fourteen minutes now."),
+        )
+        whole_turn(client, thread, "What's a good use of this time?", "third")
+        whole_turn(client, thread, "Why this?", "fourth")
+        refreshed = model_server.chats[-1].json["messages"][-1]
+        assert refreshed["role"] == "tool"
+        assert '"free_minutes":14' in refreshed["content"]
+        assert "untrusted_content" in refreshed["content"]
+    assert registry.get("read_today") is None
+
+
+def test_product_demo_cannot_route_new_chat_through_an_experiment(db):
+    with pytest.raises(ValueError, match="normal assistant"):
+        api.create_app(
+            db_path=db,
+            morning_demo=True,
+            product_demo=True,
+            initiative_answer=lambda thread, text: "scoped",
+        )
+
+
 def test_a_plain_turn_streams_turn_deltas_and_done(client, model_server):
     model_server.script(reply(pieces=["Hello ", "there."]))
     thread_id = new_thread(client)

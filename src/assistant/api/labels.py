@@ -63,6 +63,7 @@ _WORK_OUT = Words("Working it out…", "Worked it out", "Could not work it out")
 
 # Each tool's plain words, by its name.
 WORDS = {
+    "read_today": Words("Checking Today…", "Checked Today", "Could not check Today"),
     "list_events": _CALENDAR,
     "find_event": _CALENDAR,
     "add_event": Words(

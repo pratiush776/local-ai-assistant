@@ -86,7 +86,7 @@ export function ChatApp({
   const navigate = useNavigate()
   const { openApp } = useShell()
   const { data: apps } = useQuery(appsQuery(api))
-  const alerts = useQuery({ ...awayQuery(api), enabled: look.app === 'reminders' })
+  const status = useQuery({ ...awayQuery(api), enabled: look.app === 'reminders' || look.app === 'clock' })
   const info = apps?.find((app) => app.app === look.app)
   const ask = listQuery(look, info)
   const name = listName(ask === null ? look : { ...look, list: ask })
@@ -349,7 +349,7 @@ export function ChatApp({
       <AppShell
         look={look}
         name={drawnName}
-        alertStatus={alerts.isError ? undefined : alerts.data}
+        status={status.isError ? undefined : status.data}
         rows={rows}
         rowsIn={shownList !== null || listIn || before}
         tabs={tabs}

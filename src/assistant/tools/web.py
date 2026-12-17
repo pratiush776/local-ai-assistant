@@ -31,6 +31,7 @@ message, which is exactly what the model needs to correct itself.
 """
 
 import ipaddress
+import os
 import socket
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -360,6 +361,12 @@ def _distinct(hits: list[dict]) -> list[dict]:
 
 
 # --- tool bodies -------------------------------------------------------------
+def _require_web() -> None:
+    # Some search providers use a native client outside Python's socket hooks.
+    if os.environ.get("ASSISTANT_OFFLINE") == "1":
+        raise Failure("Error: live web access is off in this session.")
+
+
 def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
     """Search the public web; return up to `k` ranked hits as text, plus their URLs as
     citable evidence on the `.data` channel (same shape as search_knowledge). Hits with
@@ -374,6 +381,7 @@ def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
     the first's, and each hit of the two calls is shown once (same address, or same
     title for a hit without one). With no hits at all, the failure is the last call's
     error; with no hits and no error, "No web results"."""
+    _require_web()
     q = (query or "").strip()
     if not q:
         raise Failure("Error: empty search query")
@@ -442,6 +450,7 @@ def _web_fetch(url: str, query: str = "") -> ToolResult:
 
 def _fetch(url: str, query: str) -> ToolResult:
     """`_web_fetch`'s fetch of one page, its failures `Failure`s."""
+    _require_web()
     u = (url or "").strip()
     ok, reason = _safe_url(u)
     if not ok:

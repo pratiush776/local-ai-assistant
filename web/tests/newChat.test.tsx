@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { createApi } from '../src/core/api'
 import { NewChat } from '../src/routes/NewChat'
-import { ServicesContext, type Services } from '../src/services'
+import { ServicesContext, syncDemoClock, type Services } from '../src/services'
 
 // The composer and open-app subscriptions require browser state.
 vi.mock('../src/components/Composer', () => ({
@@ -17,8 +17,8 @@ vi.mock('../src/services', async importOriginal => ({
   useMessagesWait: () => ({ away: false, waits: false }),
 }))
 
-function render(client: QueryClient, mode: 'initiative' | 'decision' | 'normal' = 'initiative') {
-  client.setQueryData(['status'], { initiative_chat: mode === 'initiative', decision_chat: mode === 'decision' })
+function render(client: QueryClient, mode: 'initiative' | 'decision' | 'normal' | 'demo' = 'initiative') {
+  if (mode !== 'demo') client.setQueryData(['status'], { initiative_chat: mode === 'initiative', decision_chat: mode === 'decision' })
   return renderToStaticMarkup(
     <MemoryRouter initialEntries={[{ pathname: '/', state: { findingId: 'focus' } }]}>
       <ServicesContext value={{ api: createApi('') } as Services}>
@@ -32,6 +32,26 @@ describe('new chat suggestions', () => {
   const calendar = 'What’s on my calendar today?'
   const day = ['day', 0]
   const project = { id: 'focus', summary: 'Rehearsal notes', personal: { title: 'A short rehearsal' } }
+
+  it('keeps general chat in the product demo and follows Today without reusing old app data', async () => {
+    const client = new QueryClient()
+    const status = { model: 'ready', version: 'test', away: null, demo_at: '2026-12-16T08:48:00' }
+    for (const key of ['status', 'away']) client.setQueryData([key], status)
+    client.setQueryData(['items', 'calendar', { tab: 'today' }], ['Old appointment'])
+    client.setQueryData(['item', 'knowledge', 'a'], 'Old note')
+    client.setQueryData(['threads'], ['Existing chat'])
+    const html = render(client, 'demo')
+    expect(html).toContain('Good morning.')
+    expect(html).toContain('Any unread mail?')
+    expect(html).not.toContain('Ask about today')
+    const at = '2026-12-16T14:18:00'
+    await syncDemoClock(client, at)
+    expect(render(client, 'demo')).toContain('Good afternoon.')
+    expect(client.getQueryData(['away'])).toEqual({ ...status, demo_at: at })
+    expect(client.getQueryData(['items', 'calendar', { tab: 'today' }])).toBeUndefined()
+    expect(client.getQueryData(['item', 'knowledge', 'a'])).toBeUndefined()
+    expect(client.getQueryData(['threads'])).toEqual(['Existing chat'])
+  })
 
   it('offers schedule questions alone when there are no current findings', () => {
     const client = new QueryClient()

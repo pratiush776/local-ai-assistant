@@ -16,7 +16,7 @@ def demo(monkeypatch, tmp_path):
     spec.loader.exec_module(launcher)
     monkeypatch.setattr(launcher, "ROOT", tmp_path)
     monkeypatch.setattr(launcher.socket, "socket", MagicMock())
-    monkeypatch.setattr(launcher, "local_get", Mock())
+    monkeypatch.setattr(launcher, "local_json", Mock())
     monkeypatch.setattr(launcher.subprocess, "run", Mock())
     monkeypatch.setattr(launcher.subprocess, "Popen", MagicMock())
     site = tmp_path / "web/dist"
@@ -53,16 +53,16 @@ def test_busy_port_does_not_start_a_second_server(demo):
     sock.bind.side_effect = OSError("busy")
     with pytest.raises(SystemExit, match="8091"):
         demo.preflight("example")
-    demo.local_get.assert_not_called()
+    demo.local_json.assert_not_called()
     demo.subprocess.Popen.assert_not_called()
 
 
 def test_server_and_model_must_be_available_locally(demo):
-    demo.local_get.side_effect = ConnectionRefusedError
+    demo.local_json.side_effect = ConnectionRefusedError
     with pytest.raises(SystemExit, match="Start local Ollama"):
         demo.preflight("example")
-    demo.local_get.side_effect = None
-    demo.local_get.return_value = {"models": []}
+    demo.local_json.side_effect = None
+    demo.local_json.return_value = {"models": []}
     with pytest.raises(SystemExit, match="ollama pull example"):
         demo.preflight("example")
     demo.subprocess.Popen.assert_not_called()
@@ -75,9 +75,12 @@ def test_disposable_session_opens_only_when_both_suggestions_are_ready(
     monkeypatch.setattr(sys, "argv", ["demo", "--model", "example"])
     monkeypatch.setenv("ASSISTANT_DB_PATH", "unused")
     morning["ideas"] = morning["ideas"][:count]
-    demo.local_get.side_effect = [
-        {"models": [{"name": "example:latest"}]},
+    demo.local_json.side_effect = [
+        {"models": [{"name": "example:latest"}, {"name": "nomic-embed-text:latest"}]},
+        {"capabilities": ["completion", "tools"]},
+        {"capabilities": ["embedding"]},
         {"morning": morning},
+        {"model": "ready", "demo_at": "2026-12-16T08:48:00"},
     ]
     prep = Mock()
     prep.wait.return_value = prep.poll.return_value = 0
@@ -100,7 +103,40 @@ def test_disposable_session_opens_only_when_both_suggestions_are_ready(
     scratch = first.kwargs["cwd"]
     assert first.kwargs["env"]["HOME"] == str(scratch)
     assert str(scratch / "profile") in first.args[0]
+    assert "--product" in second.args[0]
     assert first.args[0][:-1] == second.args[0][:-2]
     assert first.args[0][-1] == "--prepare"
     assert second.args[0][-2:] == ["--port", "8091"]
     assert not scratch.exists()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {"model": "ready"},
+        {"model": "ready", "demo_at": "2026-12-16T08:48:00", "initiative_chat": True},
+        {"model": "ready", "demo_at": "2026-12-16T08:48:00", "decision_chat": True},
+        {"model": "unreachable", "demo_at": "2026-12-16T08:48:00"},
+    ],
+)
+def test_ready_morning_alone_cannot_pass_for_the_full_assistant(demo, morning, status):
+    demo.local_json.side_effect = [{"morning": morning}, status]
+    server = Mock()
+    server.poll.return_value = None
+    with pytest.raises(SystemExit):
+        demo.wait_ready(server)
+
+
+@pytest.mark.parametrize(
+    ("shown", "error"),
+    [
+        ({"capabilities": ["completion"]}, "tools"),
+        ({"remote_model": "example"}, "locally installed"),
+        ({"capabilities": ["completion", "tools"]}, "nomic-embed-text"),
+    ],
+)
+def test_require_local_chat_tools_and_knowledge(demo, shown, error):
+    demo.local_json.side_effect = [{"models": [{"name": "example"}]}, shown]
+    with pytest.raises(SystemExit, match=error):
+        demo.preflight("example")
+    demo.subprocess.Popen.assert_not_called()

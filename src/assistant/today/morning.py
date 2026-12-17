@@ -818,8 +818,8 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
                 )
         result = access(path, body)
         opening = body.action in ("next_day", "reset")
-        if opening and hasattr(app.state, "pin_week"):
-            app.state.pin_week(result.date)
+        if (opening or body.action == "advance") and hasattr(app.state, "pin_morning"):
+            app.state.pin_morning(result.morning.at)
         # A later explicit clock step retries incomplete checks. GET stays read-only.
         if (
             opening or body.action == "advance"

@@ -119,7 +119,7 @@ from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from assistant import app_view, apps, ingest, knowledge_view, mail_copy, mcp
+from assistant import app_view, apps, clock, ingest, knowledge_view, mail_copy, mcp
 from assistant import voice as speech_engines
 from assistant.agent import engine, snapshot
 from assistant.api import labels, runs
@@ -1181,6 +1181,7 @@ def create_app(
     distill: harvest.Distill | None = None,
     machine: Machine = NO_MACHINE_FILE,
     morning_demo: bool = False,
+    product_demo: bool = False,
     decision_answer: Callable[[str], str] | None = None,
     initiative_answer: Callable[[str, str], str] | None = None,
 ) -> FastAPI:
@@ -1215,6 +1216,8 @@ def create_app(
         scoped_chat = "initiative_chat"
     if scoped_chat and not morning_demo:
         raise ValueError("A scoped handler requires the fictional morning demo.")
+    if product_demo and (not morning_demo or scoped_chat):
+        raise ValueError("The product demo needs Today and normal assistant turns.")
     dist = web_dist if web_dist is not None else _default_dist()
     gateway.use_chat(machine.chat)
     voice = machine.voice
@@ -1370,7 +1373,13 @@ def create_app(
         _open_door()  # before the read-ahead: the menu read ahead holds its tools
         media_jobs.fail_unfinished(db_path=db_path)  # nothing finishes them any more
         try:
-            # the file reader: a file left half read by a crash is queued again first
+            if product_demo:
+                from assistant.today import chat_context
+
+                registry.install(
+                    "today", [chat_context.tool(db_path)], before="list_events"
+                )
+            # The file reader queues files left half read by a crash first.
             ingest.start_worker()
             if drawing is not None:
                 drawing.start()
@@ -1394,6 +1403,8 @@ def create_app(
             app.state.sweeps.shutdown(wait=False)
             await asyncio.to_thread(live.stop_all)
         finally:
+            if product_demo:
+                registry.remove("today")
             if pictures is not None:  # once no turn runs: none reads the menu
                 registry.remove(picture_tools.SOURCE)
             if video is not None:
@@ -1547,6 +1558,11 @@ def create_app(
             # The scoped handler is ready without warming the general model.
             "model": "ready" if scoped_chat else status.read(heal=held is None),
             **({scoped_chat: True} if scoped_chat else {}),
+            **(
+                {"demo_at": clock.local_now().replace(tzinfo=None).isoformat()}
+                if product_demo
+                else {}
+            ),
             "version": VERSION,
             "away": held,
             # Configuration only. macOS owns whether a person sees an alert.

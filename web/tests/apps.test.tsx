@@ -10,7 +10,7 @@ import { APP_CLOSE_ID, APPS, appName, failureLine, fitsContent, REFUSED_LINE } f
 import { listName, sameRef, type ListName, type Look } from '../src/core/looks'
 import { doneChanging, focusAfterTick, reminderTickId } from '../src/core/reminders'
 import { carriesDay, clockFace } from '../src/core/time'
-import type { AppId, AppTab, CalendarRow, ClockRow, ReminderRow, Ref, Row } from '../src/core/types'
+import type { AppId, AppTab, CalendarRow, ClockRow, ReminderRow, Ref, Row, Status } from '../src/core/types'
 import { asked, reminder, text } from './helpers'
 
 const REMINDER_TABS: AppTab[] = [
@@ -105,6 +105,7 @@ const feed = (changes: Partial<ListFeed> = {}): ListFeed => ({
 const free: RowWait = () => null
 
 interface Drawn {
+  status?: Status
   rows?: readonly Row[]
   tabs?: AppTab[]
   chosen?: string | null
@@ -122,6 +123,7 @@ function shell(app: string, options: Drawn = {}) {
   return renderToStaticMarkup(
     <AppShell
       look={look}
+      status={options.status}
       name={listName(look)}
       rows={options.rows ?? []}
       rowsIn
@@ -570,6 +572,17 @@ describe('Calendar in the island', () => {
 describe('the Clock in the island', () => {
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('follows the demo clock, including a step on the same morning', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 18, 21, 30))
+    for (const demo_at of ['2026-12-16T08:48:00', '2026-12-16T09:18:00']) {
+      const face = clockFace(Date.parse(demo_at))
+      const html = clock({ status: { model: 'ready', away: null, version: 'test', demo_at } })
+      expect(html).toContain(face.date)
+      expect(html).toContain(face.time)
+    }
   })
 
   it("shows the page's own time large, then its date, and nothing else: none of its list", () => {
