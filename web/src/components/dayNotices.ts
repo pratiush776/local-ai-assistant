@@ -70,6 +70,9 @@ export function receiptFor(action: MorningAction, day: Morning): DayReceipt | nu
 export function promptKey(morning: Morning) {
   return (morning.continuity ? 'splash:week:shown:' : 'splash:today:shown:') + morning.at.slice(0, 10)
 }
+export function toastKey(morning: Morning) {
+  return 'splash:today:toasts:' + morning.at.slice(0, 10)
+}
 function storage(key: string) {
   return key.startsWith('splash:week:shown:') ? localStorage : sessionStorage
 }
@@ -80,6 +83,7 @@ export function rememberPrompt(key: string) {
   try { storage(key).setItem(key, '1') } catch { /* Suppressed in memory while the page is open. */ }
 }
 export function resetPrompts(morning: Morning) {
+  try { sessionStorage.removeItem(toastKey(morning)) } catch { /* Session storage unavailable. */ }
   try {
     if (!morning.continuity) return sessionStorage.removeItem(promptKey(morning))
     const first = Date.parse(morning.at.slice(0, 10))

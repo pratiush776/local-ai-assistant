@@ -155,6 +155,7 @@
 
   /* Keep the browser's own text size and the same fluid range (720 to 1920). */
   html {
+    --splash-size: 2.52rem;
     --root-min: 0.90625rem;
     font-size: calc(var(--ui-scale) * clamp(var(--root-min), 0.8125rem + 0.2083vw, 1.0625rem));
   }
@@ -574,8 +575,8 @@
   }
   .splash-body {
     position: relative;
-    width: 2.1rem;
-    height: 2.1rem;
+    width: var(--splash-size);
+    height: var(--splash-size);
     isolation: isolate;
     transform-origin: 50% 100%;
     transition: scale var(--motion-press) var(--ease-out);
@@ -608,14 +609,14 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 0.3125rem;
+    gap: 0.375rem;
     transition:
       transform 200ms var(--ease-out),
       scale var(--motion-press) var(--ease-out);
   }
   .splash-eye {
-    width: 0.34375rem;
-    height: 0.46875rem;
+    width: 0.4125rem;
+    height: 0.5625rem;
     border-radius: 50%;
     background: var(--color-ink);
     animation: splash-blink 5.2s linear infinite;
@@ -787,15 +788,16 @@
     height: var(--island-cap);
     background: var(--home-rule);
     color: var(--color-ink);
-    transform-origin: 50% 1.05rem;
+    --splash-radius: calc(var(--splash-size) / 2);
+    transform-origin: 50% var(--splash-radius);
     /* The pill when no title is drawn to fold into. */
     --title-x: calc(50% - 3.75rem);
     --title-y: 0rem;
     --title-w: 7.5rem;
     --title-h: 2.25rem;
     --title-r: 1.125rem;
-    --title-eyes: 0 0.075rem;
-    clip-path: inset(0 calc(50% - 1.05rem) calc(100% - 2.1rem) round 1.05rem);
+    --title-eyes: 0 calc(var(--title-r) - var(--splash-radius));
+    clip-path: inset(0 calc(50% - var(--splash-radius)) calc(100% - var(--splash-size)) round var(--splash-radius));
     transition:
       clip-path var(--motion-island-close) var(--ease-in-out-expo),
       transform var(--motion-island-close) var(--ease-in-out),
@@ -814,7 +816,7 @@
     overflow: hidden;
     background: var(--home-paper);
     clip-path: inset(
-      1px calc(50% - 1.05rem + 1px) calc(100% - 2.1rem + 1px) round calc(1.05rem - 1px)
+      1px calc(50% - var(--splash-radius) + 1px) calc(100% - var(--splash-size) + 1px) round calc(var(--splash-radius) - 1px)
     );
     transition:
       clip-path var(--motion-island-close) var(--ease-in-out-expo),
@@ -833,13 +835,13 @@
   .island-eyes {
     position: absolute;
     top: 0;
-    left: calc(50% - 1.05rem);
+    left: calc(50% - var(--splash-radius));
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 0.3125rem;
-    width: 2.1rem;
-    height: 2.1rem;
+    gap: 0.375rem;
+    width: var(--splash-size);
+    height: var(--splash-size);
     /* Only drawn: a press goes through to the app's name under them. */
     pointer-events: none;
     transition:

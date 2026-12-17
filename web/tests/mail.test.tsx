@@ -417,7 +417,7 @@ describe('the island', () => {
       '--title-w: 7.5rem;',
       '--title-h: 2.25rem;',
       '--title-r: 1.125rem;',
-      '--title-eyes: 0 0.075rem;',
+      '--title-eyes: 0 calc(var(--title-r) - var(--splash-radius));',
     ]) {
       expect(island).toContain(fallback)
     }
@@ -587,7 +587,10 @@ describe('Splash', () => {
 
   it('rests at the top centre at the same size on every screen', () => {
     expect(rule('.splash')).toContain('left: 50%;')
-    expect(rule('.splash-body')).toMatch(/width: 2\.1rem;\s*height: 2\.1rem;/)
+    expect(css).toContain('--splash-size: 2.52rem;')
+    for (const face of ['.splash-body', '.island-eyes']) {
+      expect(rule(face)).toMatch(/width: var\(--splash-size\);\s*height: var\(--splash-size\);/)
+    }
   })
 
   it('and the island and its app only fade where motion is reduced, in the layer that stills every transition', () => {

@@ -38,6 +38,72 @@ const ideas = [{
 
 const outside = { position: { x: 5, y: 100 } }
 
+test('a commitment opens its Island and can jump to the matching Schedule entry', async ({ page }) => {
+  const card = await openToday(page)
+  await card.click()
+  await expect(page.getByRole('heading', { name: 'Open studio' })).toBeVisible()
+  await page.getByRole('button', { name: 'Show in Schedule' }).click()
+  const event = page.locator('[data-appointment="10:00"]')
+  await expect(event).toBeInViewport()
+  await event.click()
+  await expect(page.getByRole('heading', { name: 'Open studio' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Show in Schedule' })).toHaveCount(0)
+})
+
+test('the stack sits inside the composer edges, remembers dismissal and keeps the event', async ({ page }) => {
+  const card = await openToday(page, { ideas })
+  const stack = page.getByRole('list', { name: 'Notifications' })
+  const composer = page.getByRole('textbox', { name: 'Message Splash' })
+  await composer.fill('Draft')
+  for (const width of [375, 1440]) {
+    await page.setViewportSize({ width, height: 812 })
+    const box = (await stack.boundingBox())!
+    const form = await composer.evaluate(el => el.closest('form')!.getBoundingClientRect().toJSON())
+    expect(box.x).toBeGreaterThan(form.x)
+    expect(box.x + box.width).toBeLessThan(form.right)
+    expect(box.y + box.height).toBeLessThan(form.y)
+    expect(form.y - (box.y + box.height)).toBeLessThan(32)
+  }
+  const cross = stack.getByRole('button', { name: 'Dismiss notification' })
+  await expect(cross.first()).toHaveAccessibleDescription('Open studio')
+  await cross.first().press('Enter')
+  await expect(card).toHaveCount(0)
+  await expect(cross).toHaveCount(1)
+  await expect(cross).toBeFocused()
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await expect(composer).toHaveValue('Draft')
+  await page.getByRole('tab', { name: 'Schedule' }).click()
+  await expect(page.locator('[data-appointment="10:00"]')).toContainText('Open studio')
+  await page.getByRole('tab', { name: 'Overview' }).click()
+  await expect(stack).not.toContainText('Open studio')
+  await page.reload()
+  await expect(stack).toContainText('Study notes')
+  await expect(stack).not.toContainText('Open studio')
+  await cross.click()
+  await expect(stack).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeFocused()
+})
+
+test('new arrivals precede unchanged toasts and one trackpad burst dismisses at most one', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const choices = [...ideas]
+  await openToday(page, { ideas: choices })
+  const rows = page.locator('[data-toast]')
+  await expect(rows.first()).toContainText('Open studio')
+  choices[0] = { ...ideas[0], id: 'drawing', title: 'Sketch a leaf' }
+  await page.reload()
+  await expect(rows.first()).toContainText('Sketch a leaf')
+  await expect(rows.last()).toContainText('Open studio')
+  const saved = await page.evaluate(() => JSON.stringify(sessionStorage))
+  expect(saved).not.toMatch(/Sketch a leaf|Open studio|Workshop 2|Short review/)
+  await rows.first().dispatchEvent('wheel', { deltaX: 96, deltaY: 2 })
+  await rows.last().dispatchEvent('wheel', { deltaX: 100, deltaY: 1 })
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('Open studio')
+  await expect(page.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+})
+
 test('an outside press folds Today details, nested edits and the time picker without saving', async ({ page }) => {
   const card = await openToday(page, { ideas })
   const day = page.locator('[data-day-scroll]')
@@ -136,7 +202,7 @@ test('Today, Splash and the open Island share the compact scale', async ({ page 
     parseFloat(getComputedStyle(el).fontSize) / parseFloat(getComputedStyle(document.documentElement).fontSize))
   expect(greetingSize).toBeGreaterThanOrEqual(1)
   expect(greetingSize).toBeLessThanOrEqual(1.5)
-  expect((await page.locator('.splash-body').boundingBox())!.width).toBeCloseTo(30.24, 1)
+  expect((await page.locator('.splash-body').boundingBox())!.width).toBeCloseTo(30.24 * 1.2, 1)
   expect((await page.getByRole('tabpanel').boundingBox())!.width).toBeCloseTo(777.6, 1)
   await card.click()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-grown', '')

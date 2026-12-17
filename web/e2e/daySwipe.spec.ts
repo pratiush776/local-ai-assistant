@@ -67,6 +67,20 @@ async function swipe(page: Page, area: Locator, dx: number, dy: number) {
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
+  test('swiping a toast dismisses just that notice without opening the Island or changing tabs', async ({ page }) => {
+    await page.goto('/today')
+    const toast = page.locator('[data-toast] [data-day-detail]').first()
+    await expect(toast).toBeInViewport()
+    const count = await page.locator('[data-toast]').count()
+    await swipe(page, toast, -25, 2)
+    await expect(page.locator('[data-toast]')).toHaveCount(count)
+    await expect(page.locator('.island-wrap')).toHaveCount(0)
+    await swipe(page, toast, -115, 4)
+    await expect(page.locator('[data-toast]')).toHaveCount(count - 1)
+    await expect(page.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('.island-wrap')).toHaveCount(0)
+  })
+
   test('a sideways swipe changes panels in either direction and a vertical swipe scrolls hours', async ({ page }) => {
     await page.goto('/today')
     const overview = page.getByRole('tab', { name: 'Overview' })

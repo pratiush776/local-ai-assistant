@@ -50,9 +50,14 @@ export function useDaySwipe(overview: boolean, blocked: boolean, flip: () => voi
     let travel = 0
     let sign = 0
     let consumed = false
+    let toast: HTMLElement | null = null
     function wheel(event: WheelEvent) {
       if (event.timeStamp - lastWheel > 180) {
         sign = available(event.target)
+        // A trackpad burst belongs to the row it started on, even after
+        // that row disappears and the pointer is above another one.
+        toast = event.target instanceof Element ? event.target.closest('[data-toast]') : null
+        if (toast && sign) sign = Math.sign(event.deltaX)
         travel = 0
         consumed = false
       }
@@ -68,7 +73,7 @@ export function useDaySwipe(overview: boolean, blocked: boolean, flip: () => voi
         if (event.cancelable) event.preventDefault()
         return
       }
-      if (!sign || sign !== available(event.target) || deltaX * sign < 0) {
+      if (!sign || !available(event.target) || (!toast && sign !== direction()) || deltaX * sign < 0) {
         sign = 0
         return
       }
@@ -76,7 +81,8 @@ export function useDaySwipe(overview: boolean, blocked: boolean, flip: () => voi
       travel += deltaX * sign
       if (travel >= threshold()) {
         consumed = true
-        commit()
+        if (toast) toast.querySelector<HTMLButtonElement>('[data-dismiss]')?.click()
+        else commit()
       }
     }
 
@@ -95,6 +101,7 @@ export function useDaySwipe(overview: boolean, blocked: boolean, flip: () => voi
     }
     function begin(event: TouchEvent) {
       reset()
+      if (event.target instanceof Element && event.target.closest('[data-toast-stack]')) return
       const sign = available(event.target)
       if (!sign || event.touches.length !== 1) return
       const { clientX: x, clientY: y } = event.touches[0]

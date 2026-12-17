@@ -27,7 +27,8 @@ function schedule(changes: Partial<Morning> = {}) {
 describe('Schedule at a glance', () => {
   it('distinguishes the verified current window from future calendar gaps', () => {
     const html = schedule()
-    expect(html).toContain('>Schedule</h2>')
+    expect(html).not.toContain('>Schedule</h2>')
+    expect(html).toContain('aria-label="Schedule" aria-describedby="schedule-summary"')
     expect(html).toContain('14 min open until ' + clock('09:32'))
     expect(html).toContain('data-now-line')
     expect(html).not.toContain(clock('09:18'))

@@ -9,7 +9,8 @@ import { DayDetails, EventTime, type DayEntry } from './DayDetails'
 import { AppIcon, RowChevronIcon } from './Icons'
 import { PickTime } from './ScheduleActivity'
 import { useTodayScreen } from './todayScreen'
-import { dayPrompt, useDayIsland } from './dayNotices'
+import { ToastStack, type Toast } from './ToastStack'
+import { dayPrompt, toastKey, useDayIsland } from './dayNotices'
 import { useDaySwipe } from './useDaySwipe'
 import { useDrawer } from './useDrawer'
 
@@ -74,6 +75,7 @@ function Brief({ morning, remaining, insights, open }: {
     (item.initiative ? item.initiative.surface === 'brief' : !item.carried))
   const first = findings.filter(priority).sort((a, b) => Number(b.kind === 'update') - Number(a.kind === 'update'))
   const context = findings.filter(item => !priority(item))
+  const progress = context.every(item => item.record)
   type Row = { entry: Entry; line: ReactNode; icon: string }
   function findingRow(item: Finding): Row {
     const change = item.schedule_change
@@ -107,7 +109,7 @@ function Brief({ morning, remaining, insights, open }: {
     return item.summary.split(' · ')[0]
   }
   return (
-    <section aria-label={heading} className="flex min-w-0 grow shrink-0 flex-col">
+    <section aria-label={heading} className="-mx-2 flex min-w-0 grow flex-col px-2 [@media(min-height:40rem)]:min-h-28 [@media(min-height:40rem)]:overflow-y-auto">
       <div className="mb-1.5 flex items-center">
         <h2 className="font-display text-title @min-[34rem]:text-panel-title">{heading}</h2>
         {!morning.mail_available && status === 'ready' && <>
@@ -124,7 +126,7 @@ function Brief({ morning, remaining, insights, open }: {
           </p>
         </>}
       </div>
-      {/* A long brief scrolls with the cards, leaving the composer in reach. */}
+      {/* On short screens the whole day scrolls. Otherwise the stack stays by the composer. */}
       <div>
         {status === 'missed' && <p className="py-1 text-row">I missed last night’s check. Here’s what I can still verify.</p>}
         {status === 'partial' && <p className="py-1 text-row">I couldn’t finish every check. Here’s what I verified.</p>}
@@ -146,19 +148,26 @@ function Brief({ morning, remaining, insights, open }: {
         {!morning.mail_available && status !== 'ready' && status !== 'missed' && (
           <p className="py-1 text-chip text-ink-muted">I didn’t check Mail overnight.</p>
         )}
-        {context.length > 0 && <ul aria-label="Related items"
-          className="mt-2 grid gap-x-6 border-t border-rule pt-1 @min-[22rem]:grid-cols-2">
-          {context.map(item => (
-            <li key={entryKey(item)} className="-mx-2 min-w-0">
-              {!hasDetail(item) ? <p className="px-2 py-2 text-row text-ink-muted">{contextLine(item)}</p> :
-              <button type="button" data-day-detail="" onClick={() => open(item)}
-                className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-row px-2 py-2 text-start text-row font-medium text-ink-muted pointer-fine:hover:bg-paper/50 focus-visible:-outline-offset-2">
-                <span className="min-w-0 text-pretty">{contextLine(item)}</span>
-                <span className="shrink-0 transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
-              </button>}
-            </li>
-          ))}
-        </ul>}
+        {context.length > 0 && <div className="mt-4 border-t border-rule pt-4">
+          <h3 className="mb-1 text-row font-semibold">{progress ? 'Progress checks' : 'Related notes'}</h3>
+          <ul aria-label="Related items">
+            {context.map(item => {
+              const check = !quiet && status === 'ready' && item.record === 'answer' &&
+                item.sources[0]?.title === 'Progress check' && item.sources[0].text.trim()
+              return <li key={entryKey(item)} className="-mx-2 min-w-0">
+                {!hasDetail(item) ? <p className="px-2 py-2 text-row text-ink-muted">{contextLine(item)}</p> :
+                  <button type="button" data-day-detail="" onClick={() => open(item)}
+                    className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-row px-2 py-2 text-start text-row font-medium text-ink-muted pointer-fine:hover:bg-paper/50 focus-visible:-outline-offset-2">
+                    <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+                      <span className="text-pretty">{check || contextLine(item)}</span>
+                      {check && <span className="text-chip font-normal">{item.correction ? 'Your update' : item.sources[1]?.title || 'Saved note'}</span>}
+                    </span>
+                    <span className="shrink-0 transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
+                  </button>}
+              </li>
+            })}
+          </ul>
+        </div>}
       </div>
     </section>
   )
@@ -191,34 +200,6 @@ function countdown(item: MorningItem, at: string) {
   return (active ? 'Ends in ' : leaving ? 'Leave in ' : 'In ') + duration(minutes)
 }
 
-function Card({ label, icon, entry, timing, line, open, interval, note }: {
-  label: string; icon: string; entry: MorningItem | Activity; timing?: ReactNode
-  line?: string | null; open: Open; interval?: string; note?: string
-}) {
-  return (
-    <button type="button" data-day-detail="" onClick={() => open(entry)}
-      className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-card bg-paper px-3.5 py-3 text-start text-chip focus-visible:-outline-offset-2 pointer-fine:hover:bg-paper/70 @min-[38rem]:gap-4 @min-[38rem]:px-5 @min-[38rem]:py-4">
-      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 @min-[38rem]:flex-nowrap @min-[38rem]:gap-4">
-        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ink-muted @min-[38rem]:w-32 @min-[38rem]:shrink-0">
-          <span className="flex items-center gap-1.5 font-semibold"><AppIcon app={icon} />{label}</span>
-          {interval && <span className="tabular-nums @min-[38rem]:basis-full @min-[38rem]:ps-5.5">
-            <span aria-hidden="true" className="@min-[38rem]:hidden">· </span>{interval}
-          </span>}
-        </span>
-        <span className="order-last grid min-w-0 basis-full gap-0.5 @min-[38rem]:order-none @min-[38rem]:flex-1">
-          <span className="text-message font-semibold text-pretty">{entry.title}</span>
-          {line && <span className="text-pretty text-ink-muted">{line}</span>}
-        </span>
-        {timing && <span className="grid gap-0.5 text-end tabular-nums @min-[38rem]:shrink-0 [&_time]:whitespace-nowrap">
-          <span className="font-medium">{timing}</span>
-          {note && <span className="text-ink-muted">{note}</span>}
-        </span>}
-      </span>
-      <span className="shrink-0 text-ink-muted transition-transform motion-safe:group-hover:translate-x-0.5"><RowChevronIcon /></span>
-    </button>
-  )
-}
-
 function currentIdea(morning: Morning) {
   const { at, phase, minutes_free: free, night_status: status } = morning
   const choices = morning.ideas.filter(i => !i.completed && !i.scheduled_at && (!i.expires_at || i.expires_at > at))
@@ -248,18 +229,25 @@ function Overview({ morning, remaining, insights, open }: {
   // short rationale attached to the current suggestion or its own summary.
   const rationale = suggested && morning.findings?.find(f =>
     f.kind === 'personal' && f.idea_id === suggested.id && f.expires_at > at)?.personal?.rationale
+  const toasts: Toast<DayEntry>[] = []
+  if (next) toasts.push({
+    id: JSON.stringify([next.kind, next.item_id ?? next.idea_id, next.start, next.end, next.leave_at, next.update?.received]),
+    entry: next, label: next.start <= at ? 'Now' : 'Up next', title: next.title,
+    icon: next.kind === 'reminder' ? 'reminders' : 'calendar',
+    interval: countdown(next, at), timing: <EventTime item={next} />,
+    line: scheduled?.summary ?? next.update?.location ?? next.location,
+  })
+  if (suggested) toasts.push({
+    id: JSON.stringify([paused ? 'paused' : 'suggested', suggested.id, suggested.minutes, suggested.expires_at]),
+    entry: suggested, label: paused ? 'Paused' : 'Suggested', title: suggested.title, icon: 'clock',
+    interval: duration(suggested.minutes),
+    timing: gap && <>Finish at <time dateTime={gap.finish}>{clock(gap.finish)}</time><span className="sr-only"> if you start now</span></>,
+    note: gap && (gap.spare ? duration(gap.spare) + ' to spare' : 'No time to spare'),
+    line: paused && exercise ? 'Question ' + (exercise.index + 1) + ' of ' + exercise.total : rationale || suggested.summary,
+  })
   return <>
     <Brief morning={morning} remaining={remaining} insights={insights} open={open} />
-    {(next || suggested) && <div className="grid min-w-0 shrink-0 gap-2.5">
-      {next && <Card label={next.start <= at ? 'Now' : 'Up next'} icon={next.kind === 'reminder' ? 'reminders' : 'calendar'}
-        entry={next} interval={countdown(next, at)} timing={<EventTime item={next} />} open={open}
-        line={scheduled?.summary ?? next.update?.location ?? next.location} />}
-      {suggested && <Card label={paused ? 'Paused' : 'Suggested'} icon="clock"
-        entry={suggested} interval={duration(suggested.minutes)} open={open}
-        timing={gap && <>Finish at <time dateTime={gap.finish}>{clock(gap.finish)}</time><span className="sr-only"> if you start now</span></>}
-        note={gap && (gap.spare ? duration(gap.spare) + ' to spare' : 'No time to spare')}
-        line={paused && exercise ? 'Question ' + (exercise.index + 1) + ' of ' + exercise.total : rationale || suggested.summary} />}
-    </div>}
+    <ToastStack items={toasts} storageKey={toastKey(morning)} open={open} />
   </>
 }
 
@@ -398,7 +386,7 @@ export function PracticalDay({ heading, footer, morning, disabled, change }: Pro
       </div>
       {selected && (isInsight(selected)
         ? <CalendarDetail entry={selected} close={close} show={showTime} />
-        : <DayDetails showTime={showTime} key={entryKey(selected)} entry={selected} update={update} morning={morning} change={change} close={close}
+        : <DayDetails showTime={tab === 'Overview' ? showTime : undefined} key={entryKey(selected)} entry={selected} update={update} morning={morning} change={change} close={close}
         pick={key => select({ mode: 'pick', key, revision: morning.revision })} />)}
       {picked && <PickTime key={picked.id} at={morning.at} items={morning.items} idea={picked} close={() => select(undefined)}
         schedule={(idea, time, minutes) => change({ action: 'place', idea_id: idea.id, time, minutes })} />}

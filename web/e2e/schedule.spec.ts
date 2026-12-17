@@ -8,6 +8,9 @@ test('Now follows the current time beyond either edge and returns keyboard focus
   const pane = page.locator('[data-day-timeline]')
   const jump = page.getByRole('button', { name: 'Now', exact: true })
   const current = pane.locator('[data-hour="08:00"]')
+  await expect(page.getByRole('heading', { name: 'Schedule' })).toHaveCount(0)
+  await expect(pane).toHaveAccessibleName('Schedule')
+  await expect(pane).toHaveCSS('scrollbar-width', 'none')
   await expect(current).toBeInViewport()
   await expect(jump).toHaveCount(0)
 

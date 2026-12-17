@@ -4,10 +4,10 @@ The brief answers “What changed, what needs a decision, and where is my day co
 
 ## Choosing a surface
 
-1. Start with the current local morning and permitted sources. Keep the latest version of each finding. Drop expired, withdrawn or superseded evidence. Routine entries live in Schedule. The next commitment and the selected activity already have cards.
+1. Start with the current local morning and permitted sources. Keep the latest version of each finding. Drop expired, withdrawn or superseded evidence. Routine entries live in Schedule. The next commitment and selected activity already appear in the notification stack.
 2. Lead with verified changes. Preserve the producer’s choice of one optional decision through `initiative.surface`. Retain urgent updates even on quiet days. The model must not promote a background project or choose an alternative when the selected activity disappears.
 3. When the day is ready, fewer than two findings lead and the user has not asked for quiet, derive up to two calendar observations. Show a conflict first. Otherwise, show a short change of location and a useful gap in time order. Never fill a quota with a calendar recap.
-4. Keep progress notes in Related items, with the topic and source name on the page. On quiet or incomplete days use neutral topics. Verbatim text, personal materials and old versions belong in the Island. State missed or partial checks. An unavailable source cannot support a claim about what it contains.
+4. Group saved questions under Progress checks. When a structured progress check is available, show its question and the answer’s source name. Otherwise use the topic and source. On quiet or incomplete days use neutral topics. Evidence excerpts, personal materials and old versions belong in the Island. State missed or partial checks. An unavailable source cannot support a claim about what it contains.
 5. Make a fact without additional evidence or an action plain text. Reserve the arrow, hover state and keyboard focus for rows that open something useful. A generic follow-up button alone does not qualify.
 
 ## What a producer supplies
@@ -17,7 +17,7 @@ Use [Finding](../src/assistant/today/findings.py) for evidence and [Morning](../
 | Field | Contract |
 | --- | --- |
 | `id`, `version`, `expires_at` | Stable topic ID, version covering the facts and evidence, and a local expiry. Revalidate on refresh and before any write. |
-| `kind`, `summary` | One concrete fact and its consequence or deadline, in ordinary language. Avoid duplicating an event description. A saved answer can include evidence after the topic separator. The page uses only its topic. |
+| `kind`, `summary` | One concrete fact and its consequence or deadline, in ordinary language. Avoid duplicating an event description. A saved answer can include evidence after the topic separator. Never print the evidence portion on the page. |
 | `initiative` | The server decides `brief` or `context`, explains relevance in `reason`, and supplies a specific question if a reply is needed. Do not print internal ranking explanations or raw source material as a headline. |
 | `sources` | Original evidence with a recognisable label, text and any known date or safe link. Preserve provenance and conflicting information. Do not invent a second source. |
 | `schedule_change` | For a verified move, supply title, previous start, new start and end, and received time from the same calendar notice. Use ISO local wall times on the displayed day. Omit when unavailable. |
@@ -31,7 +31,20 @@ Use [Finding](../src/assistant/today/findings.py) for evidence and [Morning](../
 | Conflict or short transfer | Commitments in conflict, or the time between named venues. | Both entries with actual times and places, the constraint and a jump to Schedule. A gap never proves a trip is feasible. |
 | Planning window | Length and endpoints of the longest remaining bounded gap. | Compare the alternatives and see which commitment, departure or reminder ends each one. Jump to the highlighted window. |
 | Decision or research | The decision, blocker or deadline. | Relevant source, reasoning, limitations, and an applicable reply or action. |
-| Saved progress | Topic and source name. | Dated note, correction if any, and why Splash checked. |
+| Saved progress | The question and source, or just the topic when checks are incomplete or quiet. | Dated note, correction if any, and why Splash checked. |
+
+## Overview notifications
+
+A notification answers what is relevant now and when it matters. Use the [toast stack](../web/src/components/ToastStack.tsx) above the composer. Give each preview one live entry, a stable opaque identity for this occurrence, a category and icon, a title, and at most one short line of context. Add timing only when the source verifies it. Avoid raw notes and internal reasons. Skip any preview that cannot open useful details.
+
+| Category | Preview | Island |
+| --- | --- | --- |
+| Up next or Now | Next commitment or reminder, time range or due time, countdown to departure, start or end, and location if known. | Full notes, changed location or departure when available, relevant edits and a jump to that time in Schedule. |
+| Suggested or Paused | Selected activity, duration, a short reason or saved position. A verified gap adds a finish estimate and time to spare. | Steps, materials, supporting sources and available scheduling or resume actions. |
+
+Newly eligible entries go above existing ones. On simultaneous arrival, show the commitment first. Refresh countdowns in place. Drop stale entries and give materially changed times a new identity. Reuse the same selection when asking Splash about an open detail.
+
+The stack stays until the item expires or the user dismisses it. Swiping either way or using the close button hides the preview for that browser tab and local day. This leaves the calendar, activity, notes and draft untouched. Store only ordering and dismissal references. Resetting the demo clears those preferences. Keep approvals and short-lived undo controls in their existing flows.
 
 ## Calendar rules
 

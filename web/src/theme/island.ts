@@ -10,9 +10,6 @@ import type { Look } from '../core/looks'
  */
 export type IslandPhase = 'closed' | 'home' | 'open' | 'pill' | 'closing'
 
-/** Splash's body, in rem: the size of the island at home. */
-const SPLASH_REM = 2.1
-
 /**
  * How long the pill holds, at least, once it has folded: long enough to read as a moment,
  * and as long as it takes to ease to the next app's title (`--motion-island-hold`).
@@ -281,11 +278,14 @@ export function useGrown(island: RefObject<HTMLElement | null>, phase: IslandPha
 function towardSplash(section: HTMLElement, body: HTMLElement): string {
   const wrap = section.offsetParent?.getBoundingClientRect()
   if (!wrap) return ''
-  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+  // The face and the closed clip share --splash-size. Read the unscaled
+  // layout width so a press or hop can still change the starting transform.
+  const size = parseFloat(getComputedStyle(body).width)
+  if (!size) return ''
   const splash = body.getBoundingClientRect()
   const x = splash.left + splash.width / 2 - (wrap.left + section.offsetLeft + section.offsetWidth / 2)
-  const y = splash.top + splash.height / 2 - (wrap.top + section.offsetTop + (SPLASH_REM * rem) / 2)
-  return `translate(${x}px, ${y}px) scale(${splash.width / (SPLASH_REM * rem)})`
+  const y = splash.top + splash.height / 2 - (wrap.top + section.offsetTop + size / 2)
+  return `translate(${x}px, ${y}px) scale(${splash.width / size})`
 }
 
 /** The properties `writeTitle` keeps on the island's section. */

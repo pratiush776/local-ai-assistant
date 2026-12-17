@@ -163,13 +163,10 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
     return slot
   }
 
-  return <div className="grid min-h-52 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-1.5">
-    <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
-      <h2 id="schedule" className="font-display text-title @min-[34rem]:text-panel-title">Schedule</h2>
-      <p className="text-chip text-pretty text-ink-muted">{scheduleSummary(segments, now, free)}</p>
-    </div>
+  return <div className="grid min-h-52 min-w-0 flex-1 grid-rows-[minmax(0,1fr)]">
+    <p id="schedule-summary" className="sr-only">{scheduleSummary(segments, now, free)}</p>
     {direction && !drag && <button type="button" aria-controls="day-hours" title={'Jump ' + direction + ' to the current time'}
-      className={'z-10 col-start-1 row-start-2 flex min-h-11 w-[4.75rem] cursor-pointer items-center justify-center justify-self-start rounded-full text-chip font-semibold @min-[28rem]:w-[5.75rem] ' +
+      className={'z-10 col-start-1 row-start-1 flex min-h-11 w-[4.75rem] cursor-pointer items-center justify-center justify-self-start rounded-full text-chip font-semibold @min-[28rem]:w-[5.75rem] ' +
         (direction === 'up' ? 'self-start' : 'self-end')}
       onClick={() => {
         pane.current?.focus({ preventScroll: true })
@@ -179,8 +176,8 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
         <span className={direction === 'up' ? 'rotate-180' : ''}><ChevronIcon /></span>Now
       </span>
     </button>}
-    <section id="day-hours" ref={pane} data-day-timeline aria-labelledby="schedule" tabIndex={0}
-      className="@container col-start-1 row-start-2 -me-2 min-h-0 min-w-0 overflow-y-auto overscroll-contain pe-3 focus-visible:-outline-offset-2"
+    <section id="day-hours" ref={pane} data-day-timeline aria-label="Schedule" aria-describedby="schedule-summary" tabIndex={0}
+      className="@container col-start-1 row-start-1 -me-2 min-h-0 min-w-0 overflow-y-auto overscroll-contain pe-3 [scrollbar-width:none] focus-visible:-outline-offset-2"
       onDragOver={hover} onDragLeave={e => {
         if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) clear()
       }} onScroll={() => {

@@ -137,6 +137,7 @@ export function DayDetails({ entry, update, morning, change, close, pick, showTi
   const finding = 'version' in entry ? entry : linked ?? update
   const context = finding && progressContext(finding)
   const moved = finding?.schedule_change
+  const scheduleAt = moved?.start ?? event?.start
   const title = 'title' in entry ? entry.title : findingTitle(entry)
   const location = event?.update?.location || event?.location
   const research = finding?.research
@@ -152,8 +153,8 @@ export function DayDetails({ entry, update, morning, change, close, pick, showTi
     </DayPanel>
   )
   const actions = <>
-    {moved && showTime && <button type="button" className={DAY_PRIMARY}
-      onClick={() => showTime(minutesAt(moved.start.slice(11, 16)))}>Show in Schedule</button>}
+    {scheduleAt && showTime && <button type="button" className={DAY_PRIMARY}
+      onClick={() => showTime(minutesAt(scheduleAt.slice(11, 16)))}>Show in Schedule</button>}
     {event?.item_id && <button ref={editButton} type="button" className={DAY_QUIET} onClick={() => setEditing(true)}>Edit</button>}
     {finding && <>
       <button type="button" className={linked || event?.item_id || moved ? DAY_QUIET : DAY_PRIMARY} onClick={e => ask(finding, e.currentTarget)}>
