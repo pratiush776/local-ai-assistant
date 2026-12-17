@@ -305,8 +305,11 @@ test.describe('asking before a change', () => {
   test('Yes from the keyboard: the focus stays at the card’s place, then on its receipt, never on the page', async ({ page }) => {
     await asked(page)
     const add = card(page).getByRole('button', { name: 'Add reminder' })
-    // Back from the field: No, then the action.
+    // Moving back from the field visits Attach pictures, No, then the action.
     await page.keyboard.press('Shift+Tab')
+    await expect(page.getByRole('button', { name: 'Attach pictures' })).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(card(page).getByRole('button', { name: 'No', exact: true })).toBeFocused()
     await page.keyboard.press('Shift+Tab')
     await expect(add).toBeFocused()
     await page.keyboard.press('Enter')
