@@ -527,6 +527,9 @@ def test_local_today_shares_only_the_selected_note_with_normal_chat(
         ) as response:
             assert "reopen it in Today" in glued(list(parse(response)))
         assert len(model_server.chats) == 1
+        model_server.script(reply("Hello."))
+        assert glued(whole_turn(client, new_thread(client), "hi")) == "Hello."
+        assert not model_server.chats[-1].json.get("tools")
     assert registry.get("read_today") is None
 
 

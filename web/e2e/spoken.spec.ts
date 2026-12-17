@@ -246,8 +246,8 @@ test('a clip refused because voice is off is no error: the microphone goes', asy
   await page.waitForTimeout(600) // held past the shortest hold
   await page.keyboard.up(' ')
   await expect(page.getByRole('button', { name: /^Hold to talk|^Listening/ })).toHaveCount(0)
-  // Read once, not waited on: a notice would go by itself after a few seconds.
-  expect(await page.locator('[aria-live="polite"]').allTextContents()).toEqual([''])
+  // Read at once before a notice could clear. Today announces notifications separately.
+  expect(await page.locator('.composer-dock [aria-live="polite"]').allTextContents()).toEqual([''])
 })
 
 test.describe("a spoken response's beat", () => {

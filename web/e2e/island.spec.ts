@@ -517,14 +517,16 @@ async function sizeOf(page: Page) {
 
 const tab = (page: Page, name: string) => island(page).getByRole('button', { name, exact: true })
 
-/** Waits until no transition of the island's clip runs. */
+/** ResizeObserver writes the new height after layout. Before it runs the old
+ * clip can look settled even though the list has already been replaced. */
 async function settled(page: Page) {
-  await page.waitForFunction(() =>
-    document
-      .querySelector('.island')
-      ?.getAnimations()
-      .every((animation) => !(animation instanceof CSSTransition) || animation.playState !== 'running'),
-  )
+  await page.waitForFunction(() => {
+    const island = document.querySelector<HTMLElement>('.island')
+    const content = island?.querySelector<HTMLElement>('.island-content')
+    if (!island || !content || content.offsetHeight !== parseFloat(island.style.getPropertyValue('--island-h'))) return false
+    return island.getAnimations({ subtree: true })
+      .every(animation => !(animation instanceof CSSTransition) || animation.playState !== 'running')
+  })
 }
 
 test('the island is as high as its content, between the floor and the cap', async ({ page }) => {

@@ -44,6 +44,7 @@ from assistant.conversations import record, titles
 from assistant.conversations import store as conversations
 from assistant.media import jobs
 from assistant.models import gateway
+from assistant.today import chat_context
 from assistant.tools import pictures, registry, videos
 from assistant.tools.tool import Tool
 from assistant.trace import recorder
@@ -395,6 +396,14 @@ def job_in(messages) -> dict:
 # ---------- the menu ----------
 
 
+def app_menu(before, db):
+    """The API adds its profile-bound day reader whether or not media is enabled."""
+    index = next(
+        i for i, tool in enumerate(before) if tool["function"]["name"] == "list_events"
+    )
+    return [*before[:index], chat_context.tool(db, live=True).entry(), *before[index:]]
+
+
 def test_without_an_engine_the_tool_is_not_on_the_menu(
     db, start, tmp_path, picture_engine
 ):
@@ -415,7 +424,8 @@ def test_without_an_engine_the_tool_is_not_on_the_menu(
     ):
         with serving(db, engine_):
             assert "make_picture" not in registry.names()
-            assert registry.menu() == before
+            assert registry.menu() == app_menu(before, db)
+        assert registry.menu() == before
         assert not worker_threads()
 
 
@@ -480,7 +490,7 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
                 },
             },
         }
-        assert menu[:-1] == before  # the rest is as it was
+        assert menu[:-1] == app_menu(before, db)
         assert len(worker_threads()) == 1
     assert "make_picture" not in registry.names()
     assert registry.menu() == before
@@ -1573,13 +1583,14 @@ def test_installed_pictures_with_no_saved_switch_offer_the_stand_in(
     with serving(db, picture_engine.engine) as client:
         menu = registry.menu()
         assert menu[-1] == STAND_IN
-        assert menu[:-1] == before
+        assert menu[:-1] == app_menu(before, db)
         assert client.get("/v0/features").json()["pictures"] == {
             "installed": True,
             "on": False,
         }
         assert len(worker_threads()) == 1  # the worker runs whatever the switch
     assert "make_picture" not in registry.names()
+    assert registry.menu() == before
     assert not worker_threads()
 
 
@@ -2027,16 +2038,17 @@ def test_once_its_job_has_ended_the_request_begins_the_same_from_turn_to_turn(
 ):
     thread_id, first = picture_started(client, model_server)
     ended(client, job_in(first)["id"])
-    model_server.script(reply("Hello."), reply("You are welcome."))
+    # A greeting deliberately omits tools. Compare two normal tool-enabled turns.
+    model_server.script(reply("Small."), reply("You are welcome."))
 
-    whole_turn(client, thread_id, "hi", "c2")
+    whole_turn(client, thread_id, "What size is the picture?", "c2")
     idle(client, thread_id)
     whole_turn(client, thread_id, "thanks", "c3")
     idle(client, thread_id)
 
     earlier, later = (chat.json["messages"] for chat in model_server.chats[-2:])
     assert json.dumps(later[: len(earlier)]) == json.dumps(earlier)
-    assert len(later) == len(earlier) + 2  # the reply to "hi", then "thanks"
+    assert len(later) == len(earlier) + 2  # the size reply, then "thanks"
 
 
 def test_a_result_whose_job_is_gone_is_shown_as_recorded(client, model_server, db):
@@ -2063,7 +2075,7 @@ def test_the_read_ahead_shows_the_lines_the_next_turn_shows(client, model_server
     )
 
     assert READ_AHEAD(thread_id, settings=runs.settings(), db_path=db)
-    whole_turn(client, thread_id, "hi", "c2")
+    whole_turn(client, thread_id, "What size is the picture?", "c2")
     idle(client, thread_id)
 
     ahead, turn = (chat.json["messages"] for chat in model_server.chats[-2:])
