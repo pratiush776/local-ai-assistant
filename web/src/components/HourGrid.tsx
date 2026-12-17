@@ -180,7 +180,7 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
       </span>
     </button>}
     <section id="day-hours" ref={pane} data-day-timeline aria-labelledby="schedule" tabIndex={0}
-      className="@container col-start-1 row-start-2 min-h-0 min-w-0 overflow-y-auto overscroll-contain pe-1 focus-visible:-outline-offset-2"
+      className="@container col-start-1 row-start-2 -me-2 min-h-0 min-w-0 overflow-y-auto overscroll-contain pe-3 focus-visible:-outline-offset-2"
       onDragOver={hover} onDragLeave={e => {
         if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) clear()
       }} onScroll={() => {
@@ -219,7 +219,7 @@ export function HourGrid({ pane, morning, drag, place, open, initialMinute }: Pr
             </ol>
           </div>
           <div ref={marker} data-now-line="" aria-hidden="true" style={{ top: offset(now) }}
-            className={gutter + ' pointer-events-none z-2 -ms-[0.8rem] text-now-line opacity-35 @min-[28rem]:-ms-[1.2rem]'} />
+            className={gutter + ' pointer-events-none z-2 -mx-[0.4rem] text-now-line opacity-35 @min-[28rem]:-mx-[0.6rem]'} />
           {drag && preview && <div data-preview={hhmm(preview.start)}
             className={gutter + ' pointer-events-none z-10 flex min-h-10 items-start gap-2 rounded-row bg-paper px-3 py-2 text-chip shadow-sm ring-1 ' +
               (preview.error ? 'text-danger ring-danger' : 'ring-ink-muted')}

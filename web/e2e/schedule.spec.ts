@@ -90,8 +90,10 @@ test('the current minute crosses a clickable event above the card without replac
     const rule = (await hour.first().boundingBox())!
     const label = (await hour.last().boundingBox())!
     const spacing = await line.evaluate(el => parseFloat(getComputedStyle(el).backgroundSize))
-    expect((rule.x - marker.x) / spacing).toBeCloseTo(width === 375 ? 2 : 3, 1)
-    expect(marker.x + marker.width).toBeCloseTo(rule.x + rule.width, 1)
+    const overhang = spacing * (width === 375 ? 1 : 1.5)
+    expect(rule.x - marker.x).toBeCloseTo(overhang, 1)
+    expect(marker.x + marker.width - (rule.x + rule.width)).toBeCloseTo(overhang, 1)
+    expect(await pane.evaluate(el => el.scrollWidth)).toBe(await pane.evaluate(el => el.clientWidth))
     expect(label.x + label.width).toBeLessThan(marker.x)
   }
   const card = pane.locator('[data-appointment="08:30"]')
