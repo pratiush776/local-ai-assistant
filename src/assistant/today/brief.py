@@ -133,6 +133,7 @@ def project(data: dict, now: datetime, *, checked_travel: bool = False) -> dict:
         items.append(
             {
                 "kind": "upcoming" if upcoming else "event",
+                **({"plan_work": True} if event.get("plan_work") is True else {}),
                 **({"item_id": event["item_id"]} if event.get("item_id") else {}),
                 "title": event["title"],
                 **_note(event.get("description")),

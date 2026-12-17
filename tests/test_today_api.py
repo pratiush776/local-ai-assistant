@@ -170,6 +170,13 @@ def test_overview_reserves_only_accepted_current_plans_without_calendar_writes(p
         first["title"].startswith("Plan · ") and first["note"] == INTENT["first_step"]
     )
     assert not first["item_id"]
+    ref = chat_context.Selection(
+        app="today", view=view["view_id"], kind="item", indices=[0]
+    )
+    detail = json.loads(chat_context.selected(profile[0], ref, live=True))["details"]
+    assert detail["first_step"] == INTENT["first_step"]
+    data = json.loads(chat_context.tool(profile[0], live=True).run())
+    assert data["schedule"][0]["first_step"] == INTENT["first_step"]
     with store.connect() as conn:
         assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 0
         conn.execute("""INSERT INTO events(id,title,start,end,origin)

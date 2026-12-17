@@ -141,6 +141,9 @@ class _Update(Record):
 
 
 class _Item(Record):
+    # Only synthetic work blocks carry an approved plan step. A calendar
+    # entry named "Plan" must never grant access to its description.
+    plan_work: bool = Field(default=False, exclude=True)
     item_id: str | None = None
     kind: Literal["event", "reminder", "upcoming"]
     title: str
@@ -243,6 +246,7 @@ def _facts(
             data["calendar"].append(
                 {
                     "id": f"plan-{i}",
+                    "plan_work": entry.plan_work,
                     "title": entry.title,
                     "start": entry.start,
                     "end": entry.end,

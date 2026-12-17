@@ -83,11 +83,15 @@ def test_planning_rechecks_real_sample_calendar_and_updates_chat(web, owner):
     assert item["note"] == INTENT["first_step"] and item["item_id"] is None
     assert not chat_context.selected(owner, selection(morning, "item", 0))
     ref = selection(m, "item", 0)
-    assert INTENT["first_step"] in chat_context.selected(owner, ref)
+    assert (
+        json.loads(chat_context.selected(owner, ref))["details"]["first_step"]
+        == INTENT["first_step"]
+    )
     assert INTENT["first_step"] in chat.lookup("What's my plan today?", owner)
     context = json.loads(chat_context.tool(owner).run())
     assert context["free_minutes"] == 12
     assert context["schedule"][0]["title"] == item["title"]
+    assert context["schedule"][0]["first_step"] == INTENT["first_step"]
     assert context["suggested_now"] is None or context["suggested_now"]["minutes"] <= 12
     with store.connect() as db:
         assert not db.execute(

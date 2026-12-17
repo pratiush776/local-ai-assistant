@@ -91,6 +91,8 @@ def _slot(item: morning._Item, now: str) -> dict:
         slot["status"] = "due now" if now == item.start else "past due"
     if item.end:
         slot["end"] = item.end[:16]
+    if item.plan_work and item.note:
+        slot["first_step"] = _text(item.note, 180)
     if item.leave_at:
         slot["leave_by"] = item.leave_at[:16]
     location = item.update.location if item.update else item.location
@@ -343,7 +345,7 @@ def _selected(day: morning.Morning, ref: Selection) -> dict | None:
     item = day.items[index]
     if ref.kind == "item":
         slot = _slot(item, day.at)
-        if item.note:
+        if item.note and not item.plan_work:
             slot["note"] = _text(item.note, 900)
         return slot
     other = day.items[ref.indices[1]]

@@ -80,6 +80,7 @@ def planned_entries(
             continue
         yield _Item(
             kind="event",
+            plan_work=block.kind == "work",
             title="Plan · " + block.label,
             start=start,
             end=end,
