@@ -1288,8 +1288,9 @@ def test_events_is_204_when_nothing_runs_and_after_the_keep_time(
     with client.stream("GET", events) as joined:  # inside the keep time (a minute)
         assert joined.status_code == 200
         assert [m["event"] for m in parse(joined)] == ["turn", "delta", "done"]
-    # The keep time is read at each call, so the test moves it, not the clock: a short
-    # real wait made this fail on a busy machine.
+    # A published done can precede the end of the generator. Runs._get keeps
+    # even an expired turn until its worker has drained the stream.
+    until(lambda: not workers(), "the completed turn to drain")
     monkeypatch.setattr(runs, "KEEP_SECONDS", 0)
     assert client.get(events).status_code == 204
 
