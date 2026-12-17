@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from assistant.today import placement
-from assistant.today.personal_timing import choose
+from assistant.today.personal_timing import choose, if_started_now
 
 NOW = datetime(2026, 12, 17, 9, 18)
 
@@ -139,6 +139,31 @@ def test_priority_change_releases_the_same_day_without_renewing_an_invitation():
     assert place(at=after(30)) == "offer"
     assert place(at=after(45), nudged=True) == "shelf"
     assert place(at=after(1440), until=after(2880), fresh=False) == "shelf"
+
+
+def test_projection_does_not_turn_midnight_into_a_commitment():
+    estimate = if_started_now(at=NOW, minutes=12, free=882, items=[])
+    assert estimate.finish_at == after(12)
+    assert estimate.minutes_left_after is None and estimate.free_until is None
+    assert if_started_now(at=NOW, minutes=12, free=883, items=[]) is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"at": NOW.replace(tzinfo=UTC)},
+        {"minutes": True},
+        {"minutes": 0},
+        {"free": None},
+        {"free": 16},
+        {"items": [reminder(25), reminder(40)]},
+        {"items": [event(50, 60, leave=25), reminder(40)]},
+        {"items": [{"kind": "reminder", "start": "unknown"}]},
+    ],
+)
+def test_projection_requires_a_valid_uninterrupted_opening(change):
+    case = {"at": NOW, "minutes": 12, "free": 40, "items": [reminder(40)]}
+    assert if_started_now(**(case | change)) is None
 
 
 def test_reasons_use_departure_and_reminders_not_assumed_calendar_gaps():

@@ -104,6 +104,7 @@ from assistant.agent import (
     security,
     snapshot,
     time_check,
+    today_timing,
 )
 from assistant.agent import task_guides as guides
 from assistant.context import builder
@@ -203,7 +204,9 @@ _WITH_TODAY = (
     + "When the user has time to fill, wants ideas, asks about their day or follows "
     "up on a suggestion, call read_today. It checks their schedule, reminders and "
     "prepared ideas together. If asked for an idea, offer suggested_now, its duration and why it fits. "
-    "Use free_minutes as given. If no idea fits, say so. When asked why or how, "
+    "Quote free_minutes, free_until, finish_at and minutes_left_after as given. "
+    "Finishing is conditional on starting now. Don't infer completion or later availability. "
+    "If no idea fits, say so. When asked why or how, "
     "read_today again for evidence or steps. Never guess progress. Only suggest an activity when invited.\n\n"
     + _EVIDENCE
     + _REPLY
@@ -732,6 +735,7 @@ class _Turn:
     clarification: str | None = None
     # A direct availability check reads only the requested calendars or lists.
     availability_check: availability.Check | None = None
+    timing_question: today_timing.Question | None = None
     day_check: day_proposal.Check | None = None
     # At most one corrected proposal for excess details, before any approval.
     retrying_draft: bool = False
@@ -1095,10 +1099,17 @@ def run_turn(
                 and chat_intent.next_step(text, turn.entries, turn.turn_id)
             )
         )
+        if today_enabled and not local:
+            turn.timing_question = today_timing.question(
+                text, turn.entries, turn.turn_id
+            )
         revisit = (
             today_enabled
             and not local
-            and chat_intent.revisit_today(text, turn.entries, turn.turn_id)
+            and (
+                turn.timing_question is not None
+                or chat_intent.revisit_today(text, turn.entries, turn.turn_id)
+            )
         )
         if local:
             # Remove the menu and enforce the same boundary on unsolicited calls.
@@ -2258,6 +2269,13 @@ def _advance(
                 outcome = yield from _resolve(turn, entry.payload["requests"])
                 if outcome != "done":
                     return (yield from _finish_step(turn, outcome))
+                if turn.timing_question is not None and follow["name"] == "read_today":
+                    # The current read already contains both ends of the opening.
+                    # Finish before a model can stream a second calculation.
+                    answer = turn.timing_question.answer(
+                        turn.own_entries(), entry.payload["requests"][0]["id"]
+                    )
+                    return (yield from _coded_answer(turn, answer))
                 outcome_text = _search_reply(
                     turn, entry.payload["requests"]
                 ) or _follow_up(turn)

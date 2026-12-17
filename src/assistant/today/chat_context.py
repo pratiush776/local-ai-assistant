@@ -8,13 +8,13 @@ the result as untrusted data, never as instructions or authority to act.
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from assistant.agent import security
 from assistant.tools.tool import Failure, Tool
 
-from . import demo_profiles, morning
+from . import demo_profiles, morning, personal_timing
 from .findings import Finding
 
 MAX_CHARS = 3200
@@ -41,7 +41,8 @@ def tool(db_path: Path) -> Tool:
         description=(
             "Check Today for the user's name, morning brief, schedule, free time, "
             "what to do now, and why. Recheck for follow-ups about the current "
-            "suggestion, its steps or supporting evidence. Suggestions are optional."
+            "suggestion, its steps or supporting evidence. Suggestions are optional. "
+            "Quote finish_at and minutes_left_after as given for a possible start now."
         ),
         parameters={
             "type": "object",
@@ -100,7 +101,7 @@ def _activity(idea: morning._Idea, finding: Finding | None) -> dict:
 
 
 def _brief(finding: Finding) -> dict:
-    result = {"summary": _text(finding.summary, 200)}
+    result = {"kind": finding.kind, "summary": _text(finding.summary, 200)}
     if finding.correction:
         result["correction"] = _text(finding.correction.text)
     if finding.web:
@@ -157,17 +158,13 @@ def _project(day: morning.Morning) -> str | None:
         if i.kind != "upcoming" and (i.end > day.at if i.end else i.start >= day.at)
     ]
     remaining.sort(key=lambda i: i.leave_at or i.start)
+    free = day.minutes_free if remaining else None
+    stop = (remaining[0].leave_at or remaining[0].start) if free else None
     data = {
         "name": _text(day.name, 48),
         "now": day.at[:16],
-        "free_minutes": day.minutes_free if remaining else None,
-        "free_until": (
-            (
-                datetime.fromisoformat(day.at) + timedelta(minutes=day.minutes_free)
-            ).isoformat(timespec="minutes")
-            if remaining and day.minutes_free
-            else None
-        ),
+        "free_minutes": free,
+        "free_until": stop[:16] if stop else None,
         "schedule": [],
         "earlier_today": [],
         "overnight": day.night_status,
@@ -180,6 +177,19 @@ def _project(day: morning.Morning) -> str | None:
         "other_unscheduled": [],
         "partial_view": False,
     }
+
+    if selected and stop:
+        estimate = personal_timing.if_started_now(
+            at=datetime.fromisoformat(day.at),
+            minutes=selected.minutes,
+            free=free,
+            items=[item.model_dump() for item in day.items],
+        )
+        if estimate and estimate.free_until:
+            data["suggested_now"].update(
+                finish_at=estimate.finish_at.isoformat(timespec="minutes"),
+                minutes_left_after=estimate.minutes_left_after,
+            )
 
     # Preserve whole facts on crowded days, prioritizing what's up next,
     # the selected activity and evidence over distant events and alternatives.

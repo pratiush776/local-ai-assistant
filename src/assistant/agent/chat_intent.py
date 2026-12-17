@@ -188,28 +188,39 @@ def revisit_today(
         words,
     ):
         return False
+    previous = previous_today(entries, current)
+    if previous is None:
+        return False
     subject = timing["subject"] if timing else None
-    mentioned = not subject
+    return not subject or bool(
+        re.search(rf"\b{re.escape(subject)}\b", _words(previous[1]))
+    )
+
+
+def previous_today(
+    entries: Callable[[], Sequence[Entry]], current: str
+) -> tuple[str, str] | None:
+    """Last successful Today read and the reply it supported, one turn back only."""
+    reply = ""
     for entry in reversed(entries()):
         if entry.turn_id == current:
             continue
-        if subject and entry.kind == "assistant":
-            mentioned |= bool(
-                re.search(rf"\b{re.escape(subject)}\b", _words(entry.payload["text"]))
-            )
+        if entry.kind == "assistant":
+            reply = entry.payload["text"]
         if entry.kind == "user" or (
             entry.kind == "note" and entry.payload["what"] == "summary"
         ):
-            return False
+            break
         if entry.kind == "tool":
             tool = entry.payload
-            return (
-                mentioned
-                and tool["tool_name"] == "read_today"
+            if (
+                tool["tool_name"] == "read_today"
                 and tool["ms"] is not None
                 and not tool["is_error"]
-            )
-    return False
+            ):
+                return tool["result"], reply
+            break
+    return None
 
 
 def chat_only(text: str) -> bool:

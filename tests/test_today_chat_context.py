@@ -41,9 +41,13 @@ def test_current_proposal_reason_and_updated_opening(owner):
     }
     selected = view["suggested_now"]
     assert selected["minutes"] == 24 and "felt stars" in selected["activity"]
+    assert selected["finish_at"] == "2026-12-16T09:12"
+    assert selected["minutes_left_after"] == 73
     assert "gold thread" in selected["why"] and selected["steps"]
     assert "Thursday" in selected["timing"] and "Theatre diary" in selected["sources"]
     assert view["other_unscheduled"][0]["minutes"] == 7
+    assert "finish_at" not in view["other_unscheduled"][0]
+    assert "minutes_left_after" not in view["other_unscheduled"][0]
     assert not view["partial_view"]
     for hidden in ["laundry basket", "yellow scarf", "I promised", "item_id"]:
         assert hidden not in str(view)
@@ -53,12 +57,51 @@ def test_current_proposal_reason_and_updated_opening(owner):
     assert changed["now"].endswith("09:18") and changed["free_minutes"] == 14
     assert changed["schedule"][0]["start"].endswith("09:32")
     assert len(changed["brief"]) == 1 and "9:32" in changed["brief"][0]["summary"]
+    assert changed["brief"][0]["kind"] == "update"
     assert changed["schedule"][0]["status"] == "upcoming"
     assert changed["schedule"][0]["minutes_until_start"] == 14
     assert changed["free_until"] == changed["schedule"][0]["start"]
     assert changed["suggested_now"]["minutes"] == 7
+    assert changed["suggested_now"]["finish_at"] == "2026-12-16T09:25"
+    assert changed["suggested_now"]["minutes_left_after"] == 7
     assert changed["other_unscheduled"][0]["fits_now"] is False
     assert conversation_intents.discover.call_count == 1
+
+
+def test_reminder_edits_recheck_the_transition_margin_without_another_model_call(owner):
+    ren.prepare(owner)
+    advance(owner)
+    reader = chat_context.tool(owner)
+    reminder = next(item for item in ren.day(owner).items if item.kind == "reminder")
+    advance(owner, "edit_item", item_id=reminder.item_id, time="09:30")
+    view = json.loads(reader.run())
+    assert view["schedule"][0]["kind"] == "reminder"
+    assert view["free_until"] == "2026-12-16T09:30"
+    assert view["suggested_now"]["finish_at"] == "2026-12-16T09:25"
+    assert view["suggested_now"]["minutes_left_after"] == 5
+    assert "5 minutes before your reminder" in view["suggested_now"]["timing"]
+
+    edited = next(item for item in ren.day(owner).items if item.kind == "reminder")
+    advance(owner, "edit_item", item_id=edited.item_id, time="09:29")
+    shorter = json.loads(reader.run())
+    assert shorter["free_minutes"] == 11 and shorter["suggested_now"] is None
+    assert conversation_intents.discover.call_count == 1
+
+
+def test_no_countdown_to_midnight_or_through_invalid_times(owner):
+    ren.prepare(owner)
+    with store.connect() as db:
+        db.execute("DELETE FROM events WHERE start LIKE '2026-12-16%'")
+        db.execute("UPDATE reminders SET done=1")
+    view = read(owner)
+    assert view["free_minutes"] is None and view["free_until"] is None
+    assert "finish_at" not in view["suggested_now"]
+    assert "minutes_left_after" not in view["suggested_now"]
+
+    with store.connect() as db:
+        db.execute("UPDATE reminders SET done=0, time='bad time'")
+    broken = read(owner)
+    assert broken["free_minutes"] is None and broken["suggested_now"] is None
 
 
 def test_scheduled_time_passage_is_not_proof_of_completion(owner):
@@ -67,6 +110,15 @@ def test_scheduled_time_passage_is_not_proof_of_completion(owner):
     assert event.end
     assert chat_context._slot(event, event.start)["status"] == "scheduled now"
     assert chat_context._slot(event, event.end)["status"] == "past time slot"
+
+
+def test_completed_suggestion_loses_its_projection(owner):
+    ren.prepare(owner)
+    advance(owner)
+    advance(owner, "complete", idea_id=ren.day(owner).suggested_id)
+    view = read(owner)
+    assert view["suggested_now"] is None
+    assert "finish_at" not in str(view) and "minutes_left_after" not in str(view)
 
 
 def test_permission_withdrawal_has_no_cached_fallback(owner):
@@ -95,12 +147,23 @@ def test_only_public_card_data_and_time_checked_for_travel(ready, demo):
     assert view["name"] == "Mira" and view["free_minutes"] == 62
     assert view["schedule"][0]["leave_by"].endswith("09:50")
     assert view["schedule"][0]["location"] == "West Hall 210"
+    assert view["free_until"] == view["schedule"][0]["leave_by"]
+    assert view["suggested_now"]["finish_at"] == "2026-12-16T08:53"
+    assert view["suggested_now"]["minutes_left_after"] == 57
     assert "West Hall 204" not in str(view)
     assert "compression and tension" not in str(view)
     advance(demo)
     advance(demo, "quiet")
     quiet = read(demo)
     assert quiet["suggested_now"] is None and not quiet["other_unscheduled"]
+
+
+def test_active_exercise_does_not_offer_a_second_activity(ready, demo):
+    advance(demo)
+    advance(demo, "start")
+    active = read(demo)
+    assert active["suggested_now"] is None and not active["other_unscheduled"]
+    assert "finish_at" not in str(active) and "minutes_left_after" not in str(active)
 
 
 def test_bounded_and_valid_even_with_many_edited_titles(owner):

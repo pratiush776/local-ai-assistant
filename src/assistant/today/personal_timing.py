@@ -1,7 +1,7 @@
 """Decide how prominently to show one already supported, permitted idea."""
 
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from . import brief, placement
 
@@ -86,6 +86,49 @@ def choose(
     return "offer" if allowed is True and opening is False else "suggest"
 
 
+class Projection(NamedTuple):
+    finish_at: datetime
+    minutes_left_after: int | None = None
+    free_until: datetime | None = None
+    limit: str | None = None
+
+
+def if_started_now(
+    *, at: datetime, minutes: int, free: int | None, items: list[dict]
+) -> Projection | None:
+    """Use Today's opening, including the transition in the time left over."""
+    if (
+        not isinstance(at, datetime)
+        or at.tzinfo is not None
+        or type(minutes) is not int
+        or minutes <= 0
+        or type(free) is not int
+        or not minutes + BUFFER <= free <= 1440
+        or not _fits(at, free, items)
+    ):
+        return None
+    finish = at + timedelta(minutes=minutes)
+    stop = at + timedelta(minutes=free)
+    # Midnight caps Today's calculation. It isn't a commitment.
+    if stop.date() != at.date():
+        return Projection(finish)
+    for item in items:
+        if item["kind"] == "upcoming":
+            continue
+        stamp = brief._local(item.get("leave_at") or item["start"])
+        if stamp != stop:
+            continue
+        limit = (
+            "you need to leave"
+            if item.get("leave_at")
+            else "your reminder is due"
+            if item["kind"] == "reminder"
+            else "your next event starts"
+        )
+        return Projection(finish, free - minutes, stop, limit)
+    return Projection(finish)
+
+
 def explain(
     *,
     key: str,
@@ -105,27 +148,20 @@ def explain(
             return f"It’s on your calendar for {clock(datetime.fromisoformat(item['start']))}."
     if free is None:
         return "I can’t verify an opening right now."
-    budget = minutes + BUFFER
-    finish = at + timedelta(minutes=minutes)
-    if finish > until:
+    if until - at < timedelta(minutes=minutes):
         return "There isn’t time to finish this before the opportunity ends."
-    if free < budget or not _fits(at, budget, items):
+    estimate = if_started_now(at=at, minutes=minutes, free=free, items=items)
+    if not estimate:
         return f"I’d leave this for later. It needs {minutes} minutes plus {BUFFER} to switch tasks."
-    if finish + timedelta(minutes=BUFFER) > until:
+    if estimate.finish_at + timedelta(minutes=BUFFER) > until:
         return "That would leave too little margin before the opportunity ends."
-    stop = at + timedelta(minutes=free)
-    for item in items:
-        if item["kind"] == "upcoming":
-            continue
-        stamp = brief._local(item.get("leave_at") or item["start"])
-        if stamp != stop:
-            continue
-        limit = (
-            "you need to leave"
-            if item.get("leave_at")
-            else "your reminder is due"
-            if item["kind"] == "reminder"
-            else "your next event starts"
+    finish = clock(estimate.finish_at)
+    if estimate.free_until:
+        return (
+            f"Starting now, you could finish by {finish}, with "
+            f"{estimate.minutes_left_after} minutes before {estimate.limit} "
+            f"at {clock(estimate.free_until)}."
         )
-        return f"Starting now, you could finish by {clock(finish)}, with {free - minutes} minutes before {limit} at {clock(stop)}."
-    return f"Starting now, you could finish by {clock(finish)}. I don’t see a calendar conflict."
+    return (
+        f"Starting now, you could finish by {finish}. I don’t see a calendar conflict."
+    )
