@@ -22,9 +22,9 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 
-CHECKS = ("apps", "voice", "web", "picture", "video", "edit", "animate")
+CHECKS = ("apps", "voice", "web", "picture", "video", "edit", "animate", "sequence")
 
 
 def require(ok, reason):
@@ -172,7 +172,7 @@ def speech(api):
     print(f"PASS voice preview, transcription and spoken reply ({len(reply)} bytes)")
 
 
-def render(api, thread, job):
+def render(api, thread, job, *, followed_by_video=False):
     kind = job["kind"]
     deadline = time.monotonic() + 1200
     progress = None
@@ -192,7 +192,8 @@ def render(api, thread, job):
                 raise
             print(f"Retrying {kind} progress")
     require(job["state"] == "done", job["error"] or f"{kind} job did not finish")
-    wait_ready(api, read(api, "features")["voice"]["on"])
+    if not followed_by_video:
+        wait_ready(api, read(api, "features")["voice"]["on"])
     item = job["attachment"]
     require(
         item in read(api, thread)["turns"][-1]["reply_attachments"],
@@ -207,7 +208,10 @@ def render(api, thread, job):
         require(job["length_s"] == 4 and data[4:8] == b"ftyp", "Expected 4s MP4")
     else:
         require(data.startswith(b"\x89PNG\r\n\x1a\n"), "Expected PNG")
-    print(f"PASS {kind} rendered and reopened ({len(data)} bytes)")
+    print(
+        f"PASS {kind} rendered and reopened ({len(data)} bytes, {job['steps']} steps, {job['elapsed_s']}s)"
+    )
+    return data
 
 
 def media(api, kind, approve):
@@ -385,7 +389,59 @@ def animate(api, approve):
     print("PASS edited picture to video, decoded first frame and restored chat")
 
 
-def check_first_frame(data):
+def sequence(api, approve):
+    thread, result = ask(
+        api,
+        "Generate a picture of a blue paper boat on a pond at sunrise, "
+        "then animate it for 4 seconds with a gentle breeze, ripples and soft birdsong.",
+    )
+    [card] = result["decision"]
+    rows = {row["label"]: row["value"] for row in card["rows"]}
+    require(
+        not result["job"]
+        and "boat" in rows["Picture"]
+        and "ripples" in rows["Motion"]
+        and rows["Length"] == "4 seconds",
+        "Missing joint review",
+    )
+    require(
+        read(api, thread)["turns"][-1]["stopped"] == "needs_decision", "Lost decision"
+    )
+    reply = events(
+        api.post(
+            f"{thread}/decisions/{card['request_id']}",
+            json={"answer": "yes" if approve else "no"},
+        )
+    )
+    require(not reply["decision"], "Unexpected second approval")
+    if not approve:
+        require(
+            not reply["job"] and not read(api, thread)["turns"][-1]["jobs"],
+            "Started a job",
+        )
+        print("PASS declined both stages")
+        return
+    still, movie = reply["job"]
+    require(movie["source_job_id"] == still["id"], "Video is not linked to picture")
+    photo = render(api, thread, still, followed_by_video=True)
+    clip = render(api, thread, movie)
+    saved = read(api, thread)["turns"][-1]
+    first, second = saved["jobs"]
+    require(
+        second["source_ids"] == [first["attachment"]["id"]], "Different first frame"
+    )
+    require(
+        saved["reply_attachments"] == [first["attachment"], second["attachment"]],
+        "Lost result",
+    )
+    expected = Image.open(io.BytesIO(photo)).convert("RGB").resize((32, 32))
+    difference = ImageChops.difference(expected, decode_first_frame(clip, (32, 32)))
+    error = sum(ImageStat.Stat(difference).mean) / 3
+    require(error < 35, "Opening frame diverged from the generated still")
+    print(f"PASS picture to video in one turn, mean first-frame RGB error {error:.1f}")
+
+
+def decode_first_frame(data, size):
     # The MP4 index can follow the media. FFmpeg needs a seekable source.
     with tempfile.NamedTemporaryFile(suffix=".mp4") as movie:
         movie.write(data)
@@ -400,7 +456,7 @@ def check_first_frame(data):
                 "-frames:v",
                 "1",
                 "-vf",
-                "scale=32:20",
+                f"scale={size[0]}:{size[1]}",
                 "-pix_fmt",
                 "rgb24",
                 "-f",
@@ -411,7 +467,11 @@ def check_first_frame(data):
             capture_output=True,
             timeout=20,
         ).stdout
-    frame = Image.frombytes("RGB", (32, 20), pixels)
+    return Image.frombytes("RGB", size, pixels)
+
+
+def check_first_frame(data):
+    frame = decode_first_frame(data, (32, 20))
     left, right = frame.getpixel((8, 10)), frame.getpixel((24, 10))
     require(
         left[2] > left[0] and right[0] > right[2],
@@ -436,7 +496,8 @@ def main():
         try:
             for check, feature in [("voice", "voice"), ("picture", "pictures")]:
                 if check in args.checks or (
-                    check == "picture" and {"edit", "animate"}.intersection(args.checks)
+                    check == "picture"
+                    and {"edit", "animate", "sequence"}.intersection(args.checks)
                 ):
                     require(original[feature]["installed"], f"{feature} not installed")
                     if not original[feature]["on"]:
@@ -463,6 +524,8 @@ def main():
                     print("SKIP generative editing weights unavailable")
             if "animate" in args.checks:
                 animate(api, args.render)
+            if "sequence" in args.checks:
+                sequence(api, args.render)
         finally:
             for feature in reversed(changed):
                 switch(api, feature, False)

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { announcement, jobHead, lineState, progressWords, stepShare } from '../core/jobs'
+import { announcement, awaitsPicture, jobHead, lineState, progressWords, stepShare } from '../core/jobs'
 import type { Job } from '../core/types'
 import { jobKey, tookJob, useServices, type ShownJob } from '../services'
 import { MediaPlayer, Picture } from './Attachments'
@@ -33,10 +33,13 @@ export function JobTile({
   shown,
   meta,
   arriving,
+  pendingVideo,
   picture,
 }: {
   threadId: string
   shown: ShownJob
+  /** Cancelling a picture also cancels its dependent video while that video is in line. */
+  pendingVideo?: string
   /** What its card named besides the prompt ("Small · Normal", "15 seconds"), or why it was not made. */
   meta: string | null
   /** Its turn's event brought it while this screen shows it: it rises in. */
@@ -80,18 +83,20 @@ export function JobTile({
             <ChevronIcon />
           </span>
         </button>
-        {state === 'active' && <Cancel threadId={threadId} job={job} />}
+        {state === 'active' && <Cancel threadId={threadId} job={job} pendingVideo={pendingVideo} />}
       </div>
       {state === 'active' && (
         <div className="flex flex-col gap-2 pb-1">
           {progress !== null && <p className="text-meta text-ink-muted">{progress}</p>}
           {/* Fills by step: scaled from its left edge, so only the transform moves. */}
-          <div className="h-1 overflow-hidden rounded-full bg-rule">
-            <div
-              className="h-full origin-left rounded-full bg-ink-muted transition-[scale] duration-(--motion-base) ease-out"
-              style={{ scale: `${stepShare(job)} 1` }}
-            />
-          </div>
+          {!awaitsPicture(job) && (
+            <div className="h-1 overflow-hidden rounded-full bg-rule">
+              <div
+                className="h-full origin-left rounded-full bg-ink-muted transition-[scale] duration-(--motion-base) ease-out"
+                style={{ scale: `${stepShare(job)} 1` }}
+              />
+            </div>
+          )}
         </div>
       )}
       {/* Never cut: a prompt longer than eight lines scrolls inside its own box. */}
@@ -108,7 +113,7 @@ export function JobTile({
           key={job.attachment.id}
           kind="video"
           label="Video"
-          tile
+          tile={job.source_job_id ? 'square' : 'wide'}
           src={api.attachmentUrl(threadId, job.attachment.id)}
         />
       )}
@@ -131,18 +136,29 @@ export function JobTile({
 }
 
 /** Cancels the job: off while the call is out; the tile then takes the job the backend answers with. */
-function Cancel({ threadId, job }: { threadId: string; job: Job }) {
+function Cancel({ threadId, job, pendingVideo }: { threadId: string; job: Job; pendingVideo?: string }) {
   const { api } = useServices()
   const queryClient = useQueryClient()
   const [out, setOut] = useState(false)
+  async function stop(id: string) {
+    const answered = tookJob(queryClient, api, threadId, await api.cancelJob(id))
+    queryClient.setQueryData(jobKey(id), answered)
+    return answered
+  }
   async function cancel() {
     setOut(true)
     try {
-      const answered = tookJob(queryClient, api, threadId, await api.cancelJob(job.id))
-      queryClient.setQueryData(jobKey(job.id), answered)
+      const answered = await stop(job.id)
+      if (pendingVideo) {
+        // If the picture finished before the click reached the server, the video
+        // is now independent. Otherwise the server already stopped both.
+        if (answered.state === 'done') await stop(pendingVideo)
+        else void queryClient.invalidateQueries({ queryKey: jobKey(pendingVideo) })
+      }
     } catch {
       // Not cancelled, or not known: the next read says where the job stands.
       void queryClient.invalidateQueries({ queryKey: jobKey(job.id) })
+      if (pendingVideo) void queryClient.invalidateQueries({ queryKey: jobKey(pendingVideo) })
     } finally {
       setOut(false)
     }
@@ -154,7 +170,7 @@ function Cancel({ threadId, job }: { threadId: string; job: Job }) {
       onClick={() => void cancel()}
       className="min-h-11 min-w-11 shrink-0 cursor-pointer text-meta font-semibold text-ink underline underline-offset-[0.1875rem] disabled:cursor-default disabled:text-ink-muted"
     >
-      Cancel
+      {pendingVideo ? 'Cancel both' : job.kind === 'video' && job.source_job_id ? 'Cancel video' : 'Cancel'}
     </button>
   )
 }

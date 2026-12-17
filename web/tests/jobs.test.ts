@@ -99,6 +99,14 @@ describe('reading jobs', () => {
     return createApi('').thread('t')
   }
 
+  it('keeps the media hold on chat during an edit, just as for video', async () => {
+    for (const kind of ['picture', 'video', 'unknown']) {
+      const away = { kind, thread_id: 't', job_id: 'j' }
+      vi.stubGlobal('fetch', async () => Response.json({ away }))
+      expect((await createApi('').status()).away).toEqual(kind === 'unknown' ? null : away)
+    }
+  })
+
   it('reads a turn with no list of jobs as having none', async () => {
     const { turns } = await thread([
       { turn_id: 'a', user: 'Hi', user_attachments: [], parts: [], reply_attachments: [], stopped: null, ending: null },
@@ -201,6 +209,14 @@ describe("a live turn's jobs", () => {
 })
 
 describe('which copy of a job is drawn', () => {
+  it('follows an edit that switched from Turbo to the standard schedule during setup', () => {
+    const turbo = job({ source_ids: ['img'], steps: 8, step: 0 })
+    const fallback = { ...turbo, steps: 40 }
+    expect(stepWords(newestJob(turbo, fallback))).toBe('Step 1 of 40')
+    expect(stepWords(newestJob(fallback, turbo))).toBe('Step 1 of 40')
+    expect(stepWords(newestJob(fallback, { ...fallback, step: 8 }))).toBe('Step 9 of 40')
+  })
+
   it('takes an ended job as final, whichever copy it is', () => {
     expect(newestJob(done('job_1', 'p'), job()).state).toBe('done')
     expect(newestJob(job(), job({ state: 'cancelled' })).state).toBe('cancelled')
@@ -261,6 +277,36 @@ describe("a job's line", () => {
   })
   const madeVideo = video({ state: 'done', step: 44, attachment: { id: 'v', kind: 'video', media_type: 'video/mp4' } })
   const seen = (each: Job, missing = false) => ({ job: each, missing })
+
+  it('keeps both jobs at the same approval on the stream and keeps motion out of picture metadata', async () => {
+    const still = job()
+    const motion = 'Move slowly towards the fox'
+    const clip = video({
+      description: motion, source_job_id: still.id, state: 'waiting', stage: 'waiting', ahead: 1, step: 0,
+    })
+    const parts: Part[] = [
+      asked('picture', still.description, [...size, ['Motion', motion], ['Length', '15 seconds']]),
+      { type: 'text', text: 'After the picture and video.' },
+      asked('video', motion, [['Length', '8 seconds']]),
+    ]
+    let turn = startTurn('Draw a fox and animate it', parts)
+    const events = [sse(1, 'job', still), sse(2, 'job', clip), sse(3, 'done', { stopped: null })]
+    for await (const event of readEvents(streamOf(events))) turn = applyEvent(turn, event)
+    expect(turn.jobs).toEqual([still, clip])
+    expect(jobPlaces(parts, [...turn.jobs, video({ description: motion })])).toEqual([0, 0, 2])
+    expect(jobMeta(seen(still), parts)).toBe('Small · Normal')
+    expect(jobMeta(seen(clip), parts)).toBe('15 seconds')
+    expect(jobHead(seen(clip))).toBe('Video queued')
+    expect(progressWords(clip)).toBe('Starts when the picture is ready')
+    expect(announcement(clip, false)).toContain('when the picture is ready')
+    const bound = { ...clip, source_ids: ['frame'] }
+    expect(newestJob(bound, clip)).toBe(bound)
+    expect(jobHead(seen(bound))).toBe('Animating a picture')
+    expect(progressWords(bound)).toBe('Waiting')
+    expect(jobHead(seen({ ...clip, state: 'failed' }))).toBe('Video not made')
+    expect(jobHead(seen({ ...clip, state: 'cancelled' }))).toBe('Video not made')
+    expect(progressWords({ ...clip, state: 'cancelled' })).toBeNull()
+  })
 
   it('says what became of what is made, in its kind’s words', () => {
     expect(jobHead(seen(job({ state: 'waiting' })))).toBe('Drawing a picture')

@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING
 
 from assistant import machine
 from assistant.media import jobs
-from assistant.tools import edits
+from assistant.tools import approval_guard, edits, videos
 from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, turn
 
 if TYPE_CHECKING:
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
 SOURCE = "pictures"
 NAME = "make_picture"
+SEQUENCE = "make_and_animate_picture"
 # The most characters a description may have: room for a long, detailed prompt, and
 # well inside what the picture engine reads (2,048 tokens).
 MAX_DESCRIPTION = 4000
@@ -251,7 +252,7 @@ def result_lines(
         entry
         for entry in entries
         if entry.kind == "tool"
-        and entry.payload["tool_name"] in (NAME, edits.NAME, edits.ANIMATE)
+        and entry.payload["tool_name"] in (NAME, SEQUENCE, edits.NAME, edits.ANIMATE)
         and not entry.payload["is_error"]
     ]
     if thread_id is None or not results:
@@ -274,6 +275,24 @@ def shown(
     lines: dict[int, str] = {}
     for entry in results:
         unmatched = of_turn.get(entry.turn_id, [])
+        if entry.payload["tool_name"] == SEQUENCE:
+            # One approval has two results. Match the durable link, never the
+            # newest image or a video with a similar motion prompt.
+            for movie, queue in unmatched:
+                if not movie.source_job_id:
+                    continue
+                pair = next(
+                    (j for j in unmatched if j[0].id == movie.source_job_id), None
+                )
+                if (
+                    pair
+                    and _sequence_started(pair[0], movie) == entry.payload["result"]
+                ):
+                    lines[entry.id] = f"{line(*pair, now)} {line(movie, queue, now)}"
+                    unmatched.remove(pair)
+                    unmatched.remove((movie, queue))
+                    break
+            continue
         for at, (job, ahead) in enumerate(unmatched):
             if _started(job) == entry.payload["result"]:
                 lines[entry.id] = line(job, ahead, now)
@@ -353,12 +372,115 @@ def _seconds(seconds: float) -> str:
     return f"{minutes} min {rest} s" if rest else f"{minutes} min"
 
 
-def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
+def _sequence_started(still: jobs.Job, movie: jobs.Job) -> str:
+    return (
+        f"{_started(still)} Queued a {movie.size}-second video from that picture. "
+        f'Motion: "{movie.description}".'
+    )
+
+
+def _sequence_tool(worker: jobs.Worker) -> Tool:
+    """Authorize both stages together, before any picture exists."""
+    video = worker.video
+    assert video is not None
+    params = parameters(worker.engine)
+    params["properties"].update(
+        motion={
+            "type": "string",
+            "description": "Movement, camera and sound for the video.",
+        },
+        seconds=videos.PARAMETERS["properties"]["seconds"],
+    )
+    params["required"].append("motion")
+
+    def check(description, motion, size=None, quality=None, seconds=None):
+        _check(description, size, quality)
+        if (
+            not isinstance(motion, str)
+            or not motion.strip()
+            or len(motion) > MAX_DESCRIPTION
+            or "\x00" in motion
+            or "\x00" in description
+        ):
+            raise Failure(
+                "Give a picture prompt and motion of up to 4,000 characters each."
+            )
+        if seconds is not None and (videos._number(seconds) or 0) <= 0:
+            raise Failure("Please give a positive length in seconds.")
+
+    def resolve(description, motion, size=None, quality=None, seconds=None):
+        duration = (
+            min(video.lengths)
+            if seconds is None
+            else videos.length(seconds, video.lengths)
+        )
+        values = (
+            description.strip(),
+            _size(size),
+            _quality(quality),
+            motion.strip(),
+            duration,
+        )
+        approval_guard.bind(SEQUENCE, None, *values)
+        return values
+
+    def card(args: dict) -> Card:
+        description, size, quality, motion, seconds = resolve(**args)
+        return Card(
+            kind="picture",
+            title="Make and animate this picture?",
+            action="Make and animate",
+            rows=(
+                Row("Picture", description),
+                Row("Size", size.capitalize()),
+                Row("Quality", quality.capitalize()),
+                Row("Motion", motion),
+                Row("Length", f"{seconds} seconds"),
+            ),
+            note="Splash will use the new picture as the first frame. Chat and voice pause during the video.",
+            done="Picture and video queued",
+            not_done="Not made",
+            failed="Couldn’t start the picture and video",
+        )
+
+    def run(**args) -> ToolResult:
+        if (place := turn()) is None:
+            raise Failure(NO_CHAT)
+        still, movie = worker.add_sequence(*place, *resolve(**args))
+        return ToolResult(
+            _sequence_started(still, movie),
+            {
+                "reply": "",
+                "jobs": [
+                    jobs.page(job, db_path=worker.db_path) for job in (still, movie)
+                ],
+            },
+        )
+
+    return Tool(
+        name=SEQUENCE,
+        description=(
+            "Use only when the user explicitly asks for BOTH a new picture and a video "
+            "animated from that same picture. Write separate still and motion prompts. "
+            "For a video alone use make_video. Never use an existing picture here."
+        ),
+        parameters=params,
+        run=run,
+        asks=True,
+        card=card,
+        check=check,
+        source=SOURCE,
+    )
+
+
+def tools(worker: jobs.Worker, *, can_draw: bool = True) -> tuple[Tool, ...]:
     """The group of tools of `SOURCE`, its jobs made and drawn by `worker`, worded as
     its engine draws. Its engine's qualities are kept for the lines of the started
     pictures' results (`result_lines`)."""
     global _qualities
     _qualities = worker.engine.qualities
+    if not can_draw:
+        return (edits.tool(worker, SOURCE),)
 
     def make_picture(
         description: str, size: str | None = None, quality: str | None = None
@@ -377,6 +499,7 @@ def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
         )
 
     return (
+        *((_sequence_tool(worker),) if worker.video else ()),
         edits.tool(worker, SOURCE),
         Tool(
             name=NAME,

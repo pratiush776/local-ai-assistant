@@ -46,6 +46,9 @@ The check needs an installed editing checkpoint and restores the Pictures switch
 Run the same command with `--checks animate --render` to decline a video from
 an upload, then approve a flipped copy and a four-second video. The check
 decodes the first frame to confirm that the video uses the flipped version.
+Use `--checks sequence --render` for one approval that makes a new picture
+and animates it. This checks both results on reload and compares the decoded
+first frame with the generated still. Without `--render` it declines both.
 
 ## Promote a candidate
 

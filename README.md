@@ -116,11 +116,26 @@ export omits the visual encoder. The editor uses the medium working resolution
 for one source and small for multiple references, then returns a copy at the
 input dimensions. Outside a selection, Splash copies the original pixels.
 
+Splash automatically uses the same eight-step Turbo LoRA as normal picture
+generation on the verified Omni Q4 installation. It keeps the native 40-step
+editor available if the adapter is missing, incompatible or fails to load.
+An explicit editing configuration takes precedence. Cancelled or failed
+renders do not trigger another render. Exact operations such as rotations
+still run directly on the source pixels.
+
 **Animate a picture.** With a local video engine installed, choose Animate
 on an upload, generated picture or earlier edit. Describe the motion and
 approve the source picture and clip length. The engine uses the picture
 as its starting frame. As with text-to-video, chat and speech pause during
 rendering and resume when the engine finishes.
+
+**Generate and animate together.** With Pictures enabled and a video engine
+installed, try “Generate a picture of a blue paper boat at sunrise, then
+animate it for four seconds with ripples on the pond.” Review the picture,
+motion and duration once. **Make and animate** queues both parts. The video
+uses only the picture from that request. You can cancel both while the image
+is being made, or cancel only the video to keep the picture. A failed image
+stops the video. When the video finishes, both files are in the same turn.
 
 **Sample data.** [Start Splash Demo.command](Start%20Splash%20Demo.command) opens the same app
 on port 8091 with a stepped clock, a temporary profile and a sample mailbox.

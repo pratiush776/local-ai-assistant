@@ -372,6 +372,8 @@ def test_a_picture_always_asks_first(db, monkeypatch):
         },
         sizes={"small": 512, "medium": 768, "large": 1024},
     )
-    [tool] = pictures.tools(jobs.Worker(engine, db_path=db))
-    assert tool.asks is True
-    assert tool.card is not None
+    tools = pictures.tools(jobs.Worker(engine, db_path=db))
+    assert {tool.name for tool in tools} == {"make_picture", "edit_picture"}
+    for tool in tools:
+        assert tool.asks is True
+        assert tool.card is not None

@@ -125,15 +125,22 @@ export function Answer({
   // The pictures the jobs made, named in the jobs' order among themselves ("Picture 1 of 2").
   const pictured = made.filter((each) => each.job.kind === 'picture' && lineState(each) === 'made')
   const listed = new Set(attachments.map((attachment) => attachment.id))
+  const animations = new Map(made.flatMap(each => {
+    const job = each.job
+    return job.kind === 'video' && job.source_job_id ? [[job.source_job_id, each] as const] : []
+  }))
   const job = (index: number) => {
     const each = made[index]
     const { attachment } = each.job
     const n = pictured.indexOf(each)
+    const animation = animations.get(each.job.id)
+    const pending = animation && lineState(animation) === 'active' ? animation.job.id : undefined
     return (
       <Fragment key={each.job.id}>
         <JobTile
           threadId={threadId}
           shown={each}
+          pendingVideo={pending}
           meta={jobMeta(each, parts)}
           arriving={index >= jobsArrivedFrom}
           picture={
@@ -143,8 +150,10 @@ export function Answer({
                 { label: `Picture ${n + 1} of ${pictured.length}`, arriving: !listed.has(attachment.id) }
           }
         />
-        {/* What Splash said once it ended: under its line, never dropped with the holding words. */}
-        <JobSaid threadId={threadId} shown={each} />
+        {/* The picture tile already announces its arrival. Speak once at the end of a pair. */}
+        {(!animation || lineState(each) !== 'made' || lineState(animation) === 'lost') && (
+          <JobSaid threadId={threadId} shown={each} />
+        )}
       </Fragment>
     )
   }

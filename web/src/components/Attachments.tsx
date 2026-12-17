@@ -246,12 +246,12 @@ export function MediaPlayer({
   kind,
   label,
   src,
-  tile = false,
+  tile,
 }: {
   kind: 'audio' | 'video'
   label: string
   src: string
-  tile?: boolean
+  tile?: 'square' | 'wide'
 }) {
   const [failed, setFailed] = useState<HTMLMediaElement | null>(null)
   const player = {
@@ -261,7 +261,8 @@ export function MediaPlayer({
     src,
     onError: (event: React.SyntheticEvent<HTMLMediaElement>) => setFailed(event.currentTarget),
   }
-  const width = kind === 'audio' ? 'max-w-80' : tile ? 'mt-1 aspect-[16/10]' : 'max-w-md'
+  const shape = tile === 'square' ? 'aspect-square' : 'aspect-[16/10]'
+  const width = kind === 'audio' ? 'max-w-80' : tile ? `mt-1 ${shape}` : 'max-w-md'
   return (
     <div className={`grid w-full min-w-0 ${width}`}>
       {kind === 'audio' ? (
@@ -270,7 +271,7 @@ export function MediaPlayer({
         <video
           {...player}
           playsInline
-            className={failed ? 'hidden' : `block w-full rounded-bubble border border-rule bg-tint object-contain ${tile ? 'h-full aspect-[16/10]' : 'max-h-72'}`}
+          className={failed ? 'hidden' : `block w-full rounded-bubble border border-rule bg-tint object-contain ${tile ? `h-full ${shape}` : 'max-h-72'}`}
         />
       )}
       {failed && (

@@ -121,10 +121,13 @@ large = 1024
 # Optional local reference editing. Exact adjustments use Pillow. For generative
 # edits MFLUX needs a complete QwenImage21Edit export, including visual weights,
 # processor and component configs. A text-generation export cannot supply those.
-# With mflux-generate-qwen-2.1, Splash detects its sibling edit executable and
-# either qwen-image-2.1-turbo-edit-q4 (8 steps) or qwen-image-2.1-edit-q4
-# (40 steps) next to the configured model directory. Override with this section
-# for other locations. Use the edit model's own sampling settings.
+# With mflux-generate-qwen-2.1, Splash detects its sibling edit executable,
+# Python and qwen-image-2.1-edit-q4 next to the generation model. For the
+# verified Omni Q4 export, normal's 8-step Turbo LoRA is also used for edits.
+# Unknown weights or an incompatible adapter use native 40-step editing.
+# A separate qwen-image-2.1-turbo-edit-q4 uses its own 8-step schedule.
+# Uncomment this section to force native editing or specify a custom editor.
+# An explicit [pictures.edit] always runs as configured.
 # [pictures.edit]
 # command = "/path/to/picture-engine/.venv/bin/mflux-generate-qwen-2.1-edit"
 # model = "/path/to/picture-engine/models/qwen-image-2.1-edit-q4"

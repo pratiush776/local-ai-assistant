@@ -8,7 +8,6 @@ import { NEW_CHAT, screenOf } from '../core/looks'
 import { dayPlaceholder } from './todayScreen'
 import type { Screen, TodayScreen } from '../core/types'
 import {
-  AWAY_PLACEHOLDER,
   appsQuery,
   createChat,
   refusedAsAway,
@@ -118,7 +117,7 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
       looks.move(NEW_CHAT, id)
       pictureChat.current = null
       navigate(`/c/${encodeURIComponent(id)}`)
-      // Splash is away making a video, or messages wait already: this one waits after them,
+      // Splash is away rendering media, or messages wait already: this one waits after them,
       // above the new chat's message box.
       if (messagesWait.waits) {
         waiting.add(id, text, { ...options, screen: onScreen })
@@ -177,7 +176,7 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
         )}
         <Composer
           running={false}
-          placeholder={messagesWait.away ? AWAY_PLACEHOLDER : placeholder}
+          placeholder={messagesWait.placeholder ?? placeholder}
           chat={chatForPictures}
           onSend={start}
         />

@@ -145,14 +145,15 @@ class Quality:
 
 @dataclass(frozen=True)
 class Edit:
-    """A complete local Qwen Image editing export. Its weights and sampling options
-    are independent of the text-to-image command and its acceleration add-ons."""
+    """A complete local Qwen Image editing export. Only auto-discovery can
+    select the verified 8-step Omni adapter over the native edit command."""
 
     command: Path
     model: Path
     base_model: str
     steps: int
     flags: tuple[str, ...]
+    turbo_lora: Path | None = None
 
 
 @dataclass(frozen=True)

@@ -210,8 +210,8 @@ function Card({
           <div key={index} className="contents">
             <dt className="pt-0.5 text-meta wrap-anywhere text-ink-muted">{row.label}</dt>
             <dd className="min-w-0 text-message">
-              {index === 0 && asksForMedia(decision) ? (
-                <PromptValue value={row.value} changed={row.was !== null} />
+              {asksForMedia(decision) && (index === 0 || row.label === 'Motion') ? (
+                <PromptValue value={row.value} changed={row.was !== null} motion={index > 0} />
               ) : (
                 // Never cut: a value longer than eight lines scrolls inside its own box.
                 <span
@@ -280,14 +280,14 @@ function Card({
 }
 
 /**
- * The prompt of a card that asks for a picture or a video (its first row): two lines, cut
+ * The picture or video prompt, including the motion on a shared card: two lines, cut
  * with an ellipsis, and "Show full prompt" under them opens it whole, so all of it is one
  * press away before the yes; open, a prompt longer than eight lines scrolls inside its own
  * box, and "Show less" closes it. The button is there only while the prompt is longer than
  * its two lines (measured as it is drawn, and again when its width changes). A screen
  * reader reads it whole either way.
  */
-function PromptValue({ value, changed }: { value: string; changed: boolean }) {
+function PromptValue({ value, changed, motion }: { value: string; changed: boolean; motion: boolean }) {
   const [open, setOpen] = useState(false)
   const [long, setLong] = useState(true)
   const box = useRef<HTMLSpanElement>(null)
@@ -320,7 +320,7 @@ function PromptValue({ value, changed }: { value: string; changed: boolean }) {
           onClick={() => setOpen(!open)}
           className="min-h-11 cursor-pointer text-meta font-semibold text-ink underline underline-offset-[0.1875rem]"
         >
-          {open ? 'Show less' : 'Show full prompt'}
+          {open ? 'Show less' : motion ? 'Show full motion' : 'Show full prompt'}
         </button>
       )}
     </>

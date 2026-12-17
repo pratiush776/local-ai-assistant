@@ -67,8 +67,11 @@ _FROM_PICTURE = re.compile(
     r"|(?:from|of|using|with|out of) (?:this|that|it)|(?:this|that|it) into)\b"
     r"|^(?:animate|bring|turn|make|give|transform|convert) (?:this|that|it)\b"
 )
+_NUMBER_WORD = "(?:" + "|".join(w for w in number_words.VALUES if " " not in w) + ")"
 _DURATION = re.compile(
-    r"\b(\d{1,5}(?:\.\d+)?|[a-z]+(?:[ -][a-z]+)?)[ -]*(?:s|sec(?:ond)?s?)\b"
+    rf"\b(\d{{1,5}}(?:\.\d+)?|{_NUMBER_WORD}(?:[ -]{_NUMBER_WORD})?(?=[ -]))"
+    r"[ -]*(?:s|sec(?:ond)?s?)\b",
+    re.IGNORECASE,
 )
 
 
@@ -110,6 +113,85 @@ def _seconds(text: str) -> float | None:
     return None
 
 
+_CREATE = re.compile(
+    r"^(?:generate|create|make|draw|paint|illustrate|render|design|sketch)\b",
+    re.IGNORECASE,
+)
+_NEXT = re.compile(
+    r"(?:\s*[,;.!]\s*|\s+(?:and\s+)?then\s+|\s+and\s+)"
+    r"(?:(?:and|then|please)\s+)*"
+    r"(?P<action>animate\b|bring (?:it|this|that|the (?:image|picture)) to life\b|"
+    r"(?:turn|convert|transform|make|use|create|generate)\b(?=[^.!?;]*\b(?:video|clip|movie|animation)\b))",
+    re.IGNORECASE,
+)
+_STILL = re.compile(
+    r"\b(?:image|picture|photo(?:graph)?|illustration|sketch|portrait|drawing|painting|still|poster|artwork)\b",
+    re.IGNORECASE,
+)
+_DEFAULT_MOTION = (
+    "Keep the composition and add gentle, natural movement with a slow camera push-in."
+)
+
+
+def sequence(text: str) -> dict | None:
+    """A new still followed by motion in the same message. Never look for a prior source."""
+    text = " ".join(text.replace("’", "'").split())
+    text = text[_PREFIX.match(text.lower()).end() :]
+    if not (verb := _CREATE.match(text)):
+        return None
+    if re.search(
+        r"\b(?:don't|do not|never|without|instead of)\s+(?:also |then )?animat",
+        text,
+        re.IGNORECASE,
+    ):
+        return None
+    step = _NEXT.search(text)
+    if not step:
+        return None
+    still = text[verb.end() : step.start()].strip(" ,")
+    motion = text[step.start("action") :].strip()
+    if not still and step["action"].lower() == "animate":
+        # "Draw and animate a picture of a fox for eight seconds with falling snow".
+        still = text[step.end() :].strip()
+        if span := _DURATION.search(still):
+            motion = "Animate it " + still[span.start() :]
+            still = re.sub(
+                r"\s+for$", "", still[: span.start()].rstrip(" ,"), flags=re.IGNORECASE
+            )
+        elif " with " not in still.lower():
+            motion = _DEFAULT_MOTION
+    if not still or re.search(
+        r"\b(?:video|clip|movie|animation|email|reminder|story|poem|list|script)\b",
+        still,
+        re.IGNORECASE,
+    ):
+        return None
+    if not (
+        _STILL.search(still)
+        or verb[0].lower() in {"draw", "paint", "sketch", "illustrate", "render"}
+    ):
+        return None
+    still = re.sub(r"^me\s+", "", still, flags=re.IGNORECASE)
+    args = {"description": still, "motion": motion}
+    instruction = _DURATION.sub("", motion).rstrip(" ,.!?")
+    if re.fullmatch(
+        r"animate(?: (?:this|it|that|the (?:image|picture)))?(?: for)?",
+        instruction,
+        re.IGNORECASE,
+    ):
+        args["motion"] = _DEFAULT_MOTION
+    if (seconds := _seconds(text[step.start() :])) is not None:
+        args["seconds"] = seconds
+    options = re.split(
+        r"\b(?:of|showing|depicting)\b", still, maxsplit=1, flags=re.IGNORECASE
+    )[0].lower()
+    if size := re.search(r"\b(small|medium|large|high[- ]resolution)\b", options):
+        args["size"] = "large" if size[0].startswith("high") else size[0]
+    if re.search(r"\b(?:quick|draft)\b", options):
+        args["quality"] = "quick"
+    return args
+
+
 def plan(
     message: record.Entry,
     entries: Callable[[], list[record.Entry]],
@@ -124,6 +206,22 @@ def plan(
     attached = bool(user.get("attachments"))
     if not attached and selected:
         return None
+    if (
+        not attached
+        and not user.get("animate")
+        and not user.get("edit")
+        and (scope is None or pictures.SEQUENCE in scope)
+        and (pair := sequence(text))
+    ):
+        if registry.get(pictures.NAME) is None:
+            return "Picture creation isn’t available on this Mac."
+        if not registry.asks(pictures.NAME, {}):
+            return pictures.OFF
+        if registry.get(pictures.SEQUENCE) is None:
+            return "Video creation isn’t available on this Mac."
+        if (error := registry.check(pictures.SEQUENCE, pair)) is not None:
+            return error
+        return {"name": pictures.SEQUENCE, "arguments": pair}
     if user.get("animate") or (
         not user.get("edit") and animation(text, attached=attached)
     ):

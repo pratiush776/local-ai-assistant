@@ -53,7 +53,7 @@ export interface Services {
   voice: Voice
   /** The pictures of messages sent from this page, drawn from this device until the backend's are. */
   pictures: LocalPictures
-  /** The messages sent while Splash is away making a video, posted once it is back. */
+  /** The messages sent while Splash is away rendering media, posted once it is back. */
   waiting: WaitingMessages
 }
 
@@ -250,7 +250,7 @@ export const threadQuery = (api: Api, id: string) =>
 export const statusQuery = (api: Api) => queryOptions({ queryKey: ['status'], queryFn: api.status })
 
 /**
- * The status as read for whether Splash is away making a video: a key of its own, so a
+ * The status as read for whether Splash is away rendering media: a key of its own, so a
  * turn's "Waking up" never reads it.
  */
 export const awayQuery = (api: Api) => queryOptions({ queryKey: ['away'], queryFn: api.status })
@@ -264,39 +264,46 @@ export function syncDemoClock(client: QueryClient, at: string) {
   return client.resetQueries({ predicate: ({ queryKey }) => appOf(queryKey) !== null })
 }
 
-/** The composer's placeholder while Splash is away making a video. */
-export const AWAY_PLACEHOLDER = 'Message Splash: it waits for the video'
+/** Keep an edit from being mistaken for a video while it holds the chat model. */
+const AWAY_PLACEHOLDER = {
+  picture: 'Your message will wait for the picture',
+  video: 'Message Splash: it waits for the video',
+}
 
 /**
- * Whether a message sent now waits instead of being posted: Splash is away making a video
+ * Whether a message sent now waits instead of being posted: Splash is away rendering media
  * (as the status last read says, or a refusal since), or messages already wait (they go first).
  */
-export function useMessagesWait(): { away: boolean; waits: boolean } {
+export function useMessagesWait(): { kind?: Job['kind']; placeholder?: string; waits: boolean } {
   const { api, waiting } = useServices()
   const { data: status } = useQuery(awayQuery(api))
   const refused = useSyncExternalStore(waiting.subscribe, waiting.refused)
   const queued = useSyncExternalStore(waiting.subscribe, waiting.all).length > 0
-  const away = (status?.away ?? null) !== null || refused
-  return { away, waits: away || queued }
+  const kind = status?.away?.kind
+  return {
+    kind,
+    placeholder: kind ? AWAY_PLACEHOLDER[kind] : refused ? 'Your message will wait for Splash' : undefined,
+    waits: !!kind || refused || queued,
+  }
 }
 
 /**
  * A message the backend refused as away: it waits in line, and the status is read again,
- * so the page follows the video to its end.
+ * so the page follows the render to its end.
  */
 export function refusedAsAway(queryClient: QueryClient, api: Api, waiting: WaitingMessages): void {
   waiting.refuse()
   void queryClient.invalidateQueries({ queryKey: awayQuery(api).queryKey })
 }
 
-/** A video job is drawn on the screen and has not ended. */
-function videoShown(queryClient: QueryClient): boolean {
+/** An active picture or video can temporarily pause chat and voice. */
+function mediaShown(queryClient: QueryClient): boolean {
   return queryClient
     .getQueryCache()
     .findAll({ queryKey: ['job'] })
     .some((query) => {
       const job = query.state.data as Job | undefined
-      return query.getObserversCount() > 0 && job?.kind === 'video' && isActive(job)
+      return query.getObserversCount() > 0 && job !== undefined && isActive(job)
     })
 }
 
@@ -316,8 +323,8 @@ function turnOver(live: LiveTurns, threadId: string): Promise<void> {
 }
 
 /**
- * While the page is open, it follows whether Splash is away making a video: the status is
- * read as the page opens, and about once a second while a video job is drawn and not ended,
+ * While the page is open, it follows whether Splash is away rendering media: the status is
+ * read as the page opens, and about once a second while a media job is drawn and not ended,
  * while Splash is away, and while messages wait. When it is back, voice comes back on the
  * page (the features and the voice are read again, since they are read again by themselves
  * only while voice loads), then the waiting messages are posted in order, each once the
@@ -330,7 +337,7 @@ export function useAwayFollower(): void {
   const replyVoice = useReplyVoice()
   const queued = useSyncExternalStore(waiting.subscribe, waiting.all).length > 0
   const refused = useSyncExternalStore(waiting.subscribe, waiting.refused)
-  const shown = useSyncExternalStore(queryClient.getQueryCache().subscribe, () => videoShown(queryClient))
+  const shown = useSyncExternalStore(queryClient.getQueryCache().subscribe, () => mediaShown(queryClient))
   const { data: status, dataUpdatedAt } = useQuery({
     ...awayQuery(api),
     refetchInterval: (query) =>

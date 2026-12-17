@@ -164,6 +164,11 @@ WORDS = {
     "animate_picture": Words(
         "Animating your picture…", "Started your video", "Could not start your video"
     ),
+    "make_and_animate_picture": Words(
+        "Queuing your picture and video…",
+        "Queued your picture and video",
+        "Could not queue both steps",
+    ),
     "make_video": Words(
         "Starting your video…", "Started your video", "Could not start your video"
     ),

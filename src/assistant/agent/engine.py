@@ -220,6 +220,7 @@ def instructions_for(model: str, *, core: str | None = None) -> str:
 NOT_AVAILABLE = "Tool '{name}' is not available in this run."
 DECLINED = "The user declined to run '{name}'."
 _DECLINED_CHANGE = {
+    picture_tools.SEQUENCE: "I didn’t start the picture or the video.",
     edits.ANIMATE: "I didn’t start a video.",
     edits.NAME: "I left the picture unchanged.",
     "add_reminder": "I didn't add that reminder.",
@@ -3304,9 +3305,12 @@ def _run_tool(
     if not result.failed and honesty.writes(request["name"]):
         turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
     yield _tool_result(request, text, ms, ok=not result.failed, trusted=trusted)
-    job = data.get("job")
-    if job is not None and not result.failed:
-        yield Event("job", data={"job": job})
+    if not result.failed:
+        if data.get("job") is not None:
+            yield Event("job", data={"job": data["job"]})
+        if request["name"] == picture_tools.SEQUENCE:
+            for job in data.get("jobs", ()):
+                yield Event("job", data={"job": job})
     if shown is not None:
         yield snapshot.show(shown)
     if changed is not None:

@@ -8,6 +8,7 @@ import json
 import math
 import os
 from collections.abc import Sequence
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,20 +25,85 @@ UNAVAILABLE = (
 )
 MISSING = "One of the pictures is missing or has changed. Please attach it again."
 INVALID = "Choose a still JPEG, PNG or WebP picture up to 24 megapixels and 8192 pixels per side."
+TURBO_CODE = Path(__file__).parent / "engine" / "turbo_edit.py"
+TURBO_UNAVAILABLE = 78  # engine/turbo_edit.py, before denoising only
+
+# The published Omni 8-step adapter and the two Q4 edit shards containing
+# all its transformer blocks. Other Qwen exports can have identical layer
+# names and still be incompatible. Unknown exports keep the native schedule.
+_OMNI = (
+    (671148320, "77e8863bed85e7baebd31e242810a708e11071674e42b7c21b0ff9c88cd94b43"),
+    (2076394384, "c37f608db1fe04677fc97fca35a2d8afc41ade62b5dd9245de4c0e90b6a63708"),
+    (1868761536, "66ce513f9b73a56c7f08e12a385daff1182788f84a2d233d196d8dc964d8ef3f"),
+)
 
 
-def settings(engine: machine.Pictures | None) -> machine.Edit | None:
+class TurboUnavailable(Exception):
+    """The adapter failed to initialize before drawing began."""
+
+
+@lru_cache(maxsize=12)
+def _sha256(path: Path, size: int, modified: int, inode: int) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _compatible(edit: machine.Edit, *, verify: bool) -> bool:
+    """Check sizes for discovery. Stream the hashes once on the worker, never
+    on the request thread. A replacement invalidates the cached digest."""
+    python = edit.command.with_name("python")
+    if not (edit.turbo_lora and python.is_file() and os.access(python, os.X_OK)):
+        return False
+    folder = edit.model / "transformer"
+    files = edit.turbo_lora, folder / "0.safetensors", folder / "1.safetensors"
+    try:
+        for path, (size, digest) in zip(files, _OMNI, strict=True):
+            stat = path.stat()
+            if not path.is_file() or stat.st_size != size:
+                return False
+            if verify and _sha256(path, size, stat.st_mtime_ns, stat.st_ino) != digest:
+                return False
+    except OSError:
+        return False
+    return TURBO_CODE.is_file()
+
+
+def native(edit: machine.Edit) -> machine.Edit:
+    """Drop only the auto-selected adapter. Preserve source, model and seed."""
+    return replace(edit, steps=40, turbo_lora=None)
+
+
+def settings(
+    engine: machine.Pictures | None, *, verify: bool = False
+) -> machine.Edit | None:
     """An explicit configuration wins over a standard installation next to MFLUX."""
     if engine is None:
         return None
     if engine.edit is not None:
         return engine.edit
-    if engine.command.name == "mflux-generate-qwen-2.1":
-        command = engine.command.with_name("mflux-generate-qwen-2.1-edit")
-        for base, steps in (("qwen-image-2.1-turbo", 8), ("qwen-image-2.1", 40)):
-            model = engine.model.parent / f"{base}-edit-q4"
-            if model.is_dir():
-                return machine.Edit(command, model, base, steps, ("--low-ram",))
+    if engine.command.name != "mflux-generate-qwen-2.1":
+        return None
+    command = engine.command.with_name("mflux-generate-qwen-2.1-edit")
+    model = engine.model.parent / "qwen-image-2.1-edit-q4"
+    base = machine.Edit(command, model, "qwen-image-2.1", 40, ("--low-ram",))
+    normal = engine.qualities["normal"]
+    if (
+        engine.base_model == base.base_model
+        and engine.schedule == "plain_shift.PlainShift"
+        and normal.steps == 8
+        and model.is_dir()
+    ):
+        accelerated = replace(base, steps=8, turbo_lora=engine.model / normal.addon)
+        if _compatible(accelerated, verify=verify):
+            return accelerated
+    # A separate, standalone Turbo checkpoint has its own scheduler.
+    turbo = engine.model.parent / "qwen-image-2.1-turbo-edit-q4"
+    if turbo.is_dir():
+        standalone = machine.Edit(command, turbo, "qwen-image-2.1-turbo", 8, base.flags)
+        if ready(standalone):
+            return standalone
+    if model.is_dir():
+        return base
     return None
 
 
@@ -246,6 +312,9 @@ def prepare(
         mask_path = folder / "mask.png"
         _mask((width, height), region).save(mask_path)
         command += ["--mask-image", str(mask_path)]
+    if edit.turbo_lora is not None:
+        command[:1] = [str(edit.command.with_name("python")), "-IBu", str(TURBO_CODE)]
+        command += ["--lora", str(edit.turbo_lora), "1.0", "--no-bake-lora"]
     return command
 
 

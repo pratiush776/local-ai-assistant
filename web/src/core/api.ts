@@ -191,6 +191,7 @@ export function readJob(item: unknown): Job | null {
     ...shared,
     kind,
     stage,
+    ...(typeof job.source_job_id === 'string' && job.source_job_id ? { source_job_id: job.source_job_id } : {}),
     length_s: count(job.length_s),
     piece: count(job.piece),
     pieces: count(job.pieces),
@@ -200,8 +201,9 @@ export function readJob(item: unknown): Job | null {
 /** What Splash is away making, as `/v0/status` says it: `null` when it is not away, or says it in a shape the page does not know. */
 function readAway(item: unknown): Away | null {
   const away = item as Partial<Record<keyof Away, unknown>> | null
-  if (typeof away?.job_id !== 'string' || typeof away.thread_id !== 'string' || away.kind !== 'video') return null
-  return { job_id: away.job_id, thread_id: away.thread_id, kind: 'video' }
+  if (typeof away?.job_id !== 'string' || typeof away.thread_id !== 'string') return null
+  if (away.kind !== 'video' && away.kind !== 'picture') return null
+  return { job_id: away.job_id, thread_id: away.thread_id, kind: away.kind }
 }
 
 /** A turn's jobs as read: those the page knows; none when the list is not there. */

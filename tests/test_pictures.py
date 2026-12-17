@@ -766,11 +766,11 @@ def test_a_clean_turn_asks_and_a_yes_starts_the_job_and_ends_with_no_words(
     ]
     assert run["argv"][-2] == "--output" and run["argv"][-1].endswith("/final.png")
     assert run["offline"] == "1"
-    # the only code the engine is given beside its own: the schedule the add-on needs,
-    # and the video engine's launcher, which nothing imports
+    # Only the generation schedule and the edit and video launchers ship here.
     assert run["code"] == str(jobs.ENGINE_CODE)
     assert sorted(p.name for p in jobs.ENGINE_CODE.glob("*.py")) == [
         "plain_shift.py",
+        "turbo_edit.py",
         "video_lowpeak.py",
     ]
     scratch = os.path.dirname(run["argv"][-1])

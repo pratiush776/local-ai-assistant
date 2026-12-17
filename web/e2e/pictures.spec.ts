@@ -1,6 +1,7 @@
 import { crc32, deflateSync } from 'node:zlib'
 import type { Page, Request } from '@playwright/test'
 import { expect, test } from './fixtures'
+import { sse } from '../tests/helpers'
 
 // Pictures in the chat, against the stand-in backend (mock/server.mjs): pasted or dropped
 // onto the message box or picked, sent with a message or alone, shown in
@@ -245,13 +246,143 @@ test('compare an edit and continue from the older version without a new upload',
   expect(requests).toEqual([])
 })
 
-function videoOn(page: Page) {
+function videoOn(page: Page, pictures = false) {
   return page.route('**/v0/features', route => route.fulfill({ json: {
     voice: { installed: false, on: false, state: 'off' },
-    pictures: { installed: true, on: false, editing: true },
+    pictures: { installed: true, on: pictures, editing: true },
     video: { installed: true },
   } }))
 }
+
+// Serve one approved pair from the chat and its job reads. The mock has no GPU.
+async function drawAndAnimate(page: Page, finishOnCancel = false) {
+  await videoOn(page, true)
+  const id = 'animated'
+  const scene = 'A little lighthouse above breaking waves on a rocky beach'
+  const motion = 'Pan out as the waves roll in'
+  const decision = {
+    request_id: 'pair', kind: 'picture', title: 'Make and animate this picture?', action: 'Make and animate',
+    rows: [['Picture', scene], ['Size', 'Small'], ['Quality', 'Normal'], ['Motion', motion], ['Length', '4 seconds']]
+      .map(([label, value]) => ({ label, value, was: null })),
+    note: 'Splash will use the new picture as the first frame.', warning: null, refs: [], replaces: null,
+    done: 'Picture and video queued', not_done: 'Not made', failed: 'Couldn’t start the picture and video',
+  }
+  const still = { id: 'still', kind: 'picture', state: 'working', step: 1, steps: 8, description: scene, size: 'small' }
+  const clip = {
+    id: 'clip', kind: 'video', state: 'waiting', ahead: 1, source_job_id: still.id, description: motion,
+    length_s: 4, stage: 'waiting', piece: 1, pieces: 1, step: 0, steps: 11,
+  }
+  const frame = { id: 'frame', kind: 'image', media_type: 'image/png' }
+  const film = { id: 'film', kind: 'video', media_type: 'video/mp4' }
+  function finishPicture() {
+    Object.assign(still, { state: 'done', attachment: frame, said: 'Your picture is ready.' })
+    if (clip.state === 'waiting') Object.assign(clip, { state: 'working', stage: 'drawing', source_ids: [frame.id] })
+  }
+  const part = { type: 'decision', decision, outcome: 'waiting' }
+  const requests: string[] = []
+  await page.route(`**/v0/threads/${id}`, route => route.fulfill({ json: {
+    thread_id: id, title: 'Lighthouse', running: false, naming: false, memory: 'pending', deleting: false,
+    created_at: new Date().toISOString(), stats: { context_tokens: 100, window_tokens: 16384, turns: 1, summaries: 0 },
+    turns: [{
+      turn_id: 'one', user: 'Draw a lighthouse and animate it', user_attachments: [], parts: [part],
+      reply_attachments: [still.state === 'done' && frame, clip.state === 'done' && film].filter(Boolean),
+      jobs: part.outcome === 'done' ? [still, clip] : [], steps: [], stopped: null,
+    }],
+  } }))
+  await page.route(`**/v0/threads/${id}/decisions/pair`, route => {
+    requests.push(route.request().postDataJSON().answer)
+    part.outcome = 'done'
+    return route.fulfill({ contentType: 'text/event-stream', body: [
+      sse(1, 'outcome', { request_id: 'pair', outcome: 'done' }),
+      sse(2, 'job', still), sse(3, 'job', clip), sse(4, 'done', { stopped: null }),
+    ].join('') })
+  })
+  for (const job of [still, clip]) {
+    await page.route(`**/v0/jobs/${job.id}`, route => route.fulfill({ json: job }))
+    await page.route(`**/v0/jobs/${job.id}/cancel`, route => {
+      requests.push(job.id)
+      if (job === still && finishOnCancel) finishPicture()
+      if (job.state !== 'done') {
+        job.state = 'cancelled'
+        clip.state = 'cancelled'
+      }
+      return route.fulfill({ json: job })
+    })
+  }
+  await page.route('**/attachments/frame', route => route.fulfill({
+    contentType: 'image/png', body: png(240, 240, [90, 140, 200], [30, 50, 90]),
+  }))
+  await page.route('**/attachments/film', route => route.fulfill({ status: 404 }))
+  await page.goto(`/c/${id}`)
+  await expect(main(page).getByText(motion)).toBeVisible()
+  await main(page).getByRole('button', { name: 'Make and animate' }).click()
+  await expect(main(page).getByText('Starts when the picture is ready')).toBeVisible()
+  await expect(main(page).getByRole('button', { name: 'Cancel both' })).toBeVisible()
+  await expect(main(page).getByRole('button', { name: 'Cancel video' })).toBeVisible()
+  return { requests, clip, film, finishPicture }
+}
+
+test('one approval runs both jobs and each result stays in the chat once across reloads', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 })
+  const pair = await drawAndAnimate(page)
+  await page.reload()
+  await expect(main(page).getByText('Video queued')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+  pair.finishPicture()
+  await expect(main(page).getByText('Animating a picture')).toBeVisible()
+  await expect(main(page).getByRole('button', { name: 'Cancel both' })).toHaveCount(0)
+  Object.assign(pair.clip, { state: 'done', attachment: pair.film })
+  await expect(main(page).getByText('Video ready')).toBeVisible()
+  await page.reload()
+  await expect(main(page).getByRole('button', { name: 'Picture 1 of 1' })).toHaveCount(1)
+  await expect(main(page).locator('video')).toHaveAttribute('src', /attachments\/film$/)
+  // The movie read failed. Retry the bytes without submitting another generation.
+  const fetchAgain = page.waitForRequest('**/attachments/film')
+  await main(page).getByRole('button', { name: 'Retry video' }).click()
+  await fetchAgain
+  await main(page).getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(tray(page).getByRole('img')).toHaveAttribute('src', /attachments\/frame$/)
+  expect(pair.requests).toEqual(['yes'])
+})
+
+test('cancel video leaves the drawing intact', async ({ page }) => {
+  const pair = await drawAndAnimate(page)
+  await main(page).getByRole('button', { name: 'Cancel video' }).click()
+  await expect(main(page).getByText('Video not made')).toBeVisible()
+  pair.finishPicture()
+  await expect(main(page).getByText('Picture ready')).toBeVisible()
+  expect(pair.requests).toEqual(['yes', 'clip'])
+})
+
+for (const finishOnCancel of [false, true]) {
+  test(`cancel both stops the animation ${finishOnCancel ? 'if the picture just finished' : 'while drawing'}`, async ({ page }) => {
+    const pair = await drawAndAnimate(page, finishOnCancel)
+    await main(page).getByRole('button', { name: 'Cancel both' }).click()
+    await expect(main(page).getByText('Video not made')).toBeVisible()
+    await expect(main(page).getByText(finishOnCancel ? 'Picture ready' : 'Picture not drawn')).toBeVisible()
+    expect(pair.requests).toEqual(finishOnCancel ? ['yes', 'still', 'clip'] : ['yes', 'still'])
+  })
+}
+
+test('an edit queues the next message exactly once until chat is available', async ({ page }) => {
+  let editing = true
+  const sent: string[] = []
+  page.on('request', request => {
+    if (isMessage(request)) sent.push(request.postDataJSON().text)
+  })
+  await page.route('**/v0/status', route => route.fulfill({ json: {
+    model: 'ready', version: 'test', away: editing ? { job_id: 'edit', thread_id: 'chat', kind: 'picture' } : null,
+  } }))
+  await page.goto('/')
+  const field = page.getByPlaceholder('Your message will wait for the picture')
+  await field.fill('Hello')
+  await field.press('Enter')
+  await expect(page.getByText('Sent when the picture is done')).toBeVisible()
+  expect(sent).toEqual([])
+  editing = false
+  await expect(page.getByText('Sent when the picture is done')).toHaveCount(0)
+  await expect.poll(() => sent).toEqual(['Hello'])
+})
 
 test('animate an earlier version from Compare with only its source attached', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 640 })

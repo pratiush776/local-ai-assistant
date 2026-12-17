@@ -31,6 +31,8 @@ times the drawing itself.
 An edit or a video made from a picture keeps the ordered source ids and the hashes
 of the approved bytes. The worker rechecks the bytes and gives the engine only
 private copies. A video anchors just its first piece to the selected picture.
+For a picture and animation approved together, both jobs enter the queue at
+once. The second names the first job until that job supplies its exact output.
 
 A video is made inside the app's keeper (`keeper.Keeper.making`), which first puts the
 chat models and the voice away for the memory; a video job cancelled or deleted before
@@ -55,6 +57,7 @@ At the app's start, a job an earlier run left ``waiting`` or ``working`` is ``fa
 folder is removed.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -69,7 +72,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -95,7 +98,7 @@ DEFAULT_QUALITY = "normal"
 DEFAULT_SIZE = "small"
 ENGINE_CODE = Path(__file__).parent / "engine"
 # The engine's own environment, added to the app's: it never reaches the network, and
-# the only code it is given beside its own is the schedule.
+# the only code it is given beside its own is the schedule and the two launchers.
 ENGINE_ENV = {"HF_HUB_OFFLINE": "1", "PYTHONPATH": str(ENGINE_CODE)}
 
 KIND = "picture"
@@ -143,6 +146,7 @@ _DONE_LINE = "done_line TEXT"  # one of `SAID_DONE`, once the job is done
 _SOURCE_IDS = "source_ids TEXT NOT NULL DEFAULT '[]'"
 _SOURCE_HASHES = "source_hashes TEXT NOT NULL DEFAULT '[]'"
 _REGION = "region TEXT"
+_SOURCE_JOB_ID = "source_job_id TEXT"
 _ADDED = {
     "step_ends": _STEP_ENDS,
     "stage": _STAGE,
@@ -151,6 +155,7 @@ _ADDED = {
     "source_ids": _SOURCE_IDS,
     "source_hashes": _SOURCE_HASHES,
     "region": _REGION,
+    "source_job_id": _SOURCE_JOB_ID,
 }
 
 # The sentence the person reads for each way a job fails.
@@ -165,6 +170,7 @@ EDIT_RESTARTED = (
     "Splash restarted before the edit finished. Your original is unchanged."
 )
 VIDEO_FAILED = "The video could not be made."
+VIDEO_NO_PICTURE = "The picture couldn't be made, so the video didn't start."
 VIDEO_NO_MEMORY = "There was not enough memory to make the video."
 VIDEO_RESTARTED = "Splash was restarted before the video was finished."
 VIDEO_NO_DISK = "There was not enough free disk space to make the video."
@@ -261,6 +267,7 @@ class Job:
     source_ids: tuple[str, ...] = ()
     source_hashes: tuple[str, ...] = ()
     region: attachments.Region | None = None
+    source_job_id: str | None = None
 
     @property
     def is_edit(self) -> bool:
@@ -370,6 +377,7 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 {_SOURCE_IDS},
                 {_SOURCE_HASHES},
                 {_REGION},
+                {_SOURCE_JOB_ID},
                 made_at       TEXT NOT NULL,
                 started_at    TEXT,
                 ended_at      TEXT,
@@ -411,6 +419,44 @@ def _job(row: sqlite3.Row) -> Job:
     return Job(**values)
 
 
+def _insert(
+    db: sqlite3.Connection,
+    thread_id: str,
+    turn_id: str,
+    description: str,
+    size: str,
+    steps: int,
+    *,
+    kind: str = KIND,
+    source_ids: tuple[str, ...] = (),
+    hashes: tuple[str, ...] = (),
+    region: attachments.Region | None = None,
+    source_job_id: str | None = None,
+) -> Job:
+    row = db.execute(
+        "INSERT INTO media_jobs (id, thread_id, turn_id, kind, description, size, "
+        "seed, state, steps, made_at, held, source_ids, source_hashes, region, "
+        "source_job_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, 'turn', "
+        "?, ?, ?, ?) RETURNING *",
+        (
+            secrets.token_hex(16),
+            thread_id,
+            turn_id,
+            kind,
+            description,
+            size,
+            secrets.randbelow(2**31),
+            steps,
+            _now(),
+            json.dumps(source_ids),
+            json.dumps(hashes),
+            None if region is None else json.dumps(region),
+            source_job_id,
+        ),
+    ).fetchone()
+    return _job(row)
+
+
 def make(
     thread_id: str,
     turn_id: str,
@@ -434,28 +480,19 @@ def make(
         ahead = db.execute(
             "SELECT COUNT(*) FROM media_jobs WHERE state IN (?, ?)", UNFINISHED
         ).fetchone()[0]
-        job_id = secrets.token_hex(16)
-        db.execute(
-            "INSERT INTO media_jobs (id, thread_id, turn_id, kind, description, size, "
-            "seed, state, steps, made_at, held, source_ids, source_hashes, region) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, 'turn', ?, ?, ?)",
-            (
-                job_id,
-                thread_id,
-                turn_id,
-                kind,
-                description,
-                size,
-                secrets.randbelow(2**31),
-                steps,
-                _now(),
-                json.dumps(source_ids),
-                json.dumps(hashes),
-                None if region is None else json.dumps(region),
-            ),
+        job = _insert(
+            db,
+            thread_id,
+            turn_id,
+            description,
+            size,
+            steps,
+            kind=kind,
+            source_ids=source_ids,
+            hashes=hashes,
+            region=region,
         )
-        row = db.execute("SELECT * FROM media_jobs WHERE id = ?", (job_id,)).fetchone()
-    return _job(row), ahead
+    return job, ahead
 
 
 def get(job_id: str, *, db_path: Path) -> Job | None:
@@ -494,11 +531,17 @@ def cancel(job_id: str, *, db_path: Path) -> Job | None:
     the engine of a working one); an ended job is left as it is. The job as it is
     afterwards, or None when there is none."""
     with _connect(db_path) as db:
-        db.execute(
+        changed = db.execute(
             "UPDATE media_jobs SET state = 'cancelled', ended_at = ? "
             "WHERE id = ? AND state IN (?, ?)",
             (_now(), job_id, *UNFINISHED),
         )
+        if changed.rowcount:
+            db.execute(
+                "UPDATE media_jobs SET state = 'cancelled', ended_at = ? "
+                "WHERE source_job_id = ? AND state = 'waiting'",
+                (_now(), job_id),
+            )
     return get(job_id, db_path=db_path)
 
 
@@ -561,6 +604,8 @@ def page(job: Job, *, db_path: Path) -> dict:
     }
     if job.source_ids:
         shown["source_ids"] = list(job.source_ids)
+    if job.source_job_id is not None:
+        shown["source_job_id"] = job.source_job_id
     if job.kind == VIDEO:
         pieces = job.steps // PIECE_STEPS
         shown |= {
@@ -672,6 +717,32 @@ def _take(job_id: str, db_path: Path) -> Job | None:
         ).fetchone()
         if row is None:
             return None
+        if row["source_job_id"] is not None:
+            parent = db.execute(
+                "SELECT state, attachment_id FROM media_jobs WHERE id = ? "
+                "AND thread_id = ? AND turn_id = ? AND kind = ? AND n < ?",
+                (
+                    row["source_job_id"],
+                    row["thread_id"],
+                    row["turn_id"],
+                    KIND,
+                    row["n"],
+                ),
+            ).fetchone()
+            if parent and parent["state"] in UNFINISHED:
+                return None
+            if (
+                not parent
+                or parent["state"] != "done"
+                or not parent["attachment_id"]
+                or json.loads(row["source_ids"]) != [parent["attachment_id"]]
+            ):
+                db.execute(
+                    "UPDATE media_jobs SET state = 'failed', ended_at = ?, error = ? "
+                    "WHERE id = ?",
+                    (_now(), editing.MISSING, job_id),
+                )
+                return None
         db.execute(
             "UPDATE media_jobs SET state = 'working', started_at = ?, held = NULL "
             "WHERE n = ?",
@@ -702,12 +773,18 @@ def _working(job_id: str, db_path: Path, sql: str, values: tuple) -> bool:
 
 
 def _fail(job_id: str, error: str, seconds: float, db_path: Path) -> None:
-    _working(
-        job_id,
-        db_path,
-        "state = 'failed', error = ?, ended_at = ?, seconds = ?",
-        (error, _now(), seconds),
-    )
+    with _connect(db_path) as db:
+        changed = db.execute(
+            "UPDATE media_jobs SET state = 'failed', error = ?, ended_at = ?, "
+            "seconds = ? WHERE id = ? AND state = 'working'",
+            (error, _now(), seconds, job_id),
+        )
+        if changed.rowcount:
+            db.execute(
+                "UPDATE media_jobs SET state = 'failed', error = ?, ended_at = ? "
+                "WHERE source_job_id = ? AND state = 'waiting'",
+                (VIDEO_NO_PICTURE, _now(), job_id),
+            )
 
 
 def _stop(process: subprocess.Popen) -> None:
@@ -961,6 +1038,48 @@ class Worker:
         self._wake.set()
         return made
 
+    def add_sequence(
+        self,
+        thread_id: str,
+        turn_id: str,
+        description: str,
+        size: str,
+        quality: str,
+        motion: str,
+        seconds: int,
+    ) -> tuple[Job, Job]:
+        """Reserve consecutive places for a new picture and its animation.
+        Approval covers both jobs. Only the first job can provide the frame."""
+        if (
+            self.engine is None
+            or size not in self.engine.sizes
+            or quality not in self.engine.qualities
+        ):
+            raise ValueError("That picture setting is unavailable.")
+        if self.video is None or seconds not in self.video.lengths:
+            raise ValueError(f"no video of {seconds} seconds can be made")
+        with _connect(self.db_path) as db:
+            picture = _insert(
+                db,
+                thread_id,
+                turn_id,
+                description,
+                size,
+                self.engine.qualities[quality].steps,
+            )
+            video = _insert(
+                db,
+                thread_id,
+                turn_id,
+                motion,
+                str(seconds),
+                pieces(seconds, self.video) * PIECE_STEPS,
+                kind=VIDEO,
+                source_job_id=picture.id,
+            )
+        self._wake.set()
+        return picture, video
+
     def _approved_hashes(
         self, thread_id: str, ids: tuple[str, ...], hashes: Sequence[str] | None
     ) -> tuple[str, ...]:
@@ -1129,21 +1248,51 @@ class Worker:
                 return
             self._keep(job, data, _since(began))
             return
-        edit = editing.settings(self.engine)
-        if edit is None or not editing.ready(edit) or edit.steps != job.steps:
+        edit = editing.settings(self.engine, verify=True)
+        if edit is None or not editing.ready(edit):
             _fail(job.id, editing.UNAVAILABLE, _since(began), self.db_path)
             return
         resolution = max(32, round(self.engine.sizes[job.size] / 32) * 32)
-        try:
-            command = editing.prepare(
-                edit, folder, inputs, job.region, job.description, job.seed, resolution
-            )
-        except ValueError:
-            _fail(job.id, editing.INVALID, _since(began), self.db_path)
-            return
-        if self._stopping.is_set() or _state(job.id, self.db_path) != "working":
-            return
-        data = self._run_picture(job, folder, began, command)
+        while True:
+            if edit.steps != job.steps:
+                # Only a rejected or missing adapter may change an approved
+                # job's schedule. Keep the same job, seed and total deadline.
+                if not (
+                    self.engine.edit is None and job.steps == 8 and edit.steps == 40
+                ):
+                    _fail(job.id, editing.UNAVAILABLE, _since(began), self.db_path)
+                    return
+                if not _working(
+                    job.id,
+                    self.db_path,
+                    "steps = ?, step = 0, step_ends = '[]'",
+                    (edit.steps,),
+                ):
+                    return
+                job = replace(job, steps=edit.steps, step=0, step_ends=())
+                log.info("Using native 40-step editing for job %s", job.id)
+            try:
+                command = editing.prepare(
+                    edit,
+                    folder,
+                    inputs,
+                    job.region,
+                    job.description,
+                    job.seed,
+                    resolution,
+                )
+            except ValueError:
+                _fail(job.id, editing.INVALID, _since(began), self.db_path)
+                return
+            if self._stopping.is_set() or _state(job.id, self.db_path) != "working":
+                return
+            try:
+                data = self._run_picture(
+                    job, folder, began, command, turbo=edit.turbo_lora is not None
+                )
+                break
+            except editing.TurboUnavailable:
+                edit = editing.native(edit)
         if data is not None:
             result = editing.finish(inputs[0], data, job.region)
             self._keep(job, result, _since(began))
@@ -1186,7 +1335,13 @@ class Worker:
             self._keep(job, data, _since(began))
 
     def _run_picture(
-        self, job: Job, folder: Path, began: float, command: list[str]
+        self,
+        job: Job,
+        folder: Path,
+        began: float,
+        command: list[str],
+        *,
+        turbo: bool = False,
     ) -> bytes | None:
         final = folder / "final.png"
         output = folder / "output.txt"
@@ -1211,6 +1366,8 @@ class Worker:
             return  # cancelled, gone with its chat, or the app is stopping
         if process.returncode == 0 and final.is_file():
             return final.read_bytes()
+        if turbo and process.returncode == editing.TURBO_UNAVAILABLE:
+            raise editing.TurboUnavailable
         said = _tail(output)
         log.warning(
             "the picture engine failed on job %s (exit %s):\n%s",
@@ -1306,7 +1463,7 @@ class Worker:
             if n == 0:
                 width, height = video.width, video.height
                 anchor = []
-                if job.source_ids or job.source_hashes:
+                if job.source_job_id is not None or job.source_ids or job.source_hashes:
                     frame = folder / "first.png"
                     try:
                         [key], [digest] = job.source_ids, job.source_hashes
@@ -1418,20 +1575,45 @@ class Worker:
             )
             _fail(job.id, failed, seconds, self.db_path)
             return
+        kept = False
+        try:
+            kept = self._attach(job, saved["id"], data, seconds)
+        finally:
+            if not kept:  # cancelled, deleted or the transaction rolled back
+                self._unsave(job, saved["id"])
+
+    def _attach(
+        self, job: Job, attachment_id: str, data: bytes, seconds: float
+    ) -> bool:
         line = (
             "Your edit is ready."
             if job.is_edit
             else pick(SAID_DONE[job.kind], _last_done_line(job, self.db_path))
         )
-        done = _working(
-            job.id,
-            self.db_path,
-            "state = 'done', step = steps, attachment_id = ?, ended_at = ?, "
-            "seconds = ?, done_line = ?",
-            (saved["id"], _now(), seconds, line),
-        )
-        if not done:  # cancelled or gone while it was saved
-            self._unsave(job, saved["id"])
+        # Make the picture and its animation input visible together. Never look up
+        # the newest picture of a chat: it could belong to a different request.
+        with _connect(self.db_path) as db:
+            done = db.execute(
+                "UPDATE media_jobs SET state = 'done', step = steps, attachment_id = ?, "
+                "ended_at = ?, seconds = ?, done_line = ? "
+                "WHERE id = ? AND state = 'working'",
+                (attachment_id, _now(), seconds, line, job.id),
+            )
+            if done.rowcount and job.kind == KIND and not job.is_edit:
+                db.execute(
+                    "UPDATE media_jobs SET source_ids = ?, source_hashes = ? "
+                    "WHERE source_job_id = ? AND thread_id = ? AND turn_id = ? "
+                    "AND state = 'waiting' AND kind = ?",
+                    (
+                        json.dumps([attachment_id]),
+                        json.dumps([hashlib.sha256(data).hexdigest()]),
+                        job.id,
+                        job.thread_id,
+                        job.turn_id,
+                        VIDEO,
+                    ),
+                )
+        return done.rowcount == 1
 
     def _unsave(self, job: Job, attachment_id: str) -> None:
         """Remove the file `attachment_id` saved for the job and not kept. When the job

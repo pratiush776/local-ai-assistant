@@ -12,11 +12,12 @@ export const POLL_MS = 1000
 /** A job still in line or being made; any other has ended for good. */
 export const isActive = (job: Job): boolean => job.state === 'waiting' || job.state === 'working'
 
-/** How far a job has come: in line (nearer the front is further), working (by step, then time), ended. */
-function progress(job: Job): [number, number, number] {
-  if (job.state === 'waiting') return [0, -job.ahead, 0]
-  if (job.state === 'working') return [1, job.step, job.elapsed_s ?? 0]
-  return [2, 0, 0]
+/** A waiting animation acquires its source when the picture finishes. An edit can
+ * fall back from 8 to 40 steps during setup, even before a first step completes. */
+function progress(job: Job): [number, number, number, number] {
+  if (job.state === 'waiting') return [0, -job.ahead, job.source_ids?.length ?? 0, 0]
+  if (job.state === 'working') return [1, job.steps, job.step, job.elapsed_s ?? 0]
+  return [2, 0, 0, 0]
 }
 
 /**
@@ -59,12 +60,20 @@ const startedFrom = (part: Part, job: Job): boolean =>
  */
 export function jobPlaces(parts: Part[], jobs: Job[]): number[] {
   const taken = new Set<number>()
+  const pictures = new Map<string, number>()
   return jobs.map((job) => {
+    // The paired animation follows its picture at the same approval, even after a reload.
+    if (job.kind === 'video' && job.source_job_id) return pictures.get(job.source_job_id) ?? -1
     const at = parts.findIndex((part, index) => !taken.has(index) && startedFrom(part, job))
     if (at >= 0) taken.add(at)
+    if (job.kind === 'picture') pictures.set(job.id, at)
     return at
   })
 }
+
+/** A generated first frame is still pending. Existing-picture animations have it from the start. */
+export const awaitsPicture = (job: Job): boolean =>
+  job.kind === 'video' && !!job.source_job_id && job.state === 'waiting' && !job.source_ids?.length
 
 /** A waiting picture's line: "Your picture is next", or how many are ahead of it. */
 export function waitingWords(ahead: number): string {
@@ -143,6 +152,7 @@ export function announcement(job: Job, missing: boolean): string {
     if (job.state === 'working') return 'Editing your picture.'
     if (job.state === 'done') return 'Your edit is ready.'
   }
+  if (awaitsPicture(job)) return 'Your video will start when the picture is ready.'
   const video = job.kind === 'video'
   if (job.state === 'waiting') return video ? 'Your video is waiting.' : `${waitingWords(job.ahead)}.`
   if (job.state === 'working') return video ? 'Making your video.' : 'Making your picture.'
@@ -181,6 +191,7 @@ const ANIMATE_HEADS = { active: 'Animating a picture', made: 'Video ready', lost
 
 export const jobHead = (seen: Seen): string => {
   const job = seen.job
+  if (!seen.missing && awaitsPicture(job)) return 'Video queued'
   const heads = job.source_ids?.length
     ? job.kind === 'video' ? ANIMATE_HEADS : EDIT_HEADS
     : HEADS[job.kind]
@@ -201,10 +212,15 @@ export function jobMeta(seen: Seen, parts: Part[]): string | null {
     return (missing ? null : endedWords(job)) ?? missingWords(job)
   }
   if (job.kind === 'picture' && job.source_ids?.length) return null
+  if (job.kind === 'video' && job.source_job_id) return lengthWords(job.length_s)
   for (const part of parts) {
     if (part.type !== 'decision' || part.decision.kind !== job.kind) continue
     const [prompt, ...rest] = part.decision.rows
-    if (prompt?.value === job.description) return rest.map((row) => row.value).join(' · ')
+    if (prompt?.value === job.description) {
+      // A shared card also carries the motion and duration. They belong to the video.
+      const details = job.kind === 'picture' ? rest.slice(0, 2) : rest
+      return details.map((row) => row.value).join(' · ')
+    }
   }
   return job.kind === 'video' ? lengthWords(job.length_s) : job.size.charAt(0).toUpperCase() + job.size.slice(1)
 }
@@ -223,6 +239,7 @@ const HELD_WORDS: Record<JobHold, string> = {
  */
 export function progressWords(job: Job): string | null {
   if (!isActive(job)) return null
+  if (awaitsPicture(job)) return 'Starts when the picture is ready'
   if (job.state === 'waiting' && job.ahead === 0 && job.held !== null) return HELD_WORDS[job.held]
   if (job.kind === 'picture') return job.state === 'waiting' ? waitingWords(job.ahead) : stepWords(job)
   const detail = job.state === 'working' ? videoDetail(job) : null

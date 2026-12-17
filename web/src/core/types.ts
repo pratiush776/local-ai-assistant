@@ -11,15 +11,15 @@ export interface Status {
   version: string
   /** Timed Mac alerts are configured. Permission and delivery are up to macOS. */
   reminder_alerts?: boolean
-  /** A video is being made: Splash takes no message and no answer until it ends. `null` otherwise. */
+  /** A render has paused chat until it finishes. `null` otherwise. */
   away: Away | null
 }
 
-/** What Splash is away making: a video job, of a chat. */
+/** The media job that currently needs the memory used by chat and voice. */
 export interface Away {
   job_id: string
   thread_id: string
-  kind: 'video'
+  kind: 'picture' | 'video'
 }
 
 /**
@@ -367,6 +367,8 @@ export type VideoStage = 'waiting' | 'reading' | 'drawing' | 'sharpening' | 'sou
 /** A video being made in the background for a turn, in pieces of equal steps. */
 export interface VideoJob extends JobBase {
   kind: 'video'
+  /** Set for a video queued together with the picture that will supply frame zero. */
+  source_job_id?: string
   stage: VideoStage
   /** Its length in seconds. */
   length_s: number

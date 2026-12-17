@@ -39,8 +39,8 @@ always groups activity by the device's local date, even during a demo.
 | `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `409` `{"error": "away"}` while a video is made; `422` `{"error": "answer"}` for any other answer |
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
-| `GET /v0/jobs/{job_id}` | One picture job (see "Making a picture"). | a Job; `404` when there is no such job |
-| `POST /v0/jobs/{job_id}/cancel` | Cancels a picture job that is waiting or being drawn; one that has ended is left as it is. No body. | the Job as it is afterwards; `404` when there is no such job |
+| `GET /v0/jobs/{job_id}` | One picture or video job (see "Making a picture"). | a Job; `404` when there is no such job |
+| `POST /v0/jobs/{job_id}/cancel` | Cancels an active picture or video job. See "Making and animating a picture together" for linked jobs. No body. | the Job as it is afterwards; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/speech` | What Splash says of a job that ended (its `said`), read aloud, once (see "Making a picture"). It first waits, at most 60 s, for the voice put away while the job was made to be loaded again. No body. | A speech stream (below). `404` when there is no such job, it has nothing said, or this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded; `409` `{"error": "busy"}` while a turn runs in its chat or that chat's answer is still being spoken; `409` `{"error": "spoken"}` once it was read aloud |
 | `POST /v0/prepare` | Today is open. The backend has the model read, while nobody waits, what every new chat begins with, so the first word comes sooner. Nothing is done while a turn runs. | `204` |
 | `GET /v0/apps` | The apps the island holds, their tabs (see "The island's apps"). | `{"apps": [AppInfo]}` |
@@ -226,7 +226,7 @@ kind) and `data` (JSON):
 | `tool_call` | The assistant started a step (a look-up, or a change it makes without asking), or (after a yes) making the change. | `{"name", "label"}`. `label` is the plain sentence to show while it runs, written by the backend from the tool and its arguments, never by the model: "Searching the web: tide times…", "Opening email 4…", "Adding the reminder \"buy milk\"…"; a tool whose arguments name nothing keeps its plain sentence ("Checking your calendar…"). |
 | `tool_result` | That step ended. | `{"name", "ok", "line"}`: a Step. `line` is what the step leaves in the turn's trail, written the same way: "Searched the web: tide times", "Opened email 4"; when `ok` is false, in the tool's own words, never the error's: "tides.example.com: could not be read". |
 | `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
-| `job` | The turn started a picture or a video job: right after the `outcome` of the yes that made it, before the reply. | a Job (see "Making a picture", "Making a video") |
+| `job` | One event per job after a successful `outcome`. A combined picture and animation request emits two events in order. | a Job (see "Making a picture", "Making a video") |
 | `show` | A tool made a list, opened an item, or closed the island, for the person. Right after its `tool_result`, before the reply. | a Show, or `{"app": null, "open": null}` for the island closed (see "The island's apps") |
 | `changed` | After the `outcome` of an approved change. | `{"refs": [Ref]}` |
 | `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}` |
@@ -341,6 +341,12 @@ When Pictures is installed, `GET /v0/features` includes `pictures.editing`
 for the generative editing engine. Simple adjustments can still run locally
 when it is unavailable. The shared Pictures switch controls both kinds.
 
+The standard local installation uses the eight-step Turbo adapter for generative
+edits when compatible. A fallback to the regular engine can update an edit's
+`steps` to 40 during setup. Read the current job for progress. Exact adjustments
+run in one step. While a generative edit holds the chat model, `/v0/status`
+reports `away.kind` as `"picture"`. Messages wait in the same way as during video.
+
 ## Animating a picture
 
 When a video engine is installed, `GET /v0/features` includes
@@ -351,6 +357,25 @@ The turn stores the explicit flag for retry. The `animate_picture` approval
 and video job have one `source_ids` entry, the first-frame reference.
 Animation uses the video engine independently of the Pictures switch.
 Normal video job progress, cancellation, playback and download apply.
+
+## Making and animating a picture together
+
+With Pictures on and video installed, a request to draw a new picture and
+animate it uses `make_and_animate_picture`. The approval card has `kind`
+`"picture"` and five rows for Picture, Size, Quality, Motion and Length.
+It asks once before starting either job. Declining starts neither.
+
+An approved request emits two `job` events after the same `outcome`.
+The picture comes first. The video carries `source_job_id` equal to the
+picture job's `id`. Until the picture is ready, the video waits without
+`source_ids`. When the picture succeeds, the queued video gets that picture's
+attachment as its sole `source_ids` entry. It uses the attachment as its
+first frame. Both jobs stay on the same turn with separate progress, prompts
+and results. Each successful attachment also appears in `reply_attachments`.
+
+Cancelling a pending picture cancels its dependent video. If the picture
+fails, the video cannot start. Cancelling the video alone leaves the
+picture intact. Cancelling an already completed job leaves it unchanged.
 
 ## Making a picture
 

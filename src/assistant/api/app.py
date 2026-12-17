@@ -1301,14 +1301,16 @@ def create_app(
     switching = threading.Lock()  # one switch's unload and warm-up at a time
     adding = threading.Lock()  # one file added to Knowledge at a time
     pictures = machine.pictures
-    if pictures is not None and not media_jobs.usable(pictures):
+    can_draw = pictures is not None and media_jobs.usable(pictures)
+    if pictures is not None and not can_draw:
+        # A missing generation adapter still leaves a complete native editor
+        # usable. Never offer to generate a first frame in this configuration.
+        if not media_jobs.edit_usable(pictures):
+            pictures = None
         log.warning(
-            "the picture engine %s can not be run, or its model is not in %s: "
-            "pictures are off",
-            pictures.command,
-            pictures.model,
+            "Picture generation is unavailable. Editing is %s.",
+            "available" if pictures else "off",
         )
-        pictures = None
     video = machine.video
     if video is not None and not media_jobs.video_usable(video):
         log.warning(
@@ -1412,7 +1414,7 @@ def create_app(
             if pictures is not None:  # after the door: at the menu's end
                 # made whatever the switch: it keeps the engine's qualities for the
                 # lines of the pictures already started (`picture_tools.result_lines`)
-                picture_groups[True] = picture_tools.tools(drawing)
+                picture_groups[True] = picture_tools.tools(drawing, can_draw=can_draw)
                 picture_groups[False] = picture_tools.switched_off()
                 registry.install(
                     picture_tools.SOURCE, picture_groups[chosen["pictures_on"]]

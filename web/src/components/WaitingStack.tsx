@@ -1,5 +1,6 @@
 import { useId, useSyncExternalStore } from 'react'
 import { useServices } from '../services'
+import type { Job } from '../core/types'
 import { MESSAGE_FIELD_ID } from './Composer'
 import { CloseIcon } from './Icons'
 
@@ -10,18 +11,19 @@ function lineOf(text: string, pictures: number): string {
 }
 
 /**
- * The messages of this chat sent while Splash is away making a video, above the message
+ * The messages of this chat sent while Splash is away rendering media, above the message
  * box: a paper box with a hairline edge, a heading, and one row per message, its text on one
  * line, with an × that takes it out of the line (the focus then goes to the next ×, or to
  * the message field when none is left). Nothing is drawn while none waits.
  */
-export function WaitingStack({ threadId }: { threadId: string }) {
+export function WaitingStack({ threadId, kind }: { threadId: string; kind?: Job['kind'] }) {
   const { waiting } = useServices()
   const headId = useId()
   const all = useSyncExternalStore(waiting.subscribe, waiting.all)
   const mine = all.filter((message) => message.threadId === threadId)
   if (mine.length === 0) return null
-  const heading = mine.length === 1 ? 'Sent when the video is done' : `${mine.length} messages, sent when the video is done`
+  const when = kind ? `when the ${kind} is done` : 'when Splash is ready'
+  const heading = mine.length === 1 ? `Sent ${when}` : `${mine.length} messages, sent ${when}`
 
   function remove(key: number, index: number) {
     waiting.remove(key)

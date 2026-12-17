@@ -30,7 +30,6 @@ import { momentOf } from '../core/turn'
 import { pictureIntent } from '../core/pictures'
 import type { Attachment, Job, Part, Screen, ShownList, Source, Step } from '../core/types'
 import {
-  AWAY_PLACEHOLDER,
   featuresQuery,
   refusedAsAway,
   statusQuery,
@@ -205,7 +204,7 @@ function ConversationView({ threadId }: { threadId: string }) {
     setPressed(null)
     // The message says what is on the screen as it is sent: the app open and its rows in sight.
     const onScreen = looks.get(threadId) === null ? null : (screen.current?.() ?? null)
-    // Splash is away making a video, or messages wait already: this one waits after them.
+    // Splash is away rendering media, or messages wait already: this one waits after them.
     if (messagesWait.waits) {
       waiting.add(threadId, text, { ...options, screen: onScreen })
       return true
@@ -358,13 +357,13 @@ function ConversationView({ threadId }: { threadId: string }) {
 
       <div className="composer-dock">
         <div className="mx-auto w-full max-w-column">
-          <WaitingStack threadId={threadId} />
+          <WaitingStack threadId={threadId} kind={messagesWait.kind} />
           <Composer
             ref={composer}
             running={running}
             answered={entry !== undefined && entry.turn.early !== null}
             saving={saving}
-            placeholder={messagesWait.away ? AWAY_PLACEHOLDER : asking ? 'Or say what to change' : undefined}
+            placeholder={messagesWait.placeholder ?? (asking ? 'Or say what to change' : undefined)}
             chat={() => Promise.resolve(threadId)}
             onSend={send}
             onStop={() => void live.stop(threadId)}
