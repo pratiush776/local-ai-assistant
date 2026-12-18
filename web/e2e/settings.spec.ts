@@ -15,7 +15,7 @@ const QWEN = 'qwen3.5:9b-q4_K_M'
 const GEMMA = 'gemma3:12b'
 /** Each model by the name it is shown by, the stand-in's `label`. */
 const LABELS: Record<string, string> = { [SPARK]: 'Spark', [QWEN]: 'Qwen 3.5', [GEMMA]: 'Gemma 3' }
-const SECTIONS = ['Appearance', 'Model', 'Voice', 'Pictures', 'Connections', 'Today', 'Storage', 'About'] as const
+const SECTIONS = ['General', 'Today', 'Voice', 'Pictures', 'Connections', 'Storage', 'About'] as const
 type Section = (typeof SECTIONS)[number]
 
 const settingsButton = (page: Page) =>
@@ -28,7 +28,7 @@ const section = (page: Page, name: Section) =>
   dialog(page).getByRole('region', { name, exact: true })
 
 const row = (page: Page, model: string) =>
-  section(page, 'Model').locator('label', { hasText: model })
+  section(page, 'General').locator('label', { hasText: LABELS[model] })
 
 /** Opens Settings from the docked panel, then `name` from the section list. */
 async function open(page: Page, name: Section) {
@@ -39,8 +39,8 @@ async function open(page: Page, name: Section) {
 
 /** Opens the Model section and waits for the models. */
 async function openModels(page: Page) {
-  await open(page, 'Model')
-  await expect(section(page, 'Model').getByRole('radio')).toHaveCount(3)
+  await open(page, 'General')
+  await expect(section(page, 'General').getByRole('radio')).toHaveCount(3)
 }
 
 /** The model that answers, as the dialog selects it once nothing is loading. */
@@ -112,8 +112,9 @@ const isMessage = (request: Request) =>
   request.method() === 'POST' && /\/v0\/threads\/[^/]+\/messages$/.test(request.url())
 
 /** The switch of the feature `name`, in its own section, named by its row. */
+const switchName = (name: 'Voice' | 'Pictures') => name === 'Voice' ? 'Voice chat' : 'Picture tools'
 const switchOf = (page: Page, name: 'Voice' | 'Pictures') =>
-  section(page, name).getByRole('switch', { name, exact: true })
+  section(page, name).getByRole('switch', { name: switchName(name), exact: true })
 
 /** Where voice is, as `/v0/features` gives it. */
 type VoiceAt = 'off' | 'loading' | 'ready' | 'away' | 'failed'
@@ -143,17 +144,17 @@ async function picturesBackOn(page: Page) {
 test.describe('at 1440 wide', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
-  test('Settings opens on Appearance, with the sections listed in order', async ({ page }) => {
+  test('Settings opens on General, with the sections listed in order', async ({ page }) => {
     await page.goto('/')
     await settingsButton(page).click()
     await expect(dialog(page).getByRole('heading', { name: 'Settings' })).toBeVisible()
     await expect(sectionList(page).getByRole('button')).toHaveText([...SECTIONS])
-    await expect(sectionList(page).getByRole('button', { name: 'Appearance' })).toHaveAttribute(
+    await expect(sectionList(page).getByRole('button', { name: 'General' })).toHaveAttribute(
       'aria-current',
       'true',
     )
-    await expect(section(page, 'Appearance')).toBeVisible()
-    await expect(dialog(page).getByText('How Splash looks on this device.')).toBeVisible()
+    await expect(section(page, 'General')).toBeVisible()
+    await expect(setting(page, 'General', 'Theme')).toBeVisible()
     for (const other of SECTIONS.slice(1)) await expect(section(page, other)).toBeHidden()
   })
 
@@ -168,7 +169,7 @@ test.describe('at 1440 wide', () => {
       for (const other of SECTIONS.filter((s) => s !== name))
         await expect(section(page, other)).toBeHidden()
     }
-    await sectionList(page).getByRole('button', { name: 'Appearance' }).focus()
+    await sectionList(page).getByRole('button', { name: 'General' }).focus()
     for (const name of SECTIONS.slice(1)) {
       await page.keyboard.press('Tab')
       await expect(sectionList(page).getByRole('button', { name, exact: true })).toBeFocused()
@@ -185,16 +186,17 @@ test.describe('at 1440 wide', () => {
     await page.goto('/')
     await openModels(page)
     await expect(
-      dialog(page).getByText('The model that answers you, and writes your memories in the background.'),
+      dialog(page).getByText('Used for chat and saved memories.'),
     ).toBeVisible()
-    // Each row: the model's label, then what is known of it and its own name.
+    // Model identifiers remain discoverable on hover.
     for (const [model, details] of [
-      [SPARK, `4.4B · 3.5 GB · ${SPARK}`],
-      [QWEN, `9.7B · 6.6 GB · ${QWEN}`],
-      [GEMMA, `12.2B · 8.1 GB · can't use tools · ${GEMMA}`],
+      [SPARK, '4.4B · 3.5 GB'],
+      [QWEN, '9.7B · 6.6 GB'],
+      [GEMMA, '12.2B · 8.1 GB · Tools unavailable'],
     ]) {
       const lines = row(page, model).locator('span.text-row, span.text-meta')
       await expect(lines).toHaveText([LABELS[model], details])
+      await expect(lines.first()).toHaveAttribute('title', model)
       await expect(row(page, model).getByRole('radio')).toHaveAccessibleName(
         `${LABELS[model]} ${details}`,
       )
@@ -236,7 +238,7 @@ test.describe('at 1440 wide', () => {
     const other = before === SPARK ? QWEN : SPARK
     await row(page, other).click()
     await expect(dialog(page).getByRole('alert')).toHaveText(
-      'Wait for the answer to finish, or stop it, then switch.',
+      'Finish or stop the current reply before switching models.',
     )
     await expect(row(page, before).getByRole('radio')).toHaveAttribute('aria-checked', 'true')
     await expect(row(page, other).getByRole('radio')).toHaveAttribute('aria-checked', 'false')
@@ -261,9 +263,9 @@ test.describe('at 1440 wide', () => {
     await page.emulateMedia({ colorScheme: 'light' })
     await page.goto('/')
     const html = page.locator('html')
-    const theme = () => setting(page, 'Appearance', 'Theme')
+    const theme = () => setting(page, 'General', 'Theme')
     const stored = () => page.evaluate(() => localStorage.getItem('splash-theme'))
-    await open(page, 'Appearance')
+    await open(page, 'General')
     // Nothing chosen yet: the page follows the Mac.
     await expect(theme()).toHaveAccessibleName('Theme Match the Mac')
     await theme().click()
@@ -280,7 +282,7 @@ test.describe('at 1440 wide', () => {
     expect(await stored()).toBe('dark')
     await page.reload()
     await expect(html).toHaveAttribute('data-theme', 'dark')
-    await open(page, 'Appearance')
+    await open(page, 'General')
     await expect(theme()).toHaveAccessibleName('Theme Dark')
 
     // By keyboard; Escape in the menu closes the menu, not Settings.
@@ -301,8 +303,8 @@ test.describe('at 1440 wide', () => {
     await page.reload()
     await expect(html).toHaveAttribute('data-theme', 'light')
 
-    await open(page, 'Appearance')
-    await choose(page, 'Appearance', 'Theme', 'Match the Mac')
+    await open(page, 'General')
+    await choose(page, 'General', 'Theme', 'Match the Mac')
     await expect(html).toHaveAttribute('data-theme', 'dark')
     expect(await stored()).toBeNull()
     await page.emulateMedia({ colorScheme: 'light' })
@@ -311,7 +313,7 @@ test.describe('at 1440 wide', () => {
     await expect(html).toHaveAttribute('data-theme', 'light')
     await page.emulateMedia({ colorScheme: 'dark' })
     await expect(html).toHaveAttribute('data-theme', 'dark')
-    await open(page, 'Appearance')
+    await open(page, 'General')
     await expect(theme()).toHaveAccessibleName('Theme Match the Mac')
   })
 
@@ -325,7 +327,7 @@ test.describe('at 1440 wide', () => {
     await page.goto('/')
     await open(page, 'Voice')
     const voice = section(page, 'Voice')
-    await expect(voice.getByText('How Splash listens and speaks.')).toBeVisible()
+    await expect(voice.getByRole('heading', { name: 'Voice' })).toBeVisible()
     await expect(switchOf(page, 'Voice')).toHaveAttribute('aria-checked', 'false')
     await expect(switchOf(page, 'Voice')).toHaveAttribute('aria-disabled', 'true')
     await expect(switchOf(page, 'Voice')).toHaveAccessibleDescription('Not set up on this Mac.')
@@ -353,11 +355,11 @@ test.describe('at 1440 wide', () => {
       await expect(toggle, state).toHaveAttribute('aria-checked', state === 'off' ? 'false' : 'true')
       await expect(toggle, state).not.toHaveAttribute('aria-disabled', 'true')
       const line = {
-        off: 'Splash listens and speaks, on this Mac.',
+        off: 'Speech is processed on this Mac.',
         loading: 'Loading…',
-        ready: 'Splash listens and speaks, on this Mac.',
-        away: 'Away during a video',
-        failed: 'Splash listens and speaks, on this Mac.',
+        ready: 'Speech is processed on this Mac.',
+        away: 'Paused while creating video',
+        failed: 'Speech is processed on this Mac.',
       }[state]
       await expect(toggle, state).toHaveAccessibleDescription(line)
       if (state === 'off' || state === 'failed') {
@@ -461,7 +463,7 @@ test.describe('at 1440 wide', () => {
       await page.goto('/')
       await open(page, 'Pictures')
       const pictures = section(page, 'Pictures')
-      await expect(pictures.getByText('How Splash creates and edits pictures.')).toBeVisible()
+      await expect(pictures.getByRole('heading', { name: 'Pictures' })).toBeVisible()
       await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'true')
       await expect(switchOf(page, 'Pictures')).toHaveAccessibleDescription(
         'Create and edit pictures on this Mac.',
@@ -471,7 +473,7 @@ test.describe('at 1440 wide', () => {
       await expect.poll(() => sent).toEqual([{ on: false }])
       await expect(pictures.getByRole('alert')).toHaveCount(0)
       await sectionList(page).getByRole('button', { name: 'About', exact: true }).click()
-      await expect(section(page, 'About').locator('dd').nth(3)).toHaveText('Off')
+      await expect(section(page, 'About').locator('dd').nth(2)).toHaveText('Off')
 
       await page.reload()
       await open(page, 'Pictures')
@@ -482,7 +484,7 @@ test.describe('at 1440 wide', () => {
       await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'true')
       await expect.poll(() => sent).toEqual([{ on: false }, { on: true }])
       await sectionList(page).getByRole('button', { name: 'About', exact: true }).click()
-      await expect(section(page, 'About').locator('dd').nth(3)).toHaveText('On')
+      await expect(section(page, 'About').locator('dd').nth(2)).toHaveText('On')
     } finally {
       await picturesBackOn(page)
     }
@@ -521,7 +523,7 @@ test.describe('at 1440 wide', () => {
     } }))
     await page.goto('/')
     await open(page, 'Pictures')
-    await expect(section(page, 'Pictures')).toContainText('You can make basic edits')
+    await expect(section(page, 'Pictures')).toContainText('Only basic edits')
   })
 
   test('where pictures are not set up, their switch is off and can not be pressed', async ({ page }) => {
@@ -540,7 +542,7 @@ test.describe('at 1440 wide', () => {
     await expect(switchOf(page, 'Pictures')).toHaveCSS('opacity', '0.45')
     await expect(switchOf(page, 'Pictures')).toHaveAccessibleDescription('Not set up on this Mac.')
     await sectionList(page).getByRole('button', { name: 'About', exact: true }).click()
-    await expect(section(page, 'About').locator('dd').nth(3)).toHaveText('Not set up')
+    await expect(section(page, 'About').locator('dd').nth(2)).toHaveText('Not set up')
   })
 
   test('while an answer is written, a switch steps back with a line; it clears on the next change', async ({
@@ -592,7 +594,7 @@ test.describe('at 1440 wide', () => {
     const replies = setting(page, 'Voice', 'Spoken replies')
     await expect(replies).toHaveAccessibleName('Spoken replies When I speak')
     await expect(voice.getByText('Microphone', { exact: true })).toBeVisible()
-    await expect(voice.getByText('Not asked yet: hold the microphone button once')).toBeVisible()
+    await expect(voice.getByText('Hold the mic to allow access.')).toBeVisible()
 
     await replies.click()
     const menu = page.getByRole('menu', { name: 'Spoken replies' })
@@ -921,21 +923,37 @@ test.describe('at 1440 wide', () => {
     await page.goto('/')
     await open(page, 'About')
     const about = section(page, 'About')
-    await expect(about).toContainText('Your chat history is stored on this Mac.')
-    await expect(about).toContainText('Splash sends web search terms to a search provider.')
-    await expect(about).toContainText('Opening a web page contacts that site.')
-    await expect(about).toContainText('When Gmail is connected, Splash communicates with Google')
+    await expect(about).toContainText('Chats are stored on this Mac.')
+    await expect(about).toContainText('Web searches share your query with the search provider.')
+    await expect(about).toContainText('Opening a page contacts the site.')
+    await expect(about).toContainText('Connected Gmail accounts exchange mail with Google')
     await expect(about).not.toContainText('Everything stays on this Mac.')
-    await expect(about.locator('dt')).toHaveText(['Version', 'Model', 'Voice', 'Pictures', 'Data'])
-    await expect(about.locator('dd').nth(0)).toHaveText('stand-in')
+    await expect(about.locator('dt')).toHaveText(['Model', 'Voice', 'Pictures'])
+    await expect(about.getByText('Version stand-in')).toBeVisible()
     // The model by its label.
     const { current: answering } = await (await page.request.get('/v0/models')).json()
-    await expect(about.locator('dd').nth(1)).toHaveText(
+    await expect(about.locator('dd').nth(0)).toHaveText(
       new RegExp(`^${LABELS[answering]} · (ready|waking up)$`),
     )
-    await expect(about.locator('dd').nth(2)).toHaveText('Not set up')
-    await expect(about.locator('dd').nth(3)).toHaveText('On')
-    await expect(about.locator('dd').nth(4)).toHaveText('/Users/someone/Splash/data')
+    await expect(about.locator('dd').nth(1)).toHaveText('Not set up')
+    await expect(about.locator('dd').nth(2)).toHaveText('On')
+    await expect(about.getByText('/Users/someone/Splash/data')).toBeHidden()
+    await about.getByText('Data folder').click()
+    await expect(about.getByText('/Users/someone/Splash/data')).toBeVisible()
+  })
+
+  test('sample profiles skip account setup and local folder details', async ({ page }) => {
+    await page.route('**/v0/status', async route => {
+      const status = await (await route.fetch()).json()
+      await route.fulfill({ json: { ...status, demo_at: '2026-12-16T08:48:00' } })
+    })
+    await page.goto('/')
+    await open(page, 'About')
+    await expect(section(page, 'About')).toContainText('Chats and changes last for this session.')
+    await expect(sectionList(page).getByRole('button', { name: 'Connections' })).toHaveCount(0)
+    await expect(dialog(page)).not.toContainText('Data folder')
+    await expect(dialog(page)).not.toContainText('Terminal')
+    await expect(dialog(page)).not.toContainText('Private chats')
   })
 
   test('About names where voice is: On, Off, Loading, Away', async ({ page }) => {
@@ -949,7 +967,7 @@ test.describe('at 1440 wide', () => {
       await voiceStandsAt(page, state)
       await page.goto('/')
       await open(page, 'About')
-      await expect(section(page, 'About').locator('dd').nth(2), state).toHaveText(fact)
+      await expect(section(page, 'About').locator('dd').nth(1), state).toHaveText(fact)
     }
   })
 })
@@ -961,7 +979,7 @@ test('the sidebar keeps no theme switch, and its foot stays on one line at 1024'
   await page.goto('/')
   const panel = page.getByRole('navigation', { name: 'Conversations' })
   await expect(panel.getByRole('button', { name: /theme/i })).toHaveCount(0)
-  const foot = panel.getByText('Chats on this Mac')
+  const foot = panel.getByText('Settings', { exact: true })
   const { height, line } = await foot.evaluate((element) => ({
     height: element.getBoundingClientRect().height,
     line: parseFloat(getComputedStyle(element).lineHeight),
@@ -977,7 +995,7 @@ test('in the chats sheet, Escape closes only Settings and focus returns to its b
   await page.getByRole('button', { name: 'Chats' }).click()
   const sheet = page.getByRole('dialog', { name: 'Chats' })
   await sheet.getByRole('button', { name: 'Settings' }).click()
-  await expect(section(page, 'Model').getByRole('radio')).toHaveCount(3)
+  await expect(section(page, 'General').getByRole('radio')).toHaveCount(3)
   await page.keyboard.press('Escape')
   await expect(dialog(page)).toHaveCount(0)
   await expect(sheet).toBeVisible()
@@ -1003,7 +1021,7 @@ test('in a narrow window Settings is one page of sections, scrolled as one', asy
     }))
   expect((await scroll()).more).toBe(true)
   await section(page, 'About').scrollIntoViewIfNeeded()
-  await expect(section(page, 'About').getByText('Your chat history is stored on this Mac.')).toBeInViewport()
+  await expect(section(page, 'About').getByText('Chats are stored on this Mac.')).toBeInViewport()
   expect((await scroll()).top).toBeGreaterThan(0)
 })
 
@@ -1026,8 +1044,8 @@ test('the selected model row keeps its corners and padding at every width, its r
       await settingsButton(page).click()
     }
     const beside = await sectionList(page).isVisible()
-    if (beside) await sectionList(page).getByRole('button', { name: 'Model', exact: true }).click()
-    await expect(section(page, 'Model').getByRole('radio')).toHaveCount(3)
+    if (beside) await sectionList(page).getByRole('button', { name: 'General', exact: true }).click()
+    await expect(section(page, 'General').getByRole('radio')).toHaveCount(3)
     const selected = row(page, await current(page))
     await selected.scrollIntoViewIfNeeded()
     const clip = await clipOf(selected)
@@ -1035,14 +1053,14 @@ test('the selected model row keeps its corners and padding at every width, its r
     expect(box.x, `the row's left at ${width}`).toBeGreaterThanOrEqual(clip.left)
     expect(box.x + box.width, `the row's right at ${width}`).toBeLessThanOrEqual(clip.right)
     const radio = (await selected.getByRole('radio').boundingBox())!
-    const heading = (await section(page, 'Model')
+    const heading = (await section(page, 'General')
       .getByRole('heading', { name: 'Model', exact: true })
       .boundingBox())!
     expect(Math.abs(radio.x - heading.x), `the radio under the heading at ${width}`).toBeLessThan(1)
 
     // A menu button flush with the column's right edge keeps its whole focus ring.
-    if (beside) await sectionList(page).getByRole('button', { name: 'Appearance' }).click()
-    const theme = setting(page, 'Appearance', 'Theme')
+    if (beside) await sectionList(page).getByRole('button', { name: 'General' }).click()
+    const theme = setting(page, 'General', 'Theme')
     await theme.scrollIntoViewIfNeeded()
     const button = (await theme.boundingBox())!
     expect(button.x + button.width + RING, `the ring at ${width}`).toBeLessThanOrEqual(
@@ -1222,12 +1240,12 @@ test('every section fits a narrow, a half-screen and a wide window in both theme
         await section(page, name)
           .getByRole('heading', { name, exact: true })
           .scrollIntoViewIfNeeded()
-        if (name === 'Model') await expect(section(page, name).getByRole('radio')).toHaveCount(3)
+        if (name === 'General') await expect(section(page, name).getByRole('radio')).toHaveCount(3)
         if (name === 'Connections')
           await expect(section(page, name).getByRole('group')).toHaveCount(4)
         if (name === 'Pictures') await expect(switchOf(page, 'Pictures')).toBeVisible()
         if (name === 'About')
-          await expect(section(page, name).locator('dd').nth(4)).not.toHaveText('…')
+          await expect(section(page, name).locator('dd').nth(0)).not.toHaveText('…')
         const sideways = await page.evaluate(() => {
           const root = document.documentElement
           return root.scrollWidth > root.clientWidth
@@ -1288,7 +1306,7 @@ test('the switch rows fit every check width in both themes, the switch keeping i
         expect(hit, `${name} pressed just above its track at ${width}`).toBe(true)
         expect(box.x + box.width, `${name} switch at ${width}`).toBeLessThanOrEqual(width)
         // The label sits left of the switch, not under it.
-        const label = (await section(page, name).getByText(name, { exact: true }).last().boundingBox())!
+        const label = (await section(page, name).getByText(switchName(name), { exact: true }).boundingBox())!
         expect(label.x + label.width, `${name} label at ${width}`).toBeLessThanOrEqual(box.x)
         const sideways = await page.evaluate(() => {
           const root = document.documentElement

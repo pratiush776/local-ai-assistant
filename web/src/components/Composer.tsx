@@ -20,7 +20,7 @@ import { turnEnded } from '../core/held'
 import { Tray } from '../core/tray'
 import type { Attachment, PictureIntent } from '../core/types'
 import { featuresQuery, useServices, useVoice, voiceQuery } from '../services'
-import { AppIcon, SourceIcon, Glyph, LockIcon, MicIcon, PlusIcon, SendIcon, StopIcon } from './Icons'
+import { AppIcon, SourceIcon, Glyph, MicIcon, PlusIcon, SendIcon, StopIcon } from './Icons'
 import { PictureTray } from './PictureTray'
 
 const NOTICE_MS = 4000
@@ -58,8 +58,7 @@ export interface MessageOptions extends PictureIntent {
 }
 
 interface Props {
-  /** Only on Today, before entering any message, voice note or file. */
-  onPrivate?: () => void
+  beforePrivate?: Ref<() => boolean>
   privateShortcuts?: boolean
   /** A turn runs in this chat: the one button is Stop, and Enter does not send (but see `answered`). */
   running: boolean
@@ -114,7 +113,7 @@ export function Composer({
   chat,
   onSend,
   onStop,
-  onPrivate,
+  beforePrivate,
   privateShortcuts,
   ref,
 }: Props) {
@@ -162,6 +161,21 @@ export function Composer({
   // What hands-free shows: its instruction once as it turns on, then only while it hears
   // the person or Splash is busy with what was said.
   const freeShown = freeLine(free, fresh, running || speaking || sending)
+
+  // A sidebar action must never silently discard a regular draft or recording.
+  const hasDraft = !!text.trim() || pictures.length > 0
+  useImperativeHandle(beforePrivate, () => () => {
+    if (sending || hold !== 'idle' || free !== 'off') {
+      setNotice('Finish sending or recording before starting a private chat.')
+      return false
+    }
+    if (hasDraft) {
+      setNotice('Clear this draft and its attachments before starting a private chat.')
+      field.current?.focus()
+      return false
+    }
+    return true
+  }, [sending, hold, free, hasDraft])
 
   useImperativeHandle(ref, () => ({
     showBusy: () => setNotice(BUSY),
@@ -549,24 +563,6 @@ export function Composer({
             onPaste={onPaste}
             className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
           />
-          {onPrivate && (
-            <button
-              type="button"
-              aria-label="Start private chat"
-              title="Start private chat"
-              disabled={sending || hold !== 'idle' || free !== 'off'}
-              onClick={() => {
-                if (text.trim() || pictures.length) {
-                  setNotice('Clear this draft and its attachments before starting a private chat.')
-                  return
-                }
-                onPrivate()
-              }}
-              className="grid size-send shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink disabled:cursor-default [&>svg]:size-4.5"
-            >
-              <LockIcon />
-            </button>
-          )}
           {/* Held to talk. A pointer over it, or the keyboard's focus on it, opens the
               microphone ahead of the press, so the first words are not lost to its opening. */}
           {ability?.listen && (

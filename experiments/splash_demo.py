@@ -1,4 +1,4 @@
-"""Start a fresh fictional Ren demo on this Mac. Stop it with Control-C."""
+"""Start a fresh fictional Maya demo on this Mac. Stop it with Control-C."""
 
 import argparse
 import json
@@ -93,6 +93,7 @@ def profile_environment(scratch, *, serving_product):
     if hub.is_dir():
         env["HF_HUB_CACHE"] = str(hub)
     env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     if serving_product:
         # Same installed capabilities as the app. Leave profile settings behind.
         override = os.environ.get("ASSISTANT_MACHINE")
@@ -110,11 +111,16 @@ def profile_environment(scratch, *, serving_product):
 
 
 @contextmanager
-def child(args, scratch):
+def child(args, scratch, *, silent=False):
     env = profile_environment(
         scratch, serving_product="--product" in args and "--prepare" not in args
     )
-    process = subprocess.Popen(args, cwd=scratch, env=env)
+    streams = (
+        dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+        if silent
+        else {}
+    )
+    process = subprocess.Popen(args, cwd=scratch, env=env, **streams)
     try:
         yield process
     finally:
@@ -154,7 +160,7 @@ def wait_ready(server, port=PORT):
         except (OSError, HTTPException):
             time.sleep(0.25)
             continue
-        if morning.get("name") != "Ren" or server.poll() is not None:
+        if morning.get("name") != "Maya" or server.poll() is not None:
             break
         if (
             not status.get("demo_at")
@@ -199,13 +205,13 @@ def main():
             str(ROOT / "experiments/mira_morning.py"),
             str(scratch / "profile"),
             "--persona",
-            "ren",
+            "maya",
             "--local-project",
             "--product",
             "--model",
             args.model,
         ]
-        print(f"Preparing Ren's fictional morning locally with {args.model}…")
+        print(f"Preparing Maya's morning locally with {args.model}…")
         with child([*command, "--prepare"], scratch) as prep:
             if prep.wait():
                 raise SystemExit(

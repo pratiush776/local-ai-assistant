@@ -180,7 +180,7 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
           Private chat ended · No chat saved
         </p>}
         <Composer
-          onPrivate={scoped || initiative ? undefined : privacy?.start}
+          beforePrivate={privacy?.beforeStart}
           running={false}
           placeholder={messagesWait.placeholder ?? placeholder}
           chat={chatForPictures}

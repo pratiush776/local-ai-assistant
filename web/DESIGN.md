@@ -377,9 +377,9 @@ Top to bottom, each part with room around it:
 
 1. **The head:** the wordmark, and at its right one ghost circle that closes the panel
    (the sheet: its close button). Nothing else.
-2. **Today** stays at the top while the conversations scroll. The entire row, including the trailing plus, opens the combined day and new conversation. The row has no border or selected fill. Reopening it returns to Overview and keeps the composer draft. Its threads stay visible just below it. Each expanded group has a faint vertical line beside the indented conversations.
+2. **Today** stays at the top while the conversations scroll. The entire row, including the trailing plus, opens the combined day and new conversation. The row has no border or selected fill. Reopening it returns to Overview and keeps the composer draft. Its threads stay visible just below it. Conversations have the same small indent under every heading.
 3. **Yesterday, This week, Last week and Earlier** appear when they have conversations. The last message determines the local date, with weeks starting Monday and Yesterday shown separately. Each heading toggles its own chats in place. Groups start expanded and remember their own settings on this device.
-4. **Apps** stays above the privacy label and Settings. It opens the same drawer as pressing Splash.
+4. The bottom rows open **Apps** and **Settings**. Apps opens the same drawer as pressing Splash. On Today, the regular profile also has **Private chat** above Apps. Sample profiles omit that action.
 
 Closing the dock leaves Chats at the top left to reopen it and a shortcut to Today on the right. On a narrow screen Chats opens the full sheet.
 

@@ -31,8 +31,17 @@ test('Today stays open and older groups toggle in place across reloads and layou
   await expect(today).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(today).toHaveCSS('box-shadow', 'none')
   await expect(today).toHaveCSS('border-top-width', '0px')
-  const rail = await todayChat.evaluate(el => getComputedStyle(el.closest('.chat-row')!.parentElement!, '::before').width)
-  expect(rail).toBe('1px')
+  const groups = await nav.locator('section > div').evaluateAll(lists => lists.map(list => ({
+    inset: parseFloat(getComputedStyle(list).marginInlineStart),
+    line: getComputedStyle(list, '::before').content,
+    border: getComputedStyle(list).borderInlineStartWidth,
+  })))
+  expect(groups.length).toBeGreaterThanOrEqual(4)
+  for (const group of groups) {
+    expect(group.inset).toBeGreaterThan(0)
+    expect(group.line).toBe('none')
+    expect(group.border).toBe('0px')
+  }
   await expect(todayChat).toBeVisible()
   await expect(nav.getByText('New chat')).toHaveCount(0)
   await expect(nav.getByRole('button', { name: /^(Expand|Collapse) Today$/ })).toHaveCount(0)

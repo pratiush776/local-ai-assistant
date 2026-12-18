@@ -40,7 +40,7 @@ def demo(monkeypatch, tmp_path):
 @pytest.fixture
 def morning():
     return {
-        "name": "Ren",
+        "name": "Maya",
         "night_status": "ready",
         "minutes_free": 97,
         "ideas": [{"id": "a", "minutes": 24}, {"id": "b", "minutes": 7}],
@@ -127,6 +127,7 @@ def test_disposable_session_opens_only_when_both_suggestions_are_ready(
     ]
     assert str(scratch / "profile") in first.args[0]
     assert "--product" in second.args[0]
+    assert second.args[0][second.args[0].index("--persona") + 1] == "maya"
     assert first.args[0][:-1] == second.args[0][:-2]
     assert first.args[0][-1] == "--prepare"
     assert second.args[0][-2:] == ["--port", str(port)]

@@ -65,10 +65,58 @@ async function privateServer(page: Page) {
     } })
   })
   await page.goto('/today')
-  await page.getByRole('button', { name: 'Start private chat' }).click()
+  const chats = page.getByRole('button', { name: 'Chats', exact: true })
+  await page.getByLabel('Message Splash').waitFor()
+  if (await chats.isVisible()) await chats.click()
+  await page.getByRole('navigation', { name: 'Conversations' })
+    .getByRole('button', { name: 'Start private chat' }).click()
   await expect(page.getByRole('heading', { name: 'What’s on your mind?' })).toBeVisible()
   return seen
 }
+
+for (const mobile of [false, true]) {
+  test(`demo keeps private chat hidden before and after status loads (${mobile ? 'sheet' : 'panel'})`, async ({ page }) => {
+    if (mobile) await page.setViewportSize({ width: 375, height: 812 })
+    let resolve!: () => void
+    const waiting = new Promise<void>(r => { resolve = r })
+    await page.route('**/v0/status', async route => {
+      await waiting
+      await route.fulfill({ json: { model: 'ready', away: null, version: 'test', demo_at: '2026-12-16T08:48:00' } })
+    })
+    await page.goto('/today')
+    await page.getByLabel('Message Splash').waitFor()
+    if (mobile) await page.getByRole('button', { name: 'Chats', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible()
+    const privateButton = page.getByRole('button', { name: 'Start private chat', includeHidden: true })
+    await expect(privateButton).toHaveCount(0)
+    const response = page.waitForResponse(r => r.url().endsWith('/v0/status'))
+    resolve()
+    await response
+    await expect(page.getByRole('button', { name: 'Apps', exact: true })).toBeVisible()
+    await expect(privateButton).toHaveCount(0)
+    await page.getByRole('link', { name: 'Today' }).click()
+    await expect(page.getByLabel('Message Splash')).toBeVisible()
+    await expect(privateButton).toHaveCount(0)
+  })
+}
+
+test('regular private entry is in the sidebar and protects an existing draft', async ({ page }) => {
+  await page.goto('/today')
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Keep this draft')
+  await expect(page.locator('.composer-dock').getByRole('button', { name: 'Start private chat' })).toHaveCount(0)
+  const start = page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: 'Start private chat' })
+  await start.press('Enter')
+  await expect(page.getByText(/Clear this draft/)).toBeVisible()
+  await expect(field).toHaveValue('Keep this draft')
+  await expect(field).toBeFocused()
+  await page.locator('input[type=file]').setInputFiles({ name: 'draft.png', mimeType: 'image/png', buffer: png })
+  await expect(page.getByRole('list', { name: 'Attached pictures' })).toBeVisible()
+  await field.fill('')
+  await start.click()
+  await expect(field).toBeFocused()
+  await expect(page.getByRole('list', { name: 'Attached pictures' })).toBeVisible()
+})
 
 test('private chat starts blank, shows consent, and keeps Today and the next private visit separate', async ({ page }) => {
   const leaks: string[] = []

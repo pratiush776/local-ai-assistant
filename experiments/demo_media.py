@@ -143,9 +143,11 @@ def seed(work: Path, machine: Machine) -> None:
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         if (
             not decision_notes.product_enabled(db)
-            or demo_profiles.identity(db) != "demo-ren"
+            or demo_profiles.identity(db) not in demo_profiles.PRODUCT_PROFILES
         ):
-            raise ValueError("Media samples require the fictional Ren product profile.")
+            raise ValueError(
+                "Media samples require an isolated fictional product profile."
+            )
 
     # Initialize both schemas before the single transaction that publishes all
     # three chats and the seed marker. Storage uses real elapsed time, not the

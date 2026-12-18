@@ -59,7 +59,12 @@ export interface Services {
   waiting: WaitingMessages
 }
 
-export const PrivateDoor = createContext<{ start: () => void; ended: boolean } | null>(null)
+export const PrivateDoor = createContext<{
+  start: () => void
+  ended: boolean
+  /** Today's composer checks for a draft locally. No message passes to the sidebar. */
+  beforeStart: React.RefObject<(() => boolean) | null>
+} | null>(null)
 export const ServicesContext = createContext<Services | null>(null)
 
 export function useServices(): Services {

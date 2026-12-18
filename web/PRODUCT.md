@@ -99,7 +99,9 @@ permissions. Your chats and Knowledge stay.
 
 ### Private conversations
 
-On Today, use the lock **before** typing, uploading or recording. A private
+On Today, choose **Private chat** above Apps in the sidebar before typing,
+uploading or recording. On a phone, open **Chats** first. Sample profiles
+hide this option. A private
 conversation starts with Knowledge off. **Use my Knowledge** permits lookups
 for this session. Turning it off stops future lookups. End the conversation to
 discard previously retrieved context. Search and reminder shortcuts prepare

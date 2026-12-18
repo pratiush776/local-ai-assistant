@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import { flushSync } from 'react-dom'
 import { Outlet, useLocation } from 'react-router'
 import { createApi } from '../core/api'
@@ -12,7 +12,7 @@ import { LocalPictures } from '../core/tray'
 import { Voice } from '../core/voice'
 import { WaitingMessages } from '../core/waiting'
 import {
-  PrivateDoor, ServicesContext, threadQuery, useAwayFollower, useServices, useVoiceFollowsFeatures,
+  PrivateDoor, ServicesContext, statusQuery, threadQuery, useAwayFollower, useServices, useVoiceFollowsFeatures,
   voiceQuery, type Services, type ShellContext,
 } from '../services'
 import { LockIcon } from './Icons'
@@ -68,6 +68,11 @@ export function PrivateGate({ children }: { children: ReactNode }) {
   const { key } = useLocation()
   const [phase, setPhase] = useState<keyof typeof states | 'active' | 'today'>('today')
   const [ended, setEnded] = useState(false)
+  const beforeStart = useRef<(() => boolean) | null>(null)
+  // Wait for a confirmed regular profile before exposing any entry point.
+  const status = useQuery({ ...statusQuery(api), enabled: phase === 'today' })
+  const eligible = status.isSuccess && status.data && !status.data.demo_at &&
+    !status.data.decision_chat && !status.data.initiative_chat
   const [profile, setProfile] = useState<ReturnType<typeof privateProfile> | null>(null)
   const visit = useRef({ id: 0, active: null as typeof profile })
   const [page, setPage] = useState(key)
@@ -105,7 +110,8 @@ export function PrivateGate({ children }: { children: ReactNode }) {
   }, [regular])
 
   function start() {
-    if (visit.current.active || phase === 'opening') return
+    if (!eligible || visit.current.active || phase === 'opening') return
+    if (phase === 'today' && !beforeStart.current?.()) return
     const id = ++visit.current.id
     handsFree.stop()
     voice.discard()
@@ -167,7 +173,7 @@ export function PrivateGate({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => setEnded(false), 4200)
     return () => clearTimeout(timer)
   }, [ended])
-  if (phase === 'today') return <PrivateDoor value={{ start, ended }}>{children}</PrivateDoor>
+  if (phase === 'today') return <PrivateDoor value={eligible ? { start, ended, beforeStart } : null}>{children}</PrivateDoor>
   if (phase === 'active' && profile) return (
     <ServicesContext value={profile.services}>
       <QueryClientProvider client={profile.client}>
@@ -184,7 +190,7 @@ export function PrivateGate({ children }: { children: ReactNode }) {
           <button type="button" onClick={() => finish(false)} className="min-h-11 cursor-pointer rounded-full bg-paper px-4">
             Back to Today
           </button>
-          {phase !== 'opening' && (
+          {eligible && phase !== 'opening' && (
             <button type="button" onClick={start} className="min-h-11 cursor-pointer rounded-full bg-ink px-4 text-paper">
               Start private chat
             </button>

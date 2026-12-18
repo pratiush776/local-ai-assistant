@@ -13,7 +13,11 @@ PACKS = {
     "demo-jules": Path(__file__).with_name("jules.json"),
     "demo-tavi": Path(__file__).with_name("tavi.json"),
     "demo-ren": Path(__file__).with_name("ren.json"),
+    "demo-maya": Path(__file__).with_name("maya.json"),
 }
+
+
+PRODUCT_PROFILES = frozenset({"demo-ren", "demo-maya"})
 
 
 def identity(db) -> str | None:
@@ -56,3 +60,68 @@ def section(key: str, name: str) -> dict:
     if data["morning"]["profile"]["id"] != key:
         raise ValueError("Mismatched fictional profile.")
     return data[name]
+
+
+def seed_chat(db):
+    """Publish one completed sample conversation in the first setup transaction.
+
+    The chat is the only copy of the commitment available to Today. Deleting
+    it removes the project. Its replies never enter the memory harvest.
+    """
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from assistant.conversations import record
+
+    from . import decision_notes
+
+    if (
+        not db.in_transaction
+        or identity(db) != "demo-maya"
+        or not decision_notes.product_enabled(db)
+        or decision_notes._exists(db, "today_preparation")
+    ):
+        raise ValueError("Use a new, disconnected Maya profile.")
+    chat = section("demo-maya", "chat")
+    thread = uuid4().hex[:12]
+    start = datetime.now(UTC) - timedelta(days=1)
+    end = start + timedelta(minutes=len(chat["turns"]))
+    db.execute(
+        """INSERT INTO conversations
+        (thread_id,title,status,pinned,created_at,last_message_at,retired_at,extracted_at)
+        VALUES(?,?,'retired',1,?,?,?,?)""",
+        (
+            thread,
+            chat["title"],
+            start.isoformat(),
+            end.isoformat(),
+            end.isoformat(),
+            end.isoformat(),
+        ),
+    )
+    for index, item in enumerate(chat["turns"]):
+        turn = record.new_turn_id()
+        at = start + timedelta(minutes=index)
+        record._insert(
+            db,
+            thread,
+            turn,
+            record.USER,
+            {"text": item["user"], "surface": "web"},
+            at.isoformat(),
+        )
+        record._insert(
+            db,
+            thread,
+            turn,
+            record.ASSISTANT,
+            {
+                "text": item["reply"],
+                "requests": [],
+                "stop_reason": "stop",
+                "tokens_read": None,
+                "tokens_written": None,
+                "interrupted_after": None,
+            },
+            (at + timedelta(minutes=1)).isoformat(),
+        )

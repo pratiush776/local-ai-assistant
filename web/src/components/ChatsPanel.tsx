@@ -1,8 +1,8 @@
-import { useId, useSyncExternalStore, type ReactNode } from 'react'
+import { useContext, useId, useSyncExternalStore, type ReactNode } from 'react'
 import { Link, useMatch } from 'react-router'
 import { chatTitle, type ChatGroup } from '../core/time'
 import type { ThreadSummary } from '../core/types'
-import { useAnswering, usePendingMessage } from '../services'
+import { PrivateDoor, useAnswering, usePendingMessage } from '../services'
 import { chooseExpanded, groupExpanded, subscribeGroups } from '../theme/chatGroups'
 import { choosePanel, CLOSE_CHATS_ID, handFocusTo, OPEN_CHATS_ID, ROW_HOVER } from '../theme/panel'
 import { AppsButton } from './AppsMenu'
@@ -27,6 +27,8 @@ interface Props {
 export function ChatsPanel({ variant, extra, onChoose }: Props) {
   const openId = useMatch('/c/:threadId')?.params.threadId
   const groups = useChatGroups()
+  const privacy = useContext(PrivateDoor)
+  const today = useMatch('/today')
   const sheet = variant === 'sheet'
   const rowSize = sheet ? 'min-h-12 text-message' : 'min-h-11 text-row'
 
@@ -62,15 +64,21 @@ export function ChatsPanel({ variant, extra, onChoose }: Props) {
       </div>
 
       <div className="mt-3 flex flex-col">
+        {today && privacy && (
+          <button
+            type="button"
+            aria-label="Start private chat"
+            className={`flex cursor-pointer items-center gap-2 rounded-row px-3 text-start font-medium hover:text-ink-muted ${ROW_HOVER} pointer-fine:active:bg-tint [&>svg]:size-4 ${rowSize}`}
+            onClick={() => {
+              onChoose?.()
+              privacy.start()
+            }}
+          >
+            <LockIcon />Private chat
+          </button>
+        )}
         <AppsButton size={rowSize} onChoose={onChoose} />
-      </div>
-
-      <div className="mt-1 flex items-center justify-between gap-2 pl-3">
-        <div className="flex items-center gap-2 text-meta text-ink-muted">
-          <LockIcon />
-          Chats on this Mac
-        </div>
-        <SettingsButton />
+        <SettingsButton size={rowSize} />
       </div>
     </nav>
   )
@@ -120,7 +128,7 @@ function PeriodSection({ group, openId, size, sheet, onChoose }: {
           </button>
         )}
       </h2>
-      <div id={listId} hidden={!expanded} className="relative ms-6 space-y-0.5 before:pointer-events-none before:absolute before:inset-y-2 before:-start-1 before:w-px before:bg-ink/10 empty:before:hidden">
+      <div id={listId} hidden={!expanded} className="ms-4 space-y-0.5">
         {expanded && threads.map((thread) => (
           <ChatRow
             key={thread.thread_id}

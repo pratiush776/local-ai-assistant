@@ -1,0 +1,76 @@
+{
+  "morning": {
+    "scenario": "maya-v1",
+    "fictional": true,
+    "time_zone": "America/New_York",
+    "local_date": "2026-12-16",
+    "profile": {"id":"demo-maya","preferred_name":"Maya","name_source":"intro"},
+    "messages":[
+      {"id":"intro","thread":"pilot","at":"2026-12-15T15:20:00","author":"owner","approved":true,"text":"I'm Maya. I'm helping Elm Clinic move appointments into a new calendar. Nina runs the front desk there."},
+      {"id":"visit","thread":"onsite","at":"2026-12-15T18:10:00","author":"owner","approved":true,"text":"We're showing the front desk how to reschedule a booking on Thursday. Sam says the meeting room has an older projector."},
+      {"id":"laptop","thread":"onsite","at":"2026-12-15T18:18:00","author":"owner","approved":true,"text":"I need to check the demo laptop for Thursday. The projector only takes HDMI."},
+      {"id":"swap","thread":"onsite","at":"2026-12-17T07:52:00","author":"owner","approved":true,"text":"Drop the demo laptop check. Sam already tested the computer in the meeting room. We can use that instead."}
+    ],
+    "spaces":[],
+    "knowledge":[],
+    "owner_approved_links":[],
+    "preferences":[],
+    "calendar":[
+      {"id":"pilot-call","title":"Elm Clinic pilot call","start":"2026-12-16T10:25:00","end":"2026-12-16T10:45:00","location":"Video call with Nina"},
+      {"id":"results","title":"Review import results with Sam","start":"2026-12-16T12:00:00","end":"2026-12-16T12:30:00","location":"Office, room 4B"},
+      {"id":"docs","title":"Write the front desk guide","start":"2026-12-16T14:00:00","end":"2026-12-16T15:00:00","location":"Office"},
+      {"id":"climbing","title":"Climbing with Alex","start":"2026-12-16T18:00:00","end":"2026-12-16T19:30:00","location":"Northside Climbing Gym"}
+    ],
+    "calendar_changes":[
+      {"event":"pilot-call","received":"2026-12-16T09:12:00","start":"2026-12-16T09:32:00","end":"2026-12-16T09:52:00"}
+    ],
+    "reminders":[
+      {"text":"Leave for the office","note":"Bring your badge and the HDMI adapter. Sam has a spare charger in room 4B.","due":"2026-12-16T11:35:00","done":false}
+    ],
+    "mail_available":false,
+    "mail":[],
+    "updates":[]
+  },
+  "week":{
+    "profile":"demo-maya",
+    "calendar":[
+      {"id":"front-desk","title":"Elm Clinic front desk training","start":"2026-12-17T11:15:00","end":"2026-12-17T12:00:00","location":"Elm Clinic, second floor"},
+      {"id":"notes","title":"Review staff feedback with Nina","start":"2026-12-17T15:00:00","end":"2026-12-17T15:30:00","location":"Video call"},
+      {"id":"review","title":"Pilot review with Elm Clinic","start":"2026-12-18T10:00:00","end":"2026-12-18T10:45:00","location":"Video call"},
+      {"id":"sunday","title":"Brunch with Alex","start":"2026-12-20T11:00:00","end":"2026-12-20T12:30:00","location":"Maple Street Cafe"},
+      {"id":"support","title":"Elm Clinic support hours","start":"2026-12-21T09:30:00","end":"2026-12-21T10:00:00","location":"Video call"},
+      {"id":"retro","title":"Pilot wrap-up with Sam","start":"2026-12-22T13:00:00","end":"2026-12-22T13:30:00","location":"Office, room 4B"}
+    ]
+  },
+  "personal":{
+    "discover_links":true,
+    "conversation":true,
+    "quiet_dates":[],
+    "events":[],
+    "goals":[],
+    "notes":[
+      {"id":"import-guide","series":"booking","space":"Import checklist","minutes":24,"available":"2026-12-15T14:08:00","approved":true,"text":"Test the appointment import for Elm Clinic. Start with a sample booking at 9 AM. Move it to 11 AM and check that only one booking appears. Cancel the booking and check that the slot reopens. Why it helps: Nina saw duplicate appointments after a time change."},
+      {"id":"pilot-notes","series":"requirements","space":"Elm Clinic","available":"2026-12-15T15:30:00","approved":true,"text":"Elm Clinic is trying a new appointment calendar. Nina, the front desk lead, wants a single entry after a booking moves. Thursday’s training uses fictional appointments."},
+      {"id":"room","series":"training","space":"Elm Clinic","available":"2026-12-15T16:25:00","approved":true,"text":"For Thursday’s session, meet Nina at the second floor reception desk at 11:15 AM. Sam will take questions while Maya walks the team through the sample calendar."},
+      {"id":"setup-guide","series":"equipment","space":"Demo setup","minutes":7,"available":"2026-12-15T18:14:00","approved":true,"text":"Check the demo laptop for Thursday. Connect the HDMI adapter to a monitor. Open the sample calendar and make sure a booking is legible from across the room. Why it helps: The projector at the clinic only accepts HDMI."}
+    ]
+  },
+  "projects":{
+    "discover_links":true,
+    "conversation":true,
+    "goals":[],
+    "notes":[]
+  },
+  "chat":{
+    "title":"Elm Clinic pilot",
+    "turns":[
+      {"user":"Nina at Elm Clinic moved a sample booking from 9 to 11 and both times stayed on the calendar. How can we tell if the importer created a duplicate?","reply":"Check the booking ID on each entry. Two different IDs suggest the importer created a new booking. If the IDs match, refresh the calendar to rule out a stale view."},
+      {"user":"I promised to test the appointment import for Elm Clinic.","reply":"Use one fictional booking. Add it at 9 AM, move it to 11 AM, then cancel it. After each change, check the front desk view. The last step should free up the 11 AM slot."}
+    ]
+  },
+  "inbox":[
+    {"id":"pilot-question","sender":"Nina Park <nina@elm.example.invalid>","subject":"Duplicate bookings after a time change","body":"Hi Maya,\n\nWhen I moved a sample booking from 9 to 11, both times stayed on the calendar. Could we walk through that on our call today? I’d love to show the team how it works at training tomorrow.\n\nNina","read":false},
+    {"id":"demo-equipment","sender":"Sam Lee <sam@example.invalid>","subject":"Thursday’s projector at Elm Clinic","body":"Hey Maya,\n\nThe projector takes HDMI. Can you bring the adapter when we meet in 4B at noon? I have a spare charger here. I’ll take questions at the clinic tomorrow so you can drive the demo.\n\nSam","read":true,"starred":true},
+    {"id":"climbing","sender":"Alex Kim <alex@example.invalid>","subject":"Climbing on Wednesday","body":"See you at Northside at 6 on Wednesday. I have an extra guest pass, so just bring your shoes.\n\nAlex","read":true}
+  ]
+}

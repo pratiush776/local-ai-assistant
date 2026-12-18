@@ -221,7 +221,7 @@ test('hands-free ends, its microphone closed, when voice is switched off', async
 
   await page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: 'Settings' }).click()
   const settings = page.getByRole('dialog', { name: 'Settings' })
-  const toggle = settings.getByRole('switch', { name: 'Voice', exact: true })
+  const toggle = settings.getByRole('switch', { name: 'Voice chat', exact: true })
   await settings.getByRole('button', { name: 'Voice', exact: true }).click()
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-checked', 'false')

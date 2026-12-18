@@ -69,7 +69,7 @@ function StorageOverview({ usage, demo }: { usage: Usage; demo: boolean }) {
   const keptCount = usage.kept.length
   return (
     <div className="@container flex min-w-0 flex-col gap-5 tabular-nums">
-      <div className="rounded-card bg-paper p-3.5 @min-[24rem]:p-4">
+      <div className="rounded-card bg-bone p-3.5 @min-[24rem]:p-4">
         <div className="flex flex-wrap items-baseline justify-between gap-x-2">
           <h4 className={heading}>Chat media on this Mac</h4>
           <strong className="text-message font-semibold">{bytes(usage.media_bytes)}</strong>
@@ -90,7 +90,7 @@ function StorageOverview({ usage, demo }: { usage: Usage; demo: boolean }) {
           ))}
         </dl>
         {!usage.media_bytes && <p className="mt-3 border-t border-rule pt-3 text-meta text-ink-muted">
-          No media in your chats yet. Pictures and videos from regular chats will appear here.
+          No media in your chats yet.
         </p>}
       </div>
       {usage.low_space && <p role="status" className="text-meta text-danger">
@@ -101,7 +101,7 @@ function StorageOverview({ usage, demo }: { usage: Usage; demo: boolean }) {
           <h4 className={heading}>By conversation</h4>
           {chats.length > 1 && <span className="text-meta text-ink-muted">Largest first</span>}
         </div>
-        {chats.length === 0 && <p className="mt-2 text-meta text-ink-muted">No conversations on this profile.</p>}
+        {chats.length === 0 && <p className="mt-2 text-meta text-ink-muted">No conversations yet.</p>}
         <div className="flex flex-col divide-y divide-rule">
           {chats.map(chat => {
             const title = chat.title || 'Untitled chat'
@@ -116,7 +116,7 @@ function StorageOverview({ usage, demo }: { usage: Usage; demo: boolean }) {
                   {latest ? (
                     <MediaThumb compact file={latest} files={chat.files} url={f => api.attachmentUrl(chat.thread_id, f.id)} />
                   ) : (
-                    <span className="grid aspect-8/5 place-items-center rounded-[0.625rem] bg-paper text-ink-muted">
+                    <span className="grid aspect-8/5 place-items-center rounded-[0.625rem] bg-bone text-ink-muted">
                       <svg aria-hidden="true" className="size-4.5" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M5 14H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H9l-4 3zM5.5 7h7M5.5 10h4" />
                       </svg>
@@ -135,7 +135,7 @@ function StorageOverview({ usage, demo }: { usage: Usage; demo: boolean }) {
             )
           })}
         </div>
-        {!!keptCount && <button type="button" className="mt-2 flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-row bg-paper px-3 text-row hover:bg-paper/70" onClick={event => {
+        {!!keptCount && <button type="button" className="mt-2 flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-row bg-bone px-3 text-row hover:bg-bone/70" onClick={event => {
           origin.current = event.currentTarget
           setOpened({ title: 'Kept files' })
         }}>
@@ -145,9 +145,10 @@ function StorageOverview({ usage, demo }: { usage: Usage; demo: boolean }) {
         </button>}
       </div>
       <p className="text-meta leading-relaxed text-ink-muted">
-        After 30 idle days, unpinned chats and their files expire once memory processing succeeds.
-        Saved memories and files marked Keep stay.
-        {demo && <span className="mt-1 block font-medium">In the demo, kept files last only for this session.</span>}
+        {demo ? 'Chats and kept files last for this demo session.' : <>
+          Unpinned chats and their files expire after 30 idle days once memory processing finishes.
+          Saved memories and kept files stay.
+        </>}
       </p>
       <details className="group border-t border-rule pt-1 text-meta">
         <summary className="flex min-h-11 cursor-pointer flex-wrap items-center justify-between gap-x-2 rounded-row py-1.5 hover:text-ink-muted">
@@ -157,7 +158,7 @@ function StorageOverview({ usage, demo }: { usage: Usage; demo: boolean }) {
             <span className="rotate-90 group-open:-rotate-90"><ChevronRightIcon /></span>
           </span>
         </summary>
-        <dl className="grid gap-2 rounded-card bg-paper p-3.5">
+        <dl className="grid gap-2 rounded-card bg-bone p-3.5">
           {other.map(([name, value]) => (
             <div className="flex justify-between gap-2" key={name}>
               <dt className="text-ink-muted">{name}</dt>

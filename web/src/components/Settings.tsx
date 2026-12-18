@@ -56,34 +56,13 @@ import { StorageSection } from './Storage'
 
 /** The sections, in the order the dialog lists them. */
 const SECTIONS = [
-  {
-    id: 'appearance',
-    title: 'Appearance',
-    description: 'How Splash looks on this device.',
-  },
-  {
-    id: 'model',
-    title: 'Model',
-    description: 'The model that answers you, and writes your memories in the background.',
-  },
-  {
-    id: 'voice',
-    title: 'Voice',
-    description: 'How Splash listens and speaks.',
-  },
-  {
-    id: 'pictures',
-    title: 'Pictures',
-    description: 'How Splash creates and edits pictures.',
-  },
-  {
-    id: 'connections',
-    title: 'Connections',
-    description: 'The services Splash reads for you.',
-  },
-  { id: 'today', title: 'Today', description: 'How Splash prepares suggestions for your day.' },
-  { id: 'storage', title: 'Storage', description: '' },
-  { id: 'about', title: 'About', description: 'This copy of Splash.' },
+  { id: 'general', title: 'General', icon: 'M3 6h6m4 0h4M3 14h3m4 0h7M9 6a2 2 0 1 0 4 0 2 2 0 0 0-4 0M6 14a2 2 0 1 0 4 0 2 2 0 0 0-4 0' },
+  { id: 'today', title: 'Today', icon: 'M7 3v3m6-3v3M3 8h14M5 4.5h10a2 2 0 0 1 2 2V15a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2ZM7 12h1' },
+  { id: 'voice', title: 'Voice', icon: 'M3 9v2m3.5-5v8M10 3v14m3.5-10v6M17 9v2' },
+  { id: 'pictures', title: 'Pictures', icon: 'M5 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 14l4-4 3 3 2-2 5 5M12 7h.5' },
+  { id: 'connections', title: 'Connections', icon: 'M8 12l4-4m-6 1-2 2a3.5 3.5 0 0 0 5 5l2-2m-2-8 2-2a3.5 3.5 0 0 1 5 5l-2 2' },
+  { id: 'storage', title: 'Storage', icon: 'M3 12l2-7a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1l2 7M5 11h10a2 2 0 0 1 2 2v1a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-1a2 2 0 0 1 2-2ZM6 13.5h1' },
+  { id: 'about', title: 'About', icon: 'M10 17.5a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15ZM10 9v4m0-7v.25' },
 ] as const
 
 export type SectionId = (typeof SECTIONS)[number]['id']
@@ -99,16 +78,17 @@ const button =
  * The Settings button of the chats panel's foot, and the dialog it opens. Escape, the
  * close button or a press outside closes it, and focus goes back to the button.
  */
-export function SettingsButton() {
+export function SettingsButton({ size }: { size?: string }) {
   return (
     <Dialog.Root>
       <Dialog.Trigger
         aria-label="Settings"
-        className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink"
+        className={size ? `flex cursor-pointer items-center gap-2 rounded-row px-3 text-start font-medium hover:text-ink-muted ${ROW_HOVER} pointer-fine:active:bg-tint ${size}`
+          : 'flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink'}
       >
-        <SettingsIcon />
+        <SettingsIcon />{size && <span>Settings</span>}
       </Dialog.Trigger>
-      <SettingsPopup first="appearance" />
+      <SettingsPopup first="general" />
     </Dialog.Root>
   )
 }
@@ -120,7 +100,7 @@ export function SettingsButton() {
 export function SettingsDoor() {
   return (
     <Dialog.Root handle={SETTINGS_DOOR}>
-      {({ payload }) => <SettingsPopup first={payload ?? 'appearance'} />}
+      {({ payload }) => <SettingsPopup first={payload ?? 'general'} />}
     </Dialog.Root>
   )
 }
@@ -149,21 +129,10 @@ function SettingsPopup({ first }: { first: SectionId }) {
           forceRender
           className="fixed inset-0 bg-bone/80 transition-opacity duration-(--motion-base) ease-out data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:opacity-0"
         />
-        {/* Drawn and moved as the delete dialog is; wider, and of a fixed height, where the
-            section list sits beside the section. */}
         <Dialog.Popup
           initialFocus={() => first === 'storage' ? document.getElementById('settings-storage') : true}
-          className={`fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-2rem)] w-[min(26rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-5 overflow-y-auto rounded-panel border border-rule bg-paper p-6 text-ink transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:scale-96 data-starting-style:opacity-0 min-[40em]:h-[min(44rem,100dvh-2rem)] min-[40em]:w-[min(54rem,100%-2rem)] min-[40em]:overflow-hidden`}
+          className="fixed top-1/2 left-1/2 max-h-[calc(100dvh-2rem)] w-[min(27rem,100%-1.5rem)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-panel border border-rule bg-paper text-ink transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:scale-96 data-starting-style:opacity-0 min-[40em]:grid min-[40em]:h-[min(37rem,100dvh-2rem)] min-[40em]:w-[min(52rem,100%-2rem)] min-[40em]:grid-cols-[13rem_minmax(0,1fr)] min-[40em]:overflow-hidden"
         >
-          <div className="-mt-2 -mr-2 flex items-center justify-between gap-3">
-            <Dialog.Title className="font-display text-panel-title">Settings</Dialog.Title>
-            <Dialog.Close
-              aria-label="Close"
-              className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink"
-            >
-              <CloseIcon />
-            </Dialog.Close>
-          </div>
           <SettingsBody first={first} />
         </Dialog.Popup>
       </Dialog.Portal>
@@ -177,69 +146,68 @@ function SettingsPopup({ first }: { first: SectionId }) {
  * list, or scrolled to on the one page.
  */
 function SettingsBody({ first }: { first: SectionId }) {
+  const { api } = useServices()
+  const { data: status } = useQuery(statusQuery(api))
+  const demo = !!status?.demo_at
   const [shown, setShown] = useState<SectionId>(first)
   const content = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (first !== SECTIONS[0].id) document.getElementById(`settings-${first}`)?.scrollIntoView({ block: 'start' })
+    if (first !== 'general') document.getElementById(`settings-${first}`)?.scrollIntoView({ block: 'start' })
   }, [first])
   const sections: Record<SectionId, ReactNode> = {
-    appearance: <AppearanceSection />,
-    model: <ModelSection />,
+    general: <><AppearanceSection /><ModelSection /></>,
+    today: <TodaySection demo={demo} />,
     voice: <VoiceSection />,
     pictures: <PicturesSection />,
-    connections: <ConnectionsSection />,
-    today: <TodaySection />,
+    connections: demo ? <p className="text-row text-ink-muted">This inbox uses sample mail.</p> : <ConnectionsSection />,
     storage: <StorageSection selected={shown === 'storage'} />,
     about: <AboutSection />,
   }
+  // A sample profile has no accounts to connect or disconnect.
+  const available = SECTIONS.filter(({ id }) => id !== 'connections' || !demo || shown === id)
 
   return (
-    <div
-      className={`flex flex-col gap-8 min-[40em]:grid min-[40em]:min-h-0 min-[40em]:flex-1 min-[40em]:grid-cols-[10rem_minmax(0,1fr)] min-[40em]:gap-6`}
-    >
-      <nav aria-label="Settings sections" className={`hidden min-h-0 flex-col gap-0.5 overflow-y-auto min-[40em]:flex`}>
-        {SECTIONS.map((section) => (
-          <button
-            key={section.id}
-            type="button"
-            aria-current={shown === section.id ? 'true' : undefined}
-            onClick={() => {
-              setShown(section.id)
-              content.current?.scrollTo({ top: 0 })
-            }}
-            className={`flex min-h-11 cursor-pointer items-center rounded-row px-3 text-start text-row ${
-              shown === section.id ? 'bg-tint font-semibold' : `font-medium ${ROW_HOVER}`
-            }`}
+    <>
+      <div className="sticky top-0 z-10 flex items-center justify-between bg-paper px-5 py-3 min-[40em]:static min-[40em]:block min-[40em]:min-h-0 min-[40em]:overflow-y-auto min-[40em]:bg-bone min-[40em]:px-3 min-[40em]:py-5">
+        <Dialog.Title className="font-display text-panel-title min-[40em]:mb-3 min-[40em]:px-3 min-[40em]:py-1">Settings</Dialog.Title>
+        <Dialog.Close
+          aria-label="Close"
+          className="z-10 -me-2 flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted hover:bg-tint hover:text-ink min-[40em]:absolute min-[40em]:top-3.5 min-[40em]:right-6 min-[40em]:bg-paper"
+        >
+          <CloseIcon />
+        </Dialog.Close>
+        <nav aria-label="Settings sections" className="hidden flex-col gap-0.5 min-[40em]:flex">
+          {available.map(section => (
+            <button key={section.id} type="button"
+              aria-current={shown === section.id ? 'true' : undefined}
+              onClick={() => {
+                setShown(section.id)
+                content.current?.scrollTo({ top: 0 })
+              }}
+              className={`flex min-h-11 cursor-pointer items-center gap-2.5 rounded-row px-3 text-start text-row transition-colors duration-(--motion-fast) ${section.id === 'storage' ? 'mt-3' : ''} ${
+                shown === section.id ? 'bg-paper font-semibold' : 'font-medium text-ink-muted hover:bg-paper/55 hover:text-ink'
+              }`}
+            >
+              <svg aria-hidden="true" className="size-4.5 shrink-0" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d={section.icon} /></svg>
+              {section.title}
+            </button>
+          ))}
+        </nav>
+      </div>
+      <div ref={content} className="min-w-0 divide-y divide-rule px-5 pb-6 min-[40em]:min-h-0 min-[40em]:divide-y-0 min-[40em]:overflow-y-auto min-[40em]:px-7">
+        {available.map(section => (
+          <section key={section.id} aria-labelledby={`settings-${section.id}`}
+            className={`-mx-2 flex scroll-mt-16 flex-col gap-4 px-2 py-6 first:pt-2 min-[40em]:py-0 min-[40em]:first:pt-0 ${shown === section.id ? '' : 'min-[40em]:hidden'}`}
           >
-            {section.title}
-          </button>
-        ))}
-      </nav>
-      {/* Scrolled on its own beside the list, so it clips what it holds: it reaches further
-          out, and is padded back, by 0.75rem each side for the rows that reach out as far
-          (`rows`) and the focus rings at its sides, and by 0.375rem at the end, past where a
-          focus ring reaches at the smallest root size. */}
-      <div
-        ref={content}
-        className={`flex flex-col gap-8 min-[40em]:-mx-3 min-[40em]:-mb-1.5 min-[40em]:min-h-0 min-[40em]:overflow-y-auto min-[40em]:px-3 min-[40em]:pb-1.5`}
-      >
-        {SECTIONS.map((section) => (
-          <section
-            key={section.id}
-            aria-labelledby={`settings-${section.id}`}
-            className={`flex flex-col gap-3 ${section.id === 'storage' ? '-mx-3 rounded-panel bg-bone px-4 py-5 min-[40em]:p-6' : ''} ${shown === section.id ? '' : 'min-[40em]:hidden'}`}
-          >
-            <div className="flex flex-col gap-1">
-              <h3 tabIndex={section.id === 'storage' ? -1 : undefined} id={`settings-${section.id}`} className={section.id === 'storage' ? 'scroll-mt-7 font-display text-[1.5rem] font-bold tracking-tight' : 'font-display text-title'}>
-                {section.title}
-              </h3>
-              {section.description && <p className="text-meta text-ink-muted">{section.description}</p>}
-            </div>
+            <h3 tabIndex={section.id === 'storage' ? -1 : undefined} id={`settings-${section.id}`}
+              className="scroll-mt-20 font-display text-title min-[40em]:sticky min-[40em]:top-0 min-[40em]:z-1 min-[40em]:-mb-3 min-[40em]:bg-paper min-[40em]:pt-6 min-[40em]:pe-11 min-[40em]:pb-3 min-[40em]:text-panel-title">
+              {section.title}
+            </h3>
             {sections[section.id]}
           </section>
         ))}
       </div>
-    </div>
+    </>
   )
 }
 
@@ -314,21 +282,14 @@ function AppearanceSection() {
 // ---------- Model ----------
 
 const MODEL_LINES = {
-  busy: 'Wait for the answer to finish, or stop it, then switch.',
+  busy: 'Finish or stop the current reply before switching models.',
   failed: "Couldn't switch models.",
 }
-const UNREACHABLE = "Can't reach the model server."
+const UNREACHABLE = 'The local model is unavailable.'
 
-/**
- * "4.4B · 3.5 GB · ": the parameters, the size on disk in GB with one decimal and "can't
- * use tools", those known, each ending in the dot that leads to the model's own name.
- */
 function modelDetails(model: ModelInfo): string {
   const size = model.size_bytes === null ? null : `${(model.size_bytes / 1e9).toFixed(1)} GB`
-  return [model.parameters, size, model.tools ? null : "can't use tools"]
-    .filter((part) => part !== null)
-    .map((part) => `${part} · `)
-    .join('')
+  return [model.parameters, size, model.tools ? null : 'Tools unavailable'].filter(Boolean).join(' · ')
 }
 
 /**
@@ -383,7 +344,11 @@ function ModelSection() {
   const unreachable = models.isError || status?.model === 'unreachable'
 
   return (
-    <>
+    <div className="grid gap-3 border-t border-rule pt-5">
+      <div>
+        <h4 id="settings-model" className="text-row font-semibold">Model</h4>
+        <p className="mt-0.5 text-meta text-ink-muted">Used for chat and saved memories.</p>
+      </div>
       {models.data && (
         <RadioGroup
           aria-labelledby="settings-model"
@@ -403,17 +368,14 @@ function ModelSection() {
                 )
               }
             >
-              <span className="text-row font-medium wrap-break-word">{model.label}</span>
-              <span className="text-meta text-ink-muted">
-                {modelDetails(model)}
-                <span className="wrap-anywhere">{model.name}</span>
-              </span>
+              <span title={model.name} className="text-row font-medium wrap-anywhere">{model.label}</span>
+              {modelDetails(model) && <span className="text-meta text-ink-muted">{modelDetails(model)}</span>}
             </RadioRow>
           ))}
         </RadioGroup>
       )}
       {(line || unreachable) && <Problem>{line ? MODEL_LINES[line] : UNREACHABLE}</Problem>}
-    </>
+    </div>
   )
 }
 
@@ -428,9 +390,9 @@ const REPLIES = SPOKEN_REPLIES.map((value) => ({ value, label: REPLY_LABELS[valu
 
 const MICROPHONE: Record<PermissionState | 'unknown', string> = {
   granted: 'Allowed',
-  denied: "Blocked: allow it for this page in the browser's settings",
-  prompt: 'Not asked yet: hold the microphone button once',
-  unknown: 'Not asked yet: hold the microphone button once',
+  denied: 'Blocked. Check microphone permissions.',
+  prompt: 'Hold the mic to allow access.',
+  unknown: 'Hold the mic to allow access.',
 }
 
 /** Pace "Normal" is the voice's own (`null`); the menu names it with a word of its own. */
@@ -499,16 +461,16 @@ function VoiceSection() {
       <div className="flex flex-col gap-1">
         <SwitchRow
           id="settings-voice-switch"
-          label="Voice"
+          label="Voice chat"
           line={
             !installed ? (
               NOT_SET_UP
             ) : state === 'loading' ? (
               <Loading />
             ) : state === 'away' ? (
-              'Away during a video'
+              'Paused while creating video'
             ) : (
-              'Splash listens and speaks, on this Mac.'
+              'Speech is processed on this Mac.'
             )
           }
           checked={installed && on}
@@ -675,7 +637,7 @@ function Choice({
       <Menu.Root>
         <Menu.Trigger
           aria-labelledby={`${id} ${id}-value`}
-          className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-full bg-tint ps-4 pe-3.5 text-row font-semibold text-ink"
+          className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-row bg-tint ps-3 pe-2.5 text-row font-medium text-ink hover:bg-rule/60"
         >
           <span id={`${id}-value`} className="truncate">
             {shown}
@@ -734,9 +696,9 @@ function Microphone() {
     }
   }, [])
   return (
-    <div className="flex flex-col gap-1">
-      <h4 className="text-row font-semibold">Microphone</h4>
-      <p className="text-message">{state === null ? '' : MICROPHONE[state]}</p>
+    <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-t border-rule pt-3">
+      <h4 className="text-row font-medium">Microphone</h4>
+      <p className="text-meta text-ink-muted">{state === null ? '' : MICROPHONE[state]}</p>
     </div>
   )
 }
@@ -753,13 +715,13 @@ function PicturesSection() {
   if (!features) return null
   const { installed, on, generation, editing } = features.pictures
   const capability = generation === false
-    ? 'Edit existing pictures on this Mac. Creating new pictures is unavailable.'
+    ? 'Edit existing pictures only.'
     : 'Create and edit pictures on this Mac.'
   return (
     <div className="flex flex-col gap-1">
       <SwitchRow
         id="settings-pictures-switch"
-        label="Pictures"
+        label="Picture tools"
         line={installed ? capability : NOT_SET_UP}
         checked={installed && on}
         disabled={!installed}
@@ -775,41 +737,24 @@ function PicturesSection() {
             choices={[{ value: 'normal', label: 'Normal' }, { value: 'quick', label: 'Quick' }]}
             onChoose={value => void save({ picture_quality: value === 'quick' ? 'quick' : 'normal' })}
           />
-          <p className="text-meta leading-relaxed text-ink-muted">
-            Quick creates faster drafts. Ask for Normal or Quick in chat to override this choice. Splash chooses edit settings automatically.
-          </p>
+          <p className="mt-1 text-meta text-ink-muted">Quick makes faster drafts.</p>
           {failed && <Problem>Couldn’t save that quality.</Problem>}
         </div>
       )}
-      {installed && editing !== undefined && (
-        <p className="max-w-prose text-meta leading-relaxed text-ink-muted">
-          {editing
-            ? 'Attach a photo and describe a change, or choose Edit on a picture in chat. Each edit makes a copy.'
-            : 'You can make basic edits like rotating a picture. To change the scene or remove objects, set up the image editing model.'}
-        </p>
+      {installed && editing === false && (
+        <p className="text-meta text-ink-muted">Only basic edits like rotation are available.</p>
       )}
       {features.video?.installed && (
-        <p className="max-w-prose text-meta leading-relaxed text-ink-muted">
-          Choose Animate on one picture and describe the motion. Video also works when Pictures is off.
-        </p>
+        <div className="mt-3 grid gap-1 border-t border-rule pt-4">
+          <h4 className="text-row font-medium">Video</h4>
+          <p className="text-meta text-ink-muted">Chat and voice pause while a clip renders.</p>
+        </div>
       )}
     </div>
   )
 }
 
 // ---------- Connections ----------
-
-/** The Terminal command that gives a server its first sign-in, run once in Splash's folder. */
-function Terminal({ name }: { name: string }) {
-  return (
-    <p className="text-meta text-ink-muted">
-      One-time setup in Terminal:{' '}
-      <code className="rounded-tail border border-rule px-1.5 wrap-anywhere text-ink">
-        uv run connections login {name}
-      </code>
-    </p>
-  )
-}
 
 /**
  * Each connection of this copy, its state and its actions. While a sign-in runs the list is
@@ -857,10 +802,7 @@ function ConnectionsSection() {
   if (!connections) return null
   if (connections.length === 0) {
     return (
-      <div className="flex flex-col gap-1">
-        <p className="text-message">No connections are set up in this copy of Splash.</p>
-        <Terminal name="gmail" />
-      </div>
+      <p className="text-row text-ink-muted">No accounts connected.</p>
     )
   }
   return (
@@ -1161,41 +1103,44 @@ function AboutSection() {
   const { data: about } = useQuery({
     queryKey: ['about'],
     queryFn: api.about,
+    enabled: !!status && !status.demo_at,
     staleTime: Infinity,
   })
+  const demo = !!status?.demo_at
   const facts: [string, string | undefined][] = [
-    ['Version', status?.version],
     ['Model', models && status && `${modelLabel(models)} · ${MODEL_STATE[status.model]}`],
     ['Voice', features && voiceFact(features.voice)],
     ['Pictures', features && picturesFact(features.pictures)],
-    ['Data', about?.data_folder],
   ]
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-0.5">
-        {status?.demo_at ? <>
-          <p className="text-row font-medium">You’re using a temporary demo profile.</p>
-          <p className="text-meta text-ink-muted">
-            The example data is fictional. Your chats and changes last for this session.
-            No personal accounts are connected. Web searches send terms to a search provider.
-            Opening a web page contacts that site.
-          </p>
-        </> : <>
-          <p className="text-row font-medium">Your chat history is stored on this Mac.</p>
-          <p className="text-meta text-ink-muted">
-            Splash sends web search terms to a search provider. Opening a web page contacts that site.
-            When Gmail is connected, Splash communicates with Google to read and update mail.
-          </p>
-        </>}
+    <div className="grid gap-5">
+      <div className="flex items-center gap-3">
+        <img src="/icon.svg" className="size-14 rounded-row" alt="" />
+        <div>
+          <p className="font-display text-wordmark">Splash</p>
+          <p className="text-meta text-ink-muted">Version {status?.version ?? '…'}</p>
+        </div>
       </div>
-      <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-2">
+      <dl className="divide-y divide-rule border-y border-rule text-row">
         {facts.map(([label, value]) => (
-          <div key={label} className="contents">
-            <dt className="text-meta text-ink-muted">{label}</dt>
-            <dd className="text-message wrap-anywhere">{value ?? '…'}</dd>
+          <div key={label} className="flex min-h-11 items-center justify-between gap-3 py-2">
+            <dt className="font-medium">{label}</dt>
+            <dd className="text-end wrap-anywhere text-ink-muted">{value ?? '…'}</dd>
           </div>
         ))}
       </dl>
+      {status && <div className="grid gap-2 text-meta leading-relaxed text-ink-muted">
+        <p>{demo
+          ? 'This demo uses sample data. Chats and changes last for this session.'
+          : 'Chats are stored on this Mac. Connected Gmail accounts exchange mail with Google.'}</p>
+        <p>Web searches share your query with the search provider. Opening a page contacts the site.</p>
+        {!demo && about && <details>
+          <summary className="flex min-h-11 cursor-pointer items-center gap-1 font-medium text-ink">
+            Data folder <ChevronIcon />
+          </summary>
+          <p className="wrap-anywhere select-all">{about.data_folder}</p>
+        </details>}
+      </div>}
     </div>
   )
 }

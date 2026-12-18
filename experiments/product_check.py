@@ -1,4 +1,4 @@
-"""Exercise installed Splash engines in a *disposable* Ren demo on port 8094.
+"""Exercise installed Splash engines in a *disposable* demo on port 8094.
 
 Start .venv/bin/python -IBu experiments/splash_demo.py --port 8094 --no-open,
 then run .venv/bin/python -Iu experiments/product_check.py. Web checks make real
@@ -48,7 +48,7 @@ def check_profile(api):
         and (profile / ".splash-mira").is_file()
         and not (profile / "connections.json").exists()
         and not read(api, "connections")["connections"],
-        "Refusing to run outside an isolated Ren profile",
+        "Refusing to run outside an isolated sample profile",
     )
     require(not status["away"] and status["model"] == "ready", "Chat unavailable")
 

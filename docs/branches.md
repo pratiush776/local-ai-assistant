@@ -10,11 +10,13 @@ These are local conventions. No server rule enforces them. Keep development and 
 
 ## Show the demo on a Mac
 
-From the prepared demo checkout, start Ollama and double-click **Start Splash Demo.command**. It prepares a new fictional morning using the local model and opens [Today](http://127.0.0.1:8091/today) once the suggestions are ready. Leave Terminal open. Control-C stops this instance and discards its temporary data. The next launch starts at the beginning.
+For an interview on the configured Mac, open **Splash.app** in your Applications folder. It starts an isolated sample without Terminal. Closing the window keeps the session open. **Splash → Start Fresh** resets the sample after confirmation. Quitting discards the session. See [Mac packaging](../macos/README.md).
+
+For the browser version, start Ollama and double-click **Start Splash Demo.command**. It prepares a new fictional morning using the local model and opens [Today](http://127.0.0.1:8091/today) once the suggestions are ready. Leave Terminal open. Control-C stops this instance and discards its temporary data. The next launch starts at the beginning.
 
 1. From **Today**, send an ordinary greeting in the message box below the cards. Try a creative question or ask Splash what it knows about your day. The app uses its regular assistant with the selected local model.
-2. Choose **Today** in the sidebar. The conversation appears just below it. Open the longest gap and ask how much time it gives you. In Schedule, select the reminder to leave and ask what to bring. Check that the answer uses the note. Return to Today. Under **Progress checks**, open the question about sewing four felt stars and expand **Why I checked**. The information button beside the brief explains overnight Mail coverage. Use the message box to ask what fits before the next commitment, then ask why. The assistant can consult the same live Today data.
-3. Return to **Today** and advance the demo clock to 9:18 AM. An earlier delivery changes which activity fits. Ask again in chat. Open the app drawer from Splash or **Apps** and compare with Calendar. Use the Calendar title to switch directly to Reminders.
+2. Choose **Today** in the sidebar. The conversation appears just below it. Open the longest gap and ask how much time it gives you. In Schedule, select the reminder to leave and ask what to bring. Check that the answer uses the note. Return to Today. Under **Progress checks**, open the appointment import check and expand **Why I checked**. The source conversation is **Elm Clinic pilot**. Nina reported a duplicate booking when she moved an appointment from 9 AM to 11 AM. Use the message box to ask what fits before the next commitment, then ask why. The assistant can consult the same live Today data.
+3. Return to **Today** and advance the demo clock to 9:18 AM. The pilot call moves up to 9:32 AM. The seven-minute laptop check fits in the new opening. Ask again in chat. Open the app drawer from Splash or **Apps** and compare with Calendar. Use the Calendar title to switch directly to Reminders.
 4. Try adding a reminder ten minutes from now. Check its time and confirm it. Both Reminders and Today should reflect the change. Explore the sample inbox and search the approved notes in Knowledge. A draft always needs confirmation.
 5. In **Schedule**, open **Plan** beside the date. Preview and accept a work block, return to Today and check its effect on free time in Schedule and chat. A plan never books Calendar by itself.
 6. In **Settings**, switch on **Voice** and check **Pictures**. Try a voice preview and a public web search. Only approve a rendering job when ready for local GPU work. A video temporarily puts chat and speech away.
@@ -64,14 +66,15 @@ first frame with the generated still. Without `--render` it declines both.
 Run from a clean candidate after installing dependencies. Include extra checks for the specific changes.
 
 ```sh
-.venv/bin/python -m pytest -q tests/test_demo_launcher.py tests/test_demo_mail.py tests/test_product_knowledge.py tests/test_today_chat_context.py tests/test_api_app.py tests/test_ren_profile.py tests/test_conversation_intents.py tests/test_conversation_plan.py tests/test_initiative_chat.py tests/test_morning_api.py tests/test_today_api.py tests/test_product_day.py tests/test_storage_management.py tests/test_delete_leaves_nothing.py tests/test_private_chat.py tests/test_today_preparation.py tests/test_daily_projects.py tests/test_project_reader.py tests/test_project_research.py
+.venv/bin/python -m pytest -q tests/test_demo_launcher.py tests/test_maya_profile.py tests/test_demo_mail.py tests/test_product_knowledge.py tests/test_today_chat_context.py tests/test_api_app.py tests/test_ren_profile.py tests/test_conversation_intents.py tests/test_conversation_plan.py tests/test_initiative_chat.py tests/test_morning_api.py tests/test_today_api.py tests/test_product_day.py tests/test_storage_management.py tests/test_delete_leaves_nothing.py tests/test_private_chat.py tests/test_today_preparation.py tests/test_daily_projects.py tests/test_project_reader.py tests/test_project_research.py
 (cd web && npm run test -- tests/dayIsland.test.tsx tests/findingChat.test.tsx tests/morning.test.tsx tests/practicalToday.test.tsx tests/newChat.test.tsx tests/apps.test.tsx && npm run build)
 ```
 
-Check the live page as well. Ren starts at 8:48 AM with 97 minutes free, the 24-minute suggestion selected, a seven-minute alternative and no nudge. At 9:18 AM only 14 minutes remain and the seven-minute suggestion is selected.
+Check the live page as well. Maya starts at 8:48 AM with 97 minutes free, the 24-minute suggestion selected, a seven-minute alternative and no nudge. At 9:18 AM only 14 minutes remain and the seven-minute suggestion is selected.
 
-For private chat rehearsal, use fictional content. On Today, start private
-chat, enable and disable Knowledge, send a distinctive sample phrase and
+The demo hides the private chat entry. To rehearse it, use a disposable regular
+profile with fictional content. From Today choose **Private chat** in the sidebar,
+enable and disable Knowledge, send a distinctive sample phrase and
 check the URL and sidebar. Decline a web search before it contacts a provider.
 End the chat and confirm the sample phrase is absent from history and the
 profile. Repeat with a small attachment and refresh to check cleanup.

@@ -15,6 +15,8 @@ From the checkout (using its Python environment), build web/ first. Then run
     python experiments/mira_morning.py /tmp/new-tavi --persona tavi --local-project
     python experiments/mira_morning.py /tmp/new-ren --persona ren --local-project --prepare
     python experiments/mira_morning.py /tmp/new-ren --persona ren --local-project
+    python experiments/mira_morning.py /tmp/new-maya --persona maya --local-project --product --prepare
+    python experiments/mira_morning.py /tmp/new-maya --persona maya --local-project --product
 Preparation can use a different installed local model via --model. Serving the
 cached exercise is independent of that server. Stop with Control-C.
 """
@@ -101,7 +103,17 @@ def main():
     parser.add_argument("--model", help="installed local model to use for preparation")
     parser.add_argument(
         "--persona",
-        choices=("mira", "rowan", "nell", "imani", "sol", "jules", "tavi", "ren"),
+        choices=(
+            "mira",
+            "rowan",
+            "nell",
+            "imani",
+            "sol",
+            "jules",
+            "tavi",
+            "ren",
+            "maya",
+        ),
         default="mira",
         help="Choose a separate reviewed fictional week on a new profile.",
     )
@@ -158,8 +170,10 @@ def main():
     )
     parser.add_argument("--web", type=Path, default=ROOT / "web/dist")
     args = parser.parse_args()
-    if args.product and (args.persona != "ren" or not args.local_project):
-        parser.error("The product demo requires --persona ren --local-project.")
+    if args.product and (args.persona not in {"ren", "maya"} or not args.local_project):
+        parser.error(
+            "Use --persona maya or ren with --local-project for the product demo."
+        )
     args.discovery = args.discovery or args.persona != "mira"
     if args.local_project and not args.discovery:
         parser.error("Use --local-project with --discovery or a separate persona.")
@@ -187,6 +201,7 @@ def main():
     sys.path.insert(0, str(ROOT / "src"))
     from datetime import datetime
 
+    from assistant.conversations import store as conversations
     from assistant.today import (
         continuity,
         daily,
@@ -222,11 +237,14 @@ def main():
     def sample_preparation():
         # Seed only the offline inputs. The same worker reads ordinary
         # conversations and the sample evidence, including on resumed demos.
-        with daily.connect(db, write=True) as conn:
+        with conversations.connect(db) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             if daily.read(conn):
                 return
             if not decision_notes.product_enabled(conn):
                 raise ValueError("Expected the disconnected sample profile.")
+            if args.persona == "maya":
+                demo_profiles.seed_chat(conn)
             investigation.seed(conn, morning.sample_now(conn))
             daily.configure(conn, daily.Preferences(enabled=True, knowledge=True))
         daily.Worker(db, lambda: args.model).run()

@@ -43,6 +43,9 @@ def gmail(
         today = clock.today()
     # The demo's mail is all readable: no approval question is asked for it.
     args = ["-m", "gmail_double", "--mailbox", str(path), "--approval", "allowed"]
+    # The packaged interpreter must leave the signed bundle unchanged.
+    if Path(sys.executable).is_relative_to(SOURCE.parent / "runtime"):
+        args.insert(0, "-B")
     args += ["--anchor", clock.PERSONA_ANCHOR]
     if today is not None:
         args += ["--today", today]
