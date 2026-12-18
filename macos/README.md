@@ -17,7 +17,7 @@ The interview build opens Maya’s fictional workspace in a native macOS window.
 
 ### Sample session
 
-Open **Splash.app** and allow time for the local engines to load. For the first launch after a build, do this before presenting. Close the window to keep the session alive. Reopen from the Dock. **Splash → Start Fresh** discards sample changes after confirmation and reloads the original morning. **Quit Splash** stops this session and deletes its temporary data. Use only sample information. Web tools can make real requests. Files explicitly exported outside the sample survive a reset.
+Open **Splash Demo.app** and allow time for the local engines to load. For the first launch after a build, do this before presenting. Close the window to keep the session alive. Reopen from the Dock. **Splash → Start Fresh** discards sample changes after confirmation and reloads the original morning. **Quit Splash** stops this session and deletes its temporary data. Use only sample information. Web tools can make real requests. Files explicitly exported outside the sample survive a reset.
 
 - Open **Elm Clinic pilot** to see the customer's problem. A moved appointment appears twice. Check the import guide and pilot call in Today.
 - Advance to 9:18 AM. The client moved the call up, leaving 14 minutes. The seven-minute laptop check now fits.
