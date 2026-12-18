@@ -2,7 +2,11 @@
 
 ## Daily use
 
-Open **Splash.app** from Applications. On first launch, pick an optional greeting name and decide whether Splash should suggest unfinished tasks from recent chats. Choose **Open Today**. There are no sample conversations, reminders, media or connected accounts. On an empty day, choose **Plan your day** or start a chat.
+Open **Splash.app** from Applications. Type a question or introduce yourself on Today. **Explore on my own** skips the introduction. To start another one later, open **Apps → Knowledge → About me → Get to know me** or type “Get to know me” in a regular chat. There are no sample conversations, reminders, media or connected accounts.
+
+- Review suggested notes under the reply. You can edit, save or dismiss them. Unsaved proposals disappear on quit. Direct requests such as “Call me Jo” can save immediately with Undo. You can change or forget saved notes in **About me** and link them to an existing Space.
+- The introductory chat stays in history and skips automatic learning. Deleting it removes its unsaved notes and dated suggestions. Approved facts stay in Knowledge until you forget them. A private chat bypasses this process.
+- To pick something up another day, ask for it in the introduction, then open **Tomorrow · Review** and save the suggestion. It will appear in Today on that date. It does not book time or set a reminder. Preparation from other chats is optional and starts off.
 
 - Change the name in **Settings → General**. Use **Settings → Today** to change preparation, Knowledge access and search permissions. Voice and Pictures are separate switches and start off.
 - Chats, saved memories, plans, files and settings live in `~/Library/Application Support/Splash/Personal/data`. Nothing is imported from the browser launcher or the demo. Machine configuration and installed model weights remain shared. Calendar and Reminders use Splash’s local data. Gmail requires a separately configured connection.

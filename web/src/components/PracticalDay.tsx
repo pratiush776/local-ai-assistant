@@ -89,13 +89,18 @@ function Brief({ morning, remaining, insights, open }: {
   // A prepared activity already has a home and its own evidence in details.
   const findings = (morning.findings ?? []).filter(item => item.kind !== 'personal' && item.expires_at > at)
   const quiet = morning.brief_quiet || morning.phase === 'quiet'
-  const priority = (item: Finding) => item.kind === 'update' || item.kind === 'reminder' || (!quiet && item.record !== 'answer' &&
+  const priority = (item: Finding) => item.kind === 'pickup' || item.kind === 'update' || item.kind === 'reminder' || (!quiet && item.record !== 'answer' &&
     (item.initiative ? item.initiative.surface === 'brief' : !item.carried))
   const first = findings.filter(priority).sort((a, b) => Number(b.kind === 'update') - Number(a.kind === 'update'))
   const context = findings.filter(item => !priority(item))
   const progress = context.every(item => item.record)
   type Row = { entry: Entry; line: ReactNode; icon: string }
   function findingRow(item: Finding): Row {
+    if (item.pickup) {
+      const [action, ...timing] = item.summary.split(' · ')
+      return { entry: item, icon: 'clock', line: <>{action}
+        {!!timing.length && <span className="text-row text-ink-muted"> · {timing.join(' · ')}</span>}</> }
+    }
     if (item.kind === 'reminder') return { entry: item, icon: 'reminders', line: <>Due today · {item.summary}</> }
     const change = item.schedule_change
     if (change) {
@@ -141,7 +146,7 @@ function Brief({ morning, remaining, insights, open }: {
           </button>
           <p id={sources} popover="auto"
             className="fixed m-auto h-fit w-[min(18rem,100vw-1.5rem)] rounded-row border border-rule bg-paper px-4 py-3 text-row text-ink [position-try-fallbacks:flip-block] supports-[position-area:bottom]:inset-auto supports-[position-area:bottom]:[position-area:bottom]">
-            {morning.live || morning.preparation_state ? 'This brief uses your local calendar, reminders, accepted plan and check-in. Settings → Today lets you include chat projects, Knowledge and approved web searches. Mail stays separate.'
+            {morning.live || morning.preparation_state ? 'This brief uses your local calendar, reminders, suggestions you saved for today, accepted plan and check-in. Settings → Today lets you include chat projects, Knowledge and approved web searches. Mail stays separate.'
               : 'I didn’t check Mail overnight. This brief doesn’t include email updates.'}
             {(morning.preparation_state === 'partial' || morning.preparation_state === 'failed') &&
               ' Some checks couldn’t finish. Retry in Settings → Today.'}

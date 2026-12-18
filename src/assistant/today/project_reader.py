@@ -33,6 +33,8 @@ def _messages(db, tables):
         if "erased_memories" in tables
         else ""
     )
+    if "meeting_threads" in tables:
+        erased += " AND e.thread_id NOT IN (SELECT thread_id FROM meeting_threads)"
     rows = db.execute(
         f"""SELECT e.id,e.thread_id,c.title,e.created_at,e.payload
         FROM thread_entries e JOIN conversations c ON c.thread_id=e.thread_id

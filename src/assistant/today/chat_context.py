@@ -118,6 +118,10 @@ def _activity(idea: morning._Idea, finding: Finding | None, free: int | None) ->
 
 def _brief(finding: Finding) -> dict:
     result = {"kind": finding.kind, "summary": _text(finding.summary, 200)}
+    if finding.pickup:
+        result["timing"] = "Requested for today. Optional, no time booked."
+        if finding.pickup.detail:
+            result["idea"] = _text(finding.pickup.detail, 320)
     if finding.kind == "reminder":
         result["due"] = "today, no time set"
     if finding.correction:
@@ -229,7 +233,7 @@ def _project(day: morning.Morning) -> str | None:
     for item in remaining[:4]:
         include("schedule", _slot(item, day.at))
     for f in findings.values():
-        if not f.personal and (not quiet or f.kind in ("update", "reminder")):
+        if not f.personal and (not quiet or f.kind in ("update", "reminder", "pickup")):
             # Evidence for follow-ups isn't a new headline in the morning brief.
             primary = f.initiative.surface == "brief" if f.initiative else not f.carried
             if f.kind == "update" or (primary and f.record != "answer"):
@@ -315,6 +319,10 @@ def _selected(day: morning.Morning, ref: Selection) -> dict | None:
         if finding.expires_at <= day.at:
             return None
         info = _brief(finding)
+        if finding.pickup and finding.sources:
+            info["request"] = _text(finding.sources[0].text, 320)
+            if finding.pickup.detail:
+                info["idea"] = _text(finding.pickup.detail, 520)
         if finding.kind == "reminder" and finding.sources:
             info["note"] = _text(finding.sources[0].text, 900)
         if change := finding.schedule_change:

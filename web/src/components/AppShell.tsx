@@ -1,4 +1,4 @@
-import { useState, type RefObject } from 'react'
+import { useState, type ReactNode, type RefObject } from 'react'
 import { APP_SWITCHER_ID } from '../core/apps'
 import type { EventFields } from '../core/calendar'
 import type { ChangeOutcome } from '../core/hand'
@@ -42,6 +42,7 @@ import type { SpaceChanges } from './SpacesApp'
 export type RowWait = (ref: Ref) => { onGoTo: (() => void) | null } | null
 
 interface Props {
+  about?: ReactNode
   look: Look
   status?: Status
   /** The list's name (`listName`). */
@@ -130,6 +131,7 @@ interface Props {
  * know shows its name and one line, and nothing else.
  */
 export function AppShell({
+  about,
   look,
   status,
   name,
@@ -239,7 +241,9 @@ export function AppShell({
         setMaking(null)
         handFocusTo(NEW_SPACE_ID)
       }
-      body = look.open ? (
+      body = about ? (
+        <AppList {...list} empty={null}>{about}</AppList>
+      ) : look.open ? (
         // Another item opened in its place starts afresh: its screens, its foot, its focus.
         <KnowledgeOpen
           key={`${look.open.ref.kind}:${look.open.ref.id}`}

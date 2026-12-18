@@ -5,6 +5,9 @@ import { APP_CLOSE_ID, APP_SWITCHER_ID, appName, failureLine } from '../core/app
 import { refusedNotConnected } from '../core/connections'
 import { followed, readingEnded, readingEndedLine, trailBefore } from '../core/knowledge'
 import { loadedLine } from '../core/lists'
+import { aboutMe, ABOUT_TAB } from '../core/meeting'
+import { useDesktopProfile } from './useDesktopProfile'
+import { AboutMe } from './OwnerNotes'
 import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../core/looks'
 import { MAIL_BACK_ID, DraftAnswers, mailRowId, type Leaving } from '../core/mail'
 import { doneChanging } from '../core/reminders'
@@ -88,7 +91,9 @@ export function ChatApp({
   const { data: apps } = useQuery(appsQuery(api))
   const status = useQuery({ ...awayQuery(api), enabled: look.app === 'reminders' || look.app === 'clock' })
   const info = apps?.find((app) => app.app === look.app)
-  const ask = listQuery(look, info)
+  const personal = !!useDesktopProfile() && look.app === 'knowledge'
+  const about = personal && aboutMe(look)
+  const ask = about ? null : listQuery(look, info)
   const name = listName(ask === null ? look : { ...look, list: ask })
   const shownList = 'shown' in look.list ? look.list.shown : null
 
@@ -107,12 +112,12 @@ export function ChatApp({
   const [drawnLook, setDrawnLook] = useState(look)
   if (listIn && drawnLook !== look) setDrawnLook(look)
   const drawnAsk = listQuery(drawnLook, info)
-  const before = items.isPlaceholderData && drawnAsk !== null
+  const before = !about && !aboutMe(drawnLook) && items.isPlaceholderData && drawnAsk !== null
   const onScreen = before ? drawnLook : look
   const drawnName = before ? listName({ ...drawnLook, list: drawnAsk }) : name
   const rows = useMemo(
-    () => (shownList ? shownList.rows : listIn || before ? rowsOf(items.data) : NO_ROWS),
-    [shownList, listIn, before, items.data],
+    () => (about ? NO_ROWS : shownList ? shownList.rows : listIn || before ? rowsOf(items.data) : NO_ROWS),
+    [about, shownList, listIn, before, items.data],
   )
   // The item open, by its app's own shape: an email, or a Knowledge item.
   const openId = look.open?.ref.id ?? ''
@@ -204,6 +209,7 @@ export function ChatApp({
     const say = () => {
       const now = latest.current
       const opening = looks.get(place)
+      if (aboutMe(opening) || aboutMe(now.look)) return null
       if (opening !== null && (now.phase === 'pill' || opening.app !== now.look.app)) {
         return screenOf(opening, now.apps?.find((each) => each.app === opening.app), [], [])
       }
@@ -319,7 +325,7 @@ export function ChatApp({
     asking,
   }
 
-  const tabs = info?.tabs ?? []
+  const tabs = personal ? [...(info?.tabs ?? []), { id: ABOUT_TAB, label: 'About me' }] : info?.tabs ?? []
   const { adding, tick, changeReminder, changeEvent, change, changeDraft, addFile, spaces } = useHandChanges({
     place,
     threadId,
@@ -333,7 +339,7 @@ export function ChatApp({
     setSaid,
     setArriving,
   })
-  const chosen = ask !== null && 'tab' in ask ? ask.tab : null
+  const chosen = about ? ABOUT_TAB : ask !== null && 'tab' in ask ? ask.tab : null
   const back = capital(
     shownList?.what?.label ??
       items.data?.pages[0]?.what ??
@@ -364,6 +370,15 @@ export function ChatApp({
       {/* Retain edits, selection and scroll position when dismissing the drawer. */}
       <div className="contents" hidden={choosing}>
         <AppShell
+          about={about && <AboutMe
+            threadId={threadId}
+            review={look.review}
+            done={() => show(null, MESSAGE_FIELD_ID)}
+            start={() => {
+              show(null, null)
+              navigate('/today', { state: { meeting: true } })
+            }}
+          />}
           look={look}
           name={drawnName}
           status={status.isError ? undefined : status.data}
@@ -406,7 +421,7 @@ export function ChatApp({
           // The focus stays on the tab, or in the search box. A search made on a tab that
           // keeps it chosen (Spaces) ends on that tab too.
           onTab={(tab) => {
-            if (tab !== chosen || 'q' in look.list) show({ ...look, list: { tab }, open: null }, null)
+            if (tab !== chosen || look.review || 'q' in look.list) show({ app: look.app, list: { tab }, open: null }, null)
           }}
           // A search keeps the tab it was made from, through each change of its words.
           onSearch={(q) => {

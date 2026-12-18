@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { clock, type Activity, type Morning, type MorningAction, type MorningItem } from '../core/day'
+import { clock, type Activity, type Finding, type Morning, type MorningAction, type MorningItem } from '../core/day'
 import { deadline, dropTime, duration, hhmm, timeline, type Opening } from '../core/dayAgenda'
 import { conflict, minutesAt } from '../core/hourGrid'
 import { ActivityDeck } from './ActivityDeck'
@@ -12,7 +12,7 @@ type Change = (action: MorningAction) => void
 type Props = {
   morning: Morning; disabled: boolean; change: Change; onDrag: (busy: boolean) => void
   initialMinute?: number
-  openDetail?: (entry: MorningItem | Activity) => void
+  openDetail?: (entry: MorningItem | Activity | Finding) => void
 }
 type Selection = { mode: 'drag' | 'pick'; id: string; revision: number; date: string }
 const lane = 'grid grid-cols-[4.25rem_1.25rem_minmax(0,1fr)] items-start @min-[26rem]:grid-cols-[4.75rem_2rem_minmax(0,1fr)]'
@@ -319,6 +319,11 @@ export function DayAgenda({ morning, disabled, change, onDrag, openDetail, initi
         })}
       </ol>
     </section>}
+    {openDetail && morning.findings?.filter(f => f.pickup && f.expires_at > morning.at).map(f => {
+      const [action, ...timing] = f.summary.split(' · ')
+      return <Row key={f.id} title={action} open={() => openDetail(f)}
+        line={['No time set', ...timing].join(' · ')}>{null}</Row>
+    })}
     {free.length > 0 && (openDetail
       ? <ActivityDeck ideas={free} locked={choosing || disabled}>{proposal}</ActivityDeck>
       : <section aria-labelledby="suggestions">

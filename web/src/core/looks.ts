@@ -23,6 +23,8 @@ export interface Crumb {
  * to the last of them, and from an item opened from the list (no trail) to the list.
  */
 export interface Look {
+  /** Local-only focus within Knowledge → About me, never included in a chat's screen. */
+  review?: { turnId: string; tomorrow: boolean }
   app: AppId
   list: ListName
   open: { ref: Ref; pos: number | null; trail?: Crumb[] } | null

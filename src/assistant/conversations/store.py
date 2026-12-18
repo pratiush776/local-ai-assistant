@@ -62,6 +62,7 @@ class Thread:
     retired_at: str | None
     job_id: str | None = None  # the background job that started it; None for a chat
     memory_paused: bool = False  # the automatic retry budget is exhausted
+    meeting: bool = False  # only explicitly accepted owner notes may leave this chat
 
 
 @dataclass
@@ -100,6 +101,11 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
                 job_id          TEXT
             )
         """)
+        # Kept separate so older databases need no table rewrite. The boundary
+        # lasts for every turn, including after a restart or a change of title.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS meeting_threads (thread_id TEXT PRIMARY KEY)"
+        )
         # Retry budget for a claimed or failed chat. No transcript or error text.
         # NULL means automatic attempts have paused until the input changes.
         db.execute("""
@@ -160,7 +166,7 @@ def _now() -> str:
 
 # Include the retry state in the same query for a chat and the whole chat list.
 _THREAD_SELECT = (
-    "SELECT conversations.*, "
+    "SELECT conversations.*, conversations.thread_id IN (SELECT thread_id FROM meeting_threads) AS meeting, "
     "(r.thread_id IS NOT NULL AND r.retry_at IS NULL) AS memory_paused "
     "FROM conversations LEFT JOIN harvest_retries r USING (thread_id) "
 )
@@ -178,6 +184,7 @@ def _thread(r: sqlite3.Row) -> Thread:
         retired_at=r["retired_at"],
         job_id=r["job_id"],
         memory_paused=bool(r["memory_paused"]),
+        meeting=bool(r["meeting"]),
     )
 
 
@@ -187,6 +194,7 @@ def _thread(r: sqlite3.Row) -> Thread:
 def create_thread(
     *,
     title: str = "",
+    meeting: bool = False,
     job_id: str | None = None,
     now: str | None = None,
     db_path: Path = APP_DB_PATH,
@@ -202,6 +210,13 @@ def create_thread(
             "VALUES (?, ?, ?, ?, ?)",
             (thread_id, title, job_id, stamp, stamp),
         )
+        if meeting:
+            db.execute("INSERT INTO meeting_threads VALUES (?)", (thread_id,))
+            # Make the first send and first-visit marker atomic. Never overwrite
+            # an existing profile or opt anyone into background preparation.
+            db.execute("""CREATE TABLE IF NOT EXISTS desktop_profile(
+                id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL)""")
+            db.execute("INSERT OR IGNORE INTO desktop_profile VALUES (1,'')")
     return thread_id
 
 
@@ -285,7 +300,11 @@ def _memory(status: str, extracted_at: str | None, said: bool) -> str:
 
 def memory_with_message(thread: Thread) -> str:
     """The list already checked for a user message, so it needs no second query."""
-    return _memory(thread.status, thread.extracted_at, said=True)
+    return (
+        "none"
+        if thread.meeting
+        else _memory(thread.status, thread.extracted_at, said=True)
+    )
 
 
 def memory_states(
@@ -304,9 +323,9 @@ def memory_states(
             ).fetchall()
         said = {row["thread_id"] for row in rows}
     return {
-        thread.thread_id: _memory(
-            thread.status, thread.extracted_at, thread.thread_id in said
-        )
+        thread.thread_id: "none"
+        if thread.meeting
+        else _memory(thread.status, thread.extracted_at, thread.thread_id in said)
         for thread in threads
     }
 
@@ -384,6 +403,21 @@ def _erase(db: sqlite3.Connection, thread_id: str) -> set[str]:
     return turn_ids
 
 
+def _drop_meeting(db_path: Path, thread_id: str) -> None:
+    with connect(db_path) as db:
+        if not db.execute(
+            "SELECT 1 FROM meeting_threads WHERE thread_id=?", (thread_id,)
+        ).fetchone():
+            return
+    from assistant import owner
+    from assistant.today import together
+
+    owner.dropped(db_path, thread_id)
+    together.dropped(db_path, thread_id)
+    with connect(db_path) as db:
+        db.execute("DELETE FROM meeting_threads WHERE thread_id=?", (thread_id,))
+
+
 def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool:
     """Once a delete's transaction is in, the rest of the thread erased: its picture
     jobs (`jobs.forget`: one waiting is never taken, one working is stopped), the files
@@ -397,6 +431,7 @@ def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool
     Each step is tried even when one before it failed. The delete stands when one
     fails: that is logged as an error, and False is returned."""
     steps = (
+        ("the introductory notes", lambda: _drop_meeting(db_path, thread_id)),
         ("the picture jobs", lambda: jobs.forget(thread_id, db_path=db_path)),
         ("the files", lambda: attachments.remove(thread_id, db_path=db_path)),
         ("the turn records", lambda: recorder.erase_chat(thread_id, turn_ids)),
@@ -464,7 +499,13 @@ def _delete_chat(
         memory = _memory(row["status"], row["extracted_at"], said is not None)
         if memory == "saving":
             return "saving", None
-        if memory == "pending" and not discard:
+        if (
+            memory == "pending"
+            and not discard
+            and not db.execute(
+                "SELECT 1 FROM meeting_threads WHERE thread_id=?", (thread_id,)
+            ).fetchone()
+        ):
             return "not_saved", None
         db.execute("DELETE FROM conversations WHERE thread_id = ?", (thread_id,))
         return "deleted", _erase(db, thread_id)
@@ -669,6 +710,7 @@ def harvestable_thread_ids(*, db_path: Path = APP_DB_PATH) -> list[str]:
         rows = db.execute(
             "SELECT thread_id FROM conversations "
             "WHERE status = 'retired' AND extracted_at IS NULL AND job_id IS NULL "
+            "AND thread_id NOT IN (SELECT thread_id FROM meeting_threads) "
             "ORDER BY retired_at, thread_id"
         ).fetchall()
         return [r["thread_id"] for r in rows]
@@ -683,6 +725,7 @@ def claim_for_extraction(
         cur = db.execute(
             "UPDATE conversations SET status = 'extracting' "
             "WHERE thread_id = ? AND status = 'retired' AND extracted_at IS NULL "
+            "AND thread_id NOT IN (SELECT thread_id FROM meeting_threads) "
             "AND (? IS NULL OR NOT EXISTS ("
             "  SELECT 1 FROM harvest_retries WHERE thread_id = conversations.thread_id "
             "  AND (retry_at IS NULL OR retry_at > ?)))",
@@ -787,18 +830,17 @@ def release_claim(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
         return cur.rowcount > 0
 
 
-# ---------- the long-TTL delete (D4 — harvested threads only) ----------
+# ---------- long-TTL cleanup after learning or independent note review ----------
 
 
 def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
-    """Chats that may be deleted: already harvested (extracted_at set),
-    idle past the long TTL, and not pinned. A thread is NEVER deletable before its
-    meaning is in memory — that is the D4 safety gate. A job thread is never one (see
-    `expired_job_thread_ids`)."""
+    """Expiry requires a harvested chat or an introduction with independent
+    approved notes. Both respect pins and the ordinary inactivity limit."""
     with connect(db_path) as db:
         rows = db.execute(
             "SELECT thread_id FROM conversations "
-            "WHERE extracted_at IS NOT NULL AND pinned = 0 AND status != 'deleted' "
+            "WHERE (extracted_at IS NOT NULL OR thread_id IN (SELECT thread_id FROM meeting_threads)) "
+            "AND pinned = 0 AND status != 'deleted' "
             "AND job_id IS NULL AND last_message_at < ?",
             (cutoff,),
         ).fetchall()
@@ -808,7 +850,7 @@ def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[st
 def delete_thread_content(
     thread_id: str, *, cutoff: str, db_path: Path = APP_DB_PATH
 ) -> bool:
-    """Delete a harvested chat whose time is up, as the user's delete does
+    """Delete an eligible chat whose time is up, as the user's delete does
     (`delete_chat`): its row and everything the thread record holds for it (messages,
     replies, tool results, notes) in this one transaction, then the rest of it once it
     is in (`_erase_remains`, whose failure is logged as an error). Text the delete rule
@@ -822,7 +864,8 @@ def delete_thread_content(
     with connect(db_path) as db:
         gated = db.execute(
             "DELETE FROM conversations "
-            "WHERE thread_id = ? AND extracted_at IS NOT NULL AND pinned = 0 "
+            "WHERE thread_id = ? AND (extracted_at IS NOT NULL OR thread_id IN "
+            "(SELECT thread_id FROM meeting_threads)) AND pinned = 0 "
             "AND status != 'deleted' AND job_id IS NULL AND last_message_at < ?",
             (thread_id, cutoff),
         )

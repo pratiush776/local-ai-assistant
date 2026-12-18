@@ -114,9 +114,9 @@ def delete_expired(
     db_path: Path = APP_DB_PATH,
     remove: Callable[[str, str], bool] | None = None,
 ) -> list[str]:
-    """Delete the harvested threads idle past `long_ttl` (pinned exempt), leaving
-    nothing of them but what was saved to memory. It can NEVER touch an un-harvested
-    thread — the `extracted_at` gate is the D4 safety rule. Returns the ids deleted.
+    """Delete eligible threads idle past `long_ttl` (pinned exempt). Ordinary
+    chats must have been harvested. Introductions are never harvested and only
+    their approved knowledge survives. Returns the ids deleted.
     The web host supplies a guarded remove that holds and drains each run first."""
     cutoff = (now - long_ttl).isoformat()
     cleared: list[str] = []

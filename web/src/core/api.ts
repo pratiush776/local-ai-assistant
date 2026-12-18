@@ -41,6 +41,8 @@ import { PrivateSession } from './private'
 import type { Preparation, PreparationChoices } from './preparation'
 import { storageApi } from './storage'
 
+import type { Meeting, NoteChange, OwnerNote } from './meeting'
+
 interface DesktopProfile {
   name: string
   onboarded: boolean
@@ -425,6 +427,18 @@ export function createApi(base: string, session?: PrivateSession) {
       }
       throw new ApiError(res.status, `PUT ${path} answered ${res.status}`)
     },
+
+    createMeeting: async () =>
+      (await json<{ thread_id: string }>('/v0/meeting', { method: 'POST' })).thread_id,
+    meeting: (id: string) =>
+      json<Meeting>(`/v0/meeting/${encodeURIComponent(id)}`, { cache: 'no-store' }),
+    owner: () => json<{ notes: OwnerNote[] }>('/v0/owner', { cache: 'no-store' }),
+    changeNote: (id: string, change: NoteChange) =>
+      json<unknown>(`/v0/owner/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(change),
+      }),
 
     profile: () => json<DesktopProfile>('/v0/profile', { cache: 'no-store' }),
     saveProfile: (change: { name: string; prepare?: boolean }) =>

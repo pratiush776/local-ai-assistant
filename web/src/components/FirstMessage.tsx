@@ -1,7 +1,9 @@
-import { useContext, useEffect, useRef, type RefObject } from 'react'
+import { useContext, useEffect, useRef, useState, type RefObject } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router'
 import { Composer, type MessageOptions } from './Composer'
+import { useDesktopProfile } from './useDesktopProfile'
+import { aboutMe, asksForMeeting, PROFILE } from '../core/meeting'
 import { pictureIntent } from '../core/pictures'
 import type { Finding } from '../core/day'
 import { NEW_CHAT, screenOf } from '../core/looks'
@@ -50,8 +52,9 @@ function todayQuestions(topics: Finding[], selected?: Finding) {
  * The first message uses the same composer and delivery path as a running conversation.
  * Keep this outside the keyed day panels so a refresh never discards a draft or upload.
  */
-export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; screen: RefObject<(() => Screen | null) | null> }) {
+export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean; focus?: TodayScreen | null; screen: RefObject<(() => Screen | null) | null> }) {
   const { api, live, looks, voice, waiting } = useServices()
+  const profile = useDesktopProfile()
   const privacy = useContext(PrivateDoor)
   const status = useQuery(statusQuery(api)).data
   const scoped = status?.decision_chat
@@ -83,6 +86,7 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const starting = useRef(false)
+  const [couldNotStart, setCouldNotStart] = useState(false)
   // The chat the pictures attached here go to, made with the first; the message then goes there too.
   const pictureChat = useRef<Promise<string> | null>(null)
 
@@ -100,7 +104,7 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
    * one for the rest and for the message. One that could not be made is asked for again.
    */
   function chatForPictures(): Promise<string> {
-    const made = (pictureChat.current ??= createChat(api, queryClient))
+    const made = (pictureChat.current ??= createChat(api, queryClient, hello))
     made.catch(() => {
       if (pictureChat.current === made) pictureChat.current = null
     })
@@ -110,17 +114,22 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
   async function start(text: string, options?: MessageOptions): Promise<boolean> {
     if (starting.current) return true // a second press while the chat is being made
     starting.current = true
+    setCouldNotStart(false)
     try {
       // Capture at Send, before making the chat. A later fold, refresh or
       // queued delivery must never substitute a different item.
       const look = looks.get(NEW_CHAT)
-      const onScreen = look === null ? context ?? null : screen.current?.() ??
+      const requested = !!profile && !pictureChat.current && asksForMeeting(text)
+      const meeting = hello || requested
+      const onScreen = requested || aboutMe(look) ? null : look === null ? context ?? null : screen.current?.() ??
         screenOf(look, queryClient.getQueryData(appsQuery(api).queryKey)?.find(app => app.app === look.app), [], [])
-      const id = await (pictureChat.current ?? createChat(api, queryClient))
+      const id = await (pictureChat.current ?? createChat(api, queryClient, meeting))
       // An app open on Today comes along with the first message.
-      looks.move(NEW_CHAT, id)
+      if (requested) looks.set(NEW_CHAT, null)
+      else looks.move(NEW_CHAT, id)
       pictureChat.current = null
-      navigate(`/c/${encodeURIComponent(id)}`)
+      navigate(`/c/${encodeURIComponent(id)}`, { replace: hello })
+      if (meeting) void queryClient.invalidateQueries({ queryKey: PROFILE })
       // Splash is away rendering media, or messages wait already: this one waits after them,
       // above the new chat's message box.
       if (messagesWait.waits) {
@@ -146,6 +155,7 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
     } catch (error) {
       // The chat could not be made. Asking for the chats again is how the page finds out,
       // and says, that the backend is not there (Shell).
+      if (profile) setCouldNotStart(true)
       void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
       throw error
     } finally {
@@ -180,6 +190,9 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
         )}
         {privacy?.ended && <p role="status" className="mx-auto mb-2 w-fit rounded-full bg-paper px-3.5 py-2 text-meta text-ink">
           Private chat ended · No chat saved
+        </p>}
+        {couldNotStart && <p role="alert" className="mb-2 text-center text-meta text-ink-muted">
+          Couldn’t start a chat. Your message is still here. Try sending again.
         </p>}
         <Composer
           beforePrivate={privacy?.beforeStart}

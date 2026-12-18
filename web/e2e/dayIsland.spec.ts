@@ -651,3 +651,44 @@ test('an outdated plan explains missing blocks and offers review without resched
   await expect(page.getByRole('button', { name: 'Back to Today' })).toBeVisible()
   expect(writes).toEqual([])
 })
+
+test('one reviewed request stays untimed across Overview, its Island and Schedule', async ({ page }) => {
+  const findings: NonNullable<Morning['findings']> = [{
+    id: 'tomorrow-cut', kind: 'pickup', idea_id: null, version: '1', expires_at: '2026-12-17T00:00:00',
+    summary: 'Rough cut the opening · 20 min · after lunch',
+    pickup: { revision: 2, detail: 'Open on the dog. Cut to the crowd. Return to the dog.' },
+    sources: [{ title: 'Your request', text: 'Let’s try that opening tomorrow.', published: '2026-12-15T18:12:00-05:00' }],
+  }]
+  const edits: unknown[] = []
+  await page.route('**/v0/owner/tomorrow-cut', route => {
+    const change = route.request().postDataJSON()
+    edits.push(change)
+    if (change.action === 'edit') findings[0] = {
+      ...findings[0], version: '2', summary: change.text, pickup: { revision: 3, detail: '' },
+      sources: [{ title: 'Your request', text: change.text }],
+    }
+    else findings.splice(0, 1)
+    return route.fulfill({ json: {} })
+  })
+  const item = await openToday(page, { live: true, items: [], findings }, /Rough cut the opening/)
+  await expect(item).toContainText('20 min · after lunch')
+  await item.click()
+  await expect(page.getByText(/Return to the dog/)).toBeVisible()
+  await expect(page.getByText(/Let’s try that opening tomorrow/)).toBeVisible()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Suggestion for today' }).fill('Cut the opening · 15 min')
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByRole('button', { name: /Cut the opening/ })).toBeVisible()
+  await page.getByRole('tab', { name: 'Schedule' }).click()
+  const row = page.getByRole('button', { name: /Cut the opening.*No time set/ })
+  await row.click()
+  await expect(page.getByText(/Return to the dog/)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Dismiss', exact: true }).click()
+  await expect(row).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Overview' }).click()
+  await expect(page.getByRole('button', { name: /Cut the opening/ })).toHaveCount(0)
+  expect(edits).toEqual([
+    { action: 'edit', revision: 2, text: 'Cut the opening · 15 min' },
+    { action: 'dismiss', revision: 3 },
+  ])
+})

@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
+import { NoteReceipt } from '../components/OwnerNotes'
+import { useDesktopProfile } from '../components/useDesktopProfile'
+import { useMeeting } from '../components/useNotes'
+import { ABOUT_TAB, asksForMeeting } from '../core/meeting'
 import { Answer } from '../components/Answer'
 import { PictureActions } from '../components/pictureActions'
 import { PrivateTools } from '../components/PrivateChat'
@@ -31,6 +35,7 @@ import { momentOf } from '../core/turn'
 import { pictureIntent } from '../core/pictures'
 import type { Attachment, Job, Part, Screen, ShownList, Source, Step } from '../core/types'
 import {
+  createChat,
   featuresQuery,
   refusedAsAway,
   statusQuery,
@@ -76,6 +81,9 @@ export function ConversationView({ threadId }: { threadId: string }) {
   const missing = error instanceof ApiError && error.status === 404
   const { latest } = useLatestThread(threadId)
   const entry = useLiveTurn(threadId)
+  const profile = useDesktopProfile()
+  const introduction = !!profile && !!(thread?.meeting || latest?.meeting)
+  const meeting = useMeeting(introduction ? threadId : null, entry ? !entry.turn.ended : thread?.running)
   const scroller = useRef<HTMLDivElement>(null)
   const column = useRef<HTMLDivElement>(null)
   const composer = useRef<ComposerHandle>(null)
@@ -203,32 +211,37 @@ export function ConversationView({ threadId }: { threadId: string }) {
   async function send(text: string, options?: MessageOptions): Promise<boolean> {
     following.current = true
     setPressed(null)
+    // A stand-alone request gets a protected chat. Never carry the current
+    // conversation, its attachments, or its open island into that chat.
+    const start = !!profile && !introduction && !asking && !options?.attachments?.length && asksForMeeting(text)
+    const target = start ? await createChat(api, queryClient, true) : threadId
+    if (start) navigate(`/c/${encodeURIComponent(target)}`)
     // The message says what is on the screen as it is sent: the app open and its rows in sight.
-    const onScreen = looks.get(threadId) === null ? null : (screen.current?.() ?? null)
+    const onScreen = start || looks.get(target) === null ? null : (screen.current?.() ?? null)
     // Splash is away rendering media, or messages wait already: this one waits after them.
     if (messagesWait.waits) {
-      waiting.add(threadId, text, { ...options, screen: onScreen })
+      waiting.add(target, text, { ...options, screen: onScreen })
       return true
     }
     // An answer that is not read aloud (Settings' spoken replies) is answered in silence:
     // what is still being said stops.
-    const spoken = replyVoice(threadId, options?.speak === true)
+    const spoken = replyVoice(target, options?.speak === true)
     if (!spoken.speak) voice.stopSpeaking()
-    const result = await live.send(threadId, text, thread?.turns.length ?? 0, {
+    const result = await live.send(target, text, start ? 0 : thread?.turns.length ?? 0, {
       ...spoken,
       attachments: options?.attachments,
       ...pictureIntent(options),
       screen: onScreen,
     })
     if (result === 'away') {
-      waiting.add(threadId, text, { ...options, screen: onScreen })
+      waiting.add(target, text, { ...options, screen: onScreen })
       refusedAsAway(queryClient, api, waiting)
       return true
     }
     if (result === 'missing') navigate('/today', { replace: true })
     if (result === 'busy') {
       // Another turn runs here: reading the chat again joins it.
-      void queryClient.invalidateQueries({ queryKey: threadQuery(api, threadId).queryKey })
+      void queryClient.invalidateQueries({ queryKey: threadQuery(api, target).queryKey })
     }
     return result !== 'busy'
   }
@@ -342,6 +355,12 @@ export function ConversationView({ threadId }: { threadId: string }) {
                   pressedSource={pressedAt(index)}
                   onSource={sourceOf(index, turn.sources)}
                 />
+                {introduction && <NoteReceipt
+                  notes={(meeting.data?.notes ?? []).filter(n => n.turn_id === turn.turn_id || (!n.turn_id && last))}
+                  review={(opener, tomorrow) => openLook({
+                    app: 'knowledge', list: { tab: ABOUT_TAB }, open: null, review: { turnId: turn.turn_id, tomorrow },
+                  }, opener)}
+                />}
               </TurnView>
             )
           })}
@@ -367,6 +386,13 @@ export function ConversationView({ threadId }: { threadId: string }) {
 
       <div className="composer-dock">
         <div className="mx-auto w-full max-w-column">
+          {introduction && <div className="mb-1 flex flex-wrap items-center justify-center gap-4 text-meta text-ink-muted">
+            {meeting.isError && <button type="button" className="min-h-9 cursor-pointer" onClick={() => void meeting.refetch()}>
+              Couldn’t load notes. Try again
+            </button>}
+            <button type="button" className="min-h-9 cursor-pointer rounded-full px-3 font-medium hover:bg-tint hover:text-ink"
+              onClick={() => navigate('/today')}>Back to Today</button>
+          </div>}
           <WaitingStack threadId={threadId} kind={messagesWait.kind} />
           {privateSession && <PrivateTools session={privateSession} running={running} />}
           <Composer

@@ -15,7 +15,7 @@ const ask = reminder('consent', { warning: 'The reminder will stay after this ch
 const image = { id: 'original', kind: 'image', media_type: 'image/png' }
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 
-async function privateServer(page: Page) {
+async function privateServer(page: Page, prompt = message) {
   const seen: string[] = []
   let turns: { user: string, turn_id: string, parts: Part[], stopped: null, user_attachments?: typeof image[] }[] = []
   await page.route('**/v0/private', async route => {
@@ -45,8 +45,8 @@ async function privateServer(page: Page) {
       return route.fulfill({ status: 204 })
     }
     if (req.url().endsWith('/messages')) {
-      expect(req.postDataJSON()).toMatchObject({ text: message, screen: null })
-      turns = [{ user: message, turn_id: 'one', parts: [asked(ask)], stopped: null }]
+      expect(req.postDataJSON()).toMatchObject({ text: prompt, screen: null })
+      turns = [{ user: prompt, turn_id: 'one', parts: [asked(ask)], stopped: null }]
       if (req.postDataJSON().attachments) {
         expect(req.postDataJSON().attachments).toEqual([image.id])
         turns[0].user_attachments = [image]
@@ -243,4 +243,24 @@ test.describe('private voice', () => {
     await expect.poll(() => page.evaluate(() => (window as unknown as { opened: MediaStream[] }).opened.some(s => s.active))).toBe(false)
     expect(timingCalls).toEqual([])
   })
+})
+
+test('a private Get to know me request on Mac never starts an introduction or reads owner notes', async ({ page }) => {
+  await page.addInitScript(() => Object.assign(window, { splashDesktop: true }))
+  await page.route('**/v0/profile', route => route.fulfill({ json: { name: '', onboarded: true } }))
+  const seen = await privateServer(page, 'Get to know me')
+  const personal: string[] = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (/^\/v0\/(meeting|profile|owner)/.test(path)) personal.push(path)
+  })
+  const field = page.getByPlaceholder('Message privately')
+  await field.fill('Get to know me')
+  await field.press('Enter')
+  await expect(page.getByText(ask.warning!)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Back to Today' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'End private chat' }).click()
+  await expect(page.getByText('Private chat ended · No chat saved')).toBeVisible()
+  expect(seen).toEqual(['POST', 'DELETE'])
+  expect(personal).toEqual([])
 })

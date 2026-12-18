@@ -195,6 +195,8 @@ def distill_thread(
     is written. Stopped in the report, nothing was; stopped in a memory decision, the
     takeaways before it are written, and a later harvest of the thread does not write
     them twice (memory keeps one row per essence, People one ledger row per fact)."""
+    if thread.meeting:
+        return {"takeaways": 0, "reference": None}
     transcript = _transcript(messages)
     if not transcript.strip():
         return {"takeaways": 0, "reference": None}

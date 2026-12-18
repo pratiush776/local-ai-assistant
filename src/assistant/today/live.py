@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta
 
-from . import brief, personal_day, placement
+from . import brief, personal_day, placement, together
 from .contract import Day, Problem
 from .findings import Finding, Source, fingerprint
 from .morning import ChangeMorning, Morning, MorningDay, _Item
@@ -124,7 +124,7 @@ def overview_for(db: sqlite3.Connection, day: Day) -> MorningDay:
     items = _entries(db, at)
     items.extend(planned_entries(day, [(i.start, i.end) for i in items]))
     items.sort(key=lambda item: item.start)
-    findings = date_reminders(db, at)
+    findings = together.due(db, at) + date_reminders(db, at)
     stops = [
         datetime.fromisoformat(item.start)
         for item in items

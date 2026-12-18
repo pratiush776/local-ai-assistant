@@ -94,6 +94,7 @@ from assistant.agent import (
     draft_evidence,
     file_citation,
     honesty,
+    introductions,
     minute_budget,
     picture_request,
     reliability,
@@ -112,6 +113,7 @@ from assistant.context import builder
 from assistant.context.history import date_comparison, day_hints
 from assistant.conversations import attachments as files
 from assistant.conversations import record
+from assistant.conversations import store as conversations
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE, Event
 from assistant.knowledge import sources
 from assistant.media import jobs
@@ -388,6 +390,7 @@ class Settings:
     lane: gateway.Lane = "foreground"
     task_guides: guides.Mode = None
     picture_quality: str = jobs.DEFAULT_QUALITY
+    personal: bool = False
 
     def __post_init__(self) -> None:
         guides.validate(self.task_guides)
@@ -768,6 +771,10 @@ class _Turn:
     retrying_draft: bool = False
     file_draft: bool = False
     named_reply: bool = False
+    profile: str = ""
+    introduction: bool = False
+    follow_up: bool = False
+    needs_step: bool = False
     mail_question: bool = False
     reply_review: bool = False
     required_draft_version: str | None = None
@@ -850,7 +857,7 @@ class _Turn:
             entries,
             instructions=self.instructions,
             tools=(self.schemas(entries) or None) if with_menu else None,
-            profile="",  # the always-present profile is a later workstream (D11)
+            profile=self.profile,
             settings=self.context,
             snapshots=self.snapshots(entries),
             day_hints=day_hints(entries, current_turn=self.turn_id),
@@ -902,7 +909,7 @@ class _Turn:
             entries,
             instructions=self.instructions,
             tools=self.schemas() or None,
-            profile="",
+            profile=self.profile,
             settings=self.context,
             snapshots=self.snapshots(entries),
             day_hints=day_hints(entries, current_turn=self.turn_id),
@@ -1182,8 +1189,38 @@ def run_turn(
             and not first_step
             and _today_available()
         )
+        personal = settings.personal and volatile.current.get() is None
+        current = (
+            conversations.get_thread(thread_id, db_path=db_path) if personal else None
+        )
+        meeting = bool(current and current.meeting)
+        if (
+            not first_step
+            and not attachments
+            and volatile.current.get() is not None
+            and introductions.private_memory(text)
+        ):
+            return turn, _coded_answer(
+                turn,
+                "I can use that while we chat here. I won’t save it to your profile.",
+            )
+        recall = (
+            personal
+            and not attachments
+            and not turn.today_selection
+            and introductions.recall(text)
+        )
+        if recall and not chat_intent.chat_only(text):
+            turn.profile = introductions.profile(db_path, text)
         local = not first_step and (
-            chat_intent.chat_only(text)
+            (recall and bool(turn.profile))
+            or (
+                meeting
+                and not attachments
+                and not turn.today_selection
+                and introductions.social(text)
+            )
+            or chat_intent.chat_only(text)
             or (today_enabled and chat_intent.greeting(text))
             or (
                 not attachments
@@ -1205,7 +1242,14 @@ def run_turn(
         if local:
             # Remove the menu and enforce the same boundary on unsolicited calls.
             scope = ()
-            turn.instructions = instructions_for(turn.model, core=chat_intent.CHAT_ONLY)
+            core = (
+                introductions.INTRO
+                if meeting and not chat_intent.chat_only(text)
+                else chat_intent.CHAT_ONLY
+            )
+            if recall and turn.profile and not chat_intent.chat_only(text):
+                core = introductions.RECALL
+            turn.instructions = instructions_for(turn.model, core=core)
         elif revisit:
             scope = ("read_today",)
         elif not first_step and not attachments:
@@ -1225,6 +1269,44 @@ def run_turn(
                 turn.instructions = instructions_for(
                     turn.model, core=guides.render(selection)
                 )
+        if personal and not chat_intent.chat_only(text):
+            if not recall:
+                turn.profile = introductions.profile(db_path, text)
+            turn.instructions = turn.instructions.replace(
+                "If the user's name is unknown, ask.", ""
+            )
+            if meeting:
+                turn.instructions += "\n" + introductions.REVIEW
+                if not attachments and not first_step and not turn.today_selection:
+                    from assistant import owner
+                    from assistant.today import together
+
+                    if owner.declines(text):
+                        return turn, _coded_answer(
+                            turn,
+                            "I’ll drop the unsaved notes and stop suggesting more here. You can change anything already saved in Knowledge → About me.",
+                        )
+                    if owner.declined(db_path, thread_id):
+                        turn.instructions += "\nThey opted out of note suggestions. Do not mention memory or ask personal questions."
+                    previous_user, previous = introductions.previous_exchange(
+                        db_path, thread_id, message.id
+                    )
+                    pickup = together.response(
+                        text, previous, clock.local_now(), previous_user=previous_user
+                    )
+                    if pickup:
+                        return turn, _coded_answer(turn, pickup)
+                    if local:
+                        turn.introduction = True
+                        turn.follow_up = "?" in previous and "?" not in text
+                        turn.needs_step = turn.follow_up and introductions.needs_step(
+                            previous_user, text
+                        )
+                        turn.instructions += "\n" + (
+                            introductions.STEP
+                            if turn.needs_step
+                            else introductions.guidance(previous)
+                        )
         if mail_reads:
             turn.mail_question = True
             turn.instructions += chat_intent.MAIL_ANSWER
@@ -1920,6 +2002,10 @@ def _hold_thread(
     finally:
         part.end()
     if ended and summarize and volatile.current.get() is None:
+        if settings.personal:
+            chat = conversations.get_thread(thread_id, db_path=turn.db_path)
+            if chat is None or chat.meeting:
+                return
         yield from _after_turn(turn)
 
 
@@ -2676,7 +2762,7 @@ def _call(turn: _Turn, request: builder.Request) -> Generator[Event, None, _Repl
 
 
 def _stream(
-    turn: _Turn, request: builder.Request, think: bool | str
+    turn: _Turn, request: builder.Request, think: bool | str, *, revised: bool = False
 ) -> Generator[Event, None, _Reply]:
     """Stream one call: forward its visible text as ``delta`` events, then record the
     reply (D3 step 4), then its record as a ``model_call`` event.
@@ -2719,6 +2805,7 @@ def _stream(
     check_calendar = turn.with_tools and chat_intent.calendar_list(user)
     buffered = (
         hold
+        or turn.introduction
         or check_reminder
         or check_draft
         or check_search
@@ -2832,7 +2919,31 @@ def _stream(
         return _Reply(failed=failed, error=error, cut_by=cut_by, held=hold)
 
     text = result.content
+    if turn.introduction and text:
+        text = "" if cut_by else introductions.reviewed(text, turn.follow_up)
     calls = result.message.get("tool_calls", [])
+    if (
+        turn.needs_step
+        and text
+        and not revised
+        and not calls
+        and not cut_by
+        and not request.tools
+        and introductions.incomplete(text)
+    ):
+        # One revision of an unshown acknowledgement. It is counted as a
+        # model call, but only the delivered answer belongs in the chat.
+        turn.instructions += "\nGive a usable first step now. Use this structure in your own words: Start with ... Then ..."
+        revised_request = turn.build(menu=False)
+        if isinstance(revised_request, builder.Request):
+            turn.unrecorded.append(
+                {
+                    "input_tokens": call["prompt_tokens"] or 0,
+                    "output_tokens": call["output_tokens"] or 0,
+                }
+            )
+            yield Event("model_call", data=call)
+            return (yield from _stream(turn, revised_request, False, revised=True))
     # the record is read for what the requests are settled against only when a tool
     # asked for settles
     named = (

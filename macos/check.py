@@ -47,14 +47,14 @@ def check(resources, folder=None, *, restart=False):
 
         headers = {}
 
-        def get(endpoint, body=None):
-            request = Request(base + "/v0/" + endpoint, headers=headers)
+        def get(endpoint, body=None, *, method=None):
+            request = Request(base + "/v0/" + endpoint, headers=headers, method=method)
             if body is not None:
                 request.method = "PUT"
                 request.add_header("Content-Type", "application/json")
                 request.data = json.dumps(body).encode()
             with opener.open(request, timeout=20) as resp:
-                return json.load(resp)
+                return None if resp.status == 204 else json.load(resp)
 
         if folder:
             try:
@@ -75,8 +75,22 @@ def check(resources, folder=None, *, restart=False):
                 "name": "Jo" if restart else "",
                 "onboarded": restart,
             }
+            # Both first use and an existing user must be able to open a
+            # protected chat without overwriting profile choices.
+            intro = get("meeting", method="POST")["thread_id"]
+            thread = get("threads/" + intro)
+            assert thread["meeting"] and thread["memory"] == "none"
+            assert not get("meeting/" + intro)["notes"]
+            assert get("profile") == {
+                "name": "Jo" if restart else "",
+                "onboarded": True,
+            }
+            assert not get("preparation")["enabled"]
             if not restart:
-                assert get("profile", {"name": "Jo", "prepare": False})["onboarded"]
+                assert get("profile", {"name": "Jo"})["name"] == "Jo"
+            (name,) = get("owner")["notes"]
+            assert name["kind"] == "name" and name["text"] == "Jo"
+            get("threads/" + intro, method="DELETE")
             morning = get("day?offset=0&overview=true")["morning"]
             assert morning["live"] and morning["name"] == "Jo"
             assert not any(morning[key] for key in ("items", "ideas", "findings"))

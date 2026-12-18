@@ -124,9 +124,10 @@ The personal Mac window sets `window.splashDesktop` to `true` before the
 page loads. Only this window checks the profile before opening Today.
 
 - `GET /v0/profile` returns `{"name": "", "onboarded": false}` on first use.
-- `PUT /v0/profile` with `{"name": "", "prepare": false}` completes setup.
-  Choose `true` for local Today preparation. Knowledge and public searches
-  remain off. Repeating setup returns the saved profile.
+- **Explore on my own** uses `PUT /v0/profile` with `{"name": "", "prepare": false}`.
+  Repeating this call returns the saved profile without overwriting it.
+- Starting an introduction uses `POST /v0/meeting` and also completes first
+  use. Neither path enables preparation, Knowledge access or public searches.
 - Later name changes use `PUT /v0/profile` with only `{"name": "..."}`.
   An empty name clears the personalized greeting. Updating a name leaves
   Today preferences alone.
@@ -134,6 +135,31 @@ page loads. Only this window checks the profile before opening Today.
 Both writes return the same shape as the read. Names are trimmed and can
 have up to 40 printable characters, excluding angle brackets. A validation
 failure returns 422. A name-only edit before setup returns 409.
+
+### Introductory chats and personal notes
+
+- `POST /v0/meeting` takes no body and returns `{"thread_id":"…"}`. Send
+  messages, attachments and voice through the ordinary thread routes.
+  The thread and its summary have `meeting: true`. Keep these chats out of
+  general memory extraction, including Save and save-before-delete actions.
+  Starting a new one preserves an existing profile and its Today choices.
+- `GET /v0/meeting/{thread_id}` returns `{meeting, busy, notes}`. Read it
+  after each turn and again while `busy` is true. The thread’s proposed and
+  saved notes belong under their originating reply. A date-specific
+  suggestion has `kind: "tomorrow"`, `day` (local ISO date), `source`
+  and optional `detail`. It is independent of general day preparation.
+- `GET /v0/owner` returns `{notes}` with saved owner notes for About me.
+  Each note has `id`, `kind`, `text`, `source`, `state` (`pending` or
+  `saved`), `revision`, and, where applicable, `turn_id`, `memory_id`,
+  `spaces` and `undoable`. Pending notes live only for the app process.
+- `POST /v0/owner/{note_id}` takes `{action, revision}` for both kinds of
+  note. Use `save` (optionally with corrected `text`) or `dismiss` on a
+  proposal, `edit` with `text` or `forget` on a saved note, `undo` when
+  available, or `link` with a chosen `space_id` for a saved memory.
+  Success returns `{}`. Refresh after a 409 conflict. Invalid choices
+  return 422. About me is a local tab. Its content is never included
+  in the screen context sent with a message.
+
 
 ## Daily preparation
 

@@ -21,6 +21,7 @@ import { currentPanel, subscribePanel } from '../theme/panel'
 import { DrawerContext, useAppDrawer } from './useDrawer'
 import { ChatsPanel } from './ChatsPanel'
 import { SettingsDoor } from './Settings'
+import { useDesktopProfile } from './useDesktopProfile'
 import { TopBar } from './TopBar'
 import { PrivateGate } from './PrivateChat'
 
@@ -50,7 +51,10 @@ function ShellLayout() {
   const threadId = useMatch('/c/:threadId')?.params.threadId
   const { thread, latest } = useLatestThread(threadId)
   const pending = usePendingMessage(threadId)
-  const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
+  const profile = useDesktopProfile()
+  const [revealed, reveal] = useState(false)
+  const hideDock = !!profile && !profile.onboarded && !threadId && !revealed
+  const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open' && !hideDock
   const { data: apps } = useQuery(appsQuery(api))
   useVoiceFollowsFeatures()
   useAwayFollower()
@@ -128,7 +132,7 @@ function ShellLayout() {
   const title = threadId === undefined ? null : latest ? chatTitle(latest.title, pending) : ''
   const details =
     thread && latest
-      ? { stats: thread.stats, memory: latest.memory, created_at: thread.created_at }
+      ? { stats: thread.stats, meeting: latest.meeting, memory: latest.memory, created_at: thread.created_at }
       : null
 
   // A chat this page asked to save that comes back not saved: its saving failed and it was
@@ -168,7 +172,7 @@ function ShellLayout() {
       {/* `relative isolate`: the conversation's island and Splash are placed against the
           screen, and their layers stay inside it, under the sheets and menus of the page. */}
       <div ref={side} className="chats-side relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
-        <TopBar title={title} details={details} />
+        <TopBar title={title} details={details} revealPanel={hideDock ? () => reveal(true) : undefined} />
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {unreachable && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">

@@ -25,6 +25,7 @@ const roundButton =
 const opensApps = { [APPS_MENU]: '' }
 
 interface Props {
+  revealPanel?: () => void
   /** The open chat's title; `null` outside a conversation. */
   title: string | null
   /** The open chat's details; `null` outside a conversation. */
@@ -32,10 +33,10 @@ interface Props {
 }
 
 /** Leave the centre of the bar free for Splash, including while a title changes. */
-export function TopBar({ title, details }: Props) {
+export function TopBar({ title, details, revealPanel }: Props) {
   const [sheet, setSheet] = useState(false)
   const today = useMatch('/today')
-  const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
+  const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open' && !revealPanel
   const wide = useSyncExternalStore(subscribeWide, isWide)
   const chatId = useMatch('/c/:threadId')?.params.threadId
 
@@ -59,6 +60,7 @@ export function TopBar({ title, details }: Props) {
               id={OPEN_CHATS_ID}
               aria-label="Chats"
               onClick={() => {
+                revealPanel?.()
                 choosePanel('open')
                 handFocusTo(CLOSE_CHATS_ID)
               }}

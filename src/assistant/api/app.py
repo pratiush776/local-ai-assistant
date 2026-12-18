@@ -123,7 +123,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from assistant import app_view, apps, clock, ingest, knowledge_view, mail_copy, mcp
 from assistant import voice as speech_engines
 from assistant.agent import engine, snapshot
-from assistant.api import labels, private_chat, runs, storage_management
+from assistant.api import labels, meeting, private_chat, runs, storage_management
 from assistant.api import preparation as day_preparation
 from assistant.api.speech import Speech
 from assistant.conversations import attachments as files
@@ -1251,6 +1251,7 @@ def create_app(
 
     elif initiative_answer is not None:
         scoped_chat = "initiative_chat"
+    desktop = desktop and not morning_demo
     if scoped_chat and not morning_demo:
         raise ValueError("A scoped handler requires the fictional morning demo.")
     if product_demo and (not morning_demo or scoped_chat):
@@ -1299,9 +1300,11 @@ def create_app(
     def turn_settings() -> engine.Settings:
         return replace(
             runs.settings(),
+            personal=desktop,
             picture_quality=chosen.get("picture_quality", media_jobs.DEFAULT_QUALITY),
         )
 
+    introductions = meeting.Meeting(db_path) if desktop else None
     live = runs.Runs(
         db_path,
         speaking=lambda: not scoped_chat and speaking and voice_ready(),
@@ -1309,6 +1312,7 @@ def create_app(
         turn_settings=turn_settings,
         on_change=lambda: _behind(lambda: _sync_mail(keeper)),
         scoped_answer=scoped_answer,
+        introduction=introductions,
     )
     connections = Connections(live)
     if distill is None:
@@ -1496,6 +1500,8 @@ def create_app(
             app.state.sweeps.shutdown(wait=False)
             await asyncio.to_thread(live.stop_all)
         finally:
+            if introductions is not None:
+                introductions.close()
             await asyncio.to_thread(sessions.shutdown)
             if today_reader and installed_reader:
                 if previous_reader:
@@ -1530,6 +1536,8 @@ def create_app(
             from assistant.api import profile
 
             profile.install(app, API, db_path)
+            if introductions is not None:
+                meeting.install(app, API, introductions)
 
     def chat(thread_id: str) -> conversations.Thread | None:
         """The thread, when it exists and is not deleted."""
@@ -1542,6 +1550,8 @@ def create_app(
         as soon as it holds the chat, before the worker claims it."""
         if private_chat.current() is not None:
             return {"memory": "none"}
+        if thread.meeting:
+            return {"memory": "none", "meeting": True}
         if stored == "pending":
             if live.held(thread.thread_id):
                 return {"memory": "saving"}
@@ -2039,6 +2049,8 @@ def create_app(
                 if thread is None
                 else conversations.memory_states([thread], db_path=db_path)[thread_id]
             )
+            if thread and thread.meeting and unsaved == "save":
+                return JSONResponse({"error": "review_notes"}, status_code=409)
             if unsaved == "save" and stored == "pending":
                 in_background(save_then_delete, thread_id)
                 handed_over = True  # the worker ends the hold
@@ -2073,6 +2085,8 @@ def create_app(
         thread = chat(thread_id)
         if thread is None or thread.job_id is not None:
             return _not_found()
+        if thread.meeting:
+            return JSONResponse({"error": "review_notes"}, status_code=409)
         held = live.hold(thread_id, "saving")
         if held in ("busy", "deleting"):
             return JSONResponse({"error": "busy"}, status_code=409)
