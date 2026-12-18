@@ -72,6 +72,24 @@ def _load():
     return model, model.get_state_for_audio_prompt(preset)
 
 
+def _phrases(text: str, tokenizer):
+    """Stay inside Pocket's 50-token window, including terminal punctuation."""
+    import re
+
+    if len(text) < 2 or len(tokenizer(text)[0]) <= 46:
+        yield text
+        return
+    # Prefer a natural pause near the middle, then a word boundary.
+    middle = len(text) // 2
+    spaces = [m.start() for m in re.finditer(r"\s+", text)]
+    pauses = [
+        i for i in spaces if text[i - 1] in ",;:" and abs(middle - i) <= len(text) // 4
+    ]
+    cut = min(pauses or spaces, key=lambda i: abs(i - middle), default=middle)
+    yield from _phrases(text[:cut].rstrip(), tokenizer)
+    yield from _phrases(text[cut:].lstrip(), tokenizer)
+
+
 def stream(text: str):
     import re
     from threading import Event
@@ -87,11 +105,14 @@ def stream(text: str):
     model, state = _loaded
     stopped = Event()
     try:
-        for frame in model.generate_audio_stream(state, text, stop=stopped):
-            yield (
-                model.sample_rate,
-                (np.clip(frame.detach().numpy(), -1, 1) * 32767).astype("<i2"),
-            )
+        # Pocket splits on punctuation. Keep even an unpunctuated passage
+        # within a comfortable phrase length without discarding the rest.
+        for part in _phrases(text, model.flow_lm.conditioner.tokenizer):
+            for frame in model.generate_audio_stream(state, part, stop=stopped):
+                yield (
+                    model.sample_rate,
+                    (np.clip(frame.detach().numpy(), -1, 1) * 32767).astype("<i2"),
+                )
     finally:
         stopped.set()
 

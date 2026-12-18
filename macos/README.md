@@ -32,6 +32,8 @@ Open **Splash Demo.app** and allow time for the local engines to load. For the f
 
 In Settings → Voice, enable Voice chat. Tap the microphone for hands-free conversation or hold it for a single message. Permission is requested on that first use. Finish ends the current utterance. Cancel discards it. Use Review before sending to check every transcript. A flagged name, number or negation can also prompt review. Spoken words go through the same tool approvals as typed words. Interrupt silences the response and leaves completed actions intact. Closing or hiding the window stops voice.
 
+Splash reads replies through the last sentence, including lists and table rows. Link labels are spoken. Raw URLs, citation markers and fenced code stay on screen. You can interrupt at any time.
+
 Nina can vary her tone, chuckle and laugh. Use Hear a chuckle to preview this, or disable Expressive voice. Alba is an optional English voice that runs on the CPU at a fixed pace. The preset uses [Alba MacKenna via Kyutai](https://huggingface.co/kyutai/tts-voices#alba-mackenna) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It synthesizes new speech with voice cloning disabled. To prepare its three pinned files once, run `.venv/bin/python macos/prepare_voice.py` after installing voice dependencies. The desktop app only offers Alba when it finds those files locally.
 
 Streaming recognition uses Silero and Parakeet v3 on this Mac. Temporary audio and partial transcripts stay in memory. Sent messages follow the current conversation's storage policy. To check the installed recognizer without using the microphone, run the synthetic replay with the local Parakeet cache available.

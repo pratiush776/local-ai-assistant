@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from itertools import islice
 
 from assistant import voice
 from assistant.agent import engine, honesty
@@ -17,8 +16,8 @@ from assistant.agent import engine, honesty
 _FENCE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
 _LINK = re.compile(r"!?\[([^\]]+)\]\([^)]*(?:\)|$)")
 _URL = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
-_TABLE = re.compile(r"^\s*\|.*\|.*$", re.MULTILINE)
-_LIST = re.compile(r"^\s*(?:[-*•]|\d{1,3}[.)])\s+", re.MULTILINE)
+_TABLE_ROW = re.compile(r"^[ \t]*\|[^\n]*$", re.MULTILINE)
+_TABLE_RULE = re.compile(r"^[ \t|:-]*-[ \t|:-]*$", re.MULTILINE)
 _CUE = re.compile(r"<[^<>]{1,40}>")
 _LAUGH = re.compile(
     r"^(?:ha(?:[ ,.-]*ha)+|he(?:[ ,.-]*he)+|heh|lol|(?:a )?(?:laughs|chuckles|giggles))"
@@ -41,9 +40,6 @@ _SENSITIVE = re.compile(
     r"depressed|depression|anxi\w+|hurts?|crisis|afraid|scared|serious|upset|lost|failed)\b",
     re.IGNORECASE,
 )
-_FULL = re.compile(
-    r"\b(?:read|say|recite|speak)\b|\b(?:verbatim|story|poem|out loud)\b", re.IGNORECASE
-)
 # Protect passive completions when a user asked for a change but the model
 # skipped its tool. Reading a calendar entry on a lookup is different.
 _WRITE = re.compile(
@@ -62,7 +58,6 @@ _ACK = re.compile(
     r"(?:set|added|updated|created|sent|saved)\b)",
     re.IGNORECASE,
 )
-_REST = "The rest is in the chat."
 _DELIVERY = re.compile(
     r"^(?:hey,? )?(?:splash,? )?(?:(?:can|could|would|will) you )?(?:please )?"
     r"(?:whisper\b|(?:sound|speak|say (?:it|this|that)|tell (?:it|this|that)|read (?:it|this|that)) "
@@ -136,11 +131,9 @@ class Narration:
         self.cue = cue[1].lower() if cue else None
         self.playful = expressive and not _SENSITIVE.search(request)
         self.joke = self.playful and bool(_HUMOUR.search(request))
-        self.full = bool(_FULL.search(request))
         self.change = bool(_WRITE.search(request))
         self.said = 0
         self.last = ""
-        self.shortened = False
         self.suppressed = False
         self.outcome: str | None = None
         self.pending = ""
@@ -150,14 +143,17 @@ class Narration:
     def segment(self, raw: str) -> str:
         """Keep prose and labels. A streaming link or code fence may still be open."""
         text = _FENCE.sub(" ", raw)
-        text = _TABLE.sub(" ", text)
+        # Read table cells in order. Preserve row boundaries as more text
+        # arrives so a later row cannot change an already spoken sentence.
+        text = _TABLE_RULE.sub("", text)
+        text = _TABLE_ROW.sub(
+            lambda row: ", ".join(
+                cell.strip() for cell in row[0].split("|") if cell.strip()
+            ),
+            text,
+        )
         text = _URL.sub(_url, _LINK.sub(r"\1", text))
-        text = _CUE.sub(" ", text)
-        if not self.full and (
-            extra := next(islice(_LIST.finditer(text), 3, None), None)
-        ):
-            text = text[: extra.start()].rstrip() + "\n" + _REST
-        return text
+        return _CUE.sub(" ", text)
 
     def tool(self, name: str) -> None:
         self.tools.append(name)
@@ -186,11 +182,8 @@ class Narration:
         ):
             self.suppressed = True
             return None
-        if self.shortened or not any(ch.isalnum() for ch in sentence):
+        if not any(ch.isalnum() for ch in sentence):
             return None
-        if not self.full and (self.said >= 4 or len(sentence) > 440):
-            self.shortened = True
-            return _REST if self.said else "I've put the details in the chat."
         self.said += 1
         sentence = re.sub(r"(?<!\.)\.\.$", ".", sentence)
         self.last = sentence
@@ -226,7 +219,7 @@ class Narration:
             if not line or self.last.casefold() == line.casefold():
                 return []
             return voice.sentences(line)
-        if self.said or self.shortened:
+        if self.said:
             return []
         if self.outcome == "failed":
             return ["I couldn't make that change."]

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from assistant.api.speech import Speech
-from assistant.voice import tts
+from assistant.voice import pocket, tts
 
 
 def render(events, *, request="", expressive=True):
@@ -106,15 +106,42 @@ def test_no_chuckle_from_a_tool_result():
     ) == ["Haha!", "A birthday lunch."]
 
 
-def test_long_list_and_links_remain_on_the_screen():
-    raw = "Try [this](https://example.org/one/two).\n- Apples\n- Pears\n- Bananas\n- Oranges\n- Mangoes"
-    short = " ".join(render(map(delta, raw)))
-    assert "example" not in short and "Try this." in short
-    assert "Apples" in short and "Bananas" in short
-    assert "Oranges" not in short and "Mangoes" not in short
-    assert short.count("The rest is in the chat.") == 1
-    full = " ".join(render(map(delta, raw), request="Read that whole list to me."))
-    assert "Mangoes" in full and "example" not in full
+@pytest.mark.parametrize(
+    "request_text", ["Which fruit?", "Read that whole list to me."]
+)
+def test_read_all_list_items_and_the_following_sentence(request_text):
+    raw = "Try [this](https://example.org/one/two).\n- Apples\n- Pears\n- Bananas\n- Oranges\n- Mangoes\nEnjoy!"
+    expected = [
+        "Try this.",
+        "Apples.",
+        "Pears.",
+        "Bananas.",
+        "Oranges.",
+        "Mangoes.",
+        "Enjoy!",
+    ]
+    assert render(map(delta, raw), request=request_text) == expected
+    assert render([delta(raw)], request=request_text) == expected
+
+
+def test_ordinary_replies_keep_every_sentence_and_long_passages():
+    long = "Here are " + "some words without a pause " * 25 + "and the last word."
+    raw = long + " Two. Three. Four. Five. Six. Seven. " + long
+    assert " ".join(render(map(delta, raw), request="Explain it.")) == raw
+
+
+def test_streamed_table_keeps_all_cells_and_following_text():
+    raw = "First.\n| Item | Time |\n|---|---|\n| Test? Yes | 2 PM |\n| Docs | 4 PM |\nLast."
+    expected = "First. Item, Time. Test? Yes, 2 PM. Docs, 4 PM. Last."
+    assert " ".join(render([delta(raw)])) == expected
+    assert " ".join(render(map(delta, raw))) == expected
+
+
+def test_alba_splits_long_phrases_without_losing_words():
+    text = " ".join(f"word{i}" for i in range(151))
+    pieces = list(pocket._phrases(text, lambda s: [s.split()]))
+    assert all(len(piece.split()) <= 46 for piece in pieces)
+    assert " ".join(pieces) == text
 
 
 def test_an_open_markdown_fence_is_silent_until_after_its_close():
