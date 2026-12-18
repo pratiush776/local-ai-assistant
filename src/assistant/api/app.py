@@ -309,12 +309,12 @@ def _local(headers: Headers) -> bool:
     )
 
 
-def _open_door() -> None:
+def _open_door(*, demo_mail: bool) -> None:
     """Start the door to the outside servers (`mcp.start`), as every surface does when
     it starts: mail is read through it. Each problem of its settings is logged. It
     returns at once and never raises."""
     try:
-        for problem in mcp.start():
+        for problem in mcp.start(demo_mail=demo_mail):
             log.warning("%s", problem)
     except Exception:
         log.exception("the door to the outside servers could not start")
@@ -1217,6 +1217,7 @@ def create_app(
     machine: Machine = NO_MACHINE_FILE,
     morning_demo: bool = False,
     product_demo: bool = False,
+    desktop: bool = False,
     decision_answer: Callable[[str], str] | None = None,
     initiative_answer: Callable[[str, str], str] | None = None,
 ) -> FastAPI:
@@ -1234,7 +1235,8 @@ def create_app(
     picture (`tools.pictures`) while pictures are switched on; else pictures are off.
     With its video engine, when the engine's Python is a file this process may run,
     its model folder is there and ffmpeg is found, the same worker makes videos; else
-    video is off. Only the fictional morning may route text to a scoped
+    video is off. The personal desktop app enables first-run setup for its own
+    database. Only the fictional morning may route text to a scoped
     handler. Neither trial saves chats to memory or warms a second model
     with their contents."""
     if decision_answer is not None and initiative_answer is not None:
@@ -1446,7 +1448,9 @@ def create_app(
             speech_engines.load()  # on the speech engines' own thread: returns at once
         gateway.keep_loaded()
         status.warm_up()
-        _open_door()  # before the read-ahead: the menu read ahead holds its tools
+        # Read-ahead needs the final tool menu. A personal desktop with no
+        # configured mailbox should offer local drafts only.
+        _open_door(demo_mail=not desktop)
         media_jobs.fail_unfinished(db_path=db_path)  # nothing finishes them any more
         previous_reader = None
         installed_reader = False
@@ -1522,6 +1526,10 @@ def create_app(
         morning.install(app, API, db_path, product=product_demo)
     else:
         day_routes.install(app, API, db_path)
+        if desktop:
+            from assistant.api import profile
+
+            profile.install(app, API, db_path)
 
     def chat(thread_id: str) -> conversations.Thread | None:
         """The thread, when it exists and is not deleted."""

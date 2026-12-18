@@ -109,6 +109,16 @@ def date_reminders(db: sqlite3.Connection, at: datetime) -> list[Finding]:
     ]
 
 
+def desktop_name(db: sqlite3.Connection) -> str | None:
+    """An empty string means the user finished setup without a name."""
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_profile'"
+    ).fetchone():
+        return None
+    row = db.execute("SELECT name FROM desktop_profile WHERE id=1").fetchone()
+    return row[0] if row else None
+
+
 def overview_for(db: sqlite3.Connection, day: Day) -> MorningDay:
     at = datetime.fromisoformat(f"{day.date}T{day.now}")
     items = _entries(db, at)
@@ -138,7 +148,7 @@ def overview_for(db: sqlite3.Connection, day: Day) -> MorningDay:
             practical=True,
             view_id=key,
             revision=day.revision,
-            name="",
+            name=desktop_name(db) or "",
             at=at.isoformat(),
             phase="brief",
             items=items,

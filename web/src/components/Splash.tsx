@@ -31,7 +31,6 @@ interface Props {
 export function Splash({ ref, away, working, fieldId, privateChat = false }: Props) {
   const drawer = useDrawer()
   const typing = useTyping(fieldId, working)
-  const eyes = useLook(ref, fieldId, away)
   const [pressed, press] = usePress()
   const state: State = working ? 'working' : typing ? 'typing' : 'rest'
 
@@ -51,25 +50,33 @@ export function Splash({ ref, away, working, fieldId, privateChat = false }: Pro
       data-pressed={pressed ? '' : undefined}
       className="splash"
     >
-      <span className="splash-body">
-        <span className="splash-kicks">
-          <i />
-          <i />
-          <i />
-          <i />
-        </span>
-        <span ref={ref} className="splash-hop">
-          <span className="splash-edge" />
-          <span className="splash-edge" />
-          <span className="splash-fill" />
-          <span className="splash-fill" />
-          <span ref={eyes} className="splash-eyes">
-            <span className="splash-eye" />
-            <span className="splash-eye" />
-          </span>
+      <SplashFace ref={ref} fieldId={fieldId} away={away} />
+    </button>
+  )
+}
+
+/** The character also greets the owner before the app drawer is available. */
+export function SplashFace({ ref, fieldId, away }: Pick<Props, 'ref' | 'fieldId' | 'away'>) {
+  const eyes = useLook(ref, fieldId, away)
+  return (
+    <span className="splash-body">
+      <span className="splash-kicks">
+        <i />
+        <i />
+        <i />
+        <i />
+      </span>
+      <span ref={ref} className="splash-hop">
+        <span className="splash-edge" />
+        <span className="splash-edge" />
+        <span className="splash-fill" />
+        <span className="splash-fill" />
+        <span ref={eyes} className="splash-eyes">
+          <span className="splash-eye" />
+          <span className="splash-eye" />
         </span>
       </span>
-    </button>
+    </span>
   )
 }
 
@@ -179,11 +186,11 @@ function useLook(
 
     const onPointer = (event: PointerEvent) => look({ kind: 'point', x: event.clientX, y: event.clientY })
     const onFocus = (event: FocusEvent) => {
-      if (event.target === field) look({ kind: 'caret' })
+      if (event.target === field && field instanceof HTMLTextAreaElement) look({ kind: 'caret' })
       else if (event.target instanceof Element) look({ kind: 'element', element: event.target })
     }
     const onCaret = () => {
-      if (document.activeElement === field) look({ kind: 'caret' })
+      if (document.activeElement === field && field instanceof HTMLTextAreaElement) look({ kind: 'caret' })
     }
     document.addEventListener('pointermove', onPointer, { passive: true })
     document.addEventListener('focusin', onFocus)

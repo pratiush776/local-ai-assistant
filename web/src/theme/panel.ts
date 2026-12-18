@@ -1,3 +1,4 @@
+import { rememberAppearance } from './desktop'
 /*
  * The chats panel in a wide window: docked (open) or closed. Open until it is closed; the
  * choice is then remembered on this device. index.html applies the starting state before
@@ -98,6 +99,7 @@ export function choosePanel(state: PanelState): void {
   } catch {
     // Storage is blocked: the choice holds until the page closes.
   }
+  rememberAppearance(STORAGE_KEY, state)
   applyPanel(state)
 }
 

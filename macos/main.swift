@@ -1,8 +1,9 @@
 import Cocoa
 import WebKit
 
-// A single window owns a single disposable sample, including across Cmd-W.
-final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+// A window owns the service across Cmd-W. Only the demo profile is disposable.
+final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+    let personal = Bundle.main.object(forInfoDictionaryKey:"SplashPersonal") as? Bool == true
     var window: NSWindow!
     var page: WKWebView!
     let status = NSTextField(labelWithString: "")
@@ -86,7 +87,7 @@ final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         item(app,"About Splash",#selector(about),"",self)
         app.addItem(.separator())
         item(app,"Settings…",#selector(settings),",",self)
-        item(app,"Start Fresh…",#selector(confirmReset),"",self)
+        if !personal {item(app,"Start Fresh…",#selector(confirmReset),"",self)}
         app.addItem(.separator())
         item(app,"Hide Splash",#selector(NSApplication.hide(_:)),"h")
         item(app,"Quit Splash",#selector(NSApplication.terminate(_:)),"q")
@@ -118,7 +119,7 @@ final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
 
     @objc func about() {
         NSApp.orderFrontStandardAboutPanel(options:[.credits:NSAttributedString(
-            string:"Local preview  ·  Sample workspace",
+            string:personal ? "Personal workspace  ·  On this Mac" : "Local preview  ·  Sample workspace",
             attributes:[.foregroundColor:NSColor.secondaryLabelColor])])
     }
     @objc func settings() {
@@ -139,7 +140,7 @@ final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     @objc func zoomIn() {if let p = page { p.pageZoom = min(1.75,p.pageZoom+0.1) }}
     @objc func zoomOut() {if let p = page { p.pageZoom = max(0.7,p.pageZoom-0.1) }}
     @objc func confirmReset() {
-        guard ready, window.attachedSheet == nil else {return}
+        guard !personal, ready, window.attachedSheet == nil else {return}
         let confirm=NSAlert()
         confirm.messageText="Start a fresh sample day?"
         confirm.informativeText="This removes the chats, files and changes from this sample session."
@@ -166,7 +167,7 @@ final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         if stopping || restarting { return }
         if let process = child {
             restarting = true
-            loading("Starting fresh…")
+            loading(personal ? "Reopening Splash…" : "Starting fresh…")
             closeSession(process)
         } else {launch()}
     }
@@ -176,11 +177,16 @@ final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         failure = nil
         buffer = ""
         endpoint = nil
-        loading("Opening your sample day…")
+        loading(personal ? "Opening your workspace…" : "Opening your sample day…")
         let resources = Bundle.main.resourceURL!
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = resources.appendingPathComponent("runtime/bin/python3.13")
-        process.arguments = ["-IBu",resources.appendingPathComponent("experiments/session.py").path]
+        if personal {
+            let workspace = URL.applicationSupportDirectory.appending(path:"Splash/Personal",directoryHint:.isDirectory)
+            process.arguments = ["-IBu",resources.appendingPathComponent("launcher/personal.py").path,workspace.path]
+        } else {
+            process.arguments = ["-IBu",resources.appendingPathComponent("experiments/session.py").path]
+        }
         process.currentDirectoryURL = resources
         process.environment = ["PATH":"/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
                                "HOME":NSHomeDirectory(),"LANG":"en_US.UTF-8","PYTHONDONTWRITEBYTECODE":"1"]
@@ -213,13 +219,18 @@ final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
             buffer.removeSubrange(...index)
             switch line {
             case "models": loading("Starting the local model…")
+            case "opening": loading("Opening your workspace…")
+            case "in-use": failure="Your workspace is already open. Close the other copy of Splash and try again."
+            case "profile-error": failure="Splash couldn’t open your local files. Check your disk space and permissions."
+            case "settings-error": failure="Splash couldn’t read the model settings on this Mac."
             case "preparing": loading("Preparing your day…")
             case "model-error": failure="Check that Spark and the Knowledge model are installed in Ollama."
             case "ollama-error": failure="Start Ollama on this Mac, then try again."
             default:
-                if line.hasPrefix("ready "),let port=UInt16(line.dropFirst(6)),port>0,endpoint==nil,
+                let fields=line.split(separator:" ")
+                if fields.count == (personal ? 3 : 2), fields[0]=="ready", let port=UInt16(fields[1]),port>0,endpoint==nil,
                    let url=URL(string:"http://127.0.0.1:\(port)/today") {
-                    openPage(url)
+                    openPage(url,token:personal ? String(fields[2]) : nil)
                 }
             }
         }
@@ -245,20 +256,60 @@ final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         page=nil
         if stopping {NSApp.reply(toApplicationShouldTerminate:true)}
         else if restarting {restarting=false;launch()}
-        else {loading(failure ?? "Splash couldn’t open the sample workspace. Check Ollama and try again.",error:true)}
+        else {loading(failure ?? "Splash couldn’t open the workspace. Check Ollama and try again.",error:true)}
     }
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
         guard let process=child else {return .terminateNow}
         stopping=true
-        loading("Closing this session…")
+        loading(personal ? "Closing Splash…" : "Closing this session…")
         closeSession(process)
         return .terminateLater
     }
 
-    func openPage(_ url: URL) {
+    // The server receives a fresh port at every launch. Keep only UI choices in
+    // UserDefaults. WebKit storage, cookies and all chat content stay out of it.
+    private let choices = [
+        "splash-theme": ["dark","light","system"],
+        "splash-panel": ["open","closed"],
+        "splash-chats-yesterday": ["open","closed"],
+        "splash-chats-this-week": ["open","closed"],
+        "splash-chats-last-week": ["open","closed"],
+        "splash-chats-earlier": ["open","closed"]
+    ]
+    func prepareDesktop(_ config:WKWebViewConfiguration, _ url:URL) {
+        var settings = [String:String]()
+        for (key, options) in choices {
+            if let value = UserDefaults.standard.string(forKey:key), options.contains(value) {
+                settings[key] = value
+            }
+        }
+        let json = try! JSONSerialization.data(withJSONObject:settings)
+        let script = """
+            if (location.origin === 'http://127.0.0.1:\(url.port!)') {
+                window.splashDesktop = true
+                const saved = \(String(decoding:json,as:UTF8.self))
+                for (const [key, value] of Object.entries(saved)) {
+                    if (value === 'system') localStorage.removeItem(key)
+                    else localStorage.setItem(key, value)
+                }
+            }
+            """
+        let controller = config.userContentController
+        controller.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentStart,forMainFrameOnly:true))
+        controller.add(self,name:"splashPreference")
+    }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard personal, message.webView === page, message.frameInfo.isMainFrame,
+              sameOrigin(message.frameInfo.request.url), let body=message.body as? [String:String],
+              let key=body["key"], let value=body["value"], choices[key]?.contains(value)==true else {return}
+        UserDefaults.standard.set(value,forKey:key)
+    }
+
+    func openPage(_ url: URL, token:String?) {
         endpoint=url
         let config=WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        if personal {prepareDesktop(config,url)}
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = []
         let host=window.contentView!
@@ -269,7 +320,18 @@ final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         view.allowsBackForwardNavigationGestures=false
         host.addSubview(view,positioned:.below,relativeTo:cover)
         page=view
-        view.load(URLRequest(url:url))
+        let request=URLRequest(url:url)
+        if let secret=token {
+            let header=["Set-Cookie":"splash_window=\(secret); Path=/; HttpOnly; SameSite=Strict"]
+            guard let cookie=HTTPCookie.cookies(withResponseHeaderFields:header,for:url).first else {
+                loading("Splash couldn’t connect to your workspace.",error:true)
+                return
+            }
+            config.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak self, weak view] in
+                guard let view=view, self?.page === view else {return}
+                view.load(request)
+            }
+        } else {view.load(request)}
     }
     func sameOrigin(_ url:URL?) -> Bool {
         guard let url=url,let base=endpoint else {return false}

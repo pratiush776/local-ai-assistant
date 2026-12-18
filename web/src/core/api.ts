@@ -41,6 +41,11 @@ import { PrivateSession } from './private'
 import type { Preparation, PreparationChoices } from './preparation'
 import { storageApi } from './storage'
 
+interface DesktopProfile {
+  name: string
+  onboarded: boolean
+}
+
 export interface FindingReply {
   answer: string
   sources: FindingSource[]
@@ -420,6 +425,14 @@ export function createApi(base: string, session?: PrivateSession) {
       }
       throw new ApiError(res.status, `PUT ${path} answered ${res.status}`)
     },
+
+    profile: () => json<DesktopProfile>('/v0/profile', { cache: 'no-store' }),
+    saveProfile: (change: { name: string; prepare?: boolean }) =>
+      json<DesktopProfile>('/v0/profile', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(change),
+      }),
 
     /** What Settings keeps that the page applies itself. */
     settings: () => json<Settings>('/v0/settings'),

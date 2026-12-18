@@ -23,7 +23,11 @@ export function MailConnect() {
     }
     was.current = state
   }, [state, queryClient])
-  return <MailNoticeBlock notice={mailNotice(gmail)} onAction={() => openSettings('connections')} />
+  const personal = typeof window !== 'undefined' && 'splashDesktop' in window && window.splashDesktop === true
+  const notice = personal && connections && !gmail
+    ? { line: 'No inbox is connected. You can still write and save drafts on this Mac.', action: null }
+    : mailNotice(gmail)
+  return <MailNoticeBlock notice={notice} onAction={() => openSettings('connections')} />
 }
 
 /** The notice as it is drawn: its line, and its one button when it has one. */

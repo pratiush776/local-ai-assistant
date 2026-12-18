@@ -6,8 +6,8 @@ tools on its menu, each with our own labels.
 and starts one hub for the process; `stop` ends it; `status` says how each server and
 entry is doing; `reconnect` takes up a server's new sign-in. `connected` does the same for a block of code (tests, evals).
 
-Mail is read from the server named `gmail`. Until the settings name one, the Gmail
-double over the demo mailbox stands in for it (`demo.gmail`).
+Mail is read from the server named `gmail`. The personal desktop uses only configured
+servers. Development and demo launchers may fall back to the sample mailbox.
 """
 
 import atexit
@@ -59,17 +59,20 @@ def servers(path: Path | None = None) -> tuple[list[Server], list[str]]:
     return found, problems
 
 
-def start(path: Path | None = None, *, connect: bool = True) -> list[str]:
+def start(
+    path: Path | None = None, *, connect: bool = True, demo_mail: bool = True
+) -> list[str]:
     """Put the tools of every server (`servers`) on the tool list and start the
     process's hub; return the problems the settings have. Returns at once; a second
     call does nothing and returns the same problems. With `connect` False the hub is
     not started: the tools are on the menu and every call says the server is not
-    connected."""
+    connected. Pass `demo_mail=False` to use only configured servers, even when
+    the settings file is absent or unreadable."""
     global _started, _problems, _hub, _at_exit
     with _lock:
         if _started:
             return list(_problems)
-        found, problems = servers(path)
+        found, problems = servers(path) if demo_mail else settings.load(path)
         _started, _problems = True, problems
         hub = Hub(found, log_dir=LOG_DIR)
         for server in found:

@@ -1,8 +1,21 @@
 # Splash for this Mac
 
-The interview build opens Maya’s fictional workspace in a native macOS window. The app contains the web build, Python, its runtime dependencies, the local API, and a sample prepared with the installed model. A fresh session copies only a new sample database into temporary storage. No account setup is required. The working project and Terminal can stay closed. The ordinary profile still uses **Start Splash.command** and keeps its independent settings.
+## Daily use
 
-## Launch
+Open **Splash.app** from Applications. On first launch, pick an optional greeting name and decide whether Splash should suggest unfinished tasks from recent chats. Choose **Open Today**. There are no sample conversations, reminders, media or connected accounts. On an empty day, choose **Plan your day** or start a chat.
+
+- Change the name in **Settings → General**. Use **Settings → Today** to change preparation, Knowledge access and search permissions. Voice and Pictures are separate switches and start off.
+- Chats, saved memories, plans, files and settings live in `~/Library/Application Support/Splash/Personal/data`. Nothing is imported from the browser launcher or the demo. Machine configuration and installed model weights remain shared. Calendar and Reminders use Splash’s local data. Gmail requires a separately configured connection.
+- Regular chats can expire after 30 days of inactivity. Pin a chat to keep it. Saved memories can outlive chats and are managed in Knowledge. For a temporary session, choose **Private chat** in the sidebar.
+- Closing the window keeps Splash running. Quitting stops the local assistant and its scheduled checks. Due preparation can run when you next open Splash. Quitting keeps your normal workspace. The personal app has no sample reset command.
+
+The bundled API listens on a new loopback port with a per-launch HttpOnly cookie passed through a private pipe. Only theme and sidebar choices are mirrored to macOS preferences. A lock prevents two running copies from sharing the same workspace. The independent **Start Splash.command** browser launcher still uses the checkout’s own storage.
+
+## Interview build
+
+The interview build opens Maya’s fictional workspace in a native macOS window. The app contains the web build, Python, its runtime dependencies, the local API, and a sample prepared with the installed model. A fresh session copies only a new sample database into temporary storage. No account setup is required. The working project and Terminal can stay closed. The sample and personal apps have separate bundle identifiers.
+
+### Sample session
 
 Open **Splash.app** and allow time for the local engines to load. For the first launch after a build, do this before presenting. Close the window to keep the session alive. Reopen from the Dock. **Splash → Start Fresh** discards sample changes after confirmation and reloads the original morning. **Quit Splash** stops this session and deletes its temporary data. Use only sample information. Web tools can make real requests. Files explicitly exported outside the sample survive a reset.
 
@@ -13,14 +26,16 @@ Open **Splash.app** and allow time for the local engines to load. For the first 
 
 ## Rebuild
 
-Use the prepared Apple silicon checkout with macOS 14 or later, the Command Line Tools, uv, Python 3.13, Node and the cached production dependencies. The script expects an unused output path. Ollama needs to be running for preparation with the chat and embedding models from [the demo guide](../docs/branches.md). The build starts from a new sample with no connected accounts.
+Use the prepared Apple silicon checkout with macOS 14 or later, the Command Line Tools, uv, Python 3.13, Node and the cached production dependencies. The script expects an unused output path. For the sample build, Ollama needs to be running for preparation with the chat and embedding models from [the demo guide](../docs/branches.md). The build starts from a new sample with no connected accounts.
 
 ```sh
 uv sync --locked --extra voice
 (cd web && npm ci && npm run build)
-.venv/bin/python -IBu macos/build.py --check "$HOME/Applications/Splash.app"
+.venv/bin/python -IBu macos/build.py --personal --check "$HOME/Applications/Splash.app"
+# Optional separate interview app
+.venv/bin/python -IBu macos/build.py --check "$HOME/Applications/Splash Demo.app"
 ```
 
 The session reuses local Ollama, starting a loopback server if needed. It only stops a model server it started itself. Ollama and model weights remain on the Mac. Voice, pictures, editing and video use the same installed engines, model cache and machine configuration as the product. Web searches require connectivity. This build is ad hoc signed for local use. It has no Developer ID signature or Apple notarization.
 
-The web app connects to a fresh loopback port. A private pipe keeps the server tied to the window process. The launch check waits for the app, expected sample and model, and verifies listener ownership. UI state is held by an ephemeral WebKit store. Approved documents can be opened and exported using native file dialogs. Only microphone requests from the app’s own page can request permission.
+The personal build check uses a disposable directory, completes setup, quits, then reopens that directory to verify the saved profile. The sample check verifies Maya’s mailbox and Knowledge. The web app connects to a fresh loopback port. A private pipe keeps the server tied to the window process. The launch check waits for the app, expected sample and model, and verifies listener ownership. UI state is held by an ephemeral WebKit store. Approved documents can be opened and exported using native file dialogs. Only microphone requests from the app’s own page can request permission.

@@ -4,15 +4,21 @@ import json
 import selectors
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
-from urllib.request import ProxyHandler, build_opener
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
 
 
-def check(resources):
+def check(resources, folder=None, *, restart=False):
     assert Path(sys.executable).is_relative_to(resources)
+    if folder:
+        launch = [str(resources / "launcher/personal.py"), str(folder)]
+    else:
+        launch = [str(resources / "experiments/session.py")]
     server = subprocess.Popen(
-        [sys.executable, "-IBu", str(resources / "experiments/session.py")],
+        [sys.executable, "-IBu", *launch],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         cwd=resources,
@@ -32,16 +38,50 @@ def check(resources):
                 if msg.startswith("ready "):
                     port = int(msg.split()[1])
                     break
-                if msg not in ("preparing", "models"):
+                if msg not in ("preparing", "models", "opening"):
                     raise RuntimeError("Failed to start the bundled model or server")
             else:
                 raise TimeoutError("Startup timed out")
         base = f"http://127.0.0.1:{port}"
         opener = build_opener(ProxyHandler({}))
 
-        def get(endpoint):
-            with opener.open(base + "/v0/" + endpoint, timeout=20) as resp:
+        headers = {}
+
+        def get(endpoint, body=None):
+            request = Request(base + "/v0/" + endpoint, headers=headers)
+            if body is not None:
+                request.method = "PUT"
+                request.add_header("Content-Type", "application/json")
+                request.data = json.dumps(body).encode()
+            with opener.open(request, timeout=20) as resp:
                 return json.load(resp)
+
+        if folder:
+            try:
+                get("profile")
+            except HTTPError as exc:
+                assert exc.code == 403
+            else:
+                raise RuntimeError(
+                    "The server accepted a request from outside the window"
+                )
+            headers["Cookie"] = "splash_window=" + msg.split()[2]
+            assert "demo_at" not in get("status")
+            assert not get("connections")["connections"]
+            assert not get("threads")["threads"]
+            assert not get("preparation")["enabled"]
+            assert not get("apps/knowledge/items")["rows"]
+            assert get("profile") == {
+                "name": "Jo" if restart else "",
+                "onboarded": restart,
+            }
+            if not restart:
+                assert get("profile", {"name": "Jo", "prepare": False})["onboarded"]
+            morning = get("day?offset=0&overview=true")["morning"]
+            assert morning["live"] and morning["name"] == "Jo"
+            assert not any(morning[key] for key in ("items", "ideas", "findings"))
+            assert (folder / "data/assistant.db").is_file()
+            return
 
         assert get("status")["demo_at"]
         assert not get("connections")["connections"]
@@ -62,4 +102,15 @@ def check(resources):
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]))
+    resources = Path(sys.argv[1])
+    if (resources / "launcher/personal.py").is_file():
+        assert not (resources / "sample").exists()
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "profile"
+            check(resources, profile)
+            check(resources, profile, restart=True)
+            print(
+                "Verified clean first run, window-only access and persistence across restarts"
+            )
+    else:
+        check(resources)

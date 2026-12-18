@@ -28,6 +28,13 @@ afterEach(() => {
 })
 
 describe('the chats panel choice', () => {
+  it('passes only the appearance choice to the Mac window', () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('window', { webkit: { messageHandlers: { splashPreference: { postMessage } } } })
+    choosePanel('closed')
+    expect(postMessage).toHaveBeenCalledWith({ key: 'splash-panel', value: 'closed' })
+  })
+
   it('is open when nothing is stored', () => {
     startPanel()
     expect(currentPanel()).toBe('open')

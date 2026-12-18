@@ -1,3 +1,4 @@
+import { rememberAppearance } from './desktop'
 import type { ChatPeriod } from '../core/time'
 
 type OlderPeriod = Exclude<ChatPeriod, 'today'>
@@ -26,6 +27,7 @@ export function chooseExpanded(period: OlderPeriod, expanded: boolean) {
     // Blocked storage still allows a choice for this page.
     temporary.set(period, expanded)
   }
+  rememberAppearance(key(period), expanded ? 'open' : 'closed')
   for (const notify of changes) notify()
 }
 

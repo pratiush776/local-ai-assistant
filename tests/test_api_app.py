@@ -274,7 +274,8 @@ def test_start_up_reads_ahead_with_a_web_turns_settings(db, start, model_server)
 def test_start_up_opens_the_door_before_it_reads_ahead(db, start, monkeypatch):
     order = []
 
-    def door():
+    def door(*, demo_mail):
+        assert demo_mail is True
         order.append("door")
         return ["a problem of the settings"]  # logged, and the app starts
 
@@ -291,7 +292,7 @@ def test_start_up_opens_the_door_before_it_reads_ahead(db, start, monkeypatch):
 
 
 def test_a_door_that_can_not_start_does_not_stop_the_app(db, start, monkeypatch):
-    def broken():
+    def broken(*, demo_mail):
         raise RuntimeError("no settings file")
 
     monkeypatch.setattr(mcp, "start", broken)
@@ -4581,7 +4582,7 @@ def connector(
     keychain.write("photos", keychain.SignIn(KEPT_CLIENT, TOKENS))
     keychain.write("stranger", keychain.SignIn(KEPT_CLIENT, TOKENS))
     monkeypatch.setattr(connection_settings, "CONNECTIONS_PATH", path)
-    monkeypatch.setattr(api, "_open_door", lambda: None)
+    monkeypatch.setattr(api, "_open_door", lambda **kwargs: None)
     bodies: list[str] = []
     with serving(db) as client:
         client.bodies = bodies
@@ -5100,6 +5101,22 @@ def test_a_problem_that_is_not_a_failed_sign_in_keeps_no_client_to_replace(
 
     monkeypatch.setattr(keychain, "read", locked)
     assert "client_kept" not in connections_of(connector)["gmail"]
+
+
+def test_personal_desktop_starts_without_sample_mail_or_accounts(
+    db, start, model_server, door_of_its_own, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(connection_settings, "CONNECTIONS_PATH", tmp_path / "none.json")
+    with serving(db, desktop=True) as client:
+        assert client.get("/v0/connections").json() == {"connections": []}
+        assert mcp.status() == []
+        assert mail_copy.door() is None
+        assert registry.get("find_emails") is None
+        assert registry.get("draft_email") is not None
+        refused = client.get("/v0/apps/mail/items", params={"tab": "all"})
+        assert refused.status_code == 409
+        assert refused.json() == {"error": "not_connected"}
+        assert client.get("/v0/apps/mail/items?tab=drafts").status_code == 200
 
 
 def test_mail_says_it_is_not_connected_and_its_drafts_are_still_read(

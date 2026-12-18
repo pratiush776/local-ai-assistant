@@ -384,8 +384,9 @@ def test_start_adds_the_demo_mail_server_and_installs_without_connecting(
     assert door.status() == []
 
 
+@pytest.mark.parametrize("demo_mail", [True, False])
 def test_start_takes_a_gmail_server_of_the_settings_over_the_demo(
-    tmp_path, door_of_its_own
+    tmp_path, door_of_its_own, demo_mail
 ):
     path = tmp_path / "connections.json"
     path.write_text(
@@ -412,7 +413,7 @@ def test_start_takes_a_gmail_server_of_the_settings_over_the_demo(
             }
         )
     )
-    assert door.start(path, connect=False) == []
+    assert door.start(path, connect=False, demo_mail=demo_mail) == []
     assert [(s.name, [e.name for e in s.entries]) for s in door.status()] == [
         ("gmail", ["say_back"])
     ]

@@ -6,6 +6,7 @@ import '@fontsource-variable/figtree'
 import '@fontsource-variable/bricolage-grotesque/opsz.css'
 import './index.css'
 import { router } from './router'
+import { DesktopWelcome } from './components/DesktopWelcome'
 import { createApi } from './core/api'
 import { SaveWatch } from './core/chats'
 import { LiveTurns } from './core/live'
@@ -75,11 +76,13 @@ const pictures = new LocalPictures()
 
 const waiting = new WaitingMessages()
 
+// The personal Mac window supplies this flag before the page starts.
+const app = <RouterProvider router={router} />
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ServicesContext value={{ api, live, saves, looks, voice, pictures, waiting }}>
       <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
+        {'splashDesktop' in window && window.splashDesktop === true ? <DesktopWelcome>{app}</DesktopWelcome> : app}
       </QueryClientProvider>
     </ServicesContext>
   </StrictMode>,

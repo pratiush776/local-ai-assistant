@@ -59,7 +59,9 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
   const findingId = useLocation().state?.findingId
   const day = useQuery({
     queryKey: ['day', 0],
-    queryFn: ({ signal }) => api.day(0, signal),
+    // Today shares this cache key. Invalidating it after a settings change
+    // must still request the live overview, including the greeting.
+    queryFn: ({ signal }) => api.day(0, signal, true),
     select: day => day.morning?.findings ?? [],
     enabled: !!(scoped || initiative),
     refetchInterval: initiative ? 30_000 : false,

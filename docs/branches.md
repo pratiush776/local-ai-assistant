@@ -8,9 +8,13 @@
 
 These are local conventions. No server rule enforces them. Keep development and demo local until the owner authorizes publication. Leave the older worktrees in place. Use `git worktree list` to locate each checkout. Each has its own dependencies and built web app.
 
+## Use Splash on your Mac
+
+**Splash.app** keeps a separate personal workspace across restarts. Use the [Mac packaging instructions](../macos/README.md) with `--personal` for a normal daily installation. Personal data stays outside the app bundle and the project.
+
 ## Show the demo on a Mac
 
-For an interview on the configured Mac, open **Splash.app** in your Applications folder. It starts an isolated sample without Terminal. Closing the window keeps the session open. **Splash → Start Fresh** resets the sample after confirmation. Quitting discards the session. See [Mac packaging](../macos/README.md).
+For an interview on a Mac with the personal app installed, open **Splash Demo.app** in your Applications folder. It starts an isolated sample without Terminal. Closing the window keeps the session open. **Splash → Start Fresh** resets the sample after confirmation. Quitting discards the session. See [Mac packaging](../macos/README.md).
 
 For the browser version, start Ollama and double-click **Start Splash Demo.command**. It prepares a new fictional morning using the local model and opens [Today](http://127.0.0.1:8091/today) once the suggestions are ready. Leave Terminal open. Control-C stops this instance and discards its temporary data. The next launch starts at the beginning.
 

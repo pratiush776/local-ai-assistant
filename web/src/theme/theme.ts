@@ -1,3 +1,4 @@
+import { rememberAppearance } from './desktop'
 /*
  * The theme follows the system ("Match the Mac") until Light or Dark is chosen in
  * Settings; that choice is then remembered on this device, and choosing "Match the Mac"
@@ -61,6 +62,7 @@ export function chooseTheme(next: ThemeChoice): void {
   } catch {
     // Storage is blocked: the choice holds until the page closes.
   }
+  rememberAppearance(STORAGE_KEY, next)
   applyTheme(next === 'system' ? systemTheme() : next)
 }
 

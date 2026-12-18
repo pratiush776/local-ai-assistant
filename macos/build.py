@@ -1,4 +1,4 @@
-"""Build a standalone, local Apple silicon interview app from a production web build."""
+"""Build a local Apple silicon app from a production web build."""
 
 import argparse
 import importlib.util
@@ -133,7 +133,7 @@ def sample(resources, scratch):
             db.backup(dest)
 
 
-def build(path, test):
+def build(path, test, personal=False):
     if path.exists() or path.suffix != ".app":
         raise ValueError("Choose a new .app path")
     if not (ROOT / "web/dist/index.html").is_file():
@@ -147,7 +147,10 @@ def build(path, test):
         resources.mkdir(parents=True)
         (contents / "MacOS").mkdir()
         info = {
-            "CFBundleIdentifier": "app.splash.local.preview",
+            "CFBundleIdentifier": "app.splash.local.personal"
+            if personal
+            else "app.splash.local.preview",
+            "SplashPersonal": personal,
             "CFBundleExecutable": "Splash",
             "CFBundleName": "Splash",
             "CFBundleDisplayName": "Splash",
@@ -184,7 +187,7 @@ def build(path, test):
             contents / "MacOS/Splash",
         )
         shutil.copytree(ROOT / "web/dist", resources / "web/dist")
-        for name in ("assistant", "gmail_double"):
+        for name in ("assistant",) if personal else ("assistant", "gmail_double"):
             shutil.copytree(
                 ROOT / "src" / name,
                 resources / "src" / name,
@@ -195,13 +198,23 @@ def build(path, test):
             source = Path("src/assistant/evals") / rel
             (resources / source).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / source, resources / source)
-        files = resources / "experiments"
-        shutil.copytree(ROOT / "experiments/demo-media", files / "demo-media")
-        for f in ("demo_media.py", "mira_morning.py", "splash_demo.py"):
-            shutil.copyfile(ROOT / "experiments" / f, files / f)
-        shutil.copyfile(HERE / "session.py", files / "session.py")
+        if personal:
+            # No demo mail, prepared database, persona packs or sample media.
+            for pack in (resources / "src/assistant/today").glob("*.json"):
+                pack.unlink()
+            files = resources / "launcher"
+            files.mkdir()
+            shutil.copyfile(HERE / "personal.py", files / "personal.py")
+        else:
+            files = resources / "experiments"
+            shutil.copytree(ROOT / "experiments/demo-media", files / "demo-media")
+            for f in ("demo_media.py", "mira_morning.py", "splash_demo.py"):
+                shutil.copyfile(ROOT / "experiments" / f, files / f)
+            shutil.copyfile(HERE / "session.py", files / "session.py")
+        shutil.copyfile(HERE / "local_model.py", files / "local_model.py")
         runtime(resources, scratch)
-        sample(resources, scratch)
+        if not personal:
+            sample(resources, scratch)
         # Spawned helpers can start Python without -B. Cache the bootstrap
         # imports that occur before sitecustomize disables bytecode writes.
         # Include them in the signature and reject any later session writes.
@@ -235,5 +248,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--check", action="store_true", help="Start and stop the packaged server"
     )
+    parser.add_argument(
+        "--personal",
+        action="store_true",
+        help="Build a persistent local workspace instead of a sample",
+    )
     args = parser.parse_args()
-    build(args.output.resolve(), args.check)
+    build(args.output.resolve(), args.check, args.personal)

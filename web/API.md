@@ -118,6 +118,23 @@ always groups activity by the device's local date, even during a demo.
   (a retry after a lost connection) joins the turn it already started; it never starts a
   second one.
 
+## Personal desktop profile
+
+The personal Mac window sets `window.splashDesktop` to `true` before the
+page loads. Only this window checks the profile before opening Today.
+
+- `GET /v0/profile` returns `{"name": "", "onboarded": false}` on first use.
+- `PUT /v0/profile` with `{"name": "", "prepare": false}` completes setup.
+  Choose `true` for local Today preparation. Knowledge and public searches
+  remain off. Repeating setup returns the saved profile.
+- Later name changes use `PUT /v0/profile` with only `{"name": "..."}`.
+  An empty name clears the personalized greeting. Updating a name leaves
+  Today preferences alone.
+
+Both writes return the same shape as the read. Names are trimmed and can
+have up to 40 printable characters, excluding angle brackets. A validation
+failure returns 422. A name-only edit before setup returns 409.
+
 ## Daily preparation
 
 Both profiles use the same worker and routes. Private sessions cannot

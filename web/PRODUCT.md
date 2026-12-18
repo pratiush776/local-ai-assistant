@@ -63,6 +63,15 @@ happen. Nothing changes without a yes.
 - **Light and dark themes** from the first build, behind one switch, so a theme is never a
   later refactor. The dark theme is a soft, warm black with a warm white.
 
+## First launch on Mac
+
+The personal Mac app opens with a one-time welcome. Enter a name for
+greetings or leave it blank. **Prepare my day** starts off. Switching it on
+allows local checks of recent ordinary chats. Knowledge and public searches
+have separate controls in **Settings → Today**. Choose **Open Today** to
+save your choices on this Mac. To change or clear the greeting name later,
+go to **Settings → General**.
+
 ## Today and private conversations
 
 The Schedule date has a **Plan** action for today and tomorrow. Previewing a

@@ -53,6 +53,7 @@ import { openSettings, SETTINGS_DOOR } from './settingsDoor'
 import { SwitchRow } from './SwitchRow'
 import { TodaySection } from './TodaySection'
 import { StorageSection } from './Storage'
+import { GreetingName } from './DesktopWelcome'
 
 /** The sections, in the order the dialog lists them. */
 const SECTIONS = [
@@ -155,7 +156,7 @@ function SettingsBody({ first }: { first: SectionId }) {
     if (first !== 'general') document.getElementById(`settings-${first}`)?.scrollIntoView({ block: 'start' })
   }, [first])
   const sections: Record<SectionId, ReactNode> = {
-    general: <><AppearanceSection /><ModelSection /></>,
+    general: <><GreetingName /><AppearanceSection /><ModelSection /></>,
     today: <TodaySection demo={demo} />,
     voice: <VoiceSection />,
     pictures: <PicturesSection />,
