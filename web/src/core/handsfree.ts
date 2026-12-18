@@ -1,9 +1,8 @@
-import { waitForInput } from './microphone'
+import { Capture, ListenStream, type ListenResult, type MicError, type VoiceFinal } from './capture'
+import type { Voice } from './voice'
 import { encodeWav, joinSamples } from './wav'
 
-/** The microphone's samples come through this module (public/tap-worklet.js). */
-const TAP_URL = '/tap-worklet.js'
-
+// Compatibility detector for servers without the streaming endpoint.
 /** This much quiet after speech ends what the person was saying. */
 export const SILENCE_MS = 900
 /** Sound kept from before the speech was noticed, so its first sound is in the clip. */
@@ -14,8 +13,7 @@ const SHORTEST_SPEECH_MS = 250
 const ONSET_MS = 60
 /** Quiet kept after the last sound of the message. */
 export const TAIL_MS = 200
-/** A message is cut off here, however long the person goes on. */
-const LONGEST_MS = 30_000
+const SPEAKER_TAIL_MS = 240
 /** Sound is loud when it is over this, and over `LOUDER` times the room's own level. */
 const QUIETEST = 0.012
 const LOUDER = 3.5
@@ -32,7 +30,6 @@ export class Endpointer {
   private lead: Float32Array[] = []
   private leadSamples = 0
   private clip: Float32Array[] | null = null
-  private clipSamples = 0
   private loudRun = 0
   private voiced = 0
   private quiet = 0
@@ -52,7 +49,6 @@ export class Endpointer {
     this.lead = []
     this.leadSamples = 0
     this.clip = null
-    this.clipSamples = 0
     this.loudRun = 0
     this.voiced = 0
     this.quiet = 0
@@ -77,7 +73,6 @@ export class Endpointer {
       this.loudRun = loud ? this.loudRun + block.length : 0
       if (ms(this.loudRun) < ONSET_MS) return null
       this.clip = this.lead
-      this.clipSamples = this.leadSamples
       this.lead = []
       this.leadSamples = 0
       this.voiced = this.loudRun
@@ -86,16 +81,18 @@ export class Endpointer {
     }
 
     this.clip.push(block)
-    this.clipSamples += block.length
     if (loud) {
       this.voiced += block.length
       this.quiet = 0
     } else {
       this.quiet += block.length
     }
-    const over = ms(this.clipSamples) >= LONGEST_MS
-    if (ms(this.quiet) < SILENCE_MS && !over) return null
-    const spoken = ms(this.voiced) >= SHORTEST_SPEECH_MS
+    return ms(this.quiet) >= SILENCE_MS ? this.finish() : null
+  }
+
+  finish(): Float32Array | null {
+    if (!this.clip) return null
+    const spoken = this.voiced * 1000 >= SHORTEST_SPEECH_MS * this.rate
     const samples = joinSamples(this.clip)
     const drop = Math.max(0, this.quiet - Math.round((TAIL_MS / 1000) * this.rate))
     this.reset()
@@ -106,250 +103,286 @@ export class Endpointer {
 /** How turning hands-free on went: `stopped` when it was turned off before it was on. */
 export type HandsFreeStart = 'on' | 'denied' | 'failed' | 'stopped'
 
-/** The microphone that hands-free leaves open (`HandsFree`), as the session uses it. */
-export interface Listener {
-  start(heard: (wav: Blob) => void, hearing: (now: boolean) => void, ended: () => void): Promise<HandsFreeStart>
-  pause(): void
-  resume(): void
-  stop(): void
-}
-
-/**
- * The microphone left open: each thing the person says, ended by their own pause, is handed
- * to `heard` as a WAV clip. It listens only while not `pause`d (Splash is thinking or
- * talking), and `hearing` is told as a message starts and ends; `ended` is told when the
- * microphone stops by itself (unplugged, or taken away by the system). Its audio is its own:
- * it shares nothing with the held microphone. A `stop` while it is still starting wins: what
- * it was opening is closed.
- */
-export class HandsFree implements Listener {
-  private context: AudioContext | null = null
-  private stream: MediaStream | null = null
-  private paused = false
-  private wasHearing = false
-  /** Which start is the current one; a stop moves it on. */
-  private starts = 0
-  private starting: Promise<HandsFreeStart> | null = null
-  /** Stop an acquired device even if the browser has suspended audio startup. */
-  private stopOpening: (() => void) | null = null
-
-  get on(): boolean {
-    return this.stream !== null
-  }
-
-  start(heard: (wav: Blob) => void, hearing: (now: boolean) => void, ended: () => void): Promise<HandsFreeStart> {
-    if (this.stream) return Promise.resolve('on')
-    if (this.starting) return this.starting
-    const start = ++this.starts
-    const starting = this.open(start, heard, hearing, ended)
-    this.starting = starting
-    void starting.then(() => {
-      if (this.starting === starting) this.starting = null
-    })
-    return starting
-  }
-
-  private async open(
-    start: number,
-    heard: (wav: Blob) => void,
-    hearing: (now: boolean) => void,
-    ended: () => void,
-  ): Promise<HandsFreeStart> {
-    let stream: MediaStream
-    try {
-      // The browser's own echo and noise handling: a headset's microphone hears the room.
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } })
-    } catch (error) {
-      const refused = error instanceof DOMException && ['NotAllowedError', 'SecurityError'].includes(error.name)
-      return refused ? 'denied' : 'failed'
-    }
-    let context: AudioContext | null = null
-    const controller = new AbortController()
-    const shut = () => {
-      controller.abort()
-      stream.getTracks().forEach((track) => track.stop())
-      void context?.close().catch(() => {})
-    }
-    if (start !== this.starts) {
-      shut()
-      return 'stopped'
-    }
-    this.stopOpening = shut
-    try {
-      context = new AudioContext()
-      await context.resume()
-      if (start !== this.starts) return 'stopped'
-      await context.audioWorklet.addModule(TAP_URL)
-      if (start !== this.starts) return 'stopped'
-      const track = stream.getAudioTracks()[0]
-      if (track?.muted) await waitForInput(track, controller.signal)
-      if (start !== this.starts) return 'stopped'
-      // A device lost during setup has already fired its ended event.
-      if (!stream.active || !track || track.muted || track.readyState === 'ended') {
-        shut()
-        return 'failed'
-      }
-      const source = context.createMediaStreamSource(stream)
-      const tap = new AudioWorkletNode(context, 'splash-tap')
-      const endpointer = new Endpointer(context.sampleRate)
-      const rate = context.sampleRate
-      tap.port.onmessage = (message: MessageEvent<Float32Array>) => {
-        if (this.paused || start !== this.starts) return
-        const samples = endpointer.feed(message.data)
-        if (endpointer.hearing !== this.wasHearing) {
-          this.wasHearing = endpointer.hearing
-          hearing(this.wasHearing)
-        }
-        if (samples) heard(new Blob([encodeWav(samples, rate)], { type: 'audio/wav' }))
-      }
-      // A mute yields silence, which could otherwise submit a half sentence.
-      const lost = () => {
-        if (this.stream === stream) ended()
-      }
-      track.addEventListener('mute', lost, { once: true })
-      track.addEventListener('ended', lost, { once: true })
-      this.reset = () => endpointer.reset()
-      source.connect(tap)
-      tap.connect(context.destination) // pulled by the graph; its output is silence
-      this.context = context
-      this.stream = stream
-      this.paused = false
-      return 'on'
-    } catch {
-      if (start !== this.starts) return 'stopped'
-      shut()
-      return 'failed'
-    } finally {
-      if (this.stopOpening === shut) this.stopOpening = null
-    }
-  }
-
-  /** Stops listening for now: what was being gathered is dropped. */
-  pause(): void {
-    if (this.paused) return
-    this.paused = true
-    this.wasHearing = false
-    this.reset()
-  }
-
-  resume(): void {
-    this.paused = false
-  }
-
-  /** Closes the microphone, or the one still being opened. */
-  stop(): void {
-    this.starts += 1
-    this.starting = null
-    this.stopOpening?.()
-    this.stopOpening = null
-    this.stream?.getTracks().forEach((track) => track.stop())
-    this.stream = null
-    void this.context?.close().catch(() => {})
-    this.context = null
-    this.wasHearing = false
-    this.reset = () => {}
-  }
-
-  private reset: () => void = () => {}
-}
-
-/** Hands-free as the screens see it: `off`, `listening` for the person, or `hearing` them. */
 export type Free = 'off' | 'listening' | 'hearing'
 
-/**
- * Hands-free for the whole page: it stays on as screens come and go (a new chat opening its
- * conversation), and what is heard goes to whichever message box is on screen (`handler`).
- * It is on only while its microphone really is open: a stop while it is starting keeps it
- * off, and a microphone that stops by itself turns it off. `fresh` from the moment it turns
- * on until it first hears the person, or turns off: the time its instruction is shown.
- */
+interface Details {
+  partial: string
+  pending: boolean
+  /** Playback on a device without confirmed acoustic echo cancellation. */
+  protected: boolean
+}
+
+interface Handler {
+  heard: (final: VoiceFinal) => void
+  interrupted?: (reason: MicError) => void
+  onBarge?: () => void
+}
+
+const EMPTY: Details = { partial: '', pending: false, protected: false }
+
+function normalized(text: string): string {
+  return text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+}
+
+/** The page owns one hands-free visit. It can follow the initial transition
+ * into chat. Changing chats, cancellation and late API results cannot splice
+ * one person's unfinished phrase into the next turn. */
 export class HandsFreeSession {
-  private readonly listener: Listener
   private readonly watchers = new Set<() => void>()
   private state: Free = 'off'
   private isFresh = false
-  /** The message box on screen: it sends what was heard. */
-  private handler: { heard: (wav: Blob) => void; interrupted?: () => void } | null = null
+  private value = EMPTY
+  private voice?: Voice
+  private device?: Capture
+  private opening?: Promise<HandsFreeStart>
+  private streaming = false
+  private wire?: ListenStream
+  private initialBlocks?: Float32Array[]
+  private legacy?: Endpointer
+  private handler?: Handler
+  private blockedUntil = 0
+  private playback = ''
+  private beginning?: number
+  private interrupted?: number
+  private partialAt?: number
+  private legacyQueue = Promise.resolve()
+  private legacyPending = 0
+  private legacyBytes = 0
 
-  constructor(listener: Listener = new HandsFree()) {
-    this.listener = listener
-  }
-
-  /** `heard` gets what is heard from now on; the function returned takes it away again. */
-  attach(heard: (wav: Blob) => void, interrupted?: () => void): () => void {
-    const handler = { heard, interrupted }
+  attach(heard: Handler['heard'], interrupted?: Handler['interrupted'], onBarge?: Handler['onBarge']): () => void {
+    const handler = { heard, interrupted, onBarge }
     this.handler = handler
     return () => {
-      if (this.handler === handler) this.handler = null
+      if (this.handler === handler) this.handler = undefined
     }
   }
 
   subscribe = (watcher: () => void): (() => void) => {
     this.watchers.add(watcher)
-    return () => {
-      this.watchers.delete(watcher)
-    }
+    return () => { this.watchers.delete(watcher) }
   }
 
   current = (): Free => this.state
-
   fresh = (): boolean => this.isFresh
+  details = (): Details => this.value
 
-  async start(): Promise<HandsFreeStart> {
-    const started = await this.listener.start(
-      (wav) => this.handler?.heard(wav),
-      (now) => {
-        if (this.state !== 'off') this.set(now ? 'hearing' : 'listening')
-      },
-      () => {
+  start(voice: Voice, streaming = false): Promise<HandsFreeStart> {
+    if (this.voice !== voice) this.stop()
+    if (this.opening) return this.opening
+    if (this.device) return Promise.resolve('on')
+    const { device, blocks } = voice.takeTap()
+    this.device = device
+    this.voice = voice
+    voice.session = this
+    this.streaming = streaming
+    device.lost = reason => this.lost(reason)
+    const opening = device.start().then((status): HandsFreeStart => {
+      if (this.device !== device) return 'stopped'
+      this.opening = undefined
+      if (status !== 'on' || !device.usable) {
         this.stop()
-        this.handler?.interrupted?.()
-      },
-    )
-    if (started === 'on') this.set('listening')
-    return started
+        return status === 'on' ? 'failed' : status
+      }
+      this.cancel()
+      this.set('listening', EMPTY)
+      device.receive = samples => this.receive(samples)
+      for (const block of blocks) this.receive(block)
+      return 'on'
+    })
+    this.opening = opening
+    return opening
   }
 
-  /** Turns it off, or keeps one still starting from turning on. */
+  private receive(samples: Float32Array): void {
+    const voice = this.voice
+    const device = this.device
+    if (!voice || !device) return
+    // If output started in the middle of an utterance, preserve the input.
+    if (voice.playing && this.state === 'hearing' && !this.value.protected) this.interrupt()
+    // No AEC guarantee on this route. Keep detector time aligned with silence
+    // through playback and a short speaker tail. Tap-to-interrupt remains live.
+    if (voice.playing && (!this.streaming || device.settings?.echoCancellation !== true))
+      this.blockedUntil = performance.now() + SPEAKER_TAIL_MS
+    const blocked = performance.now() < this.blockedUntil
+    if (blocked !== this.value.protected) this.set(this.state, { ...this.value, protected: blocked })
+    if (blocked || (voice.playing && voice.echo(samples, device.rate))) samples = new Float32Array(samples.length)
+    if (this.wire) {
+      this.initialBlocks?.push(samples)
+      this.wire.feed(samples)
+    } else if (this.legacy) {
+      const clip = this.legacy.feed(samples)
+      if (this.legacy.hearing) {
+        this.legacyBytes += samples.length * 2
+        if (this.legacyBytes > 9 * 1024 * 1024) return this.lost('failed')
+      } else this.legacyBytes = 0
+      if (clip) this.queueClip(clip)
+      if (this.legacy) this.set(this.legacy.hearing ? 'hearing' : 'listening', {
+        ...this.value, pending: this.legacyPending > 0,
+      })
+    }
+  }
+
+  private result = (update: ListenResult): void => {
+    const voice = this.voice
+    if (!voice) return
+    this.initialBlocks = undefined
+    const { candidate, hearing, partial, pending, final } = update
+    const now = performance.now()
+    if (voice.playing && (candidate || hearing)) this.playback = voice.spokenWords()
+    voice.duck(!this.value.protected && candidate && !hearing)
+    if (candidate || hearing) this.beginning ??= now
+    if (partial) this.partialAt ??= now
+    if (hearing && !this.value.protected && voice.current().speaking) this.interrupt()
+    this.set(hearing ? 'hearing' : 'listening', {
+      partial, pending, protected: this.value.protected,
+    })
+    if (final) {
+      // A second guard against retransmitting Splash when device AEC leaked a
+      // recognizable phrase. Limit this to words heard over actual playback.
+      const words = normalized(final.text)
+      const echo = words && this.playback && (' ' + normalized(this.playback) + ' ').includes(' ' + words + ' ')
+      const first = this.partialAt !== undefined && this.beginning !== undefined
+        ? Math.round(this.partialAt - this.beginning) : undefined
+      const interrupt = this.interrupted
+      this.clearTurn()
+      // A shared short word may be a genuine correction, including “no”.
+      // Ask for review instead of discarding or executing an ambiguous reply.
+      if (!echo || words.split(' ').length < 3) this.handler?.heard({
+        ...final, review: echo ? final.review ?? 'unclear' : final.review,
+        first_partial_ms: first, interrupt_ms: interrupt,
+      })
+    } else if (!hearing && !pending && !candidate) this.clearTurn()
+  }
+
+  private queueClip(clip: Float32Array): void {
+    if (this.legacyPending >= 4) return this.lost('offline')
+    const detector = this.legacy
+    this.legacyPending++
+    this.set('listening', { ...this.value, pending: true })
+    this.legacyQueue = this.legacyQueue.then(() => {
+      if (detector === this.legacy) return this.transcribe(clip)
+    })
+  }
+
+  private async transcribe(samples: Float32Array): Promise<void> {
+    const detector = this.legacy
+    const device = this.device
+    const voice = this.voice
+    if (!device || !voice || !detector) return
+    try {
+      const wav = new Blob([encodeWav(samples, device.rate)], { type: 'audio/wav' })
+      const result = await voice.transport.transcribe(wav)
+      if (detector !== this.legacy) return
+      if (result === 'voice_off') {
+        voice.unavailable()
+        this.stop()
+        return
+      }
+      this.handler?.heard({ ...result, review: null, error: result.text ? null : 'silence' })
+    } catch {
+      if (detector === this.legacy) this.lost('offline')
+    } finally {
+      if (detector === this.legacy) {
+        this.legacyPending--
+        this.set(this.state, { ...this.value, pending: this.legacyPending > 0 })
+      }
+    }
+  }
+
+  /** Only the audio is stopped. Web actions in flight keep their authoritative result. */
+  interrupt(): void {
+    if (!this.voice) return
+    const start = performance.now()
+    // Stop immediately, but don't feed the last queued speaker samples back
+    // into the detector on unprotected routes. Preserve an ongoing utterance.
+    if (this.voice.playing && this.state !== 'hearing' &&
+        (!this.streaming || this.device?.settings?.echoCancellation !== true))
+      this.blockedUntil = start + SPEAKER_TAIL_MS
+    this.voice.stopSpeaking()
+    this.interrupted = Math.round(performance.now() - (this.beginning ?? start))
+    this.set(this.state, { ...this.value, protected: start < this.blockedUntil })
+    this.handler?.onBarge?.()
+  }
+
+  finish(): void {
+    if (this.state !== 'hearing') return
+    this.wire?.finish()
+    const clip = this.legacy?.finish()
+    if (clip) this.queueClip(clip)
+  }
+
+  /** Abandon a partial or pending phrase without reopening the microphone. */
+  cancel(): void {
+    this.reset()
+    const device = this.device
+    const voice = this.voice
+    if (!device?.usable || !voice || this.opening) return
+    if (this.streaming) {
+      this.initialBlocks = []
+      this.wire = new ListenStream(voice.transport, 'handsfree', device.rate, this.result, error => {
+        if (error instanceof Error && error.message === 'voice_off') {
+          voice.unavailable()
+          this.stop()
+        } else if (error instanceof Error && error.message === 'unavailable') {
+          // Only change detectors while the complete beginning is available.
+          // Never silently accept just the end of a phrase.
+          const blocks = this.initialBlocks
+          if (!blocks) return this.lost('failed')
+          this.streaming = false
+          this.cancel()
+          for (const block of blocks) this.receive(block)
+        } else this.lost('offline')
+      })
+    } else this.legacy = new Endpointer(device.rate)
+    if (this.state !== 'off') this.set('listening', EMPTY)
+  }
+
+  private clearTurn(): void {
+    this.playback = ''
+    this.beginning = this.partialAt = this.interrupted = undefined
+  }
+
+  private reset(): void {
+    this.voice?.duck(false)
+    this.wire?.close()
+    this.wire = this.legacy = this.initialBlocks = undefined
+    this.clearTurn()
+    this.blockedUntil = 0
+    this.legacyPending = this.legacyBytes = 0
+    this.legacyQueue = Promise.resolve()
+  }
+
+  private lost(reason: MicError): void {
+    this.stop()
+    this.handler?.interrupted?.(reason)
+  }
+
   stop(): void {
-    this.listener.stop()
-    this.set('off')
+    this.reset()
+    if (this.voice?.session === this) this.voice.session = undefined
+    this.device?.close()
+    this.device = this.voice = this.opening = undefined
+    this.set('off', EMPTY)
   }
 
-  /** Stops listening for now (Splash is thinking or talking). */
-  pause(): void {
-    this.listener.pause()
-    if (this.state === 'hearing') this.set('listening')
-  }
-
-  resume(): void {
-    this.listener.resume()
-  }
-
-  private set(state: Free): void {
-    if (state === this.state) return
-    const fresh = state === 'listening' ? this.state === 'off' || this.isFresh : false
+  private set(state: Free, value: Details): void {
+    const detailChanged = this.value.partial !== value.partial || this.value.pending !== value.pending ||
+      this.value.protected !== value.protected
+    if (state === this.state && !detailChanged) return
+    this.isFresh = state === 'listening' && (this.state === 'off' || this.isFresh)
     this.state = state
-    this.isFresh = fresh
+    if (detailChanged) this.value = value
     for (const watcher of this.watchers) watcher()
   }
 }
 
-/** What hands-free says under the message box. */
 export type FreeLine = 'instruction' | 'hearing' | 'waiting'
 
-/**
- * The line hands-free shows under the message box, or none: nothing while it is off; while
- * Splash is busy with what was said (`busy`), that it is answering; while it hears the
- * person, that it does; listening, its instruction only while it is `fresh` (once, as it
- * turns on), and nothing after.
- */
 export function freeLine(free: Free, fresh: boolean, busy: boolean): FreeLine | null {
   if (free === 'off') return null
-  if (busy) return 'waiting'
   if (free === 'hearing') return 'hearing'
+  if (busy) return 'waiting'
   return fresh ? 'instruction' : null
 }
 
-/** The page's one hands-free session. */
 export const handsFree = new HandsFreeSession()

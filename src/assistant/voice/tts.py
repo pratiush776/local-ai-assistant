@@ -45,6 +45,7 @@ class TTSConfig:
     style: str = STYLE
     pace: str | None = None
     seed: int = 0
+    expressive: bool = True  # allow conversational vocal cues in the speech renderer
 
 
 DEFAULT_TTS = TTSConfig()
@@ -240,11 +241,19 @@ def choices() -> dict:
     only (the weights are not loaded), so it is cheap where the engine is installed."""
     from libra_tts.config import Config, model_dir
 
+    from . import pocket
+
     cfg = Config(model_dir(_model))
+    extra = (
+        [{"name": pocket.VOICE, "label": "Alba · English"}]
+        if pocket.installed()
+        else []
+    )
     return {
         "voices": [
             {"name": name, "label": v["display"]} for name, v in cfg.voices.items()
-        ],
+        ]
+        + extra,
         "styles": list(cfg.styles),
         "paces": list(cfg.paces),
     }

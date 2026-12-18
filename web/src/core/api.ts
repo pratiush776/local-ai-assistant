@@ -71,6 +71,7 @@ export interface VoiceName {
  * (null and empty when this Mac has no speech-out engine).
  */
 export interface VoiceAbility {
+  streaming?: boolean
   listen: boolean
   speak: boolean
   state: VoiceReadiness
@@ -282,6 +283,9 @@ export type SendResult =
  * status codes (204, 404, 409) are part of the conversation, not errors.
  */
 export function createApi(base: string, session?: PrivateSession) {
+  // Only the active composer supplies names. Discard them when it leaves.
+  let vocabulary = ''
+  let sentVocabulary = ''
   const fetch = (url: string, init?: RequestInit) =>
     session ? session.request(url, init) : globalThis.fetch(url, init)
   const url = (path: string) => base + path
@@ -612,11 +616,11 @@ export function createApi(base: string, session?: PrivateSession) {
       }),
 
     /** Answers the question a turn waits on; the stream is the rest of that turn. */
-    answer: (id: string, requestId: string, answer: 'yes' | 'no') =>
+    answer: (id: string, requestId: string, answer: 'yes' | 'no', clientId?: string) =>
       fetch(url(`${thread(id)}/decisions/${encodeURIComponent(requestId)}`), {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-        body: JSON.stringify({ answer }),
+        body: JSON.stringify({ answer, ...(clientId && { client_id: clientId }) }),
       }),
 
     events: (id: string, after: number) =>
@@ -795,6 +799,32 @@ export function createApi(base: string, session?: PrivateSession) {
       await fetch(url('/v0/prepare'), { method: 'POST' })
     },
 
+    voiceNames(names: string[]) {
+      vocabulary = encodeURIComponent(names.slice(0, 8).join('\n'))
+    },
+    async listen(id: string, seq: number, mode: 'hold' | 'handsfree', pcm: ArrayBuffer, finish: boolean, signal: AbortSignal): Promise<import('./capture').ListenResult> {
+      const path = '/v0/voice/listen/' + encodeURIComponent(id)
+      const namesChanged = seq === 0 ? !!vocabulary : sentVocabulary !== vocabulary
+      sentVocabulary = vocabulary
+      const res = await fetch(url(path + '?' + new URLSearchParams({ seq: String(seq), mode, finish: String(finish) })), {
+        method: 'POST', signal, body: pcm, cache: 'no-store',
+        headers: {
+          'content-type': 'application/octet-stream',
+          ...(namesChanged ? { 'X-Splash-Vocabulary': vocabulary } : {}),
+        },
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => null)
+        throw new Error(err?.error === 'voice_off' ? 'voice_off' : res.status === 503 ? 'unavailable' : 'stream_failed')
+      }
+      return res.json()
+    },
+    async closeListen(id: string): Promise<void> {
+      sentVocabulary = ''
+      await fetch(url('/v0/voice/listen/' + encodeURIComponent(id)), {
+        method: 'DELETE', cache: 'no-store', keepalive: true,
+      })
+    },
     /** What the backend can do by voice; nothing when it can not be asked. */
     voice: async (): Promise<VoiceAbility> => {
       try {
@@ -802,6 +832,7 @@ export function createApi(base: string, session?: PrivateSession) {
         const rate = ability.sample_rate
         return {
           listen: ability.listen === true,
+          ...(ability.streaming === true && { streaming: true }),
           speak: ability.speak === true,
           state: VOICE_STATES.includes(ability.state as string) ? (ability.state as VoiceReadiness) : 'off',
           sample_rate: typeof rate === 'number' && rate > 0 ? rate : null,
@@ -857,8 +888,8 @@ export function createApi(base: string, session?: PrivateSession) {
       }),
 
     /** The sample line in the voice Settings has: an event stream as a spoken answer's. */
-    preview: (signal: AbortSignal) =>
-      fetch(url('/v0/voice/preview'), {
+    preview: (signal: AbortSignal, playful = false) =>
+      fetch(url('/v0/voice/preview' + (playful ? '?playful=true' : '')), {
         method: 'POST',
         headers: { accept: 'text/event-stream' },
         signal,

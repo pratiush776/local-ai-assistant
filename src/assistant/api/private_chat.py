@@ -24,7 +24,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from assistant import volatile
-from assistant.api import runs
+from assistant.api import listen, runs
 from assistant.conversations import store
 from assistant.media import jobs
 from assistant.tools import pictures, videos
@@ -51,7 +51,9 @@ class Session:
         worker: jobs.Worker | None,
         can_draw: bool,
         enabled: Callable[[], bool],
+        clear_voice: Callable[[volatile.Privacy], None] | None = None,
     ):
+        self.clear_voice = clear_voice
         folder = root / f"{os.getpid()}-{secrets.token_hex(16)}"
         folder.mkdir(parents=True, mode=0o700)
         self.privacy = volatile.Privacy(folder)
@@ -111,6 +113,10 @@ class Session:
             return True
         if method == "POST" and path in {"/v0/voice/transcribe", "/v0/voice/timings"}:
             return True
+        if method in {"POST", "DELETE"} and re.fullmatch(
+            "/v0/voice/listen/" + listen.ID, path
+        ):
+            return True
         base = "/v0/threads/" + self.thread_id
         if method == "GET":
             return path in {base, base + "/events", base + "/speech"} or bool(
@@ -164,6 +170,8 @@ class Session:
         ).start()
 
     def _dispose(self):
+        if self.clear_voice:
+            self.clear_voice(self.privacy)
         self.live.stop_all()
         if self.worker:
             self.worker.wait_stopped()
@@ -256,7 +264,7 @@ class Sessions:
         for session in sessions:
             session.close()
 
-    def install(self, app: FastAPI):
+    def install(self, app: FastAPI, *, clear_voice=None):
         app.add_middleware(PrivateScope, sessions=self)
 
         @app.post("/v0/private", status_code=201)
@@ -265,7 +273,7 @@ class Sessions:
                 if len(self.items) >= 8 or self.stop.is_set():
                     return JSONResponse({"error": "busy"}, status_code=409)
                 token = secrets.token_urlsafe(32)
-                s = Session(self.root, *self.args)
+                s = Session(self.root, *self.args, clear_voice=clear_voice)
                 self.items[token] = s
             return JSONResponse(
                 {"thread_id": s.thread_id, "token": token},
@@ -320,7 +328,11 @@ class PrivateScope:
                 expired = self.sessions.items.pop(token)
                 s = None
             if s and s.allows(method, path):
-                if method in {"POST", "PATCH"}:
+                # Capture polls, including silent ones, must not keep the
+                # private session alive. A submitted message counts as activity.
+                if method in {"POST", "PATCH"} and not path.startswith(
+                    "/v0/voice/listen/"
+                ):
                     s.touched = time.monotonic()
                 if not ending:
                     with s.lock:

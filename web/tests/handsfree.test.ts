@@ -1,14 +1,13 @@
+import { Capture, type ListenResult } from '../src/core/capture'
+import type { Voice } from '../src/core/voice'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   Endpointer,
   freeLine,
-  HandsFree,
   HandsFreeSession,
   LEAD_MS,
   SILENCE_MS,
   TAIL_MS,
-  type HandsFreeStart,
-  type Listener,
 } from '../src/core/handsfree'
 
 const RATE = 16000
@@ -86,6 +85,12 @@ describe('the hands-free endpointer', () => {
     expect(run(endpointer, [...blocks(900, 0.2), ...blocks(SILENCE_MS + 200, 0.008)])).toHaveLength(1)
   })
 
+  it('never splits a long utterance at the old 30-second boundary', () => {
+    const detector = new Endpointer(RATE)
+    expect(run(detector, blocks(91000, 0.04))).toEqual([])
+    expect(detector.finish()!.length).toBe(91 * RATE)
+  })
+
   it('starts afresh after a reset', () => {
     const endpointer = new Endpointer(RATE)
     run(endpointer, [...blocks(300, 0.001), ...blocks(700, 0.2)])
@@ -96,100 +101,196 @@ describe('the hands-free endpointer', () => {
   })
 })
 
-/** A microphone for the session that the test opens, ends and hears through by hand. */
-function fakeListener() {
-  let open: ((started: HandsFreeStart) => void) | null = null
-  const told: { hearing?: (now: boolean) => void; ended?: () => void } = {}
-  const calls: string[] = []
-  const listener: Listener = {
-    start: (_heard, hearing, ended) => {
-      calls.push('start')
-      Object.assign(told, { hearing, ended })
-      return new Promise((resolve) => {
-        open = resolve
-      })
-    },
-    pause: () => calls.push('pause'),
-    resume: () => calls.push('resume'),
-    stop: () => {
-      calls.push('stop')
-      // A start still under way is turned down, as HandsFree does.
-      open?.('stopped')
-      open = null
+function sessionRig(aec = true) {
+  let next: ListenResult = { hearing: false, candidate: false, pending: false, partial: '', final: null }
+  const close = vi.fn()
+  const device = {
+    start: vi.fn(async () => 'on'),
+    usable: true, settings: { echoCancellation: aec }, rate: RATE,
+    receive: undefined as ((samples: Float32Array) => void) | undefined,
+    lost: undefined as ((error: string) => void) | undefined,
+    close,
+  }
+  const playback = {
+    playing: false, speaking: false,
+    echo: vi.fn(() => false),
+    spokenWords: () => 'I found two events today',
+    duck: vi.fn(),
+    current: () => ({ speaking: playback.speaking }),
+    stopSpeaking: vi.fn(() => { playback.speaking = playback.playing = false }),
+  }
+  const transport = {
+    listen: vi.fn(async (_id: string, _seq: number, _mode: string, _body: ArrayBuffer, _finish: boolean) => next),
+    closeListen: vi.fn(async (_id: string) => {}),
+  }
+  const voice = Object.assign(playback, {
+    takeTap: () => ({ device, blocks: [] }),
+    transport,
+  }) as unknown as Voice
+  const session = new HandsFreeSession()
+  const heard = vi.fn()
+  const interrupted = vi.fn()
+  const onBarge = vi.fn()
+  session.attach(heard, interrupted, onBarge)
+  return {
+    voice, device, session, heard, interrupted, onBarge, playback, transport,
+    start: () => session.start(voice, true),
+    tick: async (result: Partial<ListenResult> = {}) => {
+      next = { hearing: false, candidate: false, pending: false, partial: '', final: null, ...result }
+      device.receive?.(new Float32Array(1024).fill(0.2))
+      await Promise.resolve()
     },
   }
-  return { listener, told, calls, opened: (started: HandsFreeStart = 'on') => open?.(started) }
 }
 
 describe('the hands-free session', () => {
-  it('is on only once its microphone is open, its instruction fresh from then until it first hears the person', async () => {
-    const { listener, told, opened } = fakeListener()
-    const session = new HandsFreeSession(listener)
-    const starting = session.start()
+  const final = { text: 'Friday at four', ms: 22, error: null, review: null }
+
+  it('is on only after the device is ready, with instructions until speech begins', async () => {
+    const rig = sessionRig()
+    const { session } = rig
+    const starting = rig.start()
     expect(session.current()).toBe('off')
-    opened()
     expect(await starting).toBe('on')
     expect([session.current(), session.fresh()]).toEqual(['listening', true])
-    told.hearing?.(true)
+    await rig.tick({ hearing: true, partial: 'Friday' })
     expect([session.current(), session.fresh()]).toEqual(['hearing', false])
-    told.hearing?.(false)
-    // Back to listening after the first message: the instruction is not shown again.
+    expect(session.details().partial).toBe('Friday')
+    await rig.tick({ pending: true })
+    expect(session.details().pending).toBe(true)
+    expect(rig.heard).not.toHaveBeenCalled()
+    await rig.tick({ final })
+    expect(session.details().pending).toBe(false)
+    expect(rig.heard).toHaveBeenCalledWith(expect.objectContaining(final))
     expect([session.current(), session.fresh()]).toEqual(['listening', false])
     session.stop()
     expect([session.current(), session.fresh()]).toEqual(['off', false])
-    // Turned on again, it is fresh again.
-    const again = session.start()
-    opened()
-    await again
-    expect([session.current(), session.fresh()]).toEqual(['listening', true])
+    await rig.start()
+    expect(session.fresh()).toBe(true)
   })
 
-  it('stays off when it is stopped while its microphone is still opening', async () => {
-    const { listener, opened } = fakeListener()
-    const session = new HandsFreeSession(listener)
-    const starting = session.start()
+  it('stays off when stopped before an already requested microphone arrives', async () => {
+    const { session, start, device } = sessionRig()
+    const starting = start()
     session.stop()
-    opened() // too late: the start was already turned down
     expect(await starting).toBe('stopped')
     expect(session.current()).toBe('off')
+    expect(device.close).toHaveBeenCalledOnce()
   })
 
-  it('turns off when its microphone stops by itself', async () => {
-    const { listener, told, calls, opened } = fakeListener()
-    const session = new HandsFreeSession(listener)
-    const starting = session.start()
-    opened()
-    await starting
-    told.ended?.()
+  it('ends and clears the server stream when a live microphone is lost', async () => {
+    const { session, start, device, tick, interrupted, transport } = sessionRig()
+    await start()
+    await tick({ hearing: true, partial: 'unfinished' })
+    device.lost?.('muted')
     expect(session.current()).toBe('off')
-    expect(calls).toEqual(['start', 'stop'])
+    expect(session.details().partial).toBe('')
+    expect(interrupted).toHaveBeenCalledWith('muted')
+    expect(transport.closeListen).toHaveBeenCalledWith(transport.listen.mock.calls[0][0])
   })
 
-  it('stays off when the microphone is refused', async () => {
-    const { listener, opened } = fakeListener()
-    const session = new HandsFreeSession(listener)
-    const starting = session.start()
-    opened('denied')
-    expect(await starting).toBe('denied')
+  it('stays off when permission is refused', async () => {
+    const { session, start, device } = sessionRig()
+    device.start.mockResolvedValue('denied')
+    expect(await start()).toBe('denied')
     expect([session.current(), session.fresh()]).toEqual(['off', false])
   })
 
-  it('tells its watchers each change, and only changes', async () => {
-    const { listener, told, opened } = fakeListener()
-    const session = new HandsFreeSession(listener)
-    let changes = 0
-    session.subscribe(() => (changes += 1))
-    const starting = session.start()
-    opened()
-    await starting
-    told.hearing?.(true)
-    told.hearing?.(true)
-    session.pause()
+  it('notifies only on changes and starts a fresh sequence on cancel', async () => {
+    const { session, start, tick, transport } = sessionRig()
+    const changes = vi.fn()
+    session.subscribe(changes)
+    await start()
+    await tick({ hearing: true })
+    await tick({ hearing: true })
+    session.cancel()
+    await tick()
     session.stop()
     session.stop()
-    expect(changes).toBe(4) // on, hearing, listening, off
+    expect(changes).toHaveBeenCalledTimes(4)
+    expect(transport.listen.mock.calls.map(row => row[1])).toEqual([0, 1, 0])
+    expect(transport.listen.mock.calls[2][0]).not.toBe(transport.listen.mock.calls[0][0])
+  })
+
+  it('keeps listening while decoding and flushes only on demand', async () => {
+    const { session, start, tick, heard, transport } = sessionRig()
+    await start()
+    await tick({ hearing: true, partial: 'Thursday' })
+    session.finish()
+    await Promise.resolve()
+    expect(transport.listen.mock.calls[1][4]).toBe(true)
+    await tick({ pending: true, hearing: true, partial: 'Another' })
+    expect(session.current()).toBe('hearing')
+    await tick({ hearing: true, partial: 'Another thought', final })
+    expect(session.details().partial).toBe('Another thought')
+    expect(heard).toHaveBeenCalledTimes(1)
+  })
+
+  it('ducks for possible speech, restores after noise, interrupts on confirmed speech only', async () => {
+    const { start, tick, playback, onBarge, heard } = sessionRig()
+    await start()
+    playback.speaking = playback.playing = true
+    await tick({ candidate: true })
+    expect(playback.duck).toHaveBeenLastCalledWith(true)
+    expect(playback.stopSpeaking).not.toHaveBeenCalled()
+    await tick()
+    expect(playback.duck).toHaveBeenLastCalledWith(false)
+    await tick({ hearing: true })
+    await tick({ hearing: true, partial: 'Friday' })
+    expect(onBarge).toHaveBeenCalledOnce()
+    expect(playback.stopSpeaking).toHaveBeenCalledOnce()
+    await tick({ final })
+    expect(heard).toHaveBeenCalledWith(expect.objectContaining({ ...final, interrupt_ms: expect.any(Number) }))
+  })
+
+  it('suppresses playback repeats even if device echo cancellation leaked speech', async () => {
+    const { start, tick, playback, heard } = sessionRig()
+    await start()
+    playback.speaking = playback.playing = true
+    await tick({ hearing: true })
+    await tick({ final: { ...final, text: 'Two events today.' } })
+    expect(heard).not.toHaveBeenCalled()
+    await tick({ hearing: true })
+    await tick({ final })
+    expect(heard).toHaveBeenCalledOnce()
+  })
+
+  it('sends a short possible overlap to review instead of discarding a correction', async () => {
+    const { start, tick, playback, heard } = sessionRig()
+    await start()
+    playback.speaking = playback.playing = true
+    playback.spokenWords = () => 'I found no appointments'
+    await tick({ hearing: true })
+    await tick({ final: { ...final, text: 'No.' } })
+    expect(heard).toHaveBeenCalledWith(expect.objectContaining({ text: 'No.', review: 'unclear' }))
+  })
+
+  it('substitutes silence for matching playback or unsupported echo cancellation, tap interrupts immediately', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    for (const aec of [false, true]) {
+      clock.mockReturnValue(1000)
+      const { session, start, tick, playback, transport } = sessionRig(aec)
+      await start()
+      playback.speaking = playback.playing = true
+      playback.echo.mockReturnValue(true)
+      await tick()
+      expect(session.details().protected).toBe(!aec)
+      expect(new Int16Array(transport.listen.mock.calls[0][3]).every(sample => !sample)).toBe(true)
+      session.interrupt()
+      expect(playback.playing).toBe(false)
+      clock.mockReturnValue(1120)
+      await tick()
+      expect(session.details().protected).toBe(!aec)
+      expect(new Int16Array(transport.listen.mock.calls[1][3]).some(Boolean)).toBe(aec)
+      clock.mockReturnValue(1250)
+      await tick()
+      expect(session.details().protected).toBe(false)
+      expect(new Int16Array(transport.listen.mock.calls[2][3]).some(Boolean)).toBe(true)
+    }
+    clock.mockRestore()
   })
 })
+
 
 describe("hands-free's microphone", () => {
   afterEach(() => {
@@ -209,15 +310,15 @@ describe("hands-free's microphone", () => {
       resume = resume
       close = close
     })
-    const microphone = new HandsFree()
-    const starting = microphone.start(() => {}, () => {}, () => {})
+    const microphone = new Capture()
+    const starting = microphone.start()
     await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce())
-    microphone.stop()
+    microphone.close()
     expect(stop).toHaveBeenCalledOnce()
     expect(close).toHaveBeenCalledOnce()
     finish()
     expect(await starting).toBe('stopped')
-    expect(microphone.on).toBe(false)
+    expect(microphone.usable).toBe(false)
   })
 
   it('closes what it was opening when it is stopped before the microphone came, and is not on', async () => {
@@ -227,15 +328,15 @@ describe("hands-free's microphone", () => {
     vi.stubGlobal('navigator', {
       mediaDevices: { getUserMedia: () => new Promise((resolve) => (grant = resolve)) },
     })
-    const microphone = new HandsFree()
-    const starting = microphone.start(() => {}, () => {}, () => {})
+    const microphone = new Capture()
+    const starting = microphone.start()
     // A second start while the first is under way is the same start: one microphone.
-    expect(microphone.start(() => {}, () => {}, () => {})).toBe(starting)
-    microphone.stop()
+    expect(microphone.start()).toBe(starting)
+    microphone.close()
     grant(stream)
     expect(await starting).toBe('stopped')
     expect(stopped).toEqual(['track'])
-    expect(microphone.on).toBe(false)
+    expect(microphone.usable).toBe(false)
   })
 })
 

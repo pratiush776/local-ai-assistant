@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, test, voiceOn } from './fixtures'
+import { expect, test, VOICE_ON, voiceOn } from './fixtures'
 import { asked, reminder, sse } from '../tests/helpers'
 import type { Part } from '../src/core/types'
 
@@ -213,7 +213,7 @@ test('private media loads with the session header, can be reused, and disappears
 
 test.describe('private voice', () => {
   test('voice requests stay private, with no timing log and no open microphone after End', async ({ page }) => {
-    await voiceOn(page)
+    await voiceOn(page, { ...VOICE_ON, streaming: true })
     const timingCalls: string[] = []
     page.on('request', req => { if (req.url().endsWith('/voice/timings')) timingCalls.push(req.url()) })
     await page.addInitScript(() => {
@@ -226,9 +226,20 @@ test.describe('private voice', () => {
         return stream
       }
     })
-    await page.route('**/v0/voice/transcribe', route => {
-      expect(route.request().headers()['x-splash-private']).toBe(token)
-      return route.fulfill({ json: { text: message, ms: 30 } })
+    let closed = false
+    await page.route('**/v0/voice/listen/**', route => {
+      const request = route.request()
+      expect(request.headers()['x-splash-private']).toBe(token)
+      expect(request.headers()['x-splash-vocabulary']).toBeUndefined()
+      if (request.method() === 'DELETE') {
+        closed = true
+        return route.fulfill({ status: 204 })
+      }
+      const finish = new URL(request.url()).searchParams.get('finish') === 'true'
+      return route.fulfill({ json: {
+        hearing: !finish, candidate: false, partial: '', pending: false,
+        final: finish ? { text: message, ms: 30, review: null, error: null } : null,
+      } })
     })
     const seen = await privateServer(page)
     await page.getByRole('button', { name: 'Hold to talk' }).focus()
@@ -241,6 +252,7 @@ test.describe('private voice', () => {
     await page.getByRole('button', { name: 'End private chat' }).click()
     await expect.poll(() => seen.at(-1)).toBe('DELETE')
     await expect.poll(() => page.evaluate(() => (window as unknown as { opened: MediaStream[] }).opened.some(s => s.active))).toBe(false)
+    expect(closed).toBe(true)
     expect(timingCalls).toEqual([])
   })
 })

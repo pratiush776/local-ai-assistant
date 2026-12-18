@@ -1,6 +1,6 @@
 import { isVoiceOff, type Api } from './api'
 import type { VoiceLane } from './beat'
-import { waitForInput } from './microphone'
+import { Capture, ListenStream, type MicError, type VoiceFinal } from './capture'
 import { Player } from './player'
 import { readSpeech, samplesOf, type SpeechAudio } from './speech'
 import { timingsOf, type Marks, type VoiceTimings } from './stopwatch'
@@ -10,23 +10,8 @@ import { encodeWav, joinSamples } from './wav'
 /** The shortest hold that is a message. */
 const SHORTEST_HOLD_MS = 300
 
-/** How much sound from before a press a warm microphone keeps, to start the clip with. */
-const PREROLL_MS = 200
-
-/** A warm microphone closes after this long without a press: from its last warm call or release. */
-const WARM_IDLE_MS = 5000
-
 /** A piece that starts later than this after the one before it ended is late. */
 const LATE_MS = 10
-
-/** The microphone's samples come through this module (public/tap-worklet.js). */
-const TAP_URL = '/tap-worklet.js'
-
-/**
- * How the microphone is opened. The browser's noise suppression is tuned for calls and eats
- * the starts of words, so it is asked off; echo cancellation and gain are the browser's.
- */
-export const MICROPHONE: MediaTrackConstraints = { channelCount: 1, noiseSuppression: false }
 
 /**
  * How a press of the microphone began: capturing; the person was asked for the microphone
@@ -35,30 +20,29 @@ export const MICROPHONE: MediaTrackConstraints = { channelCount: 1, noiseSuppres
  */
 export type PressResult = 'capturing' | 'granted' | 'denied' | 'failed' | 'released'
 
-// A short tap enables hands-free. A hold that missed the sound must never act as a tap.
-export type Clip = { kind: 'clip'; wav: Blob } | { kind: 'short' } | { kind: 'missed' } | { kind: 'none' }
+export type Clip =
+  | { kind: 'transcript'; final: VoiceFinal }
+  | { kind: 'clip'; wav: Blob }
+  | { kind: 'short' | 'missed' | 'none' }
 
-/**
- * The open microphone: the stream and the nodes it runs through. Its blocks go to one place
- * at a time: while it is held, to the clip; while it is warm and nobody holds it, to the
- * pre-roll, which keeps only its last `PREROLL_MS`.
- */
-interface Microphone {
-  stream: MediaStream
-  source: MediaStreamAudioSourceNode
-  tap: AudioWorkletNode
-  /** What the browser applied of `noiseSuppression`. */
-  noiseSuppression: boolean | undefined
-  /** Opened by a press (closed at its release) or by a warm-up (kept warm after it). */
-  opened: 'press' | 'warm-up'
-  held: boolean
-  /** The clip while held; the pre-roll while not. */
+interface Hold {
+  device: Capture
   blocks: Float32Array[]
-  /** The samples in `blocks`. */
-  samples: number
-  /** Told on the first block of a hold that started with no sound in hand. */
-  heard: (() => void) | null
+  watch: Watch
+  started: Promise<PressResult>
+  wire?: ListenStream
+  finish?: (final: VoiceFinal | null) => void
+  released?: boolean
+  tapped?: boolean
+  partialAt?: number
+  // Keep only startup audio for compatibility if the detector could not load.
+  acknowledged?: boolean
+  fallback?: boolean
+  bytes: number
 }
+
+/** Delay after which a tap that wasn't transferred to hands-free lets go of the device. */
+const TAP_GRACE_MS = 150
 
 /** A spoken message's stopwatch, until its record is made; `chat` once its turn is followed. */
 interface Watch extends Marks {
@@ -73,19 +57,14 @@ interface Watch extends Marks {
  */
 export interface VoiceState {
   speaking: boolean
+  partial: string
   last: VoiceTimings | null
 }
 
 /**
  * The page's voice: the microphone held to talk, and the spoken answer played as it comes.
- * One `AudioContext` serves both; it is made or woken on a press, a gesture, which also
- * wakes the output device.
- *
- * Where the pointer can hover, the microphone is opened before the press (`warm`), so the
- * start of what is said is not lost to its opening: a warm microphone keeps the last
- * `PREROLL_MS` of sound in the page, and a press starts the clip with it. It closes (`cool`)
- * when the pointer leaves, and by itself after `WARM_IDLE_MS` without a press. A press on a
- * cold microphone opens it then; it closes again at the release.
+ * Output runs at the voice's rate. Capture runs at the device rate, independent
+ * of the engine selected for playback. Only an explicit gesture starts capture.
  *
  * Speech is a side channel beside the chat's live turn: a spoken message's stream opens its
  * speech once the backend has the message (`follow`), and only while its chat is on screen
@@ -106,37 +85,24 @@ export class Voice {
   private readonly api: Api
   private readonly off: () => void
   private readonly listeners = new Set<() => void>()
-  private state: VoiceState = { speaking: false, last: null }
+  private state: VoiceState = { speaking: false, partial: '', last: null }
   private context: AudioContext | null = null
   private player: Player | null = null
-  private tapReady: Promise<void> | null = null
-  /** A browser stream already recording while its worklet is still loading. */
-  private stopOpening: (() => void) | null = null
-  /** The open microphone, held or warm. */
-  private microphone: Microphone | null = null
-  /** A warm-up under way: the microphone it opens, or null when it opened none. */
-  private warming: Promise<Microphone | null> | null = null
-  /** Which warm-up is the current one; a cool moves it on, so one under way closes what it opens. */
-  private warmups = 0
-  private idle: ReturnType<typeof setTimeout> | undefined
-  /** The page's permission for the microphone, asked once for warm-ups; null where it can not be asked. */
-  private access: Promise<PermissionStatus | null> | null = null
-  private status: PermissionStatus | null = null
-  /** The microphone the hold captures into, from its start until its release takes the clip. */
-  private capturing: Microphone | null = null
-  /** Told only if this hold loses its device before release. */
-  private interrupted?: (reason: 'muted' | 'ended') => void
-  /** Which press this is; the microphone is held while `holding` is that press. */
-  private presses = 0
-  private holding = 0
-  private starting: Promise<PressResult> = Promise.resolve('released')
+  private hold?: Hold
+  private tap?: Hold
+  private tapTimer?: ReturnType<typeof setTimeout>
+  private readonly recentWords: { at: number; text: string }[] = []
+  /** Kept by the hands-free session during its visit only. */
+  session?: { cancel: () => void; stop: () => void }
   private watch: Watch | null = null
   /** The stopwatch of the speech playing or on its way, recorded when it is over. */
   private speech: Watch | null = null
   /** The chat on screen: only its speech plays. */
   private chat: string | null = null
+  private visit = 0
   /** Which speech stream is the current one; a stop moves it on. */
   private generation = 0
+  private outputOwner: string | null = null
   private abort: AbortController | null = null
   private streaming = false
   /** Told once the speech playing or on its way is over: it finished playing, or was stopped. */
@@ -162,6 +128,7 @@ export class Voice {
 
   /** The chat `threadId` is on screen: another chat's record goes. */
   enter(threadId: string): void {
+    this.visit++
     if (this.chat !== threadId) this.update({ last: null })
     this.chat = threadId
   }
@@ -176,80 +143,165 @@ export class Voice {
   }
 
   /** The chat `threadId` left the screen: its speech stops, and its record goes. */
-  leave(threadId: string): void {
-    if (this.chat !== threadId) return
-    this.chat = null
+  leave(threadId: string, ifStillGone = false): void {
+    if (ifStillGone) {
+      // React can synchronously clean up and remount the same route. In that
+      // case the chat never left, and stopping it would lose the first reply.
+      const visit = this.visit
+      queueMicrotask(() => {
+        if (visit === this.visit || this.chat !== threadId) this.leave(threadId)
+      })
+      return
+    }
+    // A different chat can enter in the same commit. Retire only the old
+    // stream, never the new visit's watch, audio or microphone.
+    if (this.chat !== threadId) {
+      if (this.outputOwner === threadId) this.silence()
+      if (this.watch?.chat === threadId) this.watch = null
+      if (this.aloud === threadId) this.aloud = null
+      return
+    }
+    this.chat = this.aloud = null
+    this.session?.stop()
+    this.discard()
     this.stopSpeaking()
     this.update({ last: null })
   }
 
   /** A private chat owns its microphone and output device for exactly one visit. */
   dispose(): void {
+    this.session?.stop()
     this.discard()
     this.stopSpeaking()
     this.listeners.clear()
     void this.context?.close().catch(() => {})
   }
 
-  /**
-   * A press may come (the pointer is over the microphone button, or it has focus): where the
-   * page may already use the microphone, it is opened now and its last `PREROLL_MS` kept.
-   * Nothing is asked of the person: without that permission this does nothing. A hover is
-   * not a gesture, so the context may stay suspended until a press wakes it. Warming a warm
-   * microphone renews its idle time.
-   */
-  warm(sampleRate: number | null): void {
-    if (this.holding !== 0 || (this.status && this.status.state !== 'granted')) return
-    this.restartIdle()
-    if (this.microphone || this.warming) return
-    const warmup = ++this.warmups
-    const warming = this.openWarm(sampleRate, warmup)
-    this.warming = warming
-    void warming.then((microphone) => {
-      if (this.warming === warming) this.warming = null
-      if (microphone && warmup === this.warmups) this.microphone = microphone
-      else if (microphone) stop(microphone)
-    })
+  viewing(threadId: string): boolean {
+    return this.chat === threadId
   }
 
-  /** The warm microphone closes, its pre-roll dropped, unless it is held. */
-  cool(): void {
-    if (this.holding !== 0) return
-    this.shut()
+  canContinue(threadId: string): boolean {
+    return this.chat === threadId && this.aloud === threadId
   }
 
-  /**
-   * The microphone is pressed: the context is made or woken. A warm microphone starts the
-   * clip at once with its pre-roll; a warm-up still under way is waited for; otherwise the
-   * microphone is opened now. The context is made at `sampleRate`, the backend's speech's,
-   * when it is known, so its pieces play without being resampled one by one. `listening` is
-   * told when the clip starts. The person is asked for the microphone the first time; that
-   * press captures nothing.
-   */
-  press(listening: () => void, sampleRate: number | null, interrupted?: (reason: 'muted' | 'ended') => void): Promise<PressResult> {
+  /** The audio watch is per turn, including hands-free and reviewed turns. */
+  spoken(final: VoiceFinal, sampleRate: number | null): void {
+    this.stopSpeaking()
+    const now = performance.now()
+    const release = now - final.ms
+    this.watch = {
+      press: release, release, words: now, recorded: false, sttMs: final.ms,
+      firstPartialMs: final.first_partial_ms, endpointMs: final.endpoint_ms, interruptMs: final.interrupt_ms,
+    }
+    this.update({ last: null })
+    this.wake(sampleRate)
+  }
+
+  /** Session-specific transport, including the private session header when applicable. */
+  get transport() { return this.api }
+
+  get playing() { return this.player?.playing === true }
+
+  duck(active: boolean): void { this.player?.duck(active) }
+
+  echo(samples: Float32Array, rate: number): boolean {
+    return this.player?.echo(samples, rate) === true
+  }
+
+  /** Only compare words that could actually have sounded. */
+  spokenWords(): string {
+    const time = this.context?.currentTime ?? 0
+    return this.recentWords.filter(item => item.at <= time && item.at > time - 25).map(item => item.text).join(' ')
+  }
+
+  unavailable(): void { this.off() }
+
+  /** One request across the tap/hold threshold, preserving the first sound of a tap. */
+  takeTap(): { device: Capture; blocks: Float32Array[] } {
+    const tap = this.tap
+    this.tap = undefined
+    clearTimeout(this.tapTimer)
+    return tap ?? { device: new Capture(), blocks: [] }
+  }
+
+  press(
+    listening: () => void, sampleRate: number | null, interrupted?: (reason: MicError) => void,
+    streaming = false,
+  ): Promise<PressResult> {
+    this.discard()
     this.stopSpeaking()
     this.update({ last: null })
-    clearTimeout(this.idle)
-    this.presses += 1
-    const press = this.presses
-    this.holding = press
-    this.interrupted = interrupted
-    this.watch = { press: performance.now(), recorded: false }
-    const watch = this.watch
-    const context = this.wake(sampleRate)
-    const held = () => this.holding === press
-    if (this.microphone) {
-      this.starting = Promise.resolve(this.hold(this.microphone, watch, true, listening))
-    } else if (this.warming) {
-      this.starting = this.warming.then((microphone) => {
-        if (!held()) return 'released'
-        if (microphone && microphone === this.microphone) return this.hold(microphone, watch, false, listening)
-        return this.open(context, press, watch, listening)
-      })
-    } else {
-      this.starting = this.open(context, press, watch, listening)
+    const watch = { press: performance.now(), recorded: false } as Watch
+    this.watch = watch
+    this.wake(sampleRate)
+    const device = new Capture()
+    const hold: Hold = { device, blocks: [], watch, bytes: 0, started: Promise.resolve('released') }
+    this.hold = hold
+    const lost = (reason: MicError) => {
+      if (this.hold !== hold) return
+      this.discard()
+      interrupted?.(reason)
     }
-    return this.starting
+    device.lost = lost
+    device.receive = block => {
+      if (this.hold !== hold || hold.tapped) return
+      if (watch.capture === undefined) {
+        watch.capture = performance.now()
+        if (!hold.released) listening()
+      }
+      // Stage only the tap interval before choosing hold vs hands-free.
+      if (!hold.acknowledged) {
+        hold.bytes += block.length * 2
+        // Never send only a prefix or suffix of a turn to the legacy endpoint.
+        if (hold.bytes + 44 > 10 * 1024 * 1024) return lost('failed')
+        hold.blocks.push(block)
+      }
+      if (hold.wire) hold.wire.feed(block)
+      else if (streaming && !hold.fallback && performance.now() - watch.press >= SHORTEST_HOLD_MS)
+        this.streamHold(hold, lost)
+    }
+    hold.started = this.openHold(hold)
+    return hold.started
+  }
+
+  private async openHold(hold: Hold): Promise<PressResult> {
+    const asked = await permission()
+    if (this.hold !== hold) return 'released'
+    if (asked === 'denied') return 'denied'
+    const started = await hold.device.start()
+    if (this.hold !== hold || started === 'stopped') return 'released'
+    if (started !== 'on') return started
+    // A tap already completed before the permission dialog returned retains
+    // its explicit hands-free intent. Never infer a long hold from dialog time.
+    if (asked === 'prompt' && !hold.tapped) {
+      hold.device.close()
+      return 'granted'
+    }
+    Object.assign(hold.watch, { warm: false, prerollMs: 0, noiseSuppression: hold.device.settings?.noiseSuppression })
+    return 'capturing'
+  }
+
+  private streamHold(hold: Hold, lost: (reason: MicError) => void): void {
+    hold.wire = new ListenStream(this.api, 'hold', hold.device.rate, value => {
+      if (hold !== this.hold) return
+      hold.acknowledged = true
+      hold.blocks.length = 0
+      if (value.partial) hold.partialAt ??= performance.now()
+      this.update({ partial: value.partial })
+      if (value.final) hold.finish?.(value.final)
+    }, error => {
+      if (hold !== this.hold) return
+      if (error instanceof Error && error.message === 'unavailable' && !hold.acknowledged) {
+        hold.wire = undefined
+        hold.fallback = true
+        hold.finish?.(null)
+        return
+      }
+      if (error instanceof Error && error.message === 'voice_off') this.off()
+      lost('offline')
+    })
+    for (const block of hold.blocks) hold.wire.feed(block)
   }
 
   /**
@@ -265,50 +317,77 @@ export class Voice {
     this.wake(sampleRate)
   }
 
-  /**
-   * The microphone is let go: the clip it captured, encoded. A microphone that was warm at
-   * the press stays warm for `WARM_IDLE_MS`; one opened by the press closes.
-   */
   async release(): Promise<Clip> {
-    // Source state can change just before the browser delivers its mute event.
-    if (this.capturing?.stream.getAudioTracks()[0]?.muted) {
+    const hold = this.hold
+    if (!hold || hold.released) return { kind: 'none' }
+    hold.released = true
+    const { watch, device } = hold
+    const released = performance.now()
+    const tap = hold.tapped = released - watch.press < SHORTEST_HOLD_MS
+    if (!tap && watch.capture === undefined) device.close()
+    const started = await hold.started
+    if (this.hold !== hold) return { kind: 'none' }
+    if (started !== 'capturing' && started !== 'released') {
+      this.discard()
+      return { kind: 'none' }
+    }
+    if (tap && started === 'capturing') {
+      this.tap = hold
+      this.hold = undefined
+      this.tapTimer = setTimeout(() => {
+        if (this.tap === hold) this.discard()
+      }, TAP_GRACE_MS)
+      return { kind: 'short' }
+    }
+    if (!device.usable) {
       this.discard()
       return { kind: 'missed' }
     }
-    const released = performance.now()
-    this.holding = 0
-    this.interrupted = undefined
-    // A device acquired for this press can close before audio setup settles.
-    if (this.stopOpening && !this.warming) this.shut()
-    const started = await this.starting
-    // The hold's own microphone, kept apart: a cool may have closed it meanwhile (the
-    // pointer leaving as it lets go), and its clip is still this hold's.
-    const microphone = this.capturing
-    this.capturing = null
-    const clip = microphone?.blocks ?? []
-    if (microphone && microphone === this.microphone && microphone.opened === 'press') {
-      this.shut()
-    } else {
-      if (microphone) this.unhold(microphone)
-      this.restartIdle()
-    }
-    if (started !== 'capturing' && started !== 'released') return { kind: 'none' }
-    const watch = this.watch
-    if (!watch) return { kind: 'none' }
-    if (released - watch.press < SHORTEST_HOLD_MS) return { kind: 'short' }
-    if (!microphone || clip.length === 0) return { kind: 'missed' }
     watch.release = released
-    const rate = microphone.source.context.sampleRate
-    return { kind: 'clip', wav: new Blob([encodeWav(joinSamples(clip), rate)], { type: 'audio/wav' }) }
+    const flushed = await device.flush()
+    if (this.hold !== hold) return { kind: 'none' }
+    const rate = device.rate
+    const usable = device.usable
+    device.close()
+    if (!flushed || !usable || watch.capture === undefined) {
+      this.discard()
+      return { kind: 'missed' }
+    }
+    const fallback = (): Clip => {
+      this.hold = undefined
+      return { kind: 'clip', wav: new Blob([encodeWav(joinSamples(hold.blocks), rate)], { type: 'audio/wav' }) }
+    }
+    const wire = hold.wire
+    if (!wire) return fallback()
+    const answer = new Promise<VoiceFinal | null>(resolve => { hold.finish = resolve })
+    const timeout = setTimeout(() => hold.finish?.(null), 30000)
+    wire.finish()
+    const final = await answer
+    clearTimeout(timeout)
+    wire.close()
+    if (hold !== this.hold) return { kind: 'none' }
+    if (hold.fallback) return fallback()
+    this.hold = undefined
+    this.update({ partial: '' })
+    if (!final) return { kind: 'transcript', final: { text: '', error: 'failed', review: null, ms: 0 } }
+    watch.sttMs = final.ms
+    watch.words = performance.now()
+    if (hold.partialAt !== undefined) watch.firstPartialMs = Math.round(hold.partialAt - watch.capture)
+    watch.endpointMs = final.endpoint_ms
+    return { kind: 'transcript', final: { ...final, first_partial_ms: watch.firstPartialMs } }
   }
 
-  /** The hold was broken off (the window lost focus, the pointer was taken): nothing is kept. */
+  /** Cancellation invalidates every outstanding partial, final and device request. */
   discard(): void {
-    this.holding = 0
-    this.interrupted = undefined
+    clearTimeout(this.tapTimer)
+    const hold = this.hold ?? this.tap
+    this.hold = this.tap = undefined
+    if (!hold) return
+    hold.device.close()
+    hold.wire?.close()
+    hold.finish?.(null)
     this.watch = null
-    this.capturing = null
-    this.shut()
+    this.update({ partial: '' })
   }
 
   /**
@@ -352,7 +431,10 @@ export class Voice {
         lane.off() // another press took over
         return
       }
+      if (event.event === 'tool_call') watch.firstTool ??= performance.now()
+      if (event.event === 'tool_result') watch.toolResult ??= performance.now()
       if (event.event === 'turn') {
+        watch.agentStarted ??= performance.now()
         if (this.chat === threadId) {
           const over = () => void this.api.speechPlayed(threadId, clientId).catch(() => {})
           void this.play((signal) => this.api.speech(threadId, clientId, signal), watch, over, lane)
@@ -369,11 +451,11 @@ export class Voice {
    * is made or woken (the click is the gesture), and the sample plays as a spoken answer
    * does. A new sample, a press or `stopSpeaking` ends it. It keeps no stopwatch.
    */
-  preview(sampleRate: number | null): Promise<void> {
+  preview(sampleRate: number | null, playful = false): Promise<void> {
     this.stopSpeaking()
     this.wake(sampleRate)
     return this.play(async (signal) => {
-      const res = await this.api.preview(signal)
+      const res = await this.api.preview(signal, playful)
       if (await isVoiceOff(res)) this.off()
       return res
     }, null)
@@ -392,11 +474,17 @@ export class Voice {
 
   /** Silences the spoken answer at once, and closes its stream; its stopwatch is recorded. */
   stopSpeaking(): void {
+    this.watch = null
+    this.silence()
+  }
+
+  private silence(): void {
     this.generation += 1
     this.abort?.abort()
     this.abort = null
     this.streaming = false
     this.player?.stop()
+    this.recentWords.length = 0
     this.lane?.off()
     this.lane = null
     this.update({ speaking: false })
@@ -405,6 +493,7 @@ export class Voice {
 
   /** The speech is over: the backend is told, if it asked, and its stopwatch is recorded. */
   private ended(): void {
+    this.outputOwner = null
     const over = this.over
     this.over = null
     over?.()
@@ -421,215 +510,14 @@ export class Voice {
     return this.context
   }
 
-  /** The cooling clock starts again: the warm microphone closes `WARM_IDLE_MS` from now. */
-  private restartIdle(): void {
-    clearTimeout(this.idle)
-    this.idle = setTimeout(() => this.cool(), WARM_IDLE_MS)
-  }
-
-  /**
-   * Whether the page may already use the microphone. The permission is asked of the browser
-   * once; its state then follows the person's choices by itself.
-   */
-  private async granted(): Promise<boolean> {
-    this.access ??= Promise.resolve()
-      .then(() => navigator.permissions.query({ name: 'microphone' as PermissionName }))
-      .then((status) => (this.status = status))
-      .catch(() => null)
-    return (await this.access)?.state === 'granted'
-  }
-
-  /** Opens the microphone ahead of a press, when the page may already use it. */
-  private async openWarm(sampleRate: number | null, warmup: number): Promise<Microphone | null> {
-    if (!(await this.granted()) || warmup !== this.warmups) return null
-    const context = this.wake(sampleRate)
-    let stream: MediaStream
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: MICROPHONE })
-    } catch {
-      return null
-    }
-    if (warmup !== this.warmups || !(await this.loadTap(context, stream)) || warmup !== this.warmups) {
-      stopTracks(stream)
-      return null
-    }
-    return this.connect(context, stream, 'warm-up')
-  }
-
-  /** Opens the microphone for the press `press`, which holds it from its first sound. */
-  private async open(context: AudioContext, press: number, watch: Watch, listening: () => void): Promise<PressResult> {
-    const held = () => this.holding === press
-    const asked = await permission()
-    if (this.watch !== watch) return 'released'
-    if (asked === 'denied') return 'denied'
-    let stream: MediaStream
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: MICROPHONE })
-    } catch (error) {
-      const refused = error instanceof DOMException && ['NotAllowedError', 'SecurityError'].includes(error.name)
-      return refused ? 'denied' : 'failed'
-    }
-    if (asked === 'prompt') {
-      stopTracks(stream)
-      return 'granted'
-    }
-    if (!held()) {
-      stopTracks(stream)
-      return 'released'
-    }
-    if (!(await this.loadTap(context, stream))) {
-      stopTracks(stream)
-      return 'failed'
-    }
-    if (!held()) {
-      stopTracks(stream)
-      return 'released'
-    }
-    const microphone = this.connect(context, stream, 'press')
-    if (!microphone) return 'failed'
-    microphone.held = true
-    this.microphone = microphone
-    this.capturing = microphone
-    Object.assign(watch, { warm: false, prerollMs: 0, noiseSuppression: microphone.noiseSuppression })
-    microphone.heard = () => {
-      watch.capture = performance.now()
-      listening()
-    }
-    return 'capturing'
-  }
-
-  private async loadTap(context: AudioContext, stream: MediaStream): Promise<boolean> {
-    const controller = new AbortController()
-    const stop = () => {
-      controller.abort()
-      stopTracks(stream)
-    }
-    this.stopOpening = stop
-    try {
-      this.tapReady ??= context.audioWorklet.addModule(TAP_URL)
-      await this.tapReady
-      const track = stream.getAudioTracks()[0]
-      if (track?.muted) await waitForInput(track, controller.signal)
-      return true
-    } catch {
-      this.tapReady = null
-      return false
-    } finally {
-      if (this.stopOpening === stop) this.stopOpening = null
-    }
-  }
-
-  /** Runs `stream` through the tap: its blocks go to the clip or to the pre-roll. */
-  private connect(context: AudioContext, stream: MediaStream, opened: Microphone['opened']): Microphone | null {
-    // The device can disappear while the browser is still loading the worklet.
-    const track = stream.getAudioTracks()[0]
-    if (!track || track.readyState === 'ended' || track.muted) {
-      stopTracks(stream)
-      return null
-    }
-    let source: MediaStreamAudioSourceNode
-    let tap: AudioWorkletNode
-    try {
-      source = context.createMediaStreamSource(stream)
-      tap = new AudioWorkletNode(context, 'splash-tap')
-      source.connect(tap)
-      tap.connect(context.destination) // pulled by the graph; its output is silence
-    } catch {
-      stopTracks(stream)
-      return null
-    }
-    const microphone: Microphone = {
-      stream,
-      source,
-      tap,
-      noiseSuppression: track.getSettings().noiseSuppression,
-      opened,
-      held: false,
-      blocks: [],
-      samples: 0,
-      heard: null,
-    }
-    const keep = Math.round((PREROLL_MS / 1000) * context.sampleRate)
-    tap.port.onmessage = (message: MessageEvent<Float32Array>) => {
-      const block = message.data
-      microphone.blocks.push(block)
-      microphone.samples += block.length
-      if (microphone.held) {
-        const heard = microphone.heard
-        microphone.heard = null
-        heard?.()
-        return
-      }
-      while (microphone.samples - microphone.blocks[0].length >= keep) {
-        microphone.samples -= microphone.blocks.shift()!.length
-      }
-      if (microphone.samples > keep) {
-        microphone.blocks[0] = microphone.blocks[0].subarray(microphone.samples - keep)
-        microphone.samples = keep
-      }
-    }
-    // Once input is live, even a temporary interruption can split a
-    // sentence. Drop pre-roll and any held clip. Never resume it silently.
-    const lost = (reason: 'muted' | 'ended') => {
-      if (this.microphone !== microphone) return
-      if (this.capturing !== microphone) return this.shut()
-      const interrupted = this.interrupted
-      this.discard()
-      interrupted?.(reason)
-    }
-    track.addEventListener('mute', () => lost('muted'), { once: true })
-    track.addEventListener('ended', () => lost('ended'), { once: true })
-    return microphone
-  }
-
-  /**
-   * The press starts the clip on an open microphone: with its pre-roll, and from the press
-   * on. `warm` when it was open at the press.
-   */
-  private hold(microphone: Microphone, watch: Watch, warm: boolean, listening: () => void): PressResult {
-    microphone.held = true
-    this.capturing = microphone
-    const rate = microphone.source.context.sampleRate
-    Object.assign(watch, {
-      warm,
-      prerollMs: (microphone.samples / rate) * 1000,
-      noiseSuppression: microphone.noiseSuppression,
-    })
-    // With sound in hand the clip starts at the press; else (the context was still
-    // suspended) at its first block.
-    if (microphone.samples > 0) watch.capture = performance.now()
-    else microphone.heard = () => (watch.capture = performance.now())
-    listening()
-    return 'capturing'
-  }
-
-  /** Nobody holds the microphone: it keeps a fresh pre-roll. */
-  private unhold(microphone: Microphone): void {
-    microphone.held = false
-    microphone.heard = null
-    microphone.blocks = []
-    microphone.samples = 0
-  }
-
-  /** Closes the microphone, held or warm, and any warm-up under way. */
-  private shut(): void {
-    clearTimeout(this.idle)
-    this.warmups += 1
-    this.warming = null
-    this.stopOpening?.()
-    this.stopOpening = null
-    const microphone = this.microphone
-    this.microphone = null
-    if (microphone) stop(microphone)
-  }
-
   private async play(
     request: (signal: AbortSignal) => Promise<Response>,
     watch: Watch | null,
     over: (() => void) | null = null,
     lane: VoiceLane | null = null,
   ): Promise<void> {
-    this.stopSpeaking()
+    this.silence()
+    this.outputOwner = watch?.chat ?? this.chat
     const generation = this.generation
     const abort = new AbortController()
     this.abort = abort
@@ -668,6 +556,10 @@ export class Voice {
     if (!context || !this.player) return
     const ended = this.player.endsAt
     const at = this.player.play(samplesOf(audio.pcm), audio.sample_rate)
+    if (audio.text) {
+      this.recentWords.push({ at, text: audio.text })
+      if (this.recentWords.length > 64) this.recentWords.shift()
+    }
     if (audio.event_id !== undefined) this.lane?.sound(audio.event_id, Math.max(0, (at - context.currentTime) * 1000))
     if (watch) this.time(audio, watch, context, ended, at)
   }
@@ -718,28 +610,17 @@ export class Voice {
   /** Once nothing is left to play and no stream brings more, the speech is over: recorded. */
   private settle(): void {
     if (this.streaming || this.player?.playing) return
+    this.recentWords.length = 0
     this.update({ speaking: false })
     this.ended()
   }
 
   private update(change: Partial<VoiceState>): void {
     const next = { ...this.state, ...change }
-    if (next.speaking === this.state.speaking && next.last === this.state.last) return
+    if (next.speaking === this.state.speaking && next.last === this.state.last && next.partial === this.state.partial) return
     this.state = next
     for (const listener of this.listeners) listener()
   }
-}
-
-function stopTracks(stream: MediaStream): void {
-  stream.getTracks().forEach((track) => track.stop())
-}
-
-/** Lets the microphone go: its tracks stop, so the browser's microphone light goes off. */
-function stop(microphone: Microphone): void {
-  microphone.tap.port.onmessage = null
-  microphone.source.disconnect()
-  microphone.tap.disconnect()
-  stopTracks(microphone.stream)
 }
 
 /** The page's audio, at `sampleRate` when it is known and the browser takes it. */

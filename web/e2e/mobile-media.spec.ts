@@ -207,7 +207,7 @@ test('losing the microphone during a hold drops the partial message and permits 
   await release()
   await expect(mic(page)).toBeEnabled()
   expect(posts).toEqual([])
-  await expect(page.getByText('Microphone disconnected. Try again.')).toBeVisible()
+  await expect(page.getByText('Microphone disconnected. Select a microphone and try again.')).toBeVisible()
   await mic(page).tap()
   await expect(free(page)).toBeVisible()
   await free(page).tap()
@@ -227,10 +227,10 @@ test('a refused microphone and an unavailable device give different recovery ste
   })
   await page.goto('/')
   await mic(page).tap()
-  await expect(page.getByText(/Allow it for this page/)).toBeVisible()
+  await expect(page.getByText(/Allow Splash to use the microphone/)).toBeVisible()
   await mic(page).tap()
   await expect(page.getByText("Couldn't start the microphone. Check your device and try again.")).toBeVisible()
-  await expect(page.getByText(/Allow it for this page/)).toHaveCount(0)
+  await expect(page.getByText(/Allow Splash to use the microphone/)).toHaveCount(0)
   await page.screenshot({ path: test.info().outputPath('mic-unavailable.png') })
   await mic(page).tap()
   await expect(free(page)).toBeVisible()
@@ -285,10 +285,10 @@ test('a lost device at hands-free startup never shows a dead microphone as liste
     let unplugged = false
     navigator.mediaDevices.getUserMedia = async (constraints) => {
       const stream = await open(constraints)
-      // Hands-free requests the browser's noise handling. Lose that device
+      // Both capture modes use the same constraints. Lose that device
       // before its ended listener can be installed, then allow the next tap.
       const audio = constraints?.audio
-      if (!unplugged && typeof audio === 'object' && audio.noiseSuppression === undefined) {
+      if (!unplugged && typeof audio === 'object' && audio.echoCancellation === true) {
         unplugged = true
         stream.getTracks().forEach((track) => track.stop())
       }
@@ -330,7 +330,7 @@ for (const mode of ['hold', 'hands-free']) {
       track.dispatchEvent(new Event('unmute'))
     })
     await release?.()
-    await expect(page.getByText(/Microphone interrupted|Hands-free stopped/)).toBeVisible()
+    await expect(page.getByText(/Microphone muted/)).toBeVisible()
     await expect(mic(page)).toBeEnabled()
     await expect.poll(() => tracks(page)).not.toContain('live')
     await mic(page).tap()
@@ -348,7 +348,7 @@ for (const hide of [false, true]) {
       navigator.mediaDevices.getUserMedia = async (constraints) => {
         const stream = await open(constraints)
         const audio = constraints?.audio
-        if (typeof audio === 'object' && audio.noiseSuppression === undefined) {
+        if (typeof audio === 'object' && audio.echoCancellation === true) {
           const track = stream.getAudioTracks()[0]
           Object.defineProperty(track, 'muted', { configurable: true, value: true })
           window.addEventListener('input-ready', () => {
@@ -361,7 +361,7 @@ for (const hide of [false, true]) {
     })
     await phone(page)
     await mic(page).tap()
-    await expect.poll(() => tracks(page)).toEqual(['ended', 'live'])
+    await expect.poll(() => tracks(page)).toEqual(['live'])
     await page.waitForTimeout(170)
     await expect(free(page)).toHaveCount(0)
     if (hide) {
@@ -371,15 +371,15 @@ for (const hide of [false, true]) {
           document.dispatchEvent(new Event('visibilitychange'))
         }
       })
-      await expect.poll(() => tracks(page)).toEqual(['ended', 'ended'])
+      await expect.poll(() => tracks(page)).toEqual(['ended'])
     }
     await page.evaluate(() => window.dispatchEvent(new Event('input-ready')))
     if (!hide) {
       await expect(free(page)).toBeVisible()
-      expect(await tracks(page)).toEqual(['ended', 'live'])
+      expect(await tracks(page)).toEqual(['live'])
       await free(page).tap()
     }
     await expect(mic(page)).toBeEnabled()
-    await expect.poll(() => tracks(page)).toEqual(['ended', 'ended'])
+    await expect.poll(() => tracks(page)).toEqual(['ended'])
   })
 }

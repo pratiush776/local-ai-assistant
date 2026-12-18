@@ -114,7 +114,6 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.sse import EventSourceResponse, format_sse_event
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictFloat
-from starlette.background import BackgroundTask
 from starlette.datastructures import FormData, Headers, UploadFile
 from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
@@ -123,7 +122,14 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from assistant import app_view, apps, clock, ingest, knowledge_view, mail_copy, mcp
 from assistant import voice as speech_engines
 from assistant.agent import engine, snapshot
-from assistant.api import labels, meeting, private_chat, runs, storage_management
+from assistant.api import (
+    labels,
+    listen,
+    meeting,
+    private_chat,
+    runs,
+    storage_management,
+)
 from assistant.api import preparation as day_preparation
 from assistant.api.speech import Speech
 from assistant.conversations import attachments as files
@@ -718,6 +724,9 @@ def _saved_settings(db_path: Path, offered: dict | None, voice_defaults: dict) -
             chosen[key] = value
         else:
             log.warning("the settings in %s: unknown %s %r", path, key, value)
+    for preference in ("review_voice", "expressive"):
+        if isinstance(saved.get(preference), bool):
+            chosen[preference] = saved[preference]
     for key in SWITCHES.values():
         value = saved.get(key, False)
         if isinstance(value, bool):
@@ -965,10 +974,17 @@ def _speech_stream(speech: Speech) -> EventSourceResponse:
             yield format_sse_event(data_str=json.dumps(audio), event="audio")
         yield format_sse_event(data_str="{}", event="end")
 
-    return EventSourceResponse(
-        lines(),
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        background=BackgroundTask(speech.cancel),
+    class SpeechResponse(EventSourceResponse):
+        async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                # A client can close while send() owns a chunk. The generator
+                # is suspended then, and a background task can itself be cancelled.
+                speech.finish_reader()
+
+    return SpeechResponse(
+        lines(), headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     )
 
 
@@ -979,11 +995,16 @@ class Preview:
         self._lock = threading.Lock()
         self._speech: Speech | None = None
 
-    def start(self, config: speech_engines.TTSConfig) -> Speech:
+    def start(self, config: speech_engines.TTSConfig, playful: bool = False) -> Speech:
         """`PREVIEW_LINE`, to be read aloud in `config`, from now."""
-        spoken = Speech(time.monotonic(), config)
-        spoken.speaker.feed(PREVIEW_LINE)
-        spoken.speaker.end()
+        if playful:
+            spoken = Speech(time.monotonic(), config, request="Give a little chuckle")
+            spoken.hear("delta", {"text": "Okay, that was a good one. You got me."}, 1)
+            spoken.hear("done", {}, 2)
+        else:
+            spoken = Speech(time.monotonic(), config)
+            spoken.speaker.feed(PREVIEW_LINE)
+            spoken.speaker.end()
         with self._lock:
             if self._speech is not None:
                 self._speech.cancel()
@@ -1019,6 +1040,12 @@ class Timings(BaseModel):
     press_to_capture_ms: float | None = None
     held_ms: float | None = None
     release_to_words_ms: float | None = None
+    release_to_agent_ms: float | None = None
+    release_to_tool_ms: float | None = None
+    release_to_result_ms: float | None = None
+    first_partial_ms: float | None = None
+    endpoint_ms: float | None = None
+    interrupt_ms: float | None = None
     stt_ms: float | None = None
     release_to_first_text_ms: float | None = None
     release_to_first_audio_ms: float | None = None
@@ -1040,6 +1067,7 @@ class ModelChoice(BaseModel):
 
 
 class Answer(BaseModel):
+    client_id: str | None = None
     answer: object = None  # checked by the call: anything but "yes" or "no" is a 422
 
 
@@ -1285,6 +1313,16 @@ def create_app(
             and speech_engines.state() == speech_engines.lifecycle.READY
         )
 
+    def listen_ready() -> bool:
+        return (
+            listening and voice_ready() and speech_engines.lifecycle.available("listen")
+        )
+
+    def speak_ready() -> bool:
+        return (
+            speaking and voice_ready() and speech_engines.lifecycle.available("speak")
+        )
+
     status = ModelStatus()
     # the door, the models and the voice, while a video is made
     keeper = Keeper(
@@ -1307,7 +1345,7 @@ def create_app(
     introductions = meeting.Meeting(db_path) if desktop else None
     live = runs.Runs(
         db_path,
-        speaking=lambda: not scoped_chat and speaking and voice_ready(),
+        speaking=lambda: not scoped_chat and speak_ready(),
         away=away,
         turn_settings=turn_settings,
         on_change=lambda: _behind(lambda: _sync_mail(keeper)),
@@ -1434,6 +1472,7 @@ def create_app(
             try:
                 yield
             finally:
+                listeners.clear()
                 await asyncio.to_thread(live.stop_all)
             return
         # once in the database's life: the screen state an older version kept with
@@ -1500,6 +1539,7 @@ def create_app(
             app.state.sweeps.shutdown(wait=False)
             await asyncio.to_thread(live.stop_all)
         finally:
+            listeners.clear()
             if introductions is not None:
                 introductions.close()
             await asyncio.to_thread(sessions.shutdown)
@@ -1517,10 +1557,11 @@ def create_app(
             await asyncio.to_thread(ingest.stop_worker)
 
     app = FastAPI(title="assistant", version=VERSION, lifespan=lifespan)
+    listeners = listen.install(app, prefix=API, ready=listen_ready)
 
     if sessions is not None:
         storage_management.install(app, db_path, machine, live)
-        sessions.install(app)
+        sessions.install(app, clear_voice=listeners.clear)
         app.state.daily_worker = worker
         day_preparation.install(app, API, worker)
         app.state.private_sessions = sessions
@@ -1775,6 +1816,8 @@ def create_app(
         return {"current": body.model}
 
     def settable(key: str, value: object) -> bool:
+        if key in ("review_voice", "expressive"):
+            return isinstance(value, bool)
         if key == "spoken_replies":
             return value in SPOKEN_REPLIES
         if key == "picture_quality":
@@ -1789,12 +1832,17 @@ def create_app(
             voice=chosen["voice"],
             style=chosen["voice_style"],
             pace=chosen["voice_pace"],
+            expressive=chosen.get("expressive", True)
+            and chosen["voice"] != "pocket-alba",
         )
 
     @app.get(f"{API}/settings")
     def get_settings() -> dict:
         """Spoken replies, voice and the default quality of new pictures."""
         saved = {key: chosen[key] for key in ("spoken_replies", *VOICE_SETTINGS)}
+        for preference in ("review_voice", "expressive"):
+            if preference in chosen:
+                saved[preference] = chosen[preference]
         if can_draw:
             saved["picture_quality"] = chosen.get(
                 "picture_quality", media_jobs.DEFAULT_QUALITY
@@ -1863,6 +1911,7 @@ def create_app(
             if on:
                 speech_engines.load()
             else:
+                listeners.clear()
                 speech_engines.unload()
         else:
             registry.swap(picture_tools.SOURCE, picture_groups[on])
@@ -2305,7 +2354,13 @@ def create_app(
             return JSONResponse({"error": "answer"}, status_code=422)
         if chat(thread_id) is None:
             return _not_found()
-        run = live.answer(thread_id, request_id, body.answer == "yes")
+        run = live.answer(
+            thread_id,
+            request_id,
+            body.answer == "yes",
+            client_id=body.client_id,
+            voice=voice_saved(),
+        )
         if isinstance(run, str):
             return JSONResponse({"error": run}, status_code=409)
         return _stream(run, 0)
@@ -2696,14 +2751,14 @@ def create_app(
         if line is None or not speaking:
             return _not_found()
         deadline = time.monotonic() + VOICE_BACK_SECONDS
-        while not voice_ready() and time.monotonic() < deadline:
+        while not speak_ready() and time.monotonic() < deadline:
             if not chosen["voice_on"] or speech_engines.state() not in (
                 speech_engines.lifecycle.LOADING,
                 speech_engines.lifecycle.UNLOADED,
             ):
                 break  # switched off, failed, or ready
             await asyncio.sleep(VOICE_BACK_POLL_SECONDS)
-        if not voice_ready():
+        if not speak_ready():
             return JSONResponse({"error": "voice_off"}, status_code=409)
         if live.running(job.thread_id) or not live.speech_over(job.thread_id):
             return JSONResponse({"error": "busy"}, status_code=409)
@@ -2728,10 +2783,15 @@ def create_app(
         whenever the speech-out engine is installed, the sample rate of its speech
         (else null) and the voices, styles and paces it can speak in, in the engine's
         order (else none)."""
-        ready = voice_ready()
+        can_listen = listen_ready()
         return {
-            "listen": listening and ready,
-            "speak": speaking and ready,
+            "listen": can_listen,
+            "speak": speak_ready(),
+            **(
+                {"streaming": True}
+                if can_listen and speech_engines.stt.streaming_available()
+                else {}
+            ),
             "state": voice_state(),
             "sample_rate": speech_engines.tts.SAMPLE_RATE if speaking else None,
             "voices": offered["voices"] if offered else [],
@@ -2740,7 +2800,7 @@ def create_app(
         }
 
     @app.post(f"{API}/voice/preview")
-    def preview():
+    def preview(playful: bool = False):
         """The saved voice, heard: `PREVIEW_LINE` read aloud in it, as a run's speech
         is (`_speech_stream`), timed from this request. 404 when the speech-out engine
         is not installed; 409 ``voice_off`` while voice is not switched on or its
@@ -2748,9 +2808,9 @@ def create_app(
         not touched."""
         if not speaking:
             return _not_found()
-        if not voice_ready():
+        if not speak_ready():
             return JSONResponse({"error": "voice_off"}, status_code=409)
-        return _speech_stream(previewing.start(voice_saved()))
+        return _speech_stream(previewing.start(voice_saved(), playful))
 
     @app.post(f"{API}/voice/transcribe")
     async def transcribe(request: Request):
@@ -2761,7 +2821,7 @@ def create_app(
         the clip waits for the engine)."""
         if not listening:
             return JSONResponse({"error": "unavailable"}, status_code=503)
-        if not voice_ready():
+        if not listen_ready():
             return JSONResponse({"error": "voice_off"}, status_code=409)
         clip = bytearray()
         async for part in request.stream():

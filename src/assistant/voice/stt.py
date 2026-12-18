@@ -1,58 +1,84 @@
-"""Local speech-to-text for the voice experiment (push-to-talk in the GUI).
+"""Local Parakeet recognition. Only the shared MLX worker touches the model.
 
-A microphone clip from the composer is transcribed on-device with parakeet-mlx
-(Apple-native; ~0.1s per short command once the model is resident) and the text is fed
-into the ordinary turn — so a spoken message, or a spoken correction while a write is
-pending, runs the same path a typed one does.
-
-Isolation notes for the experiment:
-- parakeet-mlx lives ONLY in this worktree's venv, never the shared base env.
-- The import is guarded: if the engine isn't installed (e.g. run from the base env),
-  `available()` is False and the GUI simply omits the mic — nothing else breaks.
-- MLX is not safe to share across threads, so the model is both LOADED and RUN on a
-  single dedicated worker thread (a one-worker pool). Gradio's own worker threads hand
-  a clip to it and wait for the text.
+The streaming microphone supplies mono PCM at the model rate. Older WAV clients
+still work, without writing recordings to disk or launching a media process.
 """
 
 from __future__ import annotations
 
+import io
 import logging
 import os
-import tempfile
 import wave
 from contextvars import copy_context
+from dataclasses import dataclass
 
 from assistant import volatile
 
+from . import vad
 from .runtime import NotLoaded
 from .runtime import pool as _pool
 
 log = logging.getLogger(__name__)
 log.addFilter(volatile.public_record)
 
-# The model that listens (the machine file's `voice.listening_model`), set once at the
-# start (`use`), before it is loaded.
 _model_id: str | None = None
-
-# All MLX work (load + transcribe) runs on the one shared MLX thread (runtime.pool),
-# which it shares with speech-out so a transcription can cut in between spoken sentences.
 _model = None
+_bits = 16
+_streaming = False
 
 
 def use(model_id: str) -> None:
-    """Listen with the model `model_id` (a Hugging Face repository or a local folder)."""
+    """Set the repository or local folder once before loading."""
     global _model_id
     _model_id = model_id
 
 
+def quantization() -> int:
+    return _bits
+
+
+def streaming_available() -> bool:
+    return _streaming and _model is not None
+
+
 def _load():
-    """Load the model; only the warm-up does (`lifecycle.load`)."""
-    global _model
+    """Load and optionally compress the linear layers. Never edit the source checkpoint."""
+    global _model, _bits
     if _model is None:
         from parakeet_mlx import from_pretrained
 
-        log.info("loading STT model %s", _model_id)
-        _model = from_pretrained(_model_id)
+        model = from_pretrained(_model_id)
+        _bits = 16
+        if os.environ.get("SPLASH_ASR_BITS", "8") == "8":
+            try:
+                import mlx.core as mx
+                from mlx import nn
+
+                nn.quantize(
+                    model,
+                    group_size=64,
+                    bits=8,
+                    class_predicate=lambda _, layer: (
+                        isinstance(layer, nn.Linear) and layer.weight.shape[1] % 64 == 0
+                    ),
+                )
+                mx.eval(model.parameters())
+                _generate(model, bytes(9600))
+                _bits = 8
+            except (
+                ImportError,
+                RuntimeError,
+                TypeError,
+                KeyError,
+                ValueError,
+                AttributeError,
+            ):
+                # A partially converted model is unsafe to reuse.
+                log.warning("Voice compression unavailable, using original weights")
+                del model
+                model = from_pretrained(_model_id)
+        _model = model
     return _model
 
 
@@ -62,31 +88,25 @@ def available() -> bool:
         import parakeet_mlx  # noqa: F401
 
         return True
-    except Exception:  # noqa: BLE001 — absence is a valid state (base env has no STT)
+    except Exception:  # noqa: BLE001 - optional native dependency
         return False
 
 
 def _warm_blocking() -> None:
+    global _streaming
+    _streaming = False
     model = _load()
-    # Force Metal-kernel compilation now, on a fraction of a second of silence, so the
-    # first real command costs ~0.2s and not the ~2s the first-ever transcribe pays.
-    try:
-        fd, path = tempfile.mkstemp(suffix=".wav")
-        os.close(fd)
-        with wave.open(path, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(16000)
-            w.writeframes(b"\x00\x00" * 4800)  # 0.3s of silence
-        model.transcribe(path)
-        os.remove(path)
-    except Exception:  # a failed pre-warm only costs the first command its compile
-        log.exception("STT pre-warm failed")
+    if _bits != 8:
+        _generate(model, bytes(9600))
+    if vad.enabled():
+        try:
+            vad.Silero()(bytes(vad.FRAME * 2))
+            _streaming = True
+        except Exception:  # noqa: BLE001 - optional detector fallback
+            log.warning("Speech detector unavailable, keeping clip recognition")
 
 
 def _loaded():
-    """The model the warm-up loaded; `NotLoaded` while there is none (never loaded here,
-    so a clip sent after an unload does not load it again)."""
     if _model is None:
         raise NotLoaded("the speech-in model is not loaded")
     return _model
@@ -96,51 +116,79 @@ def _transcribe(path: str) -> str:
     return _loaded().transcribe(path).text.strip()
 
 
-def _normalise_to_wav(audio, sample_rate: int) -> tuple[str, bool]:
-    """Return (wav path, is_temp). A str/PathLike is used as-is; WAV bytes or a mono PCM
-    ndarray (int16, or float in [-1, 1]) is written to a temp wav at `sample_rate`."""
-    if isinstance(audio, (str, os.PathLike)):
-        return os.fspath(audio), False
-    private = volatile.current.get()
-    fd, path = tempfile.mkstemp(suffix=".wav", dir=private.folder if private else None)
-    os.close(fd)
-    if isinstance(audio, (bytes, bytearray)):
-        with open(path, "wb") as f:
-            f.write(audio)
-    else:
-        import numpy as np
+@dataclass(frozen=True)
+class Word:
+    text: str
+    start: float
+    confidence: float
 
-        arr = np.asarray(audio)
-        arr = (
-            (np.clip(arr, -1, 1) * 32767).astype("<i2")
-            if arr.dtype.kind == "f"
-            else arr.astype("<i2")
-        )
-        with wave.open(path, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(int(sample_rate))
-            w.writeframes(arr.tobytes())
-    return path, True
+
+def _generate(model, pcm: bytes):
+    """PCM16 little-endian, 16 kHz, already resampled by the microphone."""
+    import mlx.core as mx
+    import numpy as np
+    from parakeet_mlx.audio import get_logmel
+
+    if model.preprocessor_config.sample_rate != vad.RATE:
+        raise ValueError("Expected a 16 kHz recognizer")
+    audio = mx.array(np.frombuffer(pcm, dtype="<i2"), dtype=mx.float32) / 32768.0
+    return model.generate(get_logmel(audio, model.preprocessor_config))[0]
+
+
+def decode(pcm: bytes, offset: float = 0) -> list[Word]:
+    """Return whole words, with punctuation attached and their least certain syllable."""
+    model = _loaded()
+    if len(pcm) < vad.FRAME * 2:
+        return []
+    result = _generate(model, pcm)
+    words = []
+    for token in result.tokens:
+        if not token.text:
+            continue
+        # Punctuation is often speculative, especially on partial input.
+        confidence = token.confidence if any(c.isalnum() for c in token.text) else 1.0
+        if not words or token.text[0].isspace():
+            words.append(Word(token.text, offset + token.start, confidence))
+        else:
+            last = words[-1]
+            words[-1] = Word(
+                last.text + token.text, last.start, min(last.confidence, confidence)
+            )
+    return words
 
 
 def _recognise_blocking(audio, sample_rate: int) -> str:
-    path, is_temp = _normalise_to_wav(audio, sample_rate)
-    try:
-        return _transcribe(path) if path else ""
-    finally:
-        if is_temp:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+    """Compatibility path for the original WAV and array API."""
+    _loaded()
+    if isinstance(audio, (str, os.PathLike)):
+        return _transcribe(os.fspath(audio))
+
+    import numpy as np
+
+    if isinstance(audio, (bytes, bytearray)):
+        with wave.open(io.BytesIO(audio)) as wav:
+            if wav.getnchannels() != 1 or wav.getsampwidth() != 2:
+                raise ValueError("Expected mono PCM16")
+            sample_rate = wav.getframerate()
+            samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+    else:
+        samples = np.asarray(audio)
+        if samples.dtype.kind == "f":
+            samples = np.clip(samples, -1, 1) * 32767
+    if sample_rate != vad.RATE:
+        from scipy.signal import resample_poly
+
+        if not 8000 <= sample_rate <= 192000 or len(samples) > sample_rate * 300:
+            raise ValueError("Invalid clip format or duration")
+        samples = resample_poly(samples.astype(np.float32), vad.RATE, sample_rate)
+    pcm = np.clip(samples, -32768, 32767).astype("<i2").tobytes()
+    if len(pcm) < vad.FRAME * 2:
+        return ""
+    return _generate(_loaded(), pcm).text.strip()
 
 
 def recognize(audio, sample_rate: int = 16000) -> str:
-    """Transcribe a mic clip to text. `audio` is a WAV file path (str/PathLike), WAV bytes,
-    or a mono PCM ndarray (int16, or float in [-1, 1]) at `sample_rate`. Empty string for no
-    audio or any failure — the caller treats that as 'nothing was said' and runs nothing —
-    but `NotLoaded` while the model is not loaded."""
+    """Compatibility result. The live stream distinguishes failure from silence."""
     if not available() or audio is None:
         return ""
     if isinstance(audio, (str, bytes, bytearray)) and len(audio) == 0:
@@ -151,6 +199,6 @@ def recognize(audio, sample_rate: int = 16000) -> str:
         ).result()
     except NotLoaded:
         raise
-    except Exception:  # a bad clip must never break the turn
-        log.exception("transcription failed")
+    except Exception:  # noqa: BLE001 - invalid input and native decoder errors
+        log.warning("Could not transcribe audio clip")
         return ""

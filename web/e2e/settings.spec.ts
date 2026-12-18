@@ -355,11 +355,11 @@ test.describe('at 1440 wide', () => {
       await expect(toggle, state).toHaveAttribute('aria-checked', state === 'off' ? 'false' : 'true')
       await expect(toggle, state).not.toHaveAttribute('aria-disabled', 'true')
       const line = {
-        off: 'Speech is processed on this Mac.',
+        off: 'Tap the mic for hands-free, or hold for one message. Speech stays on this Mac.',
         loading: 'Loading…',
-        ready: 'Speech is processed on this Mac.',
+        ready: 'Tap the mic for hands-free, or hold for one message. Speech stays on this Mac.',
         away: 'Paused while creating video',
-        failed: 'Speech is processed on this Mac.',
+        failed: 'Tap the mic for hands-free, or hold for one message. Speech stays on this Mac.',
       }[state]
       await expect(toggle, state).toHaveAccessibleDescription(line)
       if (state === 'off' || state === 'failed') {
@@ -1072,8 +1072,7 @@ test('the selected model row keeps its corners and padding at every width, its r
 test('beside the list, scrolled to its end, the button that ends a section keeps its focus ring', async ({
   page,
 }) => {
-  // A short window, so the sections scroll; a backend that speaks and does not listen, so
-  // Hear it ends Voice.
+  // A short window forces the preview controls to scroll into view.
   await page.setViewportSize({ width: 720, height: 340 })
   await voiceOn(page, { ...VOICE_ON, listen: false })
   await page.goto('/')
@@ -1083,8 +1082,13 @@ test('beside the list, scrolled to its end, the button that ends a section keeps
   const hear = section(page, 'Voice').getByRole('button', { name: 'Hear it' })
   await setting(page, 'Voice', 'Pace').focus()
   await page.keyboard.press('Tab')
+  await expect(section(page, 'Voice').getByRole('switch', { name: 'Expressive voice' })).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(hear).toBeFocused()
-  const { scrolls, ring, end } = await hear.evaluate((element) => {
+  await page.keyboard.press('Tab')
+  const chuckle = section(page, 'Voice').getByRole('button', { name: 'Hear a chuckle' })
+  await expect(chuckle).toBeFocused()
+  const { scrolls, ring, end } = await chuckle.evaluate((element) => {
     let box = element.parentElement
     while (box && getComputedStyle(box).overflowY === 'visible') box = box.parentElement
     if (!box) throw new Error('nothing clips it')

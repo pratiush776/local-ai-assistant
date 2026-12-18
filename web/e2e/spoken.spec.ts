@@ -1,8 +1,8 @@
 import type { Page, Request } from '@playwright/test'
 import { beatSeen, expect, test, VOICE_ON, VOICE_READY, voiceOn, watchBeat } from './fixtures'
 
-// Settings' spoken replies, applied to a message held to talk, and the microphone opened
-// before the press by a pointer over it, against the stand-in backend with voice on and its
+// Settings' spoken replies and microphone capture on an explicit gesture
+// against the stand-in backend with voice on and its
 // words stood in for. Chromium's stand-in microphone (a tone) is allowed for the page; that
 // needs a browser of its own, hence this file.
 
@@ -62,13 +62,29 @@ test('a spoken message asks for its answer to be spoken, except under Never', as
   }
 })
 
-test('a pointer over the microphone opens it before the press, so the clip starts at once', async ({
+test('only a deliberate press opens the device and the final transcript starts a reply', async ({
   page,
 }) => {
-  await voiceOn(page)
-  await page.route('**/v0/voice/transcribe', (route) =>
-    route.fulfill({ json: { text: `A warm one ${Date.now()}`, ms: 5 } }),
-  )
+  await voiceOn(page, { ...VOICE_ON, streaming: true })
+  const requests: number[] = []
+  let closed = 0
+  await page.route('**/v0/voice/listen/**', route => {
+    const req = route.request()
+    if (req.method() === 'DELETE') {
+      closed++
+      return route.fulfill({ status: 204 })
+    }
+    const query = new URL(req.url()).searchParams
+    expect(query.get('mode')).toBe('hold')
+    expect(query.get('seq')).toBe(String(requests.length))
+    const finish = query.get('finish') === 'true'
+    requests.push(req.postDataBuffer()?.length ?? 0)
+    return route.fulfill({ json: {
+      hearing: !finish, partial: finish ? '' : 'Revisable words',
+      pending: false, candidate: false,
+      final: finish ? { text: 'Check my calendar', review: null, error: null, ms: 6, endpoint_ms: 32 } : null,
+    } })
+  })
   const records: Record<string, unknown>[] = []
   await page.route('**/v0/voice/timings', async (route) => {
     records.push(route.request().postDataJSON())
@@ -95,32 +111,97 @@ test('a pointer over the microphone opens it before the press, so the clip start
   const microphone = page.getByRole('button', { name: 'Hold to talk' })
   await expect(microphone).toBeVisible()
 
-  // A pointer passing over it opens it; leaving closes it.
   await microphone.hover()
-  await expect.poll(microphones).toEqual(['live'])
-  await page.mouse.move(0, 0)
-  await expect.poll(microphones).toEqual(['ended'])
-
-  // Nothing on the page was pressed yet: the hover is the first thing done to it.
-  await microphone.hover()
-  await expect.poll(microphones).toEqual(['ended', 'live'])
-  await page.waitForTimeout(500) // the pre-roll fills, where the audio runs before a press
+  await page.waitForTimeout(260)
+  await microphone.focus()
+  await page.waitForTimeout(150)
+  expect(await microphones()).toEqual([])
+  const sent = page.waitForRequest(isMessage)
   await page.mouse.down()
   await expect(page.getByRole('button', { name: 'Listening' })).toBeVisible()
-  await page.waitForTimeout(600) // held past the shortest hold
+  await expect.poll(microphones).toEqual(['live'])
+  await expect(page.getByTestId('voice-session')).toContainText('Revisable words')
+  expect(requests.some(size => size >= 2048 && size % 2 === 0)).toBe(true)
   await page.mouse.up()
+  expect((await sent).postDataJSON()).toMatchObject({ text: 'Check my calendar', speak: true })
+  await expect.poll(microphones).toEqual(['ended'])
+  await expect.poll(() => closed).toBe(1)
 
   await expect.poll(() => records.length, { timeout: 15_000 }).toBe(1)
   const record = records[0]
   test.info().annotations.push({ type: 'record', description: JSON.stringify(record) })
-  expect(record).toMatchObject({ warm: true, noise_suppression: false })
-  expect(record.press_to_capture_ms as number).toBeLessThan(100)
-  expect(record.preroll_ms as number).toBeGreaterThanOrEqual(0)
-  expect(record.preroll_ms as number).toBeLessThanOrEqual(200)
-  expect(await microphones()).toHaveLength(2) // the press opened none of its own
+  expect(record).toMatchObject({ warm: false, noise_suppression: false, endpoint_ms: 32, stt_ms: 6 })
+  expect(record.press_to_capture_ms as number).toBeGreaterThanOrEqual(0)
+  expect(record.first_partial_ms as number).toBeGreaterThanOrEqual(0)
+  expect(await microphones()).toHaveLength(1)
 })
 
-test('a spoken message never carries the pictures in the tray: they stay for the next typed one', async ({
+test('hiding the desktop window closes the mic and discards an unfinished turn', async ({ page }) => {
+  await voiceOn(page, { ...VOICE_ON, streaming: true })
+  const sent: string[] = []
+  let closed = 0
+  page.on('request', req => { if (isMessage(req)) sent.push(req.postDataJSON().text) })
+  await page.route('**/v0/voice/listen/**', route => {
+    if (route.request().method() === 'DELETE') {
+      closed++
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill({ json: {
+      candidate: false, hearing: true, partial: 'Unfinished words', pending: false, final: null,
+    } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hold to talk' }).click()
+  await expect(page.getByTestId('voice-session')).toContainText('Unfinished words')
+  await page.evaluate(() => window.dispatchEvent(new Event('splash-window-hidden')))
+  await expect(page.getByTestId('voice-session')).toHaveCount(0)
+  await expect.poll(() => closed).toBe(1)
+  expect(sent).toEqual([])
+})
+
+test('hands-free never submits partial words or silently replaces a typed draft', async ({ page }) => {
+  await voiceOn(page, { ...VOICE_ON, streaming: true })
+  const sent: string[] = []
+  page.on('request', req => { if (isMessage(req)) sent.push(req.postDataJSON().text) })
+  const cancelled = new Set<string>()
+  let completed = false
+  await page.route('**/v0/voice/listen/**', route => {
+    const req = route.request()
+    const url = new URL(req.url())
+    if (req.method() === 'DELETE') {
+      cancelled.add(url.pathname)
+      return route.fulfill({ status: 204 })
+    }
+    const finish = url.searchParams.get('finish') === 'true'
+    const final = finish && !completed
+      ? { text: 'Friday at five', ms: 21, review: 'number', error: null }
+      : null
+    if (final) completed = true
+    return route.fulfill({ json: {
+      candidate: false, hearing: !completed, partial: completed ? '' : 'Thursday at four',
+      pending: false, final,
+    } })
+  })
+  await page.goto('/')
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Existing words')
+  await page.getByRole('button', { name: 'Hold to talk' }).click()
+  const strip = page.getByTestId('voice-session')
+  await expect(strip).toContainText('Thursday at four')
+  await strip.getByRole('button', { name: 'Cancel' }).click()
+  await expect.poll(() => cancelled.size).toBe(1)
+  await expect(strip).toContainText('Thursday at four')
+  await strip.getByRole('button', { name: 'Finish' }).click()
+  const review = page.getByLabel('Did I get the number right?')
+  await expect(review).toHaveValue('Friday at five')
+  await review.fill('Friday at six')
+  await page.getByRole('button', { name: 'Add to draft' }).click()
+  await expect(field).toHaveValue('Existing words Friday at six')
+  await expect.poll(() => cancelled.size).toBe(2)
+  expect(sent).toEqual([])
+})
+
+test('a spoken message preserves the picture tray for deliberate review and send', async ({
   page,
 }) => {
   await voiceOn(page)
@@ -155,20 +236,23 @@ test('a spoken message never carries the pictures in the tray: they stay for the
   await expect(tray.getByRole('listitem')).toHaveCount(1)
   await expect(tray.locator('[aria-busy="true"]')).toHaveCount(0)
 
-  const sent = page.waitForRequest(isMessage)
+  const sent: Request[] = []
+  page.on('request', req => { if (isMessage(req)) sent.push(req) })
   await page.getByRole('button', { name: 'Hold to talk' }).focus()
   await page.keyboard.down(' ')
   await expect(page.getByRole('button', { name: 'Listening' })).toBeVisible()
-  await page.waitForTimeout(600) // held past the shortest hold
+  await page.waitForTimeout(600)
   await page.keyboard.up(' ')
-  expect((await sent).postDataJSON().attachments).toBeUndefined()
-  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByLabel('Review your message')).toHaveValue(/^A spoken one/)
   await expect(tray.getByRole('listitem')).toHaveCount(1)
+  expect(sent).toHaveLength(0)
 
-  const typed = page.waitForRequest(isMessage)
-  await field.fill('And the picture')
+  await page.getByRole('button', { name: 'Add to draft' }).click()
+  await expect(field).toHaveValue(/^A spoken one/)
+  expect(sent).toHaveLength(0)
   await field.press('Enter')
-  expect((await typed).postDataJSON().attachments).toHaveLength(1)
+  await expect.poll(() => sent.length).toBe(1)
+  expect(sent[0].postDataJSON().attachments).toHaveLength(1)
   await expect(tray).toHaveCount(0)
 })
 
@@ -216,7 +300,7 @@ test('hands-free ends, its microphone closed, when voice is switched off', async
   await page.goto('/')
   await page.getByRole('button', { name: 'Hold to talk' }).click()
   await expect(page.getByRole('button', { name: 'Hands-free is on. Click to turn it off' })).toBeVisible()
-  await expect(page.getByText('Hands-free is on: just talk.', { exact: false })).toBeVisible()
+  await expect(page.getByTestId('voice-session')).toContainText('Listening')
   await expect.poll(live).toBeGreaterThan(0)
 
   await page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: 'Settings' }).click()

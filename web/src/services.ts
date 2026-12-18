@@ -240,8 +240,7 @@ export const settingsQuery = (api: Api) =>
  * with. An answer read aloud is followed as a spoken message's is (`Voice.follow`); a typed
  * message's needs the voice woken first (`Voice.speakTyped`). Its lane lets the response's
  * screen change and words wait for their sound (`BeatGate`). Where the backend can not
- * speak, or before the settings are read, a spoken message's answer is read aloud and a
- * typed one's is not.
+ * speak or until settings arrive, keep replies on the screen.
  */
 export function useReplyVoice(): (threadId: string, spoken: boolean) => SendOptions {
   const { api, voice } = useServices()
@@ -249,7 +248,8 @@ export function useReplyVoice(): (threadId: string, spoken: boolean) => SendOpti
   const { data: settings } = useQuery(settingsQuery(api))
   return (threadId, spoken) => {
     voice.sent()
-    const choice = ability?.speak ? (settings?.spoken_replies ?? 'spoken') : 'spoken'
+    if (!ability?.speak || !settings) return {}
+    const choice = settings.spoken_replies
     if (!speaksReply(choice, spoken)) return {}
     if (!spoken) voice.speakTyped(ability?.sample_rate ?? null)
     const lane = new VoiceLane()
@@ -353,8 +353,9 @@ function turnOver(live: LiveTurns, threadId: string): Promise<void> {
  * is seen again.
  */
 export function useAwayFollower(): void {
-  const { api, live, waiting } = useServices()
+  const { api, live, waiting, voice } = useServices()
   const queryClient = useQueryClient()
+  const { data: ability } = useQuery(voiceQuery(api))
   const replyVoice = useReplyVoice()
   const queued = useSyncExternalStore(waiting.subscribe, waiting.all).length > 0
   const refused = useSyncExternalStore(waiting.subscribe, waiting.refused)
@@ -386,8 +387,10 @@ export function useAwayFollower(): void {
         if (isMissing(error)) return 'missing'
         throw error
       }
+      const foreground = voice.viewing(message.threadId) && !document.hidden
+      if (foreground && message.speak && ability?.speak) voice.speakTyped(ability.sample_rate)
       const result = await live.send(message.threadId, message.text, base, {
-        ...replyVoice(message.threadId, message.speak),
+        ...(foreground && replyVoice(message.threadId, message.speak)),
         attachments: message.attachments,
         ...pictureIntent(message),
         screen: message.screen,

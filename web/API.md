@@ -40,7 +40,7 @@ always groups activity by the device's local date, even during a demo.
 | `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments", "screen"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"); `screen` (optional) identifies an open app or Today detail (see "The island's apps"). | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `409` `{"error": "away"}` while a video is made (see "Making a video"); `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat; `422` `{"error": "screen"}` a `screen` not of its shape (nothing is started) |
 | `POST /v0/threads/{id}/attachments` | Uploads a picture for a message of this chat (see "Pictures"). Body: the file's bytes; header `Content-Type: image/jpeg \| image/png \| image/webp`. | `201` `{"id", "kind": "image", "media_type", "bytes"}`; `413` over 5 MB; `415` another type, or bytes that are not that type; `404` no such chat; `409` `{"error": "busy"}` while the chat is being deleted |
 | `GET /v0/threads/{id}/attachments/{attachment_id}` | A picture or a video of this chat. A `Range: bytes=a-b` (or `a-`, or `-n` for the last n) asks for one piece of it. | The bytes, as their media type, with `Cache-Control: no-store` (the browser keeps no copy) and `Accept-Ranges: bytes`; for a range, `206` with that piece and `Content-Range: bytes a-b/<size>`; `416` with `Content-Range: bytes */<size>` for a range that starts past the end; several ranges, or one that can not be read, get the whole file; `404` for anything that is not there |
-| `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `409` `{"error": "away"}` while a video is made; `422` `{"error": "answer"}` for any other answer |
+| `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. Add a fresh `client_id` to request a spoken continuation and use it for the speech and played routes. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `409` `{"error": "away"}` while a video is made; `422` `{"error": "answer"}` for any other answer |
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
 | `GET /v0/jobs/{job_id}` | One picture or video job (see "Making a picture"). | a Job; `404` when there is no such job |
@@ -1756,10 +1756,12 @@ sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 | `PUT /v0/models/current` | Switches the model that answers. Body `{"model"}`. Kept across restarts. | `{"current": name}`; `404` `{"error": "unknown"}`; `422` `{"error": "no_tools"}`; `409` `{"error": "busy"}` while a turn runs or a chat is being saved or deleted; `409` `{"error": "away"}` while a video is made; `503` `{"error": "unreachable"}` |
 | `GET /v0/features` | Voice and pictures: installed on this Mac, switched on, and where voice is (see "Switching voice and pictures"). | `{"voice": {"installed": bool, "on": bool, "state": "off" \| "loading" \| "ready" \| "away" \| "failed"}, "pictures": {"installed": bool, "on": bool}}` |
 | `PUT /v0/features/voice`, `PUT /v0/features/pictures` | Switches the feature on or off. Body exactly `{"on": true \| false}`. Kept across restarts. | The features, as `GET` gives them. `409` `{"error": "busy"}` while a turn runs or a chat is being saved or deleted (nothing is saved); `422` `{"error": "not_installed"}` for `{"on": true}` when this Mac does not install it (`{"on": false}` is a `200` that changes nothing); `422` `{"error": "features"}` for any other body; `404` another feature |
-| `GET /v0/voice` | What the backend can do by voice at the moment. | `{"listen": bool, "speak": bool, "state", "sample_rate": int \| null, "voices": [{"name", "label"}], "styles": [name], "paces": [name]}` |
-| `GET /v0/settings` | What the page applies itself, and the voice answers are read in. | `{"spoken_replies": "spoken" \| "always" \| "never", "voice", "voice_style", "voice_pace": null \| "slow" \| "fast"}` |
+| `GET /v0/voice` | What the backend can do by voice at the moment. | `{"listen": bool, "speak": bool, "streaming"?: true, "state", "sample_rate": int \| null, "voices": [{"name", "label"}], "styles": [name], "paces": [name]}` |
+| `GET /v0/settings` | What the page applies itself, and the voice answers are read in. | `{"spoken_replies": "spoken" \| "always" \| "never", "review_voice"?: bool, "expressive"?: bool, "voice", "voice_style", "voice_pace": null \| "slow" \| "fast"}` |
 | `PUT /v0/settings` | Changes some of them: a body with any subset of those keys. Kept across restarts. | The full settings, as `GET` gives them. `422` `{"error": "settings"}` for a key or a value it does not know, and nothing changes |
-| `POST /v0/voice/preview` | Speaks one fixed line ("Hi, I'm Splash. This is how I sound, and this is how fast I talk.") in the saved voice. No body. | A speech stream (below). `404` when this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded (`state` is not `"ready"`) |
+| `POST /v0/voice/listen/{stream_id}?mode=hold&seq=0` | Push mono 16 kHz signed little-endian PCM, up to 16,000 bytes. See streaming input below. | `{candidate, hearing, partial, pending, final}` |
+| `DELETE /v0/voice/listen/{stream_id}` | Cancel this capture and forget its audio. | `204` |
+| `POST /v0/voice/preview` | Plays the saved voice. Use `?playful=true` for an expressive sample. No body. | A speech stream (below). `404` when this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded (`state` is not `"ready"`) |
 | `GET /v0/threads/{id}/speech?client_id={c}` | The answer of the turn that the spoken message `client_id` started, read aloud. | A speech stream. `404` when that turn is not known or was not spoken; `409` `{"error": "taken"}` when it has a reader already |
 | `POST /v0/threads/{id}/speech/played?client_id={c}` | The page finished playing that answer, or stopped it: a picture or a video waiting for it may start (see "Making a picture"). No body. | `204`; `404` when that turn is not known or was not spoken |
 | `POST /v0/voice/timings` | The page's stopwatch of a spoken turn, kept beside the database. | `204`; `422` for a field it does not know or a value of the wrong kind |
@@ -1860,6 +1862,14 @@ memory, about 3 GB, so they are loaded only while voice is on.
 - `POST /v0/voice/transcribe` is `409` `{"error": "voice_off"}` while `state` is not
   `"ready"`, and `503` `{"error": "unavailable"}` when this Mac has no speech-in engine.
 
+### Streaming input
+
+Check `listen` and `speak` separately. Each can remain available when the other fails. Use `/v0/voice/transcribe` for a WAV clip if `streaming` is absent. With streaming, generate a fresh 16–64 character URL-safe identifier and send ordered chunks numbered from zero using either `mode=hold` or `mode=handsfree`. Append `finish=true` on explicit release. Poll with empty numbered chunks while waiting for the final result. Send DELETE on stop, error or navigation. Abandoned sessions expire after 15 seconds of inactivity on the next cleanup sweep.
+
+Only `final` can become a chat message. Its `review` value flags an uncertain detail. A nonempty `error` prevents submission. A `time` or `name` flag may include the complete proposed wording as `suggestion`. Leave the transcript unchanged until the person chooses the suggestion and require a separate send action. A client can pass a bounded, percent-encoded list of names separated by newlines in the `X-Splash-Vocabulary` header for review suggestions. Private capture requires the same private token as its chat and expires with that session. Audio and tentative words stay in memory.
+
+`review_voice` defaults to false and opens an editable transcript before sending when enabled. `expressive` defaults to true and enables optional vocal cues in supported voices. The CPU preset `pocket-alba` has a fixed voice style and pace.
+
 ### The speech stream
 
 `text/event-stream`, an `audio` message per piece of sound as it is made, then `end`
@@ -1889,6 +1899,8 @@ follows are drawn as they come.
 `POST /v0/voice/timings` takes an object of these fields, all optional, in ms unless named
 otherwise, measured on the page's clock from the release of the microphone:
 `press_to_capture_ms`, `held_ms`, `release_to_words_ms`, `stt_ms`,
+`first_partial_ms`, `endpoint_ms`, `interrupt_ms`, `release_to_agent_ms`,
+`release_to_tool_ms`, `release_to_result_ms`,
 `release_to_first_text_ms`, `release_to_first_audio_ms`, `release_to_first_sound_ms`,
 `first_synth_ms`, `first_piece_ms` (the length of sound of the first piece),
 `first_sentence_chars`, `output_latency_ms`, and:

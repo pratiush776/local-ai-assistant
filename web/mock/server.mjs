@@ -1849,6 +1849,8 @@ const VOICE_STYLES = [
 const VOICE_PACES = ['slow', 'fast']
 /** What each setting may be set to; anything else is refused and changes nothing. */
 const SETTING_VALUES = {
+  review_voice: [true, false],
+  expressive: [true, false],
   spoken_replies: SPOKEN_REPLIES,
   voice: VOICES,
   voice_style: VOICE_STYLES,

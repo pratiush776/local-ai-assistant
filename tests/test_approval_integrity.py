@@ -54,6 +54,32 @@ def approve(db, request_id):
     return list(engine.resolve_approval("t", request_id, True, db_path=db))
 
 
+@pytest.mark.parametrize("queued", [False, True])
+def test_stop_before_approved_dispatch_skips_the_write_and_rest(
+    db, model_server, queued
+):
+    rest = [tool_call("delete_draft", DRAFT)] if queued else []
+    request = ask(db, model_server, "delete_reminder", REMINDER, rest=rest)
+    before = state(db)
+    events = engine.resolve_approval("t", request, True, db_path=db)
+    first = next(events)
+    assert (first.kind, first.text) == ("tool_call", "delete_reminder")
+    assert engine.cancel("t")
+    tail = list(events)
+    assert state(db) == before
+    assert (tail[-1].kind, tail[-1].data["stopped"]) == ("done", "cancelled")
+    assert "spoken" not in tail[-1].data
+    assert not any(e.kind in ("approval_request", "changed") for e in tail)
+    assert sum(e.kind == "tool_call" for e in tail) == len(rest)
+    results = [e.data for e in tail if e.kind == "tool_result"]
+    assert len(results) == 1 + len(rest)
+    assert all(not r["ok"] and r["ms"] is None for r in results)
+    assert not record.unanswered_requests("t", db_path=db)
+    with pytest.raises(engine.ApprovalError):
+        approve(db, request)
+    assert len(model_server.chats) == 1
+
+
 def state(db):
     with closing(sqlite3.connect(db)) as conn:
         return [

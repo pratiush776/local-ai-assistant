@@ -147,6 +147,7 @@ function SettingsPopup({ first }: { first: SectionId }) {
  * list, or scrolled to on the one page.
  */
 function SettingsBody({ first }: { first: SectionId }) {
+  useEffect(() => { window.dispatchEvent(new Event('splash-settings')) }, [])
   const { api } = useServices()
   const { data: status } = useQuery(statusQuery(api))
   const demo = !!status?.demo_at
@@ -471,7 +472,7 @@ function VoiceSection() {
             ) : state === 'away' ? (
               'Paused while creating video'
             ) : (
-              'Speech is processed on this Mac.'
+              'Tap the mic for hands-free, or hold for one message. Speech stays on this Mac.'
             )
           }
           checked={installed && on}
@@ -487,7 +488,9 @@ function VoiceSection() {
         <div className="flex flex-col gap-5">
           {ability.speak && <SpokenReplies />}
           {ability.speak && <SpeakingVoice ability={ability} />}
-          {ability.listen && <Microphone />}
+          {ability.listen && <ListeningPreferences />}
+          {!ability.listen && <Problem>Microphone unavailable. You can still listen to replies.</Problem>}
+          {!ability.speak && <Problem>Spoken replies are unavailable. You can still dictate.</Problem>}
         </div>
       )}
       {waiting && ability.sample_rate !== null && (
@@ -560,6 +563,7 @@ function SpeakingVoice({ ability }: { ability: VoiceAbility }) {
   const { save, failed } = useSaveSettings()
   if (!settings) return null
   const rate = ability.sample_rate
+  const natural = settings.voice !== 'pocket-alba'
 
   async function choose(change: Partial<Settings>) {
     if (await save(change)) void voice.preview(rate)
@@ -581,6 +585,7 @@ function SpeakingVoice({ ability }: { ability: VoiceAbility }) {
           choices={voices}
           onChoose={(name) => void choose({ voice: name })}
         />
+        {natural && <>
         <Choice
           id="settings-style"
           label="Style"
@@ -597,16 +602,38 @@ function SpeakingVoice({ ability }: { ability: VoiceAbility }) {
             void choose({ voice_pace: pace === NORMAL_PACE ? null : (pace as VoicePace) })
           }
         />
+        </>}
       </div>
-      {/* Both words share one cell, so the button keeps its width as it changes. */}
-      <button
-        type="button"
-        onClick={() => (speaking ? voice.stopSpeaking() : void voice.preview(rate))}
-        className={`${button} grid place-items-center self-start bg-tint text-ink`}
-      >
-        <span className={`col-start-1 row-start-1 ${speaking ? 'invisible' : ''}`}>Hear it</span>
-        <span className={`col-start-1 row-start-1 ${speaking ? '' : 'invisible'}`}>Stop</span>
-      </button>
+      {natural ? (
+        <SwitchRow
+          id="settings-expressive"
+          label="Expressive voice"
+          line="A little laughter or a change of tone when it fits."
+          checked={settings.expressive !== false}
+          onCheckedChange={expressive => void save({ expressive })}
+        />
+      ) : (
+        <p className="text-meta text-ink-muted">Alba speaks English at a fixed pace. Voice by Alba MacKenna via Kyutai, CC BY 4.0.</p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => (speaking ? voice.stopSpeaking() : void voice.preview(rate))}
+          className={button + ' min-h-11 min-w-24 bg-tint text-ink'}
+        >
+          {speaking ? 'Stop' : 'Hear it'}
+        </button>
+        {natural && settings.expressive !== false && (
+          <button
+            type="button"
+            aria-disabled={speaking}
+            onClick={() => { if (!speaking) void voice.preview(rate, true) }}
+            className={button + ' min-h-11 text-ink hover:bg-tint aria-disabled:cursor-default aria-disabled:opacity-60'}
+          >
+            Hear a chuckle
+          </button>
+        )}
+      </div>
       {failed && <Problem>Couldn't save that.</Problem>}
     </div>
   )
@@ -680,6 +707,24 @@ function Choice({
           </Menu.Positioner>
         </Menu.Portal>
       </Menu.Root>
+    </div>
+  )
+}
+
+function ListeningPreferences() {
+  const { api } = useServices()
+  const { data: settings } = useQuery(settingsQuery(api))
+  const { save, failed } = useSaveSettings()
+  return (
+    <div className="flex flex-col gap-4">
+      <Microphone />
+      <SwitchRow id="settings-review-voice"
+        label="Review before sending"
+        line="Read or edit what Splash heard before it goes into the chat."
+        checked={!!settings?.review_voice}
+        disabled={!settings}
+        onCheckedChange={review_voice => void save({ review_voice })} />
+      {failed && <Problem>Couldn’t save that.</Problem>}
     </div>
   )
 }

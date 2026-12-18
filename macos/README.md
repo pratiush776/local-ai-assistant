@@ -28,6 +28,20 @@ Open **Splash Demo.app** and allow time for the local engines to load. For the f
 - On the import task save **Check that cancellation frees the 11 AM slot**. Advance one day. Ask a fresh chat “Check Today. What is my next step for Elm Clinic?”.
 - For a repeatable session use **Start Fresh** before the next rehearsal. Display timing from the schedule and allow the assistant to consult Today when chatting.
 
+## Voice
+
+In Settings → Voice, enable Voice chat. Tap the microphone for hands-free conversation or hold it for a single message. Permission is requested on that first use. Finish ends the current utterance. Cancel discards it. Use Review before sending to check every transcript. A flagged name, number or negation can also prompt review. Spoken words go through the same tool approvals as typed words. Interrupt silences the response and leaves completed actions intact. Closing or hiding the window stops voice.
+
+Nina can vary her tone, chuckle and laugh. Use Hear a chuckle to preview this, or disable Expressive voice. Alba is an optional English voice that runs on the CPU at a fixed pace. The preset uses [Alba MacKenna via Kyutai](https://huggingface.co/kyutai/tts-voices#alba-mackenna) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It synthesizes new speech with voice cloning disabled. To prepare its three pinned files once, run `.venv/bin/python macos/prepare_voice.py` after installing voice dependencies. The desktop app only offers Alba when it finds those files locally.
+
+Streaming recognition uses Silero and Parakeet v3 on this Mac. Temporary audio and partial transcripts stay in memory. Sent messages follow the current conversation's storage policy. To check the installed recognizer without using the microphone, run the synthetic replay with the local Parakeet cache available.
+
+```sh
+.venv/bin/python macos/check_voice.py --resources "$HOME/Applications/Splash.app/Contents/Resources"
+```
+
+For troubleshooting, quit Splash and launch its executable with any one of `SPLASH_ASR_BITS=16` for full-precision weights, `SPLASH_VAD=legacy` for the clip path, or `SPLASH_POCKET=off` to hide the optional voice. Restart normally to reset these overrides.
+
 ## Rebuild
 
 Use the prepared Apple silicon checkout with macOS 14 or later, the Command Line Tools, uv, Python 3.13, Node and the cached production dependencies. The script expects an unused output path. For the sample build, Ollama needs to be running for preparation with the chat and embedding models from [the demo guide](../docs/branches.md). The build starts from a new sample with no connected accounts.

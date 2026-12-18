@@ -13,6 +13,12 @@ export interface VoiceTimings {
   press_to_capture_ms?: number
   held_ms?: number
   release_to_words_ms?: number
+  release_to_agent_ms?: number
+  release_to_tool_ms?: number
+  release_to_result_ms?: number
+  first_partial_ms?: number
+  endpoint_ms?: number
+  interrupt_ms?: number
   stt_ms?: number
   release_to_first_text_ms?: number
   release_to_first_audio_ms?: number
@@ -48,6 +54,12 @@ export interface Marks {
   words?: number
   /** The backend's time in speech-to-text. */
   sttMs?: number
+  agentStarted?: number
+  firstTool?: number
+  toolResult?: number
+  firstPartialMs?: number
+  endpointMs?: number
+  interruptMs?: number
   /** The answer's first text arrived. */
   firstText?: number
   /** The first piece of speech arrived. */
@@ -84,6 +96,12 @@ export function timingsOf(marks: Marks): VoiceTimings {
     held_ms: since(press, release),
     release_to_words_ms: since(release, marks.words),
     stt_ms: marks.sttMs,
+    release_to_agent_ms: since(release, marks.agentStarted),
+    release_to_tool_ms: since(release, marks.firstTool),
+    release_to_result_ms: since(release, marks.toolResult),
+    first_partial_ms: whole(marks.firstPartialMs),
+    endpoint_ms: whole(marks.endpointMs),
+    interrupt_ms: whole(marks.interruptMs),
     release_to_first_text_ms: since(release, marks.firstText),
     release_to_first_audio_ms: since(release, marks.firstAudio),
     release_to_first_sound_ms: since(release, marks.firstSound),

@@ -29,12 +29,11 @@ While Splash is away (a video is being made: `media.keeper`), no turn starts and
 question is answered; that is decided under the same lock that registers a run, so the
 keeper's wait for the running turns sees every turn that started.
 
-A message that was spoken (`Runs.start` with ``speak``, when speaking is on as its run
-starts) has its
-answer read aloud too, in the voice it was started with: its run has a
-`speech.Speech`, handed each message as it is published. The turn, its stream and its
-record are the same as a typed message's. A stop, and the next run in the chat, cancel
-the speech, which may still be going after the turn has ended.
+A spoken message (`Runs.start` with ``speak``) or a voiced decision (`Runs.answer`
+with a fresh client ID) gets a `speech.Speech` while speaking is available. It
+hears each message as it is published without changing the agent or its record.
+A stop or the next run in the chat cancels speech, which may still be playing
+after the turn has ended.
 
 A picture or a video a run started (its ``job`` message) does not start while that run's
 worker is still at work (the turn, the work after its answer and the chat's naming:
@@ -54,7 +53,7 @@ from pathlib import Path
 
 from assistant import surface, volatile
 from assistant.agent import engine, snapshot
-from assistant.api import labels
+from assistant.api import labels, narration
 from assistant.api.meeting import Meeting
 from assistant.api.speech import Speech
 from assistant.conversations import record, titles
@@ -184,7 +183,7 @@ class Run:
     """One run of a turn the web app started: the messages of its stream so far, and
     the readers waiting for the next one. It ends with its ``done`` message. `text` is
     the message it answers, or the answer it continues its turn with; `client_id` is
-    the message's (None for an answer's run); `answer` is the answer (None for a
+    the message's (None for an unvoiced answer's run); `answer` is the answer (None for a
     message's run); `speech` its answer read aloud (None when it is not). `drained` is
     set once its worker has read the engine's generator to the end (the work after the
     answer included); `over` once its worker has ended (the chat's naming after it
@@ -438,7 +437,7 @@ class Runs:
             if thread_id in self._held:
                 return "busy"
             run = self._get(thread_id)
-            if run is not None and run.client_id == client_id:
+            if run is not None and run.answer is None and run.client_id == client_id:
                 return run
             if self.away():
                 return "away"
@@ -447,7 +446,9 @@ class Runs:
             if run is not None and run.speech is not None:
                 run.speech.cancel()
             speech = (
-                Speech(time.monotonic(), voice) if speak and self.speaking() else None
+                Speech(time.monotonic(), voice, request=text)
+                if speak and self.speaking()
+                else None
             )
             run = Run(thread_id, text, client_id, speech=speech)
             run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
@@ -455,6 +456,18 @@ class Runs:
         if self.scoped_answer is not None:
             stream = engine.run_scoped_answer(
                 thread_id, text, self.scoped_answer, db_path=self.db_path
+            )
+        elif (
+            speech is not None
+            and not attachments
+            and not edit
+            and not animate
+            and (line := narration.performance(text, voice)) is not None
+        ):
+            # Keep the same thread lock, history, cancellation and terminal events.
+            # A text model cannot perform (and can incorrectly deny) a vocal cue.
+            stream = engine.run_scoped_answer(
+                thread_id, text, lambda *_: line, db_path=self.db_path
             )
         else:
             stream = engine.run_turn(
@@ -471,11 +484,20 @@ class Runs:
         self._begin(run, stream)
         return run
 
-    def answer(self, thread_id: str, request_id: str, yes: bool) -> Run | str:
+    def answer(
+        self,
+        thread_id: str,
+        request_id: str,
+        yes: bool,
+        *,
+        client_id: str | None = None,
+        voice: TTSConfig = DEFAULT_TTS,
+    ) -> Run | str:
         """The run that continues the turn waiting on the question `request_id` with
-        its answer (`engine.resolve_approval`): no ``turn`` message, the rest of the
-        turn as a message's run has it, never read aloud; the speech of the chat's run
-        before it is cancelled. ``"away"`` while `away()`; ``"decided"`` when that
+        its answer (`engine.resolve_approval`). A voice continuation supplies a fresh
+        `client_id` to address its own speech reader via a ``turn`` message. An ordinary
+        decision keeps its original stream. Both cancel the preceding speech.
+        ``"away"`` while `away()`; ``"decided"`` when that
         question is not waiting (answered already, or never asked); ``"busy"`` while a
         turn runs in the chat or it is held for its delete or its save. Nothing is
         started for any of them."""
@@ -501,12 +523,20 @@ class Runs:
                 )
             if run is not None and run.speech is not None:
                 run.speech.cancel()
+            speech = (
+                Speech(time.monotonic(), voice, request="")
+                if client_id and self.speaking()
+                else None
+            )
             run = Run(
                 thread_id,
                 "yes" if yes else "no",
-                None,
+                client_id,
                 answer=Answer(request_id, yes),
+                speech=speech,
             )
+            if client_id:
+                run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
             self._runs[thread_id] = run
         self._begin(run, stream)
         return run

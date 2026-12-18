@@ -165,13 +165,16 @@ export class LiveTurns {
     answer: 'yes' | 'no',
     base: number,
     turn: Recorded,
+    options: SendOptions = {},
   ): Promise<SendResult> {
     const parts = answerStart(turn.parts, requestId, answer)
     if (!parts) return Promise.reject(new Error(`no question ${requestId} in this turn`))
     const key = this.begin(threadId, { ...turn, parts }, base, requestId)
-    const open = () => this.api.answer(threadId, requestId, answer)
+    const id = options.speak ? crypto.randomUUID() : undefined
+    const open = () => id ? this.api.answer(threadId, requestId, answer, id) : this.api.answer(threadId, requestId, answer)
+    const told = id && options.onEvent ? (event: TurnEvent) => options.onEvent?.(event, id) : undefined
     return new Promise((resolve) => {
-      void this.drive(threadId, key, open, resolve)
+      void this.drive(threadId, key, open, resolve, told, options.lane)
     })
   }
 

@@ -9,17 +9,20 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
-  type PointerEvent,
   type Ref,
+  type RefObject,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { PICTURE_TYPES, pictureIntent, preparePicture } from '../core/pictures'
 import { timingsLine } from '../core/stopwatch'
-import { freeLine, handsFree, type FreeLine } from '../core/handsfree'
+import { handsFree } from '../core/handsfree'
+import type { MicError, VoiceFinal } from '../core/capture'
+import { needsReview, recentNames } from '../core/spokenInput'
+import { ListeningStrip, TranscriptReview } from './SpokenInput'
 import { turnEnded } from '../core/held'
 import { Tray } from '../core/tray'
 import type { Attachment, PictureIntent } from '../core/types'
-import { featuresQuery, useServices, useVoice, voiceQuery } from '../services'
+import { featuresQuery, settingsQuery, useServices, useVoice, voiceQuery } from '../services'
 import { AppIcon, SourceIcon, Glyph, MicIcon, PlusIcon, SendIcon, StopIcon } from './Icons'
 import { PictureTray } from './PictureTray'
 
@@ -28,8 +31,14 @@ const EDIT_LIMIT = 4000
 const LONG_EDIT = 'Use 4,000 characters or fewer for the instructions.'
 
 const BUSY = 'Still working on your last message. Stop it to send another.'
-const MIC_ON = 'Microphone is on. Hold to talk.'
-const MIC_REFUSED = "Splash can't use the microphone. Allow it for this page in the browser's settings."
+const MIC_ON = 'Microphone access granted. Hold to talk or tap for hands-free.'
+const MIC_REFUSED = "Allow Splash to use the microphone in your device’s privacy settings."
+const micError = (reason: MicError) => ({
+  muted: 'Microphone muted. Unmute it and try again.',
+  ended: 'Microphone disconnected. Select a microphone and try again.',
+  offline: 'Lost the connection to Splash. Try again.',
+  failed: 'Couldn’t record. Check your microphone and try again.',
+})[reason]
 const MIC_FAILED = "Couldn't start the microphone. Check your device and try again."
 const MISSED = "Didn't catch that."
 
@@ -58,6 +67,9 @@ export interface MessageOptions extends PictureIntent {
 }
 
 interface Props {
+  transferMicTo?: RefObject<string | null>
+  recentWords?: string
+  approvalPending?: boolean
   beforePrivate?: Ref<() => boolean>
   privateShortcuts?: boolean
   /** A turn runs in this chat: the one button is Stop, and Enter does not send (but see `answered`). */
@@ -88,13 +100,6 @@ interface Props {
  */
 type Hold = 'idle' | 'opening' | 'listening' | 'working'
 
-/** What hands-free says under the box (`freeLine`). */
-const FREE_LINE: Record<FreeLine, string> = {
-  instruction: 'Hands-free is on: just talk. Click the microphone to turn it off.',
-  hearing: 'Hearing you…',
-  waiting: 'Hands-free is on. Splash is answering.',
-}
-
 /**
  * A paper pill: the message field and one filled circle, Send or Stop. Where the backend
  * can listen, a microphone sits beside it: hold it to talk, let go to send the words as a
@@ -108,6 +113,9 @@ const FREE_LINE: Record<FreeLine, string> = {
 export function Composer({
   running,
   answered = false,
+  recentWords = '',
+  approvalPending = false,
+  transferMicTo,
   saving = false,
   placeholder = 'Message Splash',
   chat,
@@ -120,18 +128,27 @@ export function Composer({
   const { api, voice, pictures: local, privateSession } = useServices()
   const { data: ability } = useQuery(voiceQuery(api))
   const { data: features } = useQuery(featuresQuery(api))
-  const { speaking, last } = useVoice()
+  const { data: settings } = useQuery(settingsQuery(api))
+  const { speaking, last, partial } = useVoice()
+  const [review, setReview] = useState<VoiceFinal | null>(null)
+  const [queued, setQueued] = useState<VoiceFinal | null>(null)
+  const sendingVoice = useRef(false)
+  useLayoutEffect(() => {
+    api.voiceNames(privateSession ? [] : recentNames(recentWords))
+    return () => api.voiceNames([])
+  }, [api, recentWords, privateSession])
   const [text, setText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [hold, setHold] = useState<Hold>('idle')
   const free = useSyncExternalStore(handsFree.subscribe, handsFree.current)
-  const fresh = useSyncExternalStore(handsFree.subscribe, handsFree.fresh)
+  const session = useSyncExternalStore(handsFree.subscribe, handsFree.details)
   const [sending, setSending] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const held = useRef(false)
   // A release can still be waiting for the device after the page is put away.
   const tapAllowed = useRef(false)
+  const attempt = useRef(0)
   // The turn as it is now, for a spoken message waiting for the turn it stopped to end.
   const runningNow = useRef(running)
   // The pictures go to the chat the message box opened on: a chat's box is made again for
@@ -158,14 +175,11 @@ export function Composer({
   // A picture still uploading, or one that did not: the message waits for it.
   const waiting = tray.waiting
   const stopping = running || speaking
-  // What hands-free shows: its instruction once as it turns on, then only while it hears
-  // the person or Splash is busy with what was said.
-  const freeShown = freeLine(free, fresh, running || speaking || sending)
-
   // A sidebar action must never silently discard a regular draft or recording.
   const hasDraft = !!text.trim() || pictures.length > 0
+  const keepDraft = !!text.trim() || (pictures.length > 0 && !editing)
   useImperativeHandle(beforePrivate, () => () => {
-    if (sending || hold !== 'idle' || free !== 'off') {
+    if (review || queued || sending || hold !== 'idle' || free !== 'off') {
       setNotice('Finish sending or recording before starting a private chat.')
       return false
     }
@@ -175,7 +189,7 @@ export function Composer({
       return false
     }
     return true
-  }, [sending, hold, free, hasDraft])
+  }, [review, queued, sending, hold, free, hasDraft])
 
   useImperativeHandle(ref, () => ({
     showBusy: () => setNotice(BUSY),
@@ -221,32 +235,49 @@ export function Composer({
   const discard = useCallback(() => {
     if (!tapAllowed.current) return
     tapAllowed.current = false
+    attempt.current++
+    setHold('idle')
     voice.discard()
     if (!held.current) return // release() will clear its working state
     held.current = false
     setHold('idle')
   }, [voice])
 
-  // Hands-free follows in-app navigation, but leaves no microphone listening
-  // behind another tab or a locked screen. Returning requires another tap.
+  // The single permitted handoff is from Today to its own new thread.
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      discard()
+      const transfer = transferMicTo?.current === window.location.pathname
+      // React can reattach the same composer within this commit.
+      if (!transfer) queueMicrotask(() => { if (!mounted.current) handsFree.stop() })
+    }
+  }, [discard, transferMicTo])
+
   useEffect(() => {
     const leave = () => {
       discard()
-      voice.cool()
+      setQueued(null)
       handsFree.stop()
+      voice.stopSpeaking()
     }
     const hidden = () => {
       if (document.hidden) leave()
     }
     window.addEventListener('pagehide', leave)
+    window.addEventListener('splash-window-hidden', leave)
+    window.addEventListener('splash-settings', leave)
     window.addEventListener('blur', discard)
     document.addEventListener('visibilitychange', hidden)
     return () => {
       window.removeEventListener('pagehide', leave)
+      window.removeEventListener('splash-window-hidden', leave)
+      window.removeEventListener('splash-settings', leave)
       window.removeEventListener('blur', discard)
       document.removeEventListener('visibilitychange', hidden)
       discard()
-      voice.cool()
     }
   }, [discard, voice])
 
@@ -258,44 +289,83 @@ export function Composer({
     if (listen !== false) return
     // Also when it is still starting: it does not turn on afterwards.
     handsFree.stop()
+    setQueued(null)
     discard()
-    voice.cool()
   }, [listen, discard, voice])
   useEffect(() => {
     if (speak === false) voice.stopSpeaking()
   }, [speak, voice])
 
-  // Hands-free listens only while Splash is neither thinking nor talking. It belongs to the
-  // page, not to this box: it stays on when a new chat opens its conversation screen.
-  useEffect(() => {
-    if (free === 'off') return
-    if (running || speaking || sending) handsFree.pause()
-    else handsFree.resume()
-  }, [free, running, speaking, sending])
-
-  /** What the person said hands-free, ended by their own pause: sent as a spoken message. */
-  useLayoutEffect(() => {
-    const heard = async (wav: Blob) => {
-      handsFree.pause()
-      setSending(true)
-      try {
-        const words = await voice.transcribe(wav)
-        if (!words || runningNow.current) return
-        // No press started this message: the voice is woken as for a typed one read aloud.
-        voice.speakTyped(ability?.sample_rate ?? null)
-        await submit(words, { speak: true })
-      } finally {
-        setSending(false)
-      }
+  // A spoken interruption stops playback, never a tool that may already have run.
+  // Keep one visible follow-up until the preceding turn settles. Nothing tentative
+  // can be submitted or handed to a tool.
+  async function accept(final: VoiceFinal, mode: 'hold' | 'free' | 'approved') {
+    if (final.error || !final.text.trim()) {
+      setNotice(final.error === 'failed' ? 'Couldn’t transcribe that. Try speaking again.' : MISSED)
+      return
     }
-    return handsFree.attach(heard, () => setNotice('Hands-free stopped. Check your microphone and tap again.'))
+    if (mode !== 'approved' && needsReview(final, {
+      review: !settings || settings.review_voice, draft: keepDraft || saving || (mode === 'hold' && runningNow.current), pending: approvalPending,
+    })) {
+      handsFree.stop()
+      voice.stopSpeaking()
+      setReview(final)
+      return
+    }
+    if (runningNow.current || sendingVoice.current || sending || saving) {
+      setReview(final)
+      return
+    }
+    sendingVoice.current = true
+    setSending(true)
+    setNotice(null)
+    try {
+      if (mode !== 'hold') voice.spoken(final, ability?.sample_rate ?? null)
+      await submit(final.text, { speak: true })
+    } finally {
+      sendingVoice.current = false
+      setSending(false)
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (!queued) return
+    if (free === 'off') { setQueued(null); return }
+    if (running || sending || saving || review || free === 'hearing' || session.pending) return
+    setQueued(null)
+    void accept(queued, 'free')
   })
+
+  useLayoutEffect(() => handsFree.attach(
+    final => setQueued(previous => {
+      if (!previous) return final
+      // A following correction can arrive during the previous final pass. Keep
+      // both, and ask for review instead of acting on an incomplete instruction.
+      return {
+        ...final, text: [previous.text, final.text].filter(Boolean).join(' '),
+        review: previous.review ?? final.review ?? 'unclear', suggestion: null,
+        error: previous.text || final.text ? null : final.error,
+      }
+    }),
+    reason => { setQueued(null); setNotice(micError(reason)) },
+  ))
+
+  const acceptNow = useRef(accept)
+  useLayoutEffect(() => { acceptNow.current = accept })
+
+  function sendReview() {
+    if (!review || !review.text.trim() || running || saving || sending) return
+    setReview(null)
+    if (keepDraft || approvalPending) {
+      setText(previous => [previous.trimEnd(), review.text.trim()].filter(Boolean).join(' '))
+      requestAnimationFrame(() => field.current?.focus())
+    } else void accept(review, 'approved')
+  }
 
   /** A click on the microphone: it stays open, and each pause sends what was said. */
   async function startHandsFree() {
-    voice.cool()
     voice.speakTyped(ability?.sample_rate ?? null) // the click wakes the sound for the answers
-    const started = await handsFree.start()
+    const started = await handsFree.start(voice, ability?.streaming === true)
     if (started === 'denied') setNotice(MIC_REFUSED)
     if (started === 'failed') setNotice(MIC_FAILED)
   }
@@ -307,7 +377,7 @@ export function Composer({
   async function submit(message: string, options?: MessageOptions, putBack?: () => void) {
     if (options?.speak && (tray.current()[0]?.edit || tray.current()[0]?.animate)) {
       if (tray.waiting || message.trim().length > EDIT_LIMIT) {
-        setText(message)
+        setText(previous => [previous.trimEnd(), message].filter(Boolean).join(' '))
         return
       }
       const taken = tray.take()
@@ -319,12 +389,12 @@ export function Composer({
       taken = await onSend(message, options)
     } catch {
       // The backend can not be reached (the page says so): the message is not lost.
-      setText(message)
+      setText(previous => [previous.trimEnd(), message].filter(Boolean).join(' '))
       putBack?.()
       return
     }
     if (!taken) {
-      setText(message)
+      setText(previous => [previous.trimEnd(), message].filter(Boolean).join(' '))
       putBack?.()
       setNotice(BUSY)
     }
@@ -336,7 +406,7 @@ export function Composer({
    * goes on past `TURN_ENDING_MS`, it returns to the field.
    */
   async function send() {
-    if (empty || saving || tooLong) return
+    if (review || empty || saving || tooLong || sending) return
     if (running && !answered) {
       setNotice(BUSY)
       return
@@ -346,7 +416,7 @@ export function Composer({
     setText('')
     const { attachments, putBack, ...intent } = tray.take()
     if (running && !(await turnEnded(() => runningNow.current))) {
-      setText(message)
+      setText(previous => [previous.trimEnd(), message].filter(Boolean).join(' '))
       putBack()
       setNotice(BUSY)
       return
@@ -383,26 +453,27 @@ export function Composer({
     void send()
   }
 
-  /** The microphone is pressed: the speech stops, then the turn, then capturing starts. */
+  /** The microphone is pressed: stop the old audio but leave pending actions intact. */
   function press() {
     if (free !== 'off') {
+      setQueued(null)
       handsFree.stop()
       return
     }
-    if (held.current || hold !== 'idle' || saving) return
+    if (held.current || hold !== 'idle' || saving || review || sending) return
     held.current = true
+    attempt.current++
     tapAllowed.current = true
     setNotice(null)
     voice.stopSpeaking()
-    if (running) onStop?.()
     setHold('opening')
     void voice
       .press(() => setHold('listening'), ability?.sample_rate ?? null, (reason) => {
         held.current = false
         tapAllowed.current = false
         setHold('idle')
-        setNotice(reason === 'muted' ? 'Microphone interrupted. Hold to try again.' : 'Microphone disconnected. Try again.')
-      })
+        setNotice(micError(reason))
+      }, ability?.streaming === true)
       .then((started) => {
         if (started === 'granted') setNotice(MIC_ON)
         if (started === 'denied') setNotice(MIC_REFUSED)
@@ -415,45 +486,43 @@ export function Composer({
     if (!held.current) return
     held.current = false
     setHold('working')
+    const gesture = attempt.current
     try {
       const clip = await voice.release()
-      if (!tapAllowed.current) return
-      tapAllowed.current = false
+      if (!tapAllowed.current || attempt.current !== gesture) return
       // A click, not a hold: the microphone stays open (hands-free).
       if (clip.kind === 'short' && !document.hidden) await startHandsFree()
       if (clip.kind === 'missed') setNotice(MISSED)
+      if (clip.kind === 'transcript') {
+        await acceptNow.current(clip.final, 'hold')
+        return
+      }
       if (clip.kind !== 'clip') return
       const words = await voice.transcribe(clip.wav)
       // Voice is off: the microphone goes as the page reads that again.
-      if (words === null) return
+      if (!tapAllowed.current || attempt.current !== gesture || words === null) return
       if (!words) {
         setNotice(MISSED)
         return
       }
-      if (!(await turnEnded(() => runningNow.current))) {
-        setText(words)
-        setNotice(BUSY)
-        return
-      }
-      await submit(words, { speak: true })
+      await acceptNow.current({ text: words, review: null, error: null, ms: 0 }, 'hold')
     } finally {
-      setHold('idle')
+      if (gesture === attempt.current) {
+        tapAllowed.current = false
+        setHold('idle')
+      }
     }
   }
 
-  /** A press may come: the microphone is opened ahead of it (`Voice.warm`). */
-  function warm() {
-    if (!saving && free === 'off') voice.warm(ability?.sample_rate ?? null)
-  }
-
-  /** No press is coming: the warm microphone closes, unless it is held. */
-  function cool() {
-    if (!held.current) voice.cool()
-  }
-
-  /** A mouse or a pen can hover; a finger can not, and stays on the cold path. */
-  const hovers = (event: PointerEvent<HTMLButtonElement>) =>
-    event.pointerType === 'mouse' || event.pointerType === 'pen'
+  const recording = free === 'hearing' || hold === 'listening'
+  const active = free !== 'off' || hold !== 'idle' || !!queued
+  const status = hold === 'opening' ? 'Starting microphone…'
+    : recording ? 'Listening'
+    : session.pending || hold === 'working' ? 'Finishing…'
+    : queued ? 'Next message'
+    : speaking ? 'Speaking'
+    : running ? 'Thinking'
+    : 'Listening'
 
   const isKey = (key: string) => key === ' ' || key === 'Enter'
 
@@ -466,7 +535,7 @@ export function Composer({
 
   return (
     <div className="flex flex-col">
-      {privateSession && privateShortcuts && !text && !pictures.length && !stopping && !sending && (
+      {privateSession && privateShortcuts && !review && !active && !text && !pictures.length && !stopping && !sending && (
         <div className="order-first mb-2 flex flex-wrap gap-2 [@media(max-height:30rem)]:hidden">
           <button type="button" className="flex min-h-10 cursor-pointer items-center gap-1.5 rounded-full border border-rule bg-paper px-3 text-meta hover:bg-tint"
             onClick={() => suggest('Search the web for ')}><SourceIcon kind="web" />Search the web</button>
@@ -506,6 +575,23 @@ export function Composer({
           dragDepth > 0 ? 'border-ink bg-tint' : 'border-rule bg-paper has-[textarea:focus]:border-ink-muted'
         }`}
       >
+        {review ? (
+          <TranscriptReview result={review} pending={approvalPending} draft={keepDraft}
+            disabled={running || sending || saving} onCancel={() => setReview(null)}
+            onChange={value => setReview({ ...review, text: value, review: null, suggestion: null })}
+            onSend={sendReview} />
+        ) : active && (
+          <ListeningStrip status={status} active={recording}
+            partial={[queued?.text, free === 'off' ? partial : session.partial].filter(Boolean).join(' ')}
+            interrupt={speaking && free !== 'off' ? () => handsFree.interrupt() : undefined}
+            finish={free === 'hearing' ? () => handsFree.finish() : undefined}
+            cancel={recording || hold === 'working' || session.pending || queued ? () => {
+              setQueued(null)
+              if (free === 'off') discard()
+              else handsFree.cancel()
+            } : undefined}
+          />
+        )}
         {pictures.length > 0 && (
           <PictureTray
             pictures={pictures}
@@ -522,7 +608,7 @@ export function Composer({
             } : undefined}
           />
         )}
-        <div className="flex items-end gap-1 wide:gap-1.5">
+        <div className={review ? 'hidden' : 'flex items-end gap-1 wide:gap-1.5'}>
           <input
             ref={picker}
             type="file"
@@ -563,8 +649,6 @@ export function Composer({
             onPaste={onPaste}
             className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
           />
-          {/* Held to talk. A pointer over it, or the keyboard's focus on it, opens the
-              microphone ahead of the press, so the first words are not lost to its opening. */}
           {ability?.listen && (
             <button
               type="button"
@@ -576,18 +660,8 @@ export function Composer({
                     : 'Hold to talk, or click for hands-free'
               }
               aria-pressed={free !== 'off'}
-              disabled={saving || hold === 'working'}
-              onPointerEnter={(event) => {
-                if (hovers(event)) warm()
-              }}
-              onPointerMove={(event) => {
-                if (hovers(event)) warm()
-              }}
-              onPointerLeave={cool}
-              onFocus={(event) => {
-                if (event.currentTarget.matches(':focus-visible')) warm()
-              }}
-              onBlur={cool}
+              disabled={saving || hold === 'working' || !!review || (sending && free === 'off')}
+              onClick={event => { if (event.detail === 0 && !held.current) { press(); void release() } }}
               onPointerDown={(event) => {
                 if (event.button !== 0) return
                 event.currentTarget.setPointerCapture(event.pointerId)
@@ -637,9 +711,7 @@ export function Composer({
           <p className="pt-2">{LONG_EDIT}</p>
         ) : notice ? (
           <p className="pt-2">{notice}</p>
-        ) : (
-          freeShown && <p className="pt-2">{FREE_LINE[freeShown]}</p>
-        )}
+        ) : null}
       </div>
       {TIMINGS_SHOWN && !privateSession && last && <p className="px-5.5 pt-1 text-chip text-ink-muted">{timingsLine(last)}</p>}
     </div>

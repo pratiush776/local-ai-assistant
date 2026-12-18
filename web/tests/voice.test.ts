@@ -178,6 +178,24 @@ describe('the player', () => {
     expect(player.play(new Float32Array(10), 24000)).toBe(0.5)
   })
 
+  it('ducks on a candidate and rejects a quieter time-shifted copy of its playback', () => {
+    const { context } = fakeContext()
+    const target = vi.fn()
+    Object.assign(context, { createGain: () => ({ connect() {}, gain: { setTargetAtTime: target } }) })
+    const player = new Player(context, () => {})
+    const waveform = (ms: number, hz: number) => Float32Array.from(
+      { length: ms * 24 }, (_, i) => 0.6 * Math.sin(i * Math.PI * 2 * hz / 24000))
+    player.play(waveform(400, 356), 24000)
+    context.currentTime = 0.175
+    player.duck(true)
+    expect(target).toHaveBeenCalledWith(0.16, 0.175, 0.01)
+    expect(player.echo(waveform(16, 356).map(v => v * 0.18), 24000)).toBe(true)
+    expect(player.echo(waveform(16, 1000), 24000)).toBe(false)
+    player.stop()
+    expect(target).toHaveBeenLastCalledWith(1, 0.175, 0.01)
+    expect(player.echo(waveform(16, 356), 24000)).toBe(false)
+  })
+
   it('puts the samples in the buffer at their own rate', () => {
     const { context } = fakeContext()
     const made = vi.spyOn(context, 'createBuffer')
@@ -390,6 +408,18 @@ describe('the spoken answer', () => {
     expect(typed.jobSpeech).toEqual([])
   })
 
+  it('retains the spoken-choice for an approval after an answer drains', async () => {
+    const { voice, sources, send, stream } = await speaking()
+    await send(piece(1, 'One here.', 480))
+    stream.close()
+    sources[0].onended?.()
+    await vi.waitFor(() => expect(voice.current().speaking).toBe(false))
+    expect(voice.canContinue('t')).toBe(true)
+    expect(voice.canContinue('other')).toBe(false)
+    voice.sent()
+    expect(voice.canContinue('t')).toBe(false)
+  })
+
   it('opens the audio at the rate of the backend speech', async () => {
     const { made } = await speaking()
     expect(made).toEqual([{ sampleRate: 24000 }])
@@ -468,6 +498,32 @@ describe('the spoken answer', () => {
     voice.leave('t') // the speech stops as the chat goes: recorded, not shown
     expect(records).toHaveLength(1)
     expect(voice.current().last).toBeNull()
+  })
+
+  it('distinguishes StrictMode re-entry from navigating to another thread before cleanup', async () => {
+    const { voice, send, sources } = await speaking()
+    await send(piece(1, 'Previous thread.', 480))
+    voice.leave('t', true)
+    voice.enter('t')
+    await Promise.resolve()
+    expect(sources[0].stopped).toBe(false)
+    voice.leave('t', true)
+    voice.enter('next')
+    await Promise.resolve()
+    expect(sources[0].stopped).toBe(true)
+    expect(voice.canContinue('t')).toBe(false)
+  })
+
+  it('does not silence the next playback from a delayed cleanup', async () => {
+    const { voice, send, sources } = await speaking()
+    await send(piece(1, 'Previous thread.', 480))
+    voice.leave('t', true)
+    voice.enter('next')
+    voice.speakTyped(24000)
+    voice.follow('next', new VoiceLane())({ id: 1, event: 'turn', data: { thread_id: 'next', client_id: 'z' } }, 'z')
+    await Promise.resolve()
+    expect(sources[0].stopped).toBe(true)
+    expect(voice.canContinue('next')).toBe(true)
   })
 
   it('goes when another chat enters the screen, and when a new message starts', async () => {
@@ -605,6 +661,8 @@ function microphoneRig(options: { state?: PermissionState; noiseSuppression?: bo
   const { context } = fakeContext()
   const audio = Object.assign(context, {
     sampleRate: 1000,
+    state: 'running',
+    onstatechange: null as null | (() => void),
     resume: async () => {},
     audioWorklet: { addModule: async () => {} },
     createMediaStreamSource: () => ({ context: audio, connect: () => {}, disconnect: () => {} }),
@@ -617,10 +675,17 @@ function microphoneRig(options: { state?: PermissionState; noiseSuppression?: bo
       }
     },
   )
+  const flush = { ack: true, tail: true }
   vi.stubGlobal(
     'AudioWorkletNode',
     class {
-      port = { onmessage: null }
+      port = {
+        onmessage: null as null | ((message: { data: Float32Array | string }) => void),
+        postMessage: () => {
+          if (flush.tail) this.port.onmessage?.({ data: new Float32Array(1) })
+          if (flush.ack) this.port.onmessage?.({ data: 'flushed' })
+        },
+      }
       constructor() {
         taps.push(this)
       }
@@ -669,6 +734,7 @@ function microphoneRig(options: { state?: PermissionState; noiseSuppression?: bo
     permission,
     opened,
     taps,
+    flush,
     gate,
     records,
     /** The clock moves to `ms`. */
@@ -704,38 +770,12 @@ describe('the microphone', () => {
     vi.unstubAllGlobals()
   })
 
-  it('warm, starts the clip at the press with the last 200 ms before it', async () => {
+  it('never opens a microphone just for focus or for typed audio playback', async () => {
     const rig = microphoneRig()
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    expect(rig.opened).toHaveLength(1)
-    rig.sound(100, 0.1)
-    rig.sound(100, 0.2)
-    rig.sound(100, 0.3) // the pre-roll keeps the last 200 ms: 0.2 and 0.3
-
-    const listening = vi.fn()
-    rig.at(2000)
-    const started = rig.voice.press(listening, 24000)
-    expect(listening).toHaveBeenCalledOnce() // at once, before any new sound
-    expect(await started).toBe('capturing')
-    rig.sound(100, 0.5)
-    rig.sound(300, 0.6)
-    rig.at(2500)
-    const clip = await rig.voice.release()
-
-    const samples = await clipSamples(clip)
-    expect(samples).toHaveLength(600)
-    expect([samples[0], samples[100], samples[200], samples[300]]).toEqual([0.2, 0.3, 0.5, 0.6])
-    expect(rig.opened).toHaveLength(1) // the press opened nothing
-    expect(rig.opened[0].tracks[0].stopped).toBe(false) // still warm
-    expect(await rig.voice.transcribe((clip as { wav: Blob }).wav)).toBe('Hello')
-    expect(await rig.recordOf()).toMatchObject({
-      warm: true,
-      preroll_ms: 200,
-      noise_suppression: false,
-      press_to_capture_ms: 0,
-      held_ms: 500,
-    })
+    rig.voice.speakTyped(24000)
+    await settled()
+    expect(rig.opened).toHaveLength(0)
+    expect(rig.permission.queries).toBe(0)
   })
 
   it('cold, opens at the press and starts the clip at its first sound, then closes', async () => {
@@ -753,7 +793,7 @@ describe('the microphone', () => {
     rig.at(1600)
     const clip = await rig.voice.release()
 
-    expect(await clipSamples(clip)).toHaveLength(400)
+    expect(await clipSamples(clip)).toHaveLength(401) // includes the final sample from flush
     expect(rig.opened[0].tracks[0].stopped).toBe(true)
     expect(await rig.recordOf()).toMatchObject({
       warm: false,
@@ -765,196 +805,90 @@ describe('the microphone', () => {
 
   it('is opened with the noise suppression off, and records what the browser applied', async () => {
     const rig = microphoneRig({ noiseSuppression: true })
-    rig.voice.warm(null)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    void rig.voice.press(() => {}, null)
+    await rig.voice.press(() => {}, null)
     rig.sound(400, 0.5)
     rig.at(1500)
     await rig.voice.release()
-
-    expect(rig.opened[0].constraints).toEqual({ audio: { channelCount: 1, noiseSuppression: false } })
+    expect(rig.opened[0].constraints).toEqual({ audio: { channelCount: 1, noiseSuppression: false, echoCancellation: true } })
     expect(await rig.recordOf()).toMatchObject({ noise_suppression: true })
   })
 
-  it('opens nothing on a warm-up unless the page may already use it, and asks the browser once', async () => {
-    for (const state of ['prompt', 'denied'] as const) {
-      const rig = microphoneRig({ state })
-      rig.voice.warm(24000)
-      await settled()
-      rig.voice.warm(24000)
-      rig.voice.warm(24000)
-      await settled()
-      expect(rig.opened, state).toHaveLength(0)
-      expect(rig.permission.queries, state).toBe(1)
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('warm with no sound yet (the audio still asleep), tells listening at once and starts at the first block', async () => {
-    const rig = microphoneRig()
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    const listening = vi.fn()
-    expect(await rig.voice.press(listening, 24000)).toBe('capturing')
-    expect(listening).toHaveBeenCalledOnce()
-    rig.at(1030)
-    rig.sound(400, 0.5)
-    rig.at(1500)
-    expect(await clipSamples(await rig.voice.release())).toHaveLength(400)
-    expect(await rig.recordOf()).toMatchObject({ warm: true, preroll_ms: 0, press_to_capture_ms: 30 })
-  })
-
-  it('keeps exactly the last 200 ms when the blocks do not fall on it', async () => {
-    const rig = microphoneRig()
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    rig.sound(150, 0.1)
-    rig.sound(150, 0.2) // 300 ms: the last 50 of the first, all of the second
-    void rig.voice.press(() => {}, 24000)
-    rig.sound(400, 0.5)
-    rig.at(1500)
-    const samples = await clipSamples(await rig.voice.release())
-    expect(samples).toHaveLength(600)
-    expect([samples[0], samples[49], samples[50], samples[199], samples[200]]).toEqual([0.1, 0.1, 0.2, 0.2, 0.5])
-  })
-
-  it('warms once: a warm microphone warmed again opens nothing more', async () => {
-    const rig = microphoneRig()
-    rig.voice.warm(24000)
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    rig.voice.warm(24000)
-    await settled()
+  it('a tap completed before the first permission grant can continue with its own device', async () => {
+    const rig = microphoneRig({ state: 'prompt' })
+    rig.gate.held = true
+    const started = rig.voice.press(() => {}, 24000)
+    await vi.waitFor(() => expect(rig.opened).toHaveLength(1))
+    rig.at(1070)
+    const released = rig.voice.release()
+    rig.at(4500)
+    rig.open()
+    expect(await started).toBe('capturing')
+    expect(await released).toEqual({ kind: 'short' })
+    const { device } = rig.voice.takeTap()
+    expect(device.usable).toBe(true)
+    device.close()
     expect(rig.opened).toHaveLength(1)
   })
 
-  it('cools: the tracks stop and the pre-roll goes', async () => {
+  it('uses the whole held input when the detector is unavailable on the first packet', async () => {
     const rig = microphoneRig()
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    rig.sound(200, 0.2)
-
-    rig.voice.cool()
-
-    expect(rig.opened[0].tracks[0].stopped).toBe(true)
-    expect(rig.taps[0].port.onmessage).toBeNull()
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(2))
-    void rig.voice.press(() => {}, 24000)
-    rig.sound(400, 0.5)
-    rig.at(1500)
-    expect(await clipSamples(await rig.voice.release())).toHaveLength(400) // none of the old pre-roll
+    Object.assign(rig.voice.transport, {
+      listen: async () => { throw new Error('unavailable') },
+      closeListen: async () => {},
+    })
+    await rig.voice.press(() => {}, 24000, undefined, true)
+    rig.at(1400)
+    rig.sound(300, 0.2)
+    await settled()
+    rig.sound(240, 0.6)
+    const samples = await clipSamples(await rig.voice.release())
+    expect(samples).toHaveLength(541)
+    expect([samples[0], samples[539]]).toEqual([0.2, 0.6])
   })
 
-  it('cools by itself 5 s after the last warm call, and 5 s after a release', async () => {
+  it('a tap hands its samples and device to hands-free without a second permission request', async () => {
+    const rig = microphoneRig()
+    await rig.voice.press(() => {}, 24000)
+    rig.sound(100, 0.4)
+    rig.at(1100)
+    expect(await rig.voice.release()).toEqual({ kind: 'short' })
+    const { device, blocks } = rig.voice.takeTap()
+    expect(device.usable).toBe(true)
+    expect(blocks[0]).toHaveLength(100)
+    expect(await device.start()).toBe('on')
+    expect(rig.opened).toHaveLength(1)
+    device.close()
+    expect(rig.opened[0].tracks[0].stopped).toBe(true)
+  })
+
+  it('a tap never leaves a microphone open if its composer goes away', async () => {
     vi.useFakeTimers()
     const rig = microphoneRig()
-    rig.voice.warm(24000)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(rig.taps).toHaveLength(1)
-    await vi.advanceTimersByTimeAsync(4000)
-    rig.voice.warm(24000) // the pointer moved: renewed
-    await vi.advanceTimersByTimeAsync(4000)
-    expect(rig.opened[0].tracks[0].stopped).toBe(false)
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(rig.opened[0].tracks[0].stopped).toBe(true)
-
-    rig.voice.warm(24000)
-    await vi.advanceTimersByTimeAsync(0)
-    void rig.voice.press(() => {}, 24000)
-    await vi.advanceTimersByTimeAsync(10_000) // not while held
-    expect(rig.opened[1].tracks[0].stopped).toBe(false)
-    rig.sound(400, 0.5)
-    rig.at(1500)
-    await rig.voice.release()
-    await vi.advanceTimersByTimeAsync(4999)
-    expect(rig.opened[1].tracks[0].stopped).toBe(false)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(rig.opened[1].tracks[0].stopped).toBe(true)
-  })
-
-  it('does not cool while held', async () => {
-    const rig = microphoneRig()
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    void rig.voice.press(() => {}, 24000)
-    rig.voice.cool()
-    expect(rig.opened[0].tracks[0].stopped).toBe(false)
-  })
-
-  it.each([
-    [150, 'short'],
-    [500, 'missed'],
-  ])('a %i ms press released during warm-up is %s', async (duration, kind) => {
-    const rig = microphoneRig()
-    rig.gate.held = true
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.opened).toHaveLength(1))
-    void rig.voice.press(() => {}, 24000)
-    rig.at(1000 + duration)
-    const clip = rig.voice.release()
-    rig.open()
-
-    expect(await clip).toEqual({ kind })
-    expect(rig.opened).toHaveLength(1) // the press joined the warm-up
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    expect(rig.opened[0].tracks[0].stopped).toBe(false) // warm, for the next press
-  })
-
-  it('a press during a warm-up captures once it came, not counted as warm', async () => {
-    const rig = microphoneRig()
-    rig.gate.held = true
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.opened).toHaveLength(1))
-    const listening = vi.fn()
-    const started = rig.voice.press(listening, 24000)
-    rig.open()
-    expect(await started).toBe('capturing')
-    expect(listening).toHaveBeenCalledOnce()
-    rig.at(1050)
-    rig.sound(400, 0.5)
-    rig.at(1500)
-    expect(await clipSamples(await rig.voice.release())).toHaveLength(400)
-    expect(await rig.recordOf()).toMatchObject({ warm: false, preroll_ms: 0, press_to_capture_ms: 50 })
-  })
-
-  it('a warm-up cooled before the microphone came closes it when it comes', async () => {
-    const rig = microphoneRig()
-    rig.gate.held = true
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.opened).toHaveLength(1))
-    rig.voice.cool()
-    rig.open()
-    await vi.waitFor(() => expect(rig.opened[0].tracks[0].stopped).toBe(true))
-    rig.gate.held = false
-    void rig.voice.press(() => {}, 24000) // cold again: opens its own
-    await vi.waitFor(() => expect(rig.opened).toHaveLength(2))
-  })
-
-  it('keeps the clip when the microphone is cooled as it is let go', async () => {
-    const rig = microphoneRig()
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    rig.sound(200, 0.2)
-    void rig.voice.press(() => {}, 24000)
-    rig.sound(400, 0.5)
-    rig.at(1500)
-    const clip = rig.voice.release()
-    rig.voice.cool() // the pointer left as it let go
-
-    expect(await clipSamples(await clip)).toHaveLength(600)
-    expect(rig.opened[0].tracks[0].stopped).toBe(true)
-  })
-
-  it('counts the shortest hold from the press, not from the pre-roll', async () => {
-    const rig = microphoneRig()
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    rig.sound(200, 0.2)
-    void rig.voice.press(() => {}, 24000)
-    rig.sound(200, 0.5)
-    rig.at(1200)
+    await rig.voice.press(() => {}, 24000)
+    rig.at(1080)
     expect(await rig.voice.release()).toEqual({ kind: 'short' })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(rig.opened[0].tracks[0].stopped).toBe(true)
+  })
+
+  it('closes an abandoned device even if the microphone permission arrived late', async () => {
+    const rig = microphoneRig()
+    rig.gate.held = true
+    const opening = rig.voice.press(() => {}, 24000)
+    await vi.waitFor(() => expect(rig.opened).toHaveLength(1))
+    rig.voice.discard()
+    rig.open()
+    expect(await opening).toBe('released')
+    expect(rig.opened[0].tracks[0].stopped).toBe(true)
+  })
+
+  it('a hold released before there is any sound never becomes a tap', async () => {
+    const rig = microphoneRig()
+    const started = rig.voice.press(() => {}, 24000)
+    await started
+    rig.at(1600)
+    expect(await rig.voice.release()).toEqual({ kind: 'missed' })
+    expect(rig.opened[0].tracks[0].stopped).toBe(true)
   })
 
   it.each(['discard', 'release'])('%s closes the held microphone while audio setup is pending', async (end) => {
@@ -1013,6 +947,44 @@ describe('the microphone', () => {
     expect(rig.taps).toHaveLength(0)
   })
 
+  it.each(['ack', 'tail'] as const)('rejects the prefix when the worklet loses the %s', async part => {
+    vi.useFakeTimers()
+    const rig = microphoneRig()
+    rig.flush[part] = false
+    await rig.voice.press(() => {}, null)
+    rig.sound(300, 0.4)
+    rig.at(1500)
+    const clip = rig.voice.release()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(await clip).toEqual({ kind: 'missed' })
+    expect(rig.opened[0].tracks[0].stopped).toBe(true)
+  })
+
+  it('closes the microphone when audio setup stays suspended', async () => {
+    vi.useFakeTimers()
+    const rig = microphoneRig()
+    rig.audio.resume = () => new Promise<void>(() => {})
+    const opening = rig.voice.press(() => {}, null)
+    await vi.advanceTimersByTimeAsync(11000)
+    expect(await opening).toBe('failed')
+    expect(rig.opened[0].tracks[0].stopped).toBe(true)
+  })
+
+  it.each(['no first block', 'stalled', 'interrupted'])('closes a live track on %s', async reason => {
+    vi.useFakeTimers()
+    const rig = microphoneRig()
+    const lost = vi.fn()
+    await rig.voice.press(() => {}, null, lost)
+    if (reason !== 'no first block') rig.sound(300, 0.4)
+    if (reason === 'interrupted') {
+      rig.audio.state = 'interrupted'
+      rig.audio.onstatechange?.()
+    } else await vi.advanceTimersByTimeAsync(5100)
+    expect(lost).toHaveBeenCalledWith('failed')
+    expect(rig.opened[0].tracks[0].stopped).toBe(true)
+    expect(await rig.voice.release()).toEqual({ kind: 'none' })
+  })
+
   it('a release that beats the mute event drops the partial clip', async () => {
     const rig = microphoneRig()
     await rig.voice.press(() => {}, 24000)
@@ -1023,10 +995,8 @@ describe('the microphone', () => {
     expect(rig.opened[0].tracks[0].stopped).toBe(true)
   })
 
-  it.each(['ended', 'mute'])('an interrupted warm hold drops its clip on %s', async (event) => {
+  it.each(['ended', 'mute'])('an interrupted hold drops its clip on %s', async (event) => {
     const rig = microphoneRig()
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
     const interrupted = vi.fn()
     await rig.voice.press(() => {}, 24000, interrupted)
     rig.sound(100, 0.5)
@@ -1040,23 +1010,54 @@ describe('the microphone', () => {
     rig.voice.discard()
   })
 
-  it('a lost idle microphone discards pre-roll and a fresh hold opens a new device', async () => {
+  it('keeps revisable words out of the chat and returns only the final after a hold', async () => {
     const rig = microphoneRig()
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    rig.sound(200, 0.3)
-    rig.opened[0].tracks[0].dispatchEvent(new Event('ended'))
-    await rig.voice.press(() => {}, 24000)
-    rig.sound(400, 0.6)
-    rig.at(1500)
-    expect(await clipSamples(await rig.voice.release())).toEqual(Array(400).fill(0.6))
+    const listen = vi.fn(async (_id, _seq, mode, _bytes, finish) => {
+      expect(mode).toBe('hold')
+      return {
+        candidate: false, hearing: !finish, pending: false, partial: finish ? '' : 'Thursday',
+        final: finish ? { text: 'Friday', ms: 13, review: null, error: null } : null,
+      }
+    })
+    const close = vi.fn(async () => {})
+    Object.assign(rig.voice.transport, { listen, closeListen: close })
+    await rig.voice.press(() => {}, null, undefined, true)
+    rig.at(1400)
+    rig.sound(170, 0.5)
+    await settled()
+    expect(rig.voice.current().partial).toBe('Thursday')
+    expect(close).not.toHaveBeenCalled()
+    expect(await rig.voice.release()).toMatchObject({ kind: 'transcript', final: { text: 'Friday' } })
+    expect(rig.voice.current().partial).toBe('')
+    expect(rig.opened[0].tracks[0].stopped).toBe(true)
+    expect(close).toHaveBeenCalledOnce()
+    expect(listen.mock.calls.filter(call => call[4])).toHaveLength(1)
+  })
+
+  it('cancelling a final already decoding suppresses its result', async () => {
+    const rig = microphoneRig()
+    const waiting = vi.fn()
+    Object.assign(rig.voice.transport, {
+      listen: async (_id: string, _seq: number, _mode: string, _pcm: ArrayBuffer, finish: boolean) => {
+        if (finish) waiting()
+        return { hearing: true, candidate: false, pending: true, partial: 'Draft', final: null }
+      },
+      closeListen: async () => {},
+    })
+    await rig.voice.press(() => {}, null, undefined, true)
+    rig.at(1400)
+    rig.sound(170, 0.5)
+    const done = rig.voice.release()
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce())
+    rig.voice.discard()
+    expect(await done).toEqual({ kind: 'none' })
+    expect(rig.voice.current().partial).toBe('')
+    expect(rig.opened[0].tracks[0].stopped).toBe(true)
   })
 
   it('a discarded hold keeps nothing and closes the microphone', async () => {
     const rig = microphoneRig()
-    rig.voice.warm(24000)
-    await vi.waitFor(() => expect(rig.taps).toHaveLength(1))
-    void rig.voice.press(() => {}, 24000)
+    await rig.voice.press(() => {}, 24000)
     rig.sound(400, 0.5)
     rig.voice.discard()
     await vi.waitFor(() => expect(rig.opened[0].tracks[0].stopped).toBe(true))

@@ -45,7 +45,7 @@ export class PrivateSession {
     if (init?.method === 'POST' && this.#updating) await this.#updating
     signal.throwIfAborted()
     if (!url.startsWith(this.#base + '/v0/')) throw new Error('Invalid private request')
-    if (init?.method === 'POST' || init?.method === 'PATCH') this.#lastAction = Date.now()
+    if ((init?.method === 'POST' && !url.includes('/v0/voice/listen/')) || init?.method === 'PATCH') this.#lastAction = Date.now()
     const headers = new Headers(init?.headers)
     headers.set('X-Splash-Private', this.#token)
     const response = await fetch(url, {

@@ -47,6 +47,7 @@ import {
   useReplyVoice,
   useServices,
   useShell,
+  voiceQuery,
 } from '../services'
 import { useIsland } from '../theme/island'
 import { handFocusTo, isWide, subscribeWide } from '../theme/panel'
@@ -74,6 +75,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
   const { api, live, looks, voice, waiting, privateSession } = useServices()
   const { data: features } = useQuery(featuresQuery(api))
   const replyVoice = useReplyVoice()
+  const { data: ability } = useQuery(voiceQuery(api))
   const messagesWait = useMessagesWait()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -134,7 +136,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
   // A spoken answer plays only while its chat is on screen: leaving the chat stops it.
   useEffect(() => {
     voice.enter(threadId)
-    return () => voice.leave(threadId)
+    return () => voice.leave(threadId, true)
   }, [voice, threadId])
 
   // A turn already running when the chat opens (a reload, another tab) is joined: from
@@ -275,8 +277,11 @@ export function ConversationView({ threadId }: { threadId: string }) {
   const answer: AnswerCard = (turn, base, requestId, choice) => {
     following.current = true
     setPressed(requestId)
+    const continueAloud = voice.canContinue(threadId)
     voice.stopSpeaking()
-    void live.answer(threadId, requestId, choice, base, turn).then((result) => {
+    if (continueAloud) voice.speakTyped(ability?.sample_rate ?? null)
+    const continuation = continueAloud ? replyVoice(threadId, true) : undefined
+    void live.answer(threadId, requestId, choice, base, turn, continuation).then((result) => {
       if (result === 'missing') navigate('/today', { replace: true })
       // Splash is away making a video: the card stays as it was, to be answered once it is back.
       if (result === 'away') refusedAsAway(queryClient, api, waiting)
@@ -397,6 +402,8 @@ export function ConversationView({ threadId }: { threadId: string }) {
           {privateSession && <PrivateTools session={privateSession} running={running} />}
           <Composer
             ref={composer}
+            recentWords={recorded.slice(-2).map(turn => turn.user).join(' ')}
+            approvalPending={asking}
             privateShortcuts={!!privateSession && !asking && recorded.length > 0 && !messagesWait.waits}
             running={running}
             answered={entry !== undefined && entry.turn.early !== null}

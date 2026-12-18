@@ -30,9 +30,37 @@ import time
 from collections.abc import AsyncIterator
 
 from assistant import voice
+from assistant.api.narration import Narration, caption, delivery
+from assistant.voice import pocket
 
 PLAY_MARGIN_SECONDS = 3.0  # added to a speech's audio for the page's own delays
 PLAY_CAP_SECONDS = 60.0  # the longest a speech is taken to play after its reading ended
+
+
+def _trim_start(pcm, rate: int):
+    """Keep at least 80 ms before the first detectable sound when available.
+
+    The first Libra piece includes about a quarter second of digital quiet.
+    Bound the cut and leave subsequent pauses intact, including Bluetooth
+    preroll where old clients add it outside the stream.
+    """
+    import numpy as np
+
+    # The codec's first few frames contain a faint priming sound. Detect
+    # sustained energy over 10 ms instead of clipping at a single peak.
+    width = max(1, rate // 100)
+    frames = pcm[: len(pcm) // width * width].astype(np.float32).reshape(-1, width)
+    active = np.flatnonzero(np.square(frames).mean(axis=1) > 130**2)  # -48 dBFS
+    if not len(active):
+        return pcm
+    # Keep enough queued for the second chunk to arrive even under load.
+    cut = min(round(0.14 * rate), max(0, int(active[0]) * width - round(0.08 * rate)))
+    if not cut:
+        return pcm
+    result = pcm[cut:].copy()
+    fade = min(len(result), max(1, rate // 250))
+    result[:fade] = result[:fade] * np.linspace(0, 1, fade)
+    return result
 
 
 class _TimedSpeaker(voice.Speaker):
@@ -42,6 +70,37 @@ class _TimedSpeaker(voice.Speaker):
 
     taken_at = 0.0
     taken = 0
+
+    narration: Narration | None = None
+
+    def _segment(self) -> str:
+        if self.narration:
+            return self.narration.segment(self._raw)
+        return super()._segment()
+
+    def _opening_cut(self) -> int | None:
+        # Split a spoken opening only when the whole fragment is prose.
+        # A colon inside a link, a code block or a numbered list can split it
+        # before we know it belongs on screen only.
+        if self.narration and (
+            self.narration.change
+            or any(mark in self._raw for mark in ("[", "`", "|", "<", "\n", "://"))
+        ):
+            return None
+        return super()._opening_cut()
+
+    def _prepare(self, sentence: str) -> str | None:
+        return self.narration.prepare(sentence) if self.narration else sentence
+
+    def end(self) -> None:
+        # Closing words follow all ordinary text and can never race a cancel.
+        with self._cv:
+            if self._cancelled or self._ended:
+                return
+            if self.narration:
+                self._new_segment()
+                self._queue.extend(self.narration.closing())
+            super().end()
 
     def _take(self):
         with self._cv:  # counted under the lock `released` reads it under
@@ -62,10 +121,17 @@ class Speech:
     """The speech of one run, from `started` (the run's start, `time.monotonic`), in
     `config`'s voice, style and pace."""
 
-    def __init__(self, started: float, config: voice.TTSConfig) -> None:
+    def __init__(
+        self, started: float, config: voice.TTSConfig, *, request: str | None = None
+    ) -> None:
         self.started = started
         # The page wakes its output device as the person presses: no silence added.
+        expressive = config.expressive and config.voice != pocket.VOICE
+        if request and expressive:
+            config = delivery(request, config)
         self.speaker = _TimedSpeaker(lead_silence_s=0, tail_silence_s=0, config=config)
+        if request is not None:
+            self.speaker.narration = Narration(request, expressive)
         self._lock = threading.Lock()
         self._claimed = False
         self._played = False
@@ -125,13 +191,23 @@ class Speech:
                 self._fresh = False
             self.speaker.feed(text)
         elif event == "tool_call":
+            if self.speaker.narration:
+                self.speaker.narration.tool(data["name"])
             self.speaker.flush()
             self._early = None
             self._fresh = True
+        elif event == "decision" and self.speaker.narration:
+            self.speaker.narration.pending = data["title"]
+            self.speaker.narration.playful = False
+            self.speaker.narration.cue = None
+        elif event == "outcome" and self.speaker.narration:
+            self.speaker.narration.outcome = data["outcome"]
         elif event == "done":
             if data.get("stopped") == "cancelled":
                 self.speaker.cancel()
             else:
+                if self.speaker.narration:
+                    self.speaker.narration.receipt = data.get("spoken", "")
                 self.speaker.end()
 
     def _starting(self, message_id: int) -> None:
@@ -175,8 +251,11 @@ class Speech:
                     return
                 began = self.speaker.taken_at if chunk.text else ready
                 ready = time.monotonic()
+                pcm = (
+                    _trim_start(chunk.pcm, chunk.sample_rate) if not seq else chunk.pcm
+                )
                 with self._lock:
-                    self._audio_s += chunk.duration_s
+                    self._audio_s += len(pcm) / chunk.sample_rate
                     # the item being made is the last one taken: the next is taken only
                     # once this one's pieces have all been read
                     starts = self._starts.get(self.speaker.taken - 1)
@@ -184,9 +263,9 @@ class Speech:
                 audio = {
                     "seq": seq,
                     "sample_rate": chunk.sample_rate,
-                    "pcm": base64.b64encode(chunk.pcm.astype("<i2").tobytes()).decode(),
-                    "text": chunk.text,
-                    "audio_ms": round(chunk.duration_s * 1000),
+                    "pcm": base64.b64encode(pcm.astype("<i2").tobytes()).decode(),
+                    "text": caption(chunk.text),
+                    "audio_ms": round(len(pcm) * 1000 / chunk.sample_rate),
                     "synth_ms": round((ready - began) * 1000),
                     "since_start_ms": round((ready - self.started) * 1000),
                 }
@@ -194,6 +273,12 @@ class Speech:
                     audio["event_id"] = starts
                 yield audio
         finally:
-            with self._lock:
-                self._read_end = time.monotonic()
-            self.cancel()
+            self.finish_reader()
+
+    def finish_reader(self) -> None:
+        """Release the waiting synthesis worker even if transport was interrupted."""
+        with self._lock:
+            if self._read_end is not None:
+                return
+            self._read_end = time.monotonic()
+        self.cancel()

@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING
 
 from assistant import volatile
 
-from . import runtime, tts
+from . import pocket, runtime, tts
 
 if TYPE_CHECKING:
     import numpy as np
@@ -175,16 +175,32 @@ class Speaker:
         with _live_lock:
             _live.add(self)
 
+    def _segment(self) -> str:
+        """The current text, before normalization for speech."""
+        return self._raw
+
+    def _opening_cut(self) -> int | None:
+        return _opening(self._raw)
+
+    def _prepare(self, sentence: str) -> str | None:
+        """Let an adapter select or shape a sentence before it becomes audible."""
+        return sentence
+
     def _sentences(self) -> list[str]:
         if not self._raw:
             return []
-        cleaned = tts.clean_for_speech(self._raw)  # None when it cleans to nothing
+        cleaned = tts.clean_for_speech(
+            self._segment()
+        )  # None when it cleans to nothing
         return tts.sentences(cleaned) if cleaned else []
 
     def _release(self, sentences: list[str]) -> None:
         """Under the lock: queue the segment's `sentences` not queued yet."""
         if len(sentences) > self._released:
-            self._queue.extend(sentences[self._released :])
+            for sentence in sentences[self._released :]:
+                item = self._prepare(sentence)
+                if item:
+                    self._queue.append(item)
             self._released = len(sentences)
             self._opened = True
             self._cv.notify_all()
@@ -211,7 +227,7 @@ class Speaker:
                     return
             self._raw += text
             if not self._opened:
-                cut = _opening(self._raw)
+                cut = self._opening_cut()
                 if cut is not None:
                     # the opening clause is a segment of its own; the rest opens the next
                     rest = self._raw[cut:].lstrip()
@@ -288,7 +304,12 @@ class Speaker:
             first = False
             sr = tts.SAMPLE_RATE
             text = sentence
-            pieces = tts._stream_one(sentence, self._config, tail_s)
+            cpu = self._config.voice == pocket.VOICE
+            pieces = (
+                pocket.stream(sentence)
+                if cpu
+                else tts._stream_one(sentence, self._config, tail_s)
+            )
             try:
                 while True:
                     with self._cv:
@@ -296,7 +317,11 @@ class Speaker:
                             return
                     try:
                         # lazy: one piece per pull, so a transcription can cut in between
-                        piece = runtime.run(next, pieces, None)
+                        piece = (
+                            pocket.pool.submit(next, pieces, None).result()
+                            if cpu
+                            else runtime.run(next, pieces, None)
+                        )
                     except Exception:
                         # a bad sentence ends the stream, never breaks the turn
                         log.exception("TTS synth failed")

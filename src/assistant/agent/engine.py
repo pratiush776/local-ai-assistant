@@ -230,7 +230,7 @@ def instructions_for(model: str, *, core: str | None = None) -> str:
 
 NOT_AVAILABLE = "Tool '{name}' is not available in this run."
 DECLINED = "The user declined to run '{name}'."
-_DECLINED_CHANGE = {
+DECLINED_CHANGE = {
     picture_tools.SEQUENCE: "I didn’t start the picture or the video.",
     edits.ANIMATE: "I didn’t start a video.",
     edits.NAME: "I left the picture unchanged.",
@@ -3367,14 +3367,22 @@ def _run_tool(
             yield from _result(turn, request, blocked, is_error=True)
             return
     yield _tool_call(request)
+    if approved:
+        asked = _approval_note(request, turn.own_entries())
+        version = asked.payload["data"].get("target_version")
+        # Stop can arrive while the caller handles tool_call. It has already
+        # seen the call, so record and emit just its unexecuted result.
+        if stop := turn.running.interruption():
+            said = NOT_RUN_CANCELLED if stop == "cancelled" else NOT_RUN_TIME
+            _record_result(turn, request, said, trusted=trusted, is_error=True)
+            yield _tool_result(request, said, None, ok=False, trusted=trusted)
+            return None
     started = time.perf_counter()
     with (
         snapshot.request(turn.thread_id, request["id"], turn.db_path),
         in_turn(turn.thread_id, turn.turn_id, read_outside=tainted, number=turn.number),
     ):
         if approved:
-            asked = _approval_note(request, turn.own_entries())
-            version = asked.payload["data"].get("target_version")
             result = approval_guard.run(request["name"], request["arguments"], version)
         else:
             result = registry.run(request["name"], request["arguments"])
@@ -3852,8 +3860,12 @@ def _resume(
         for r in record.unanswered_requests(turn.thread_id, db_path=turn.db_path)
         if r.still_open and r.entry_id == waiting.entry_id
     ]
-    if not approved and not rest and waiting.name in _DECLINED_CHANGE:
-        return (yield from _coded_answer(turn, _DECLINED_CHANGE[waiting.name]))
+    if approved and result is None and (stop := turn.running.interruption()):
+        said = NOT_RUN_CANCELLED if stop == "cancelled" else NOT_RUN_TIME
+        yield from _not_run(turn, rest, said)
+        return (yield from _finish_step(turn, stop))
+    if not approved and not rest and waiting.name in DECLINED_CHANGE:
+        return (yield from _coded_answer(turn, DECLINED_CHANGE[waiting.name]))
     if (
         result is not None
         and result.failed

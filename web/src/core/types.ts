@@ -116,6 +116,8 @@ export type VoicePace = 'slow' | 'fast'
  * in (one of the backend's voices, its style, and its pace, `null` for its own).
  */
 export interface Settings {
+  review_voice?: boolean
+  expressive?: boolean
   spoken_replies: SpokenReplies
   picture_quality?: 'normal' | 'quick'
   voice: string

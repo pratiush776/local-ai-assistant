@@ -17,7 +17,7 @@ import gc
 import logging
 import threading
 
-from . import runtime, speaker, stt, tts
+from . import pocket, runtime, speaker, stt, tts
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +28,7 @@ FAILED = "failed"
 
 _lock = threading.Lock()
 _state = UNLOADED
+_failed_sides: frozenset[str] = frozenset()
 # Counts the loads and drops asked for: a load that finds another number when it ends
 # was unloaded meanwhile.
 _generation = 0
@@ -108,28 +109,33 @@ def _put_away() -> bool:
     _generation += 1
     _state = UNLOADED
     # under the lock: a load asked for after this one is queued behind the drop
+    pocket.pool.submit(pocket.release)
     runtime.pool.submit(_drop)
     return True
 
 
+def available(side: str) -> bool:
+    """An unavailable speaker should never disable the microphone, or vice versa."""
+    return _state == READY and side not in _failed_sides
+
+
 def _load(generation: int) -> None:
-    """On the MLX thread: load and warm up the installed engines. The state becomes
-    `READY`, or `FAILED` when a load raised, unless an unload came meanwhile: its drop
-    is queued behind this."""
-    global _state
-    try:
-        if stt.available():
-            stt._warm_blocking()
-        if tts.available():
-            tts._warm_blocking()
-    except Exception:
-        log.exception("the speech engines could not be loaded")
-        outcome = FAILED
-    else:
-        outcome = READY
+    """Warm engines independently on the serial MLX thread and publish once."""
+    global _state, _failed_sides
+    failed = set()
+    warmed = False
+    for side, engine in (("listen", stt), ("speak", tts)):
+        try:
+            if engine.available():
+                engine._warm_blocking()
+                warmed = True
+        except Exception:
+            failed.add(side)
+            log.exception("Could not start the %s side of voice", side)
     with _lock:
         if generation == _generation:
-            _state = outcome
+            _failed_sides = frozenset(failed)
+            _state = READY if warmed or not failed else FAILED
 
 
 def _drop() -> None:

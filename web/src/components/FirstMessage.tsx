@@ -82,6 +82,7 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
     ? (hasFindings ? 'Ask about today’s schedule or a finding' : 'Ask about today’s schedule')
     : scoped ? 'Ask about the comparison in Today' : undefined
   const replyVoice = useReplyVoice()
+  const transferMicTo = useRef<string | null>(null)
   const messagesWait = useMessagesWait()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -128,7 +129,9 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
       if (requested) looks.set(NEW_CHAT, null)
       else looks.move(NEW_CHAT, id)
       pictureChat.current = null
-      navigate(`/c/${encodeURIComponent(id)}`, { replace: hello })
+      const destination = `/c/${encodeURIComponent(id)}`
+      transferMicTo.current = destination
+      navigate(destination, { replace: hello })
       if (meeting) void queryClient.invalidateQueries({ queryKey: PROFILE })
       // Splash is away rendering media, or messages wait already: this one waits after them,
       // above the new chat's message box.
@@ -195,6 +198,7 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
           Couldn’t start a chat. Your message is still here. Try sending again.
         </p>}
         <Composer
+          transferMicTo={transferMicTo}
           beforePrivate={privacy?.beforeStart}
           running={false}
           placeholder={messagesWait.placeholder ?? placeholder}

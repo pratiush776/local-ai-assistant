@@ -2,7 +2,7 @@ import Cocoa
 import WebKit
 
 // A window owns the service across Cmd-W. Only the demo profile is disposable.
-final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     let personal = Bundle.main.object(forInfoDictionaryKey:"SplashPersonal") as? Bool == true
     var window: NSWindow!
     var page: WKWebView!
@@ -29,6 +29,7 @@ final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
                           backing: .buffered,defer:false)
         window.title = "Splash"
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.minSize = NSSize(width:420,height:520)
         if let frame = NSScreen.main?.visibleFrame {
             window.setContentSize(NSSize(width:min(1320,frame.width*0.93),height:min(864,frame.height*0.89)))
@@ -132,6 +133,15 @@ final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
             })()
         """)
     }
+    // Closing a window leaves the personal workspace running. End its voice
+    // session even when the web view misses a visibility change.
+    private func endVoice() {
+        page?.evaluateJavaScript("window.dispatchEvent(new Event('splash-window-hidden'))")
+    }
+    func windowWillClose(_ notification: Notification) {endVoice()}
+    func windowWillMiniaturize(_ notification: Notification) {endVoice()}
+    func applicationWillHide(_ notification: Notification) {endVoice()}
+
     @objc func show() {window.makeKeyAndOrderFront(nil)}
     @objc func goBack() {if page?.canGoBack == true { page.goBack() }}
     @objc func goForward() {if page?.canGoForward == true { page.goForward() }}
@@ -190,6 +200,11 @@ final class Splash: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         process.currentDirectoryURL = resources
         process.environment = ["PATH":"/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
                                "HOME":NSHomeDirectory(),"LANG":"en_US.UTF-8","PYTHONDONTWRITEBYTECODE":"1"]
+        // Allow only explicit fallback choices. Keep the app environment isolated.
+        let fallbacks = ["SPLASH_VAD":"legacy","SPLASH_ASR_BITS":"16","SPLASH_POCKET":"off"]
+        for (key,value) in fallbacks where ProcessInfo.processInfo.environment[key] == value {
+            process.environment?[key] = value
+        }
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice

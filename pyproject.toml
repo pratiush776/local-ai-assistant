@@ -38,6 +38,9 @@ voice = [
     "mlx==0.32.5; sys_platform == 'darwin'",
     "mlx-metal==0.32.5; sys_platform == 'darwin'",
     "parakeet-mlx==0.8.0; sys_platform == 'darwin'",
+    "pocket-tts==4.0.1; sys_platform == 'darwin'",
+    "onnxruntime==1.32.0; sys_platform == 'darwin'",
+    "silero-vad==6.3; sys_platform == 'darwin'",
     "soundfile==0.14.0; sys_platform == 'darwin'",
 ]
 

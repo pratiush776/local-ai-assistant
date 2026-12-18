@@ -3342,6 +3342,32 @@ def test_a_reader_that_goes_away_stops_the_synthesis(voiced, model_server, engin
     assert engines.synthesized in (["One here."], ["One here.", "Two here."])
 
 
+def test_disconnect_while_sending_a_chunk_immediately_releases_the_reader(engines):
+    spoken = speech.Speech(time.monotonic(), voice.tts.DEFAULT_TTS)
+    spoken.claim()
+    spoken.hear("delta", {"text": "One here. Two here. Three here. "}, 1)
+    response = api._speech_stream(spoken)
+
+    async def disconnect():
+        async def send(message):
+            if message["type"] == "http.response.body":
+                raise asyncio.CancelledError
+
+        async def receive():
+            raise AssertionError("ASGI 2.4 observes disconnect on send")
+
+        with pytest.raises(asyncio.CancelledError):
+            await response(
+                {"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send
+            )
+        # Keep the response alive. Cleanup cannot depend on garbage collection.
+        assert engines.speakers[0].heard[-1] == ("cancel",)
+        assert spoken._read_end is not None
+        assert engines.synthesized == ["One here."]
+
+    asyncio.run(disconnect())
+
+
 def test_a_reader_that_goes_away_while_waiting_leaves_no_thread_waiting(engines):
     spoken = speech.Speech(time.monotonic(), voice.tts.DEFAULT_TTS)
 
@@ -5595,3 +5621,104 @@ def test_paused_label_ends_on_new_input_or_discard(client, db):
         assert view(client, discarded)["memory_paused"] is True
     assert delete(client, discarded, "discard").status_code == 204
     assert gone(client, db, discarded)
+
+
+@pytest.mark.parametrize(
+    "choice,heard",
+    [
+        ("yes", "Reminder added: buy milk, Thursday, May 16."),
+        ("no", "I didn't add that reminder."),
+    ],
+)
+def test_a_voice_decision_has_its_own_single_spoken_receipt(
+    voiced, model_server, ran, engines, choice, heard
+):
+    thread_id, request_id = asking(voiced, model_server, reply("Added."))
+    route = f"/v0/threads/{thread_id}/decisions/{request_id}"
+    body = {"answer": choice, "client_id": "approval-1"}
+    with voiced.stream("POST", route, json=body) as response:
+        assert response.status_code == 200
+        events = list(parse(response))
+    assert events[0]["event"] == "turn"
+    assert events[0]["data"]["client_id"] == "approval-1"
+    assert events[-1]["event"] == "done"
+    with speech_of(voiced, thread_id, "approval-1") as audio:
+        assert audio.status_code == 200
+        parts = list(parse(audio))
+    assert [m["data"]["text"] for m in parts if m["event"] == "audio"] == [heard]
+    assert engines.synthesized == [heard]
+    assert voiced.post(route, json=body).status_code == 409
+    assert len(ran.calls) == (1 if choice == "yes" else 0)
+
+
+def test_a_spoken_laugh_reaches_only_synthesis(voiced, model_server, engines):
+    text = "That was a good one."
+    model_server.script(reply(text))
+    thread_id = new_thread(voiced)
+    messages = whole_spoken_turn(
+        voiced, thread_id, "Laugh and say that was a good one."
+    )
+    assert glued(messages) == text
+    with speech_of(voiced, thread_id) as heard:
+        audio = [m["data"] for m in parse(heard) if m["event"] == "audio"]
+    assert engines.synthesized == ["<laugh> " + text]
+    assert [piece["text"] for piece in audio] == [text]
+    idle(voiced, thread_id)
+    assert text_of(read_thread(voiced, thread_id)["turns"][0]) == text
+
+
+def test_voice_preferences_survive_restart_and_disable_playful_preview(
+    db, start, model_server, names, ran, engines
+):
+    switched_on(db, "voice_on")
+    options = {"expressive": False, "review_voice": True}
+    with serving(db, machine=VOICED) as client:
+        until(lambda: voice_state(client) == "ready", "voice load")
+        with client.stream("POST", "/v0/voice/preview?playful=true") as response:
+            assert response.status_code == 200
+            list(parse(response))
+        assert engines.synthesized[0].startswith("<chuckle>")
+        engines.synthesized.clear()
+        assert client.put("/v0/settings", json=options).status_code == 200
+        for key in options:
+            assert client.put("/v0/settings", json={key: "yes"}).status_code == 422
+    with serving(db, machine=VOICED) as client:
+        until(lambda: voice_state(client) == "ready", "voice reload")
+        saved = client.get("/v0/settings").json()
+        assert {key: saved[key] for key in options} == options
+        with client.stream("POST", "/v0/voice/preview?playful=true") as response:
+            assert response.status_code == 200
+            list(parse(response))
+        assert engines.synthesized
+        assert all("<" not in line for line in engines.synthesized)
+
+
+@pytest.mark.parametrize("broken", ["listen", "speak"])
+def test_one_failing_voice_engine_does_not_disable_the_other(
+    voice_off, engines, monkeypatch, broken
+):
+    def fail():
+        raise RuntimeError("engine unavailable")
+
+    target = voice.stt if broken == "listen" else voice.tts
+    monkeypatch.setattr(target, "_warm_blocking", fail)
+    switch(voice_off, "voice", True)
+    until(lambda: voice_state(voice_off) == "ready", "one voice engine to load")
+    capabilities = voice_off.get("/v0/voice").json()
+    assert capabilities["listen"] is (broken != "listen")
+    assert capabilities["speak"] is (broken != "speak")
+    assert transcribed(voice_off).status_code == (409 if broken == "listen" else 200)
+    with preview_of(voice_off) as preview:
+        assert preview.status_code == (409 if broken == "speak" else 200)
+        preview.read()
+
+
+def test_direct_gesture_uses_local_voice_and_keeps_clean_history(voiced, engines):
+    thread = new_thread(voiced)
+    events = whole_spoken_turn(voiced, thread, "Can you laugh for me?")
+    assert glued(events) == "Ha ha!"
+    with speech_of(voiced, thread) as heard:
+        list(parse(heard))
+    assert engines.synthesized == ["<laugh>"]
+    idle(voiced, thread)
+    assert text_of(read_thread(voiced, thread)["turns"][0]) == "Ha ha!"
