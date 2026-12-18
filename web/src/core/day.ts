@@ -138,6 +138,7 @@ export interface Morning {
   brief_quiet?: boolean
   suggestions_paused?: boolean
   findings?: Finding[] | null
+  preparation_state?: 'off' | 'idle' | 'ready' | 'partial' | 'failed' | null
   night_status?: 'ready' | 'partial' | 'missed' | null
   next_date?: string | null
   ideas: Activity[]
@@ -155,6 +156,7 @@ export interface Morning {
 }
 
 export type MorningAction =
+  | { action: 'project'; key: string; done: boolean; next_step?: string }
   | { action: 'keep_update'; finding_id: string; version: string; update_text: string; keep_token: string }
   | { action: 'undo_update'; finding_id: string; version: string }
   | { action: 'ready_at'; finding_id: string; version: string; time: string }

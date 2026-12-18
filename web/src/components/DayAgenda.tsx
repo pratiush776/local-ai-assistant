@@ -157,7 +157,9 @@ export function ActivityDetail({ idea, morning, change, pick, actions }: {
       {timing && <p className="mt-3 text-row text-ink-muted">{timing}</p>}
       {!timing && !idea.scheduled_at && !idea.can_start && !started && <p className="mt-2 text-ink-muted">There isn’t enough time right now.</p>}
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        {started ? <button type="button" className={DAY_PRIMARY} onClick={() => change({ action: 'complete', idea_id: idea.id })}>Mark done</button>
+        {started ? <button type="button" className={DAY_PRIMARY} onClick={() => change({ action: 'complete', idea_id: idea.id })}>
+          {idea.id.startsWith('project-') ? 'Finish session' : 'Mark done'}
+        </button>
           : idea.can_start && <button type="button" className={DAY_PRIMARY}
             onClick={() => study ? change(paused ? 'resume' : 'start') : setStarted(true)}>{paused ? 'Resume' : 'Start'}</button>}
         {!idea.scheduled_at && !started && <button type="button" className={DAY_QUIET} onClick={pick}>Add to calendar</button>}

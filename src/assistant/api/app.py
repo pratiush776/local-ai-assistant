@@ -124,6 +124,7 @@ from assistant import app_view, apps, clock, ingest, knowledge_view, mail_copy, 
 from assistant import voice as speech_engines
 from assistant.agent import engine, snapshot
 from assistant.api import labels, private_chat, runs, storage_management
+from assistant.api import preparation as day_preparation
 from assistant.api.speech import Speech
 from assistant.conversations import attachments as files
 from assistant.conversations import distiller, harvest, record, retirement
@@ -140,7 +141,7 @@ from assistant.media import jobs as media_jobs
 from assistant.media.keeper import Keeper
 from assistant.models import gateway
 from assistant.storage import APP_DB_PATH
-from assistant.today import calendar_watch, chat_context
+from assistant.today import calendar_watch, chat_context, daily
 from assistant.today import routes as day_routes
 from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
@@ -1406,6 +1407,16 @@ def create_app(
         )
     )
 
+    worker = daily.Worker(
+        db_path,
+        lambda: chosen["model"],
+        lambda: (
+            not away()
+            and not live.any_running()
+            and not (sessions and sessions.any_running())
+        ),
+    )
+
     def runtime():
         session = private_chat.current()
         return (session.path, session.live) if session else (db_path, live)
@@ -1463,9 +1474,20 @@ def create_app(
             _behind(lambda: _sync_mail(keeper))
             _read_ahead(None, db_path, keeper)
             app.state.sweeps = _sweeps(db_path, distill, live, harvesting, keeper)
+            app.state.sweeps.add_job(
+                worker.run,
+                "interval",
+                minutes=5,
+                id="today-preparation",
+                next_run_time=datetime.now(UTC),
+                coalesce=True,
+                max_instances=1,
+                misfire_grace_time=None,
+            )
             sessions.start()
             app.state.sweeps.start()
             yield
+            worker.closed.set()
             closing.set()  # a save waiting for the model stops waiting
             app.state.sweeps.shutdown(wait=False)
             await asyncio.to_thread(live.stop_all)
@@ -1489,6 +1511,8 @@ def create_app(
     if sessions is not None:
         storage_management.install(app, db_path, machine, live)
         sessions.install(app)
+        app.state.daily_worker = worker
+        day_preparation.install(app, API, worker)
         app.state.private_sessions = sessions
     app.add_middleware(LocalOnly)
     if morning_demo:

@@ -7,6 +7,7 @@ import { DAY_PRIMARY, DAY_QUIET } from './DayFields'
 import { EvidenceComparison } from './EvidenceComparison'
 import { EvidenceDate, FindingSources } from './FindingSources'
 import { DayPanel } from './DayIsland'
+import { FIELD } from './RowEdit'
 import { EditScheduleItem } from './ScheduleActivity'
 import { useDayIsland } from './dayNotices'
 
@@ -24,7 +25,7 @@ function findingTitle(finding: Finding) {
   if (finding.kind === 'reminder') return finding.summary
   const subject = finding.logistics?.subject
   if (subject) return subject[0].toUpperCase() + subject.slice(1)
-  if (finding.kind === 'study') return 'Study guide'
+  if (finding.kind === 'study' && !finding.id.startsWith('research-')) return 'Study guide'
   if (finding.kind === 'comparison') return 'Comparing your results'
   if (finding.schedule_change) return finding.schedule_change.title
   if (finding.kind === 'update') return 'Schedule change'
@@ -121,6 +122,7 @@ export function DayDetails({ entry, update, morning, change, close, pick, showTi
   entry: DayEntry; update?: Finding; morning: Morning; change: Change; close: () => void; pick: (id: string) => void
 }) {
   const { ask } = useDayIsland()
+  const [step, setStep] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
   const form = useRef<HTMLDivElement>(null)
@@ -138,6 +140,8 @@ export function DayDetails({ entry, update, morning, change, close, pick, showTi
   const idea = 'minutes' in entry ? entry : morning.ideas.find(i => i.id === event?.idea_id)
   const linked = idea && morning.findings?.find(f => f.expires_at > morning.at && f.idea_id === idea.id && (f.kind === 'personal' || f.kind === 'study'))
   const finding = 'version' in entry ? entry : linked ?? update
+  const project = finding?.kind === 'personal' && finding.id.startsWith('project-')
+    ? finding.id : finding?.id.startsWith('check-project-') ? finding.id.slice(6) : null
   const context = finding && progressContext(finding)
   const moved = finding?.schedule_change
   const scheduleAt = moved?.start ?? event?.start
@@ -155,11 +159,34 @@ export function DayDetails({ entry, update, morning, change, close, pick, showTi
       </div>
     </DayPanel>
   )
+  if (project && step !== null) return (
+    <DayPanel label="Details" title={title} close={close} back={() => setStep(null)}>
+      <form className="grid gap-3" onSubmit={e => {
+        e.preventDefault()
+        if (step.trim()) act({ action: 'project', key: project, done: false, next_step: step.trim() })
+      }}>
+        <label className="grid gap-2 text-row font-semibold">
+          Next step
+          <textarea className={FIELD + ' resize-y font-normal'} required maxLength={200} rows={2}
+            placeholder="What’s left to do?" value={step} onChange={e => setStep(e.target.value)} />
+        </label>
+        <p className="text-meta text-ink-muted">Splash will use this step for the project. Your calendar stays as it is.</p>
+        <div className="flex flex-wrap gap-2">
+          <button className={DAY_PRIMARY} disabled={!step.trim()} type="submit">Save next step</button>
+          <button className={DAY_QUIET} type="button" onClick={() => setStep(null)}>Cancel</button>
+        </div>
+      </form>
+    </DayPanel>
+  )
   const actions = <>
     {scheduleAt && showTime && <button type="button" className={DAY_PRIMARY}
       onClick={() => showTime(minutesAt(scheduleAt.slice(11, 16)))}>Show in Schedule</button>}
     {event?.item_id && <button ref={editButton} type="button" className={DAY_QUIET} onClick={() => setEditing(true)}>Edit</button>}
-    {finding && !morning.live && <>
+    {project && <>
+      <button type="button" className={idea ? DAY_QUIET : DAY_PRIMARY} onClick={() => setStep('')}>Update progress</button>
+      <button type="button" className={DAY_QUIET} onClick={() => act({ action: 'project', key: project, done: true })}>Mark project done</button>
+    </>}
+    {finding && !morning.live && !project && !finding.id.startsWith('research-') && <>
       <button type="button" className={linked || event?.item_id || moved ? DAY_QUIET : DAY_PRIMARY} onClick={e => ask(finding, e.currentTarget)}>
         {finding.initiative?.question || finding.logistics?.question ? 'Reply' : 'Ask Splash'}
       </button>

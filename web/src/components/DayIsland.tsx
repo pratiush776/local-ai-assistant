@@ -49,7 +49,7 @@ function useNotice({ morning, receipt, change, suspended, disabled, onView }: {
   }, [show, stamp, key, visited])
   useEffect(() => {
     if (!note || suspended) return
-    const timer = window.setTimeout(() => setFinished(note), note.undo ? 12_000 : 5_000)
+    const timer = window.setTimeout(() => setFinished(note), note.undo || note.undoProject ? 12_000 : 5_000)
     return () => window.clearTimeout(timer)
   }, [note, suspended])
 
@@ -69,7 +69,10 @@ function useNotice({ morning, receipt, change, suspended, disabled, onView }: {
             ? 'Have ' + offer?.minutes + ' minutes for ' + offer?.title.toLowerCase() + '?'
             : morning.minutes_free + ' minutes open. Try ' + offer?.title.toLowerCase() + '?'}
         </span>
-        {note ? note.undo && (
+        {note?.undoProject ? (
+          <button type="button" className={primary} disabled={disabled}
+            onClick={() => change({ action: 'project', key: note.undoProject!, done: false })}>Undo</button>
+        ) : note ? note.undo && (
           <button type="button" className={primary} disabled={disabled}
             onClick={() => change({ action: 'remove', idea_id: note.undo! })}>Undo</button>
         ) : (

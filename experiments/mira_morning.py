@@ -189,6 +189,7 @@ def main():
 
     from assistant.today import (
         continuity,
+        daily,
         decision,
         decision_notes,
         demo_profiles,
@@ -217,6 +218,19 @@ def main():
                 or practical.enabled(con) != args.practical
             ):
                 parser.error("Use a fresh profile or the original profile’s mode.")
+
+    def sample_preparation():
+        # Seed only the offline inputs. The same worker reads ordinary
+        # conversations and the sample evidence, including on resumed demos.
+        with daily.connect(db, write=True) as conn:
+            if daily.read(conn):
+                return
+            if not decision_notes.product_enabled(conn):
+                raise ValueError("Expected the disconnected sample profile.")
+            investigation.seed(conn, morning.sample_now(conn))
+            daily.configure(conn, daily.Preferences(enabled=True, knowledge=True))
+        daily.Worker(db, lambda: args.model).run()
+
     if args.prepare:
         if not db.exists():
             mira.seed(profile="demo-" + args.persona)
@@ -235,6 +249,9 @@ def main():
                 initiative.seed(db, datetime.combine(week.FIRST, week.OPENING))
             if args.practical:
                 practical.seed(db, equipment=args.equipment)
+        if args.product:
+            sample_preparation()
+            return
         # Establish the profile mode before the first interruptible model call.
         ready = mira.prepare(db, model=args.model)
         if args.week:
@@ -273,7 +290,9 @@ def main():
     from assistant import machine
     from assistant.api import app
 
-    current = morning.access(db)
+    if args.product:
+        sample_preparation()
+    current = morning.access(db, product=args.product)
     if bool(current.morning.night_status) != args.week:
         parser.error("Use the same --week option for preparation and serving.")
     if args.week:
@@ -322,6 +341,7 @@ def main():
     )
     # The full app follows model changes made in Settings.
     api.state.week_model = None if args.product else args.model
+    api.state.shared_preparation = args.product
     api.state.local_project = args.local_project
     if args.week:
         # This launcher owns a single fictional profile in its own process.

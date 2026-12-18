@@ -190,6 +190,10 @@ class Morning(Record):
     continuity: bool = False
     suggested_id: str | None = None
     findings: list[week.Finding] | None = None
+    # The brief can be usable even when one approved search failed.
+    preparation_state: Literal["off", "idle", "ready", "partial", "failed"] | None = (
+        None
+    )
     night_status: Literal["ready", "partial", "missed"] | None = None
     next_date: str | None = None
     revision: int
@@ -407,6 +411,46 @@ def _view(
             revision=0,
         )
     )
+    if product and decision_notes._exists(db, "today_preparation"):
+        # The sample supplies a clock, a name and a simulated incoming
+        # calendar change. Use the regular overview and task projection.
+        from . import live
+        from .findings import Finding, Source
+
+        result = live.overview_for(db, day)
+        m = result.morning
+        changes = [
+            Finding(
+                kind="update",
+                id="rescheduled-" + key,
+                summary=summary,
+                version=fingerprint([key, change.model_dump()]),
+                expires_at=change.end,
+                schedule_change=change,
+                sources=[Source(title=t, text=s) for t, s in evidence],
+            )
+            for key, summary, change, evidence in demo_calendar.notices(db, at)
+        ]
+        return result.model_copy(
+            update={
+                "morning": m.model_copy(
+                    update={
+                        "live": False,
+                        "name": context["profile"]["preferred_name"],
+                        "revision": row["revision"],
+                        "view_id": fingerprint([m.view_id, row["revision"]]),
+                        "findings": [*changes, *(m.findings or ())],
+                        "night_status": "ready",
+                        "next_date": (at.date() + timedelta(days=1)).isoformat()
+                        if at.date() < week.LAST
+                        else None,
+                        "next_time": MOMENTS[progress.moment + 1]
+                        if progress.moment + 1 < len(MOMENTS)
+                        else None,
+                    }
+                )
+            }
+        )
     facts = _facts(db, row, at, context, day)
     passages = mira.authorized_notes(db, row, at)
     items = json.loads(row["exercise"]) if passages and row["exercise"] else []
@@ -906,7 +950,8 @@ def install(app: FastAPI, prefix: str, path: Path, *, product: bool = False) -> 
     @app.post(f"{prefix}/day/morning")
     def change_morning(response: Response, body: ChangeMorning) -> MorningDay:
         response.headers["Cache-Control"] = "no-store"
-        if body.action == "next_day":
+        shared = product and getattr(app.state, "shared_preparation", False)
+        if not shared and body.action == "next_day":
             current = access(path, product=product).morning
             if (
                 current.next_date
@@ -922,6 +967,11 @@ def install(app: FastAPI, prefix: str, path: Path, *, product: bool = False) -> 
         opening = body.action in ("next_day", "reset")
         if (opening or body.action == "advance") and hasattr(app.state, "pin_morning"):
             app.state.pin_morning(result.morning.at)
+        if shared:
+            if opening or body.action == "advance":
+                app.state.daily_worker.run()
+                return access(path, product=True)
+            return result
         # A later explicit clock step retries incomplete checks. GET stays read-only.
         if (
             opening or body.action == "advance"

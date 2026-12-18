@@ -38,6 +38,7 @@ import type { Day, DayChange, FindingSource, MorningAction } from './day'
 import type { VoiceTimings } from './stopwatch'
 import { pictureIntent } from './pictures'
 import { PrivateSession } from './private'
+import type { Preparation, PreparationChoices } from './preparation'
 import { storageApi } from './storage'
 
 export interface FindingReply {
@@ -351,11 +352,27 @@ export function createApi(base: string, session?: PrivateSession) {
     }
     return (await res.json()) as T
   }
+  function preparation(path: string, method: 'GET' | 'POST' | 'PUT', body?: unknown, epoch?: number, signal?: AbortSignal) {
+    if (session) throw new Error('Today preparation unavailable in private chat')
+    const headers = new Headers()
+    if (body !== undefined) headers.set('Content-Type', 'application/json')
+    // Another tab can revoke a search or Knowledge grant while this one is open.
+    if (epoch !== undefined) headers.set('If-Match', '"' + epoch + '"')
+    return read<Preparation>('/v0/preparation' + path, {
+      method, cache: 'no-store', signal, headers, body: JSON.stringify(body),
+    })
+  }
   const app = (name: AppId) => `/v0/apps/${encodeURIComponent(name)}`
 
   return {
     startPrivate: (expired: () => void) => PrivateSession.start(base, expired),
     storage: storageApi(session ? () => { throw new Error('Storage unavailable in private chat') } : url),
+    preparation: {
+      status: (signal?: AbortSignal) => preparation('', 'GET', undefined, undefined, signal),
+      save: (choices: PreparationChoices, epoch?: number) => preparation('', 'PUT', choices, epoch),
+      run: (epoch?: number) => preparation('/run', 'POST', undefined, epoch),
+      project: (key: string, done: boolean, next_step?: string) => preparation('/project', 'POST', { key, done, next_step }),
+    },
     day: (offset: 0 | 1, signal?: AbortSignal, overview?: boolean) =>
       read<Day>(`/v0/day?offset=${offset}${!offset && overview !== undefined ? '&overview=' + overview : ''}`, { signal, cache: 'no-store' }),
     askFinding: (revision: number, id: string, version: string, question: string, prior_report?: string) =>

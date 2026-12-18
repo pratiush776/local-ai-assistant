@@ -2316,6 +2316,10 @@ def test_the_sweeps_run_while_the_app_is_up(db, start, model_server, names, ran)
             "conversation-retirement": (api._retire_idle, every),
             "conversation-expiry": (api.storage_management.expire, every),
             "today-calendar": (api._prepare_calendar, timedelta(hours=1)),
+            "today-preparation": (
+                client.app.state.daily_worker.run,
+                timedelta(minutes=5),
+            ),
             "conversation-harvest": (api._harvest_retired, every),
             "mail-sync": (api._sync_mail, timedelta(minutes=api.MAIL_SYNC_MINUTES)),
             "reminder-alerts": (

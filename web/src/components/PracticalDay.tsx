@@ -61,7 +61,7 @@ function commitments(morning: Morning) {
 }
 
 function quietBrief(morning: Morning) {
-  if (morning.live) {
+  if (morning.live || morning.preparation_state) {
     const remaining = commitments(morning)
     if (!remaining.length) return 'Nothing else scheduled today.'
     const events = remaining.filter(i => i.kind === 'event').length
@@ -141,8 +141,10 @@ function Brief({ morning, remaining, insights, open }: {
           </button>
           <p id={sources} popover="auto"
             className="fixed m-auto h-fit w-[min(18rem,100vw-1.5rem)] rounded-row border border-rule bg-paper px-4 py-3 text-row text-ink [position-try-fallbacks:flip-block] supports-[position-area:bottom]:inset-auto supports-[position-area:bottom]:[position-area:bottom]">
-            {morning.live ? 'This brief uses your local calendar, reminders, accepted plan and check-in. It doesn’t read Mail.'
+            {morning.live || morning.preparation_state ? 'This brief uses your local calendar, reminders, accepted plan and check-in. Settings → Today lets you include chat projects, Knowledge and approved web searches. Mail stays separate.'
               : 'I didn’t check Mail overnight. This brief doesn’t include email updates.'}
+            {(morning.preparation_state === 'partial' || morning.preparation_state === 'failed') &&
+              ' Some checks couldn’t finish. Retry in Settings → Today.'}
           </p>
         </>}
       </div>
@@ -172,7 +174,7 @@ function Brief({ morning, remaining, insights, open }: {
           <h3 className="mb-1 text-row font-semibold">{progress ? 'Progress checks' : 'Related notes'}</h3>
           <ul aria-label="Related items">
             {context.map(item => {
-              const check = !quiet && status === 'ready' && item.record === 'answer' &&
+              const check = !quiet && (morning.live || status === 'ready') && item.record === 'answer' &&
                 item.sources[0]?.title === 'Progress check' && item.sources[0].text.trim()
               return <li key={entryKey(item)} className="-mx-2 min-w-0">
                 {!hasDetail(item) ? <p className="px-2 py-2 text-row text-ink-muted">{contextLine(item)}</p> :

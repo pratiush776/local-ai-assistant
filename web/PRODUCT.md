@@ -69,6 +69,36 @@ The Schedule date has a **Plan** action for today and tomorrow. Previewing a
 block leaves Calendar alone. A changed schedule can make an accepted plan
 stale. Today then explains why its blocks are hidden and offers a review.
 
+### Prepare my day
+
+1. Open **Settings → Today** and switch on **Prepare my day**. Splash checks
+   up to 48 of your most recent messages across ordinary conversations for
+   unfinished projects. Private chats are excluded. **Use Knowledge** lets
+   Splash look for supporting details in saved memories and current document
+   uploads. Both choices start off in your personal profile. The demo starts
+   with both on and adds fictional material to the same process.
+2. Set **Daily check** or choose **Run now** after a new conversation.
+   The default is 3 AM on the Mac. Keep Splash running for overnight checks.
+   If the Mac sleeps or Splash is closed, it can catch up when available
+   later that day. The demo follows its sample clock.
+3. Open a progress check or suggested activity in the Island to inspect
+   its sources. **Update progress** saves a next step for later days.
+   **Mark project done** stops suggestions for that project. **Undo**
+   restores the previous step from the Island notice or Settings → Today.
+   Finishing one session leaves the project open. Project updates leave
+   your calendar, reminders and chats alone.
+
+**Public web searches** start off in both profiles. Enter up to three
+public phrases, one per line, then choose **Approve searches**. Splash
+can send those exact phrases to a search provider during daily checks and
+open matching pages. Providers and websites may retain records. Keep
+private details out of the phrases. Open a finding for its sources and
+limits. **Stop searches** removes the approved phrases. Turning off
+**Prepare my day** clears prepared results, project updates and search
+permissions. Your chats and Knowledge stay.
+
+### Private conversations
+
 On Today, use the lock **before** typing, uploading or recording. A private
 conversation starts with Knowledge off. **Use my Knowledge** permits lookups
 for this session. Turning it off stops future lookups. End the conversation to

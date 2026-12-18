@@ -3977,6 +3977,9 @@ async function handle(req, res) {
     wakingUntil = Date.now() + WAKE_MS
     return json(res, 200, { current: currentModel })
   }
+  if (collection === 'preparation' && !id && method === 'GET') {
+    return json(res, 200, { enabled: false, knowledge: false, hour: 3, state: 'off', topics: [], checked_at: null, count: 0, projects: [] })
+  }
   if (collection === 'settings' && !id && method === 'GET') return json(res, 200, settings)
   if (collection === 'settings' && !id && method === 'PUT') {
     const body = await readJson(req)

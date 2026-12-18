@@ -15,7 +15,7 @@ const QWEN = 'qwen3.5:9b-q4_K_M'
 const GEMMA = 'gemma3:12b'
 /** Each model by the name it is shown by, the stand-in's `label`. */
 const LABELS: Record<string, string> = { [SPARK]: 'Spark', [QWEN]: 'Qwen 3.5', [GEMMA]: 'Gemma 3' }
-const SECTIONS = ['Appearance', 'Model', 'Voice', 'Pictures', 'Connections', 'Storage', 'About'] as const
+const SECTIONS = ['Appearance', 'Model', 'Voice', 'Pictures', 'Connections', 'Today', 'Storage', 'About'] as const
 type Section = (typeof SECTIONS)[number]
 
 const settingsButton = (page: Page) =>

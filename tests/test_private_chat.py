@@ -60,6 +60,13 @@ def test_private_history_is_volatile(client, model_server, db, names, monkeypatc
     assert client.get("/v0/waiting").json()["waiting"] == []
     assert client.post(base + "/save", headers=h).status_code == 403
     assert client.get("/v0/storage", headers=h).status_code == 403
+    assert client.get("/v0/preparation", headers=h).status_code == 403
+    assert (
+        client.put("/v0/preparation", headers=h, json={"enabled": True}).status_code
+        == 403
+    )
+    assert client.post("/v0/preparation/run", headers=h).status_code == 403
+    assert client.post("/v0/preparation/project", headers=h, json={}).status_code == 403
     assert client.post("/v0/threads", headers=h).status_code == 403
     assert store.get_thread(tid, db_path=db) is None
     assert not names.chats

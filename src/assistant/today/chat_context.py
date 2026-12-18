@@ -194,7 +194,7 @@ def _project(day: morning.Morning) -> str | None:
         "free_until": stop[:16] if stop else None,
         "schedule": [],
         "earlier_today": [],
-        "overnight": day.night_status,
+        "overnight": day.preparation_state or day.night_status,
         "mail_available_to_brief": day.mail_available,
         "brief": [],
         "background_notes": [],

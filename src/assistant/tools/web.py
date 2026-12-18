@@ -72,6 +72,11 @@ _HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; assistant-bot/1.0)"}
 
 
 # --- provider seam (free practice path; prod swaps these two functions) -------
+# Some DDGS backends return only opaque /go paths. A research run requires
+# actual URLs, and may not follow an intermediary to discover the destination.
+_DIRECT_LINKS: ContextVar[bool] = ContextVar("direct_link_search", default=False)
+
+
 def _provider_search(query: str, k: int) -> list[dict]:
     """Return up to `k` hits as normalised {title, url, snippet} dicts, each link as the
     engine gave it (which can be a bare path, not a page address). The free,
@@ -80,7 +85,8 @@ def _provider_search(query: str, k: int) -> list[dict]:
     from ddgs import DDGS
 
     with DDGS() as ddgs:
-        raw = ddgs.text(query, max_results=k)
+        backends = "duckduckgo,brave,bing,yahoo" if _DIRECT_LINKS.get() else "auto"
+        raw = ddgs.text(query, max_results=k, backend=backends)
     return [
         {
             "title": (r.get("title") or "").strip(),
@@ -374,6 +380,19 @@ def _require_web() -> None:
 
 
 def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
+    return _search(query, k, allowed=lambda: True)
+
+
+def search_if_allowed(query: str, *, allowed: Callable[[], bool]) -> ToolResult:
+    """Bounded research uses only backends returning direct links."""
+    token = _DIRECT_LINKS.set(True)
+    try:
+        return _search(query, _MAX_RESULTS, allowed=allowed)
+    finally:
+        _DIRECT_LINKS.reset(token)
+
+
+def _search(query: str, k: int, allowed: Callable[[], bool]) -> ToolResult:
     """Search the public web; return up to `k` ranked hits as text, plus their URLs as
     citable evidence on the `.data` channel (same shape as search_knowledge). Hits with
     a page address come first, in the provider's order, each after its page's source tag
@@ -398,8 +417,13 @@ def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
             "outside search engine, so nothing personal may go in it."
         )
     asked = max(k, _ASKED_RESULTS)
+    # A scheduled search can lose its grant between provider attempts.
+    if not allowed():
+        raise Failure("Error: search permission changed.")
     hits, error = _ask_provider(q, asked)
     if not any(_has_address(h.get("url") or "") for h in hits):
+        if not allowed():
+            raise Failure("Error: search permission changed.")
         more, more_error = _ask_provider(q, asked)
         error = more_error or error
         hits = _distinct([*hits, *more])
