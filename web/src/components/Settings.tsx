@@ -80,7 +80,7 @@ const SECTIONS = [
     title: 'Connections',
     description: 'The services Splash reads for you.',
   },
-  { id: 'storage', title: 'Storage', description: 'Review conversations and files on this Mac.' },
+  { id: 'storage', title: 'Storage', description: '' },
   { id: 'about', title: 'About', description: 'This copy of Splash.' },
 ] as const
 
@@ -150,7 +150,8 @@ function SettingsPopup({ first }: { first: SectionId }) {
         {/* Drawn and moved as the delete dialog is; wider, and of a fixed height, where the
             section list sits beside the section. */}
         <Dialog.Popup
-          className={`fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-2rem)] w-[min(26rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-5 overflow-y-auto rounded-panel border border-rule bg-paper p-6 text-ink transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:scale-96 data-starting-style:opacity-0 min-[40em]:h-[min(40rem,100dvh-2rem)] min-[40em]:w-[min(46rem,100%-2rem)] min-[40em]:overflow-hidden`}
+          initialFocus={() => first === 'storage' ? document.getElementById('settings-storage') : true}
+          className={`fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-2rem)] w-[min(26rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-5 overflow-y-auto rounded-panel border border-rule bg-paper p-6 text-ink transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:scale-96 data-starting-style:opacity-0 min-[40em]:h-[min(44rem,100dvh-2rem)] min-[40em]:w-[min(54rem,100%-2rem)] min-[40em]:overflow-hidden`}
         >
           <div className="-mt-2 -mr-2 flex items-center justify-between gap-3">
             <Dialog.Title className="font-display text-panel-title">Settings</Dialog.Title>
@@ -223,13 +224,13 @@ function SettingsBody({ first }: { first: SectionId }) {
           <section
             key={section.id}
             aria-labelledby={`settings-${section.id}`}
-            className={`flex flex-col gap-3 ${shown === section.id ? '' : 'min-[40em]:hidden'}`}
+            className={`flex flex-col gap-3 ${section.id === 'storage' ? '-mx-3 rounded-panel bg-bone px-4 py-5 min-[40em]:p-6' : ''} ${shown === section.id ? '' : 'min-[40em]:hidden'}`}
           >
             <div className="flex flex-col gap-1">
-              <h3 id={`settings-${section.id}`} className="font-display text-title">
+              <h3 tabIndex={section.id === 'storage' ? -1 : undefined} id={`settings-${section.id}`} className={section.id === 'storage' ? 'scroll-mt-7 font-display text-[1.5rem] font-bold tracking-tight' : 'font-display text-title'}>
                 {section.title}
               </h3>
-              <p className="text-meta text-ink-muted">{section.description}</p>
+              {section.description && <p className="text-meta text-ink-muted">{section.description}</p>}
             </div>
             {sections[section.id]}
           </section>
@@ -742,20 +743,41 @@ function Microphone() {
 function PicturesSection() {
   const { api } = useServices()
   const { data: features, isError } = useQuery(featuresQuery(api))
+  const { data: settings } = useQuery(settingsQuery(api))
+  const { save, failed } = useSaveSettings()
   const { flip, line } = useSwitchFeature('pictures')
   if (isError && !features) return <Problem>Can't reach Splash on this Mac.</Problem>
   if (!features) return null
-  const { installed, on, editing } = features.pictures
+  const { installed, on, generation, editing } = features.pictures
+  const capability = generation === false
+    ? 'Edit existing pictures on this Mac. Creating new pictures is unavailable.'
+    : 'Create and edit pictures on this Mac.'
   return (
     <div className="flex flex-col gap-1">
       <SwitchRow
         id="settings-pictures-switch"
         label="Pictures"
-        line={installed ? 'Create and edit pictures on this Mac.' : NOT_SET_UP}
+        line={installed ? capability : NOT_SET_UP}
         checked={installed && on}
         disabled={!installed}
         onCheckedChange={(next) => void flip(next)}
       />
+      {line && <Problem>{line}</Problem>}
+      {generation && settings?.picture_quality && (
+        <div className="mb-2">
+          <Choice
+            id="settings-picture-quality"
+            label="Generation quality"
+            value={settings.picture_quality}
+            choices={[{ value: 'normal', label: 'Normal' }, { value: 'quick', label: 'Quick' }]}
+            onChoose={value => void save({ picture_quality: value === 'quick' ? 'quick' : 'normal' })}
+          />
+          <p className="text-meta leading-relaxed text-ink-muted">
+            Quick creates faster drafts. Ask for Normal or Quick in chat to override this choice. Splash chooses edit settings automatically.
+          </p>
+          {failed && <Problem>Couldn’t save that quality.</Problem>}
+        </div>
+      )}
       {installed && editing !== undefined && (
         <p className="max-w-prose text-meta leading-relaxed text-ink-muted">
           {editing
@@ -765,10 +787,9 @@ function PicturesSection() {
       )}
       {features.video?.installed && (
         <p className="max-w-prose text-meta leading-relaxed text-ink-muted">
-          Choose Animate on a single picture to turn it into a video. Describe the motion and how long it should last.
+          Choose Animate on one picture and describe the motion. Video also works when Pictures is off.
         </p>
       )}
-      {line && <Problem>{line}</Problem>}
     </div>
   )
 }

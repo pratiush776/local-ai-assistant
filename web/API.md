@@ -210,7 +210,11 @@ null while pinned), `extracted`, `bytes` and `files` oldest first. Each file is
 an Attachment with `bytes`, `created_at`, `kept`, `origin` (upload, generation,
 edit, video or kept) and ordered `source_ids`. A chat file's `root_id` connects
 forks through removed intermediate versions. Only the first source establishes
-parentage. Kept files have no ancestry outside their original chat.
+parentage. The file's `version` and `source_label` identify a result and
+its parent even after an intermediate edit was removed. A clip has
+`duration_s` when known. Only the single-chat review includes a short
+`label` from the operation description. Kept files have no ancestry outside
+their original chat. The kept bytes themselves can contain original metadata.
 
 Successful updates return 204. Missing files or threads return 404. A chat
 in use, an unfinished rendering or an input awaiting a decision can return
@@ -379,7 +383,7 @@ a new PNG attachment on success. Following the first source back through earlier
 jobs gives the revision history. Generated and uploaded pictures are both valid
 sources. Deleting a chat removes its revisions except those explicitly marked Keep.
 
-When Pictures is installed, `GET /v0/features` includes `pictures.editing`
+When Pictures is installed, `GET /v0/features` distinguishes `pictures.generation` and `pictures.editing`
 for the generative editing engine. Simple adjustments can still run locally
 when it is unavailable. The shared Pictures switch controls both kinds.
 
@@ -1697,6 +1701,10 @@ sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
   chosen while voice is switched off. When this Mac has no speech-out engine, any
   `voice*` key in a `PUT` is a `422`. The switches are not settings: `voice_on` or
   `pictures_on` in a `PUT /v0/settings` is a `422`.
+- When picture generation is available, `GET /v0/settings` also includes
+  `picture_quality`. Set it to `normal` (default) or `quick` in a PUT.
+  An explicit choice in the request takes precedence and the approval
+  shows the resolved value. Generative edits follow the installed editor.
 - A spoken answer is read in the voice saved when its turn started; a change during the
   turn applies from the next one.
 - **One preview at a time**: a new preview ends the one before it (its stream ends with
@@ -1821,7 +1829,10 @@ title generation, transcript traces, model call records, voice timings,
 indexing, memory extraction or Keep. Conversation entries and media job
 records live in an in-memory SQLite connection. Media and temporary audio
 can require local files under the profile's restricted `.private` directory.
-Private mode does not guarantee anonymity or forensic erasure.
+The installed private renderers read prompts from scoped files instead of
+process arguments. Their temporary directories are scoped to the job.
+Generation disables prompt metadata. Private mode does not guarantee
+anonymity or forensic erasure.
 
 - `PATCH /v0/private` with `{"knowledge": true}` permits read-only Knowledge
   lookups for this session. The default is false. Revoking access stops future

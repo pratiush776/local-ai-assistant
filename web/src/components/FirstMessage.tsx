@@ -52,7 +52,7 @@ function todayQuestions(topics: Finding[], selected?: Finding) {
  */
 export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; screen: RefObject<(() => Screen | null) | null> }) {
   const { api, live, looks, voice, waiting } = useServices()
-  const startPrivate = useContext(PrivateDoor)
+  const privacy = useContext(PrivateDoor)
   const status = useQuery(statusQuery(api)).data
   const scoped = status?.decision_chat
   const initiative = status?.initiative_chat
@@ -176,8 +176,11 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
             ))}
           </div>
         )}
+        {privacy?.ended && <p role="status" className="mx-auto mb-2 w-fit rounded-full bg-paper px-3.5 py-2 text-meta text-ink">
+          Private chat ended · No chat saved
+        </p>}
         <Composer
-          onPrivate={scoped || initiative ? undefined : startPrivate ?? undefined}
+          onPrivate={scoped || initiative ? undefined : privacy?.start}
           running={false}
           placeholder={messagesWait.placeholder ?? placeholder}
           chat={chatForPictures}

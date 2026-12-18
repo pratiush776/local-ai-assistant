@@ -116,6 +116,7 @@ export type VoicePace = 'slow' | 'fast'
  */
 export interface Settings {
   spoken_replies: SpokenReplies
+  picture_quality?: 'normal' | 'quick'
   voice: string
   voice_style: string
   voice_pace: VoicePace | null
@@ -137,7 +138,7 @@ export type FeatureName = 'voice' | 'pictures'
  */
 export interface Features {
   voice: { installed: boolean; on: boolean; state: VoiceReadiness }
-  pictures: { installed: boolean; on: boolean; editing?: boolean }
+  pictures: { installed: boolean; on: boolean; generation?: boolean; editing?: boolean }
   video?: { installed: boolean }
 }
 

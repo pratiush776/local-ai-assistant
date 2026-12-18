@@ -56,7 +56,12 @@ class Session:
         folder.mkdir(parents=True, mode=0o700)
         self.privacy = volatile.Privacy(folder)
         self.path = volatile.PrivatePath.open_session(folder)
-        self.live = runs.Runs(self.path, speaking=live.speaking, away=live.away)
+        self.live = runs.Runs(
+            self.path,
+            speaking=live.speaking,
+            away=live.away,
+            turn_settings=live.turn_settings,
+        )
         self.worker = None
         self.touched = time.monotonic()
         self.enabled = enabled
@@ -205,10 +210,6 @@ class Sessions:
     def any_running(self):
         with self.lock:
             return any(s.live.any_running() for s in self.items.values())
-
-    def owns(self, thread_id):
-        with self.lock:
-            return any(s.thread_id == thread_id for s in self.items.values())
 
     def start(self):
         # An interrupted process leaves no transcript. Clean its owned

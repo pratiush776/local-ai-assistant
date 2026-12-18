@@ -104,10 +104,13 @@ export class PrivateSession {
     this.#abort.abort()
     this.#media.clear()
     for (const url of this.#urls) this.revoke(url)
+    // Resource-timing names can include local resource IDs even with no-store.
+    // Clear on entry to cleanup and after its final request, including offline.
+    performance.clearResourceTimings?.()
     const res = await fetch(this.#base + '/v0/private', {
       method: 'DELETE', headers: { 'X-Splash-Private': this.#token },
       cache: 'no-store', keepalive: true, redirect: 'error', referrerPolicy: 'no-referrer',
-    })
+    }).finally(() => performance.clearResourceTimings?.())
     if (!res.ok && res.status !== 410) throw new Error('Private cleanup unconfirmed')
   }
 }

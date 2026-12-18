@@ -81,9 +81,8 @@ SIZE = (
 QUALITY = (
     "How many steps the picture is drawn in. 'normal' is {normal} steps: "
     "the full quality, and there is nothing higher. 'quick' is "
-    "{quick} steps: a faster draft. Give 'quick' only when the user's "
-    "message asks for a quick, fast or draft picture. Otherwise leave it out, and the "
-    "picture is normal."
+    "{quick} steps: a faster draft. Give the quality only when the user's "
+    "message names one. Otherwise leave it out to use the saved preference."
 )
 
 

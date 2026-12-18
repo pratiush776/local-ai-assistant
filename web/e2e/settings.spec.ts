@@ -488,6 +488,32 @@ test.describe('at 1440 wide', () => {
     }
   })
 
+  test('Pictures saves the generation preference and hides it on edit-only setups', async ({ page }) => {
+    let generation = true
+    let quality = 'normal'
+    await page.route('**/v0/features', route => route.fulfill({ json: {
+      voice: { installed: false, on: false, state: 'off' },
+      pictures: { installed: true, on: true, generation, editing: true },
+    } }))
+    await page.route('**/v0/settings', route => {
+      if (route.request().method() === 'PUT') quality = route.request().postDataJSON().picture_quality
+      return route.fulfill({ json: { ...SETTINGS_AT_START, ...(generation && { picture_quality: quality }) } })
+    })
+    await page.goto('/')
+    await open(page, 'Pictures')
+    await expect(setting(page, 'Pictures', 'Generation quality')).toHaveAccessibleName('Generation quality Normal')
+    await choose(page, 'Pictures', 'Generation quality', 'Quick')
+    await expect.poll(() => quality).toBe('quick')
+    await page.reload()
+    await open(page, 'Pictures')
+    await expect(setting(page, 'Pictures', 'Generation quality')).toHaveAccessibleName('Generation quality Quick')
+    generation = false
+    await page.reload()
+    await open(page, 'Pictures')
+    await expect(switchOf(page, 'Pictures')).toHaveAccessibleDescription(/Edit existing pictures/)
+    await expect(setting(page, 'Pictures', 'Generation quality')).toHaveCount(0)
+  })
+
   test('Pictures describes the installed editing capability', async ({ page }) => {
     await page.route('**/v0/features', route => route.fulfill({ json: {
       voice: { installed: false, on: false, state: 'off' },

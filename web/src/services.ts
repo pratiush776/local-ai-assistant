@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react'
 import {
   infiniteQueryOptions,
   queryOptions,
@@ -59,7 +59,7 @@ export interface Services {
   waiting: WaitingMessages
 }
 
-export const PrivateDoor = createContext<(() => void) | null>(null)
+export const PrivateDoor = createContext<{ start: () => void; ended: boolean } | null>(null)
 export const ServicesContext = createContext<Services | null>(null)
 
 export function useServices(): Services {
@@ -353,7 +353,17 @@ export function useAwayFollower(): void {
   const replyVoice = useReplyVoice()
   const queued = useSyncExternalStore(waiting.subscribe, waiting.all).length > 0
   const refused = useSyncExternalStore(waiting.subscribe, waiting.refused)
-  const shown = useSyncExternalStore(queryClient.getQueryCache().subscribe, () => mediaShown(queryClient))
+  // A newly rendered result may create an attachment query during render.
+  // Only a job event can change mediaShown. Notify the shell after React
+  // finishes mounting the job and the attachment it produced.
+  const subscribeJobs = useCallback((notify: () => void) => {
+    let active = true
+    const unsubscribe = queryClient.getQueryCache().subscribe(event => {
+      if (event.query.queryKey[0] === 'job') queueMicrotask(() => { if (active) notify() })
+    })
+    return () => { active = false; unsubscribe() }
+  }, [queryClient])
+  const shown = useSyncExternalStore(subscribeJobs, () => mediaShown(queryClient))
   const { data: status, dataUpdatedAt } = useQuery({
     ...awayQuery(api),
     refetchInterval: (query) =>

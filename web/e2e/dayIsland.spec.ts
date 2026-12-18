@@ -3,11 +3,11 @@ import type { Day, Morning } from '../src/core/day'
 import { expect, test } from './fixtures'
 
 // The stand-in supplies Apps. Give Today a single upcoming event in the practical overview.
-async function openToday(page: Page, overrides: Partial<Morning> = {}, preview = /Open studio/) {
+async function openToday(page: Page, overrides: Partial<Morning> = {}, preview = /Open studio/, stale = false) {
   const date = '2026-12-16'
   const day: Day = {
     date, today: date, now: '08:48', revision: 1, seed: null, review: null,
-    proposal: null, accepted: null, proposal_stale: false, accepted_stale: false,
+    proposal: null, accepted: null, proposal_stale: false, accepted_stale: stale,
     morning: {
       practical: true, name: 'Mira', at: date + 'T08:48:00', revision: 1, phase: 'brief',
       ideas: [], exercise: null, nudge: null, next_time: null, can_start: false, minutes_free: 72,
@@ -44,17 +44,22 @@ test('local Today keeps a draft through tomorrow and returns to the live schedul
   const box = page.getByRole('textbox', { name: 'Message Splash' })
   await expect(page.getByRole('group', { name: 'Demo clock' })).toHaveCount(0)
   await box.fill('My draft')
-  await button('Plan').click()
+  await expect(page.getByRole('button', { name: /^Plan\b/ })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Schedule' }).click()
+  const plan = button('Plan today or tomorrow')
+  await expect(plan).toHaveText('Plan')
+  await plan.click()
   await button('Tomorrow').click()
   await expect(button('Tomorrow')).toHaveAttribute('aria-pressed', 'true')
   await button('Back to Today').click()
   await expect(card).toBeVisible()
+  await expect(plan).toHaveCount(0)
   await expect(box).toHaveValue('My draft')
   await page.getByRole('tab', { name: 'Schedule' }).click()
   await expect(page.locator('[data-appointment="10:00"]')).toBeVisible()
 })
 
-test('the sample profile keeps Plan beside the demo clock on a small phone', async ({ page }) => {
+test('the sample profile keeps Plan beside the Schedule date and the demo clock separate on a small phone', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 680 })
   await page.route('**/v0/status', async route => {
     const response = await route.fetch()
@@ -62,10 +67,21 @@ test('the sample profile keeps Plan beside the demo clock on a small phone', asy
   })
   const card = await openToday(page)
   const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await expect(page.getByRole('button', { name: /^Plan\b/ })).toHaveCount(0)
   await button('Demo clock').click()
   await expect(button('Reset demo')).toBeVisible()
   await page.keyboard.press('Escape')
-  await button('Plan').click()
+  await page.getByRole('tab', { name: 'Schedule' }).click()
+  await expect(button('Demo clock')).toBeVisible()
+  const header = page.locator('[data-day-scroll] header').first()
+  const plan = header.getByRole('button', { name: 'Plan today or tomorrow' })
+  await expect(plan).toBeInViewport()
+  const date = (await header.locator('time').boundingBox())!
+  const action = (await plan.boundingBox())!
+  const toggle = (await header.getByRole('tablist').boundingBox())!
+  expect(action.x).toBeGreaterThanOrEqual(date.x + date.width)
+  expect(action.x + action.width).toBeLessThanOrEqual(toggle.x)
+  await plan.click()
   await button('Tomorrow').click()
   await expect(button('Tomorrow')).toHaveAttribute('aria-pressed', 'true')
   await button('Back to Today').click()
@@ -89,6 +105,8 @@ test('a commitment opens its Island and can jump to the matching Schedule entry'
   await page.getByRole('button', { name: 'Show in Schedule' }).click()
   const event = page.locator('[data-appointment="10:00"]')
   await expect(event).toBeInViewport()
+  // Scoped experiments have no live planner, even in Schedule.
+  await expect(page.getByRole('button', { name: /^Plan\b/ })).toHaveCount(0)
   await event.click()
   await expect(page.getByRole('heading', { name: 'Open studio' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Show in Schedule' })).toHaveCount(0)
@@ -619,4 +637,17 @@ test('switching details keeps the Island open and reversing a close reveals cont
   await expect(wrap.locator('.island-content')).toHaveCSS('transition-delay', '0s')
   await expect(wrap).toHaveAttribute('data-grown', '')
   await expect(wrap.getByRole('heading', { name: 'Open studio' })).toBeVisible()
+})
+
+test('an outdated plan explains missing blocks and offers review without rescheduling', async ({ page }) => {
+  const writes: string[] = []
+  page.on('request', req => {
+    if (req.method() !== 'GET' && req.url().includes('/v0/day')) writes.push(req.url())
+  })
+  await openToday(page, { live: true }, /Open studio/, true)
+  await expect(page.getByText(/Plan blocks are hidden/)).toBeVisible()
+  await page.getByRole('tab', { name: 'Schedule' }).click()
+  await page.getByRole('button', { name: 'Review plan' }).click()
+  await expect(page.getByRole('button', { name: 'Back to Today' })).toBeVisible()
+  expect(writes).toEqual([])
 })

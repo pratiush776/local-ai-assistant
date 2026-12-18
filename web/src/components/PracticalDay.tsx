@@ -1,12 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { clock, type Activity, type Finding, type Morning, type MorningAction, type MorningItem } from '../core/day'
+import { clock, dateName, type Activity, type Finding, type Morning, type MorningAction, type MorningItem } from '../core/day'
 import { duration, hhmm, timeline } from '../core/dayAgenda'
 import { calendarInsights, hasDetail, type CalendarInsight } from '../core/dayBrief'
 import { rem } from '../theme/rem'
 import { CalendarDetail, CalendarLine } from './CalendarBrief'
 import { DayAgenda, Time } from './DayAgenda'
 import { DayDetails, EventTime, type DayEntry } from './DayDetails'
-import { AppIcon, RowChevronIcon } from './Icons'
+import { AppIcon, RowChevronIcon, TodayIcon } from './Icons'
 import { PickTime } from './ScheduleActivity'
 import { useTodayScreen } from './todayScreen'
 import { ToastStack, type Toast } from './ToastStack'
@@ -14,9 +14,15 @@ import { dayPrompt, toastKey, useDayIsland } from './dayNotices'
 import { useDaySwipe } from './useDaySwipe'
 import { useDrawer } from './useDrawer'
 import { bytes } from '../core/storage'
+import { DayPanel } from './DayIsland'
+import { useServices } from '../services'
+import { useQuery } from '@tanstack/react-query'
 import { openSettings } from './settingsDoor'
 
-type Props = { heading: ReactNode; footer: ReactNode; morning: Morning; disabled: boolean; change: (action: MorningAction) => void; lowSpace?: number }
+type Props = {
+  welcome: string; footer: ReactNode; morning: Morning; disabled: boolean; change: (action: MorningAction) => void
+  lowSpace?: number; openPlanner?: () => void; stalePlan?: boolean
+}
 type Entry = DayEntry | CalendarInsight
 type Open = (entry: Entry) => void
 
@@ -24,6 +30,7 @@ function isInsight(entry: Entry): entry is CalendarInsight {
   return 'windows' in entry || 'gap' in entry
 }
 const tabs = ['Overview', 'Schedule'] as const
+const compactDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
 
 function isEventUpdate(finding: Finding, event: MorningItem) {
   return finding.kind === 'update' && !!event.update && finding.summary.includes(event.title) &&
@@ -226,7 +233,38 @@ function currentIdea(morning: Morning) {
   return ready.find(i => i.id === morning.nudge) ?? ready[0]
 }
 
-function Overview({ morning, remaining, insights, open, lowSpace }: {
+function StorageDetails({ free, close }: { free: number; close: () => void }) {
+  const { api } = useServices()
+  const { data, isError } = useQuery({
+    queryKey: ['storage', 'usage'],
+    queryFn: ({ signal }) => api.storage.usage(signal),
+    retry: false, gcTime: 0,
+  })
+  const largest = data?.threads.filter(t => t.bytes > 0).slice(0, 3)
+  const reviewable = data?.threads.reduce((total, t) => t.pinned ? total
+    : total + t.files.reduce((n, file) => file.kept ? n : n + file.bytes, 0), 0)
+  return <DayPanel title="Storage" label="Details" close={close}>
+    <div>
+      <p className="font-semibold">{bytes(data?.free_bytes ?? free)} free on this Mac</p>
+      <p className="mt-1 text-meta text-ink-muted">Video generation needs at least 10 GB free.</p>
+    </div>
+    {isError ? <p>Couldn’t check chat media.</p> : !data ? <p role="status">Checking chat media…</p> : (
+      <div className="grid gap-2">
+        <div className="flex justify-between gap-3 font-semibold"><span>Chat media</span><span>{bytes(data.media_bytes)}</span></div>
+        {largest?.map(chat => <div className="flex justify-between gap-3 text-row" key={chat.thread_id}>
+          <span className="truncate">{chat.title || 'Untitled chat'}</span>
+          <span className="shrink-0">{bytes(chat.bytes)}</span>
+        </div>)}
+        {!!reviewable && <p className="text-meta text-ink-muted">Up to {bytes(reviewable)} in unpinned chats to review, excluding files marked Keep.</p>}
+      </div>
+    )}
+    <button type="button" className="min-h-11 w-fit cursor-pointer rounded-full bg-ink px-4 text-row font-semibold text-paper"
+      onClick={() => { close(); openSettings('storage') }}>Manage storage</button>
+  </DayPanel>
+}
+
+function Overview({ morning, remaining, insights, open, lowSpace, reviewStorage }: {
+  reviewStorage: () => void
   morning: Morning; remaining: MorningItem[]; insights: CalendarInsight[]; open: Open; lowSpace?: number
 }) {
   const { offeredId } = useDayIsland()
@@ -264,7 +302,7 @@ function Overview({ morning, remaining, insights, open, lowSpace }: {
   return <>
     <Brief morning={morning} remaining={remaining} insights={insights} open={open} />
     <ToastStack items={toasts} storageKey={toastKey(morning)}
-      open={entry => entry === 'storage' ? openSettings('storage') : open(entry)} />
+      open={entry => entry === 'storage' ? reviewStorage() : open(entry)} />
   </>
 }
 
@@ -313,15 +351,17 @@ function useDayHeader() {
   return header
 }
 
-export function PracticalDay({ heading, footer, morning, disabled, change, lowSpace }: Props) {
+export function PracticalDay({ welcome, footer, morning, disabled, change, lowSpace, openPlanner, stalePlan }: Props) {
   const { setBusy, viewRequest, showPanel, recordChatOpen } = useDayIsland()
   const header = useDayHeader()
   const id = useId()
   const [tab, setTab] = useState<typeof tabs[number]>('Overview')
+  const date = morning.at.slice(0, 10)
+  const plan = tab === 'Schedule' && openPlanner
   const [anchor, setAnchor] = useState<number>()
   const remaining = commitments(morning)
   const insights = tab === 'Overview' ? calendarInsights(morning, remaining) : []
-  const [selection, select] = useState<{ revision: number; key: string; mode: 'detail' | 'pick' }>()
+  const [selection, select] = useState<{ revision: number; key: string; mode: 'detail' | 'pick' | 'storage' }>()
   const [viewed, setViewed] = useState<typeof viewRequest>()
   const requested = !disabled && viewRequest && viewRequest !== viewed &&
     viewRequest.revision === morning.revision && viewRequest.id === morning.nudge ? dayPrompt(morning) : null
@@ -335,7 +375,8 @@ export function PracticalDay({ heading, footer, morning, disabled, change, lowSp
   const picked = current?.mode === 'pick'
     ? morning.ideas.find(i => i.id === current.key && !i.scheduled_at && !i.completed) : undefined
   useTodayScreen(morning, selected ?? picked)
-  const busy = !!selected || !!picked
+  const storageOpen = current?.mode === 'storage' && !requested && lowSpace !== undefined
+  const busy = !!selected || !!picked || storageOpen
   useEffect(() => {
     if (!busy) return
     setBusy(true)
@@ -372,7 +413,22 @@ export function PracticalDay({ heading, footer, morning, disabled, change, lowSp
       {/* Keep the drawer's space through its closing animation so an outside
           press lands on the same control when released. */}
       <header ref={header} className="flex shrink-0 items-center justify-between gap-2 motion-safe:transition-[margin-top] motion-safe:duration-(--motion-base) @min-[54rem]:-mx-[clamp(1.5rem,50vw-38rem,6rem)] [[data-day-overlay]:has([data-drawer])~[data-day-scroll]_&]:mt-(--drawer-space)">
-        {heading}
+        <div className="min-w-0">
+          <h1 tabIndex={-1} className="text-balance font-display text-[1.125rem] leading-tight font-semibold tracking-tight @min-[34rem]:text-[1.375rem]">{welcome}</h1>
+          <p className="mt-1 flex items-center gap-x-1.5 text-chip text-ink-muted @max-[26rem]:gap-x-0 @max-[34rem]:[&>svg]:hidden">
+            <TodayIcon />
+            <time dateTime={morning.at}>
+              <span className="hidden @min-[34rem]:inline">{dateName(date)}</span>
+              <span className={plan ? 'hidden @min-[26rem]:inline @min-[34rem]:hidden' : '@min-[34rem]:hidden'}>{dateName(date, 'short')}</span>
+              {plan && <span className="@min-[26rem]:hidden">{compactDate.format(new Date(morning.at))}</span>}
+              {' · '}<span className="whitespace-nowrap">{clock(morning.at.slice(11, 16))}</span>
+            </time>
+            {plan && <button type="button" aria-label="Plan today or tomorrow" onClick={plan}
+              className="-my-3 min-h-11 min-w-11 shrink-0 cursor-pointer rounded-full font-semibold underline decoration-ink-muted/40 underline-offset-3 hover:text-ink">
+              Plan
+            </button>}
+          </p>
+        </div>
         <div role="tablist" aria-label="Today" className="relative isolate grid shrink-0 grid-cols-2 rounded-full bg-ink/8 p-0.75">
           <span aria-hidden="true"
             className={`pointer-events-none absolute inset-y-0.75 start-0.75 -z-10 w-[calc(50%-0.1875rem)] rounded-full bg-paper ring-1 ring-ink/5 [[data-theme=dark]_&]:bg-ink/15 motion-safe:transition-transform motion-safe:duration-(--motion-base) motion-safe:ease-out ${tab === 'Schedule' ? 'translate-x-full' : ''}`} />
@@ -396,8 +452,19 @@ export function PracticalDay({ heading, footer, morning, disabled, change, lowSp
           </button>)}
         </div>
       </header>
+      {stalePlan && openPlanner && <div role="status"
+        className="mt-3 flex shrink-0 flex-wrap items-center justify-between gap-x-2 rounded-row bg-paper px-3 py-1 text-meta">
+        <span className="min-w-36 flex-1">Your schedule changed. Plan blocks are hidden until you review the times.</span>
+        <button type="button" className="min-h-11 cursor-pointer font-semibold underline underline-offset-4 hover:text-ink-muted"
+          onClick={openPlanner}>Review plan</button>
+      </div>}
       <div role="tabpanel" ref={swipe.panel} id={id} aria-labelledby={id + tab} className="mt-7 flex min-h-0 min-w-0 flex-1 flex-col gap-3 @min-[34rem]:mt-9 @min-[34rem]:gap-5 [@media(max-height:44rem)]:mt-5 [@media(max-height:44rem)]:gap-3">
-        {tab === 'Overview' ? <Overview morning={morning} remaining={remaining} insights={insights} open={open} lowSpace={lowSpace} /> :
+        {tab === 'Overview' ? <Overview morning={morning} remaining={remaining} insights={insights} open={open} lowSpace={lowSpace}
+          reviewStorage={() => {
+            showPanel?.()
+            if (requested) setViewed(viewRequest)
+            select({ mode: 'storage', key: 'storage', revision: morning.revision })
+          }} /> :
           <DayAgenda initialMinute={anchor} onDrag={swipe.onDrag} morning={morning} disabled={disabled} change={change} openDetail={open} />}
         {footer}
       </div>
@@ -405,6 +472,7 @@ export function PracticalDay({ heading, footer, morning, disabled, change, lowSp
         ? <CalendarDetail entry={selected} close={close} show={showTime} />
         : <DayDetails showTime={tab === 'Overview' ? showTime : undefined} key={entryKey(selected)} entry={selected} update={update} morning={morning} change={change} close={close}
         pick={key => select({ mode: 'pick', key, revision: morning.revision })} />)}
+      {storageOpen && <StorageDetails free={lowSpace} close={close} />}
       {picked && <PickTime key={picked.id} at={morning.at} items={morning.items} idea={picked} close={() => select(undefined)}
         schedule={(idea, time, minutes) => change({ action: 'place', idea_id: idea.id, time, minutes })} />}
     </div>

@@ -102,6 +102,7 @@ import time
 import urllib.parse
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Annotated
@@ -130,7 +131,7 @@ from assistant.conversations import store as conversations
 from assistant.ingest import blobs, documents, queue
 from assistant.jobs import control, reminder_alerts
 from assistant.jobs.scheduler import build_scheduler
-from assistant.machine import Machine, Voice
+from assistant.machine import QUALITIES, Machine, Voice
 from assistant.mcp import keychain, signin
 from assistant.mcp import settings as connection_settings
 from assistant.mcp.keychain import KeychainProblem
@@ -172,7 +173,7 @@ FORM_ROOM = 64 * 1024
 # The stopwatch of each spoken turn, one JSON line each, beside the database.
 TIMINGS_FILE = "voice-timings.jsonl"
 # What was chosen in Settings (`{"model", "spoken_replies", "voice", "voice_style",
-# "voice_pace", "voice_on", "pictures_on"}`), beside the database.
+# "voice_pace", "voice_on", "pictures_on", "picture_quality"}`), beside the database.
 SETTINGS_FILE = "settings.json"
 # Each feature switched on and off (`/v0/features`), and its switch in `SETTINGS_FILE`:
 # true or false, false when missing.
@@ -668,9 +669,10 @@ def _voice_defaults(installed: Voice | None) -> dict:
 def _saved_settings(db_path: Path, offered: dict | None, voice_defaults: dict) -> dict:
     """What was chosen in Settings, from `SETTINGS_FILE` beside the database:
     `{"model", "spoken_replies", "voice", "voice_style", "voice_pace", "voice_on",
-    "pictures_on"}`. Each that is missing or can not be read is its default
-    (`gateway.default_model`, `SPOKEN_REPLIES[0]`, `voice_defaults`, a switch off); a
-    file that can not be read at all is the defaults. What can not be read is logged.
+    "pictures_on", "picture_quality"}`. Missing or unreadable choices fall back to
+    `gateway.default_model`, `SPOKEN_REPLIES[0]`, `voice_defaults`, switches off
+    and `media_jobs.DEFAULT_QUALITY` for a new picture. A
+    file that can not be read at all uses the defaults.
     The voice's are checked against what the speech engine `offered` (`tts.choices`),
     read whether voice is switched on or not; when the app can not speak
     (`offered` None) there is nothing to check them against, and they are kept as saved
@@ -703,6 +705,8 @@ def _saved_settings(db_path: Path, offered: dict | None, voice_defaults: dict) -
         chosen["spoken_replies"] = spoken
     else:
         log.warning("the settings in %s: unknown spoken_replies %r", path, spoken)
+    if saved.get("picture_quality") in QUALITIES:
+        chosen["picture_quality"] = saved["picture_quality"]
     for key in VOICE_SETTINGS:
         value = saved.get(key, voice_defaults[key])
         if offered is not None:
@@ -1289,10 +1293,17 @@ def create_app(
     def away() -> bool:
         return keeper.away() is not None
 
+    def turn_settings() -> engine.Settings:
+        return replace(
+            runs.settings(),
+            picture_quality=chosen.get("picture_quality", media_jobs.DEFAULT_QUALITY),
+        )
+
     live = runs.Runs(
         db_path,
         speaking=lambda: not scoped_chat and speaking and voice_ready(),
         away=away,
+        turn_settings=turn_settings,
         on_change=lambda: _behind(lambda: _sync_mail(keeper)),
         scoped_answer=scoped_answer,
     )
@@ -1623,16 +1634,6 @@ def create_app(
         """Is the model ready, the version, and while Splash is away, the video it is
         away for (`Keeper.away`), else null."""
         held = keeper.away()
-        if (
-            held
-            and sessions
-            and sessions.owns(held["thread_id"])
-            and (
-                private_chat.current() is None
-                or private_chat.current().thread_id != held["thread_id"]
-            )
-        ):
-            held = {**held, "thread_id": "private", "job_id": "private"}
         return {
             # The scoped handler is ready without warming the general model.
             "model": "ready" if scoped_chat else status.read(heal=held is None),
@@ -1734,6 +1735,8 @@ def create_app(
     def settable(key: str, value: object) -> bool:
         if key == "spoken_replies":
             return value in SPOKEN_REPLIES
+        if key == "picture_quality":
+            return can_draw and value in QUALITIES
         if key in VOICE_SETTINGS:
             return offered is not None and _offered(key, value, offered)
         return False
@@ -1748,9 +1751,13 @@ def create_app(
 
     @app.get(f"{API}/settings")
     def get_settings() -> dict:
-        """What the page applies itself (which answers it has read aloud), and the
-        voice answers are read in."""
-        return {key: chosen[key] for key in ("spoken_replies", *VOICE_SETTINGS)}
+        """Spoken replies, voice and the default quality of new pictures."""
+        saved = {key: chosen[key] for key in ("spoken_replies", *VOICE_SETTINGS)}
+        if can_draw:
+            saved["picture_quality"] = chosen.get(
+                "picture_quality", media_jobs.DEFAULT_QUALITY
+            )
+        return saved
 
     @app.put(f"{API}/settings")
     def put_settings(body: Annotated[dict, Body()]):
@@ -1794,7 +1801,14 @@ def create_app(
             "pictures": {
                 "installed": installed["pictures"],
                 "on": chosen["pictures_on"],
-                **({"editing": media_jobs.edit_usable(pictures)} if pictures else {}),
+                **(
+                    {
+                        "generation": can_draw,
+                        "editing": media_jobs.edit_usable(pictures),
+                    }
+                    if pictures
+                    else {}
+                ),
             },
             **({"video": {"installed": True}} if video else {}),
         }

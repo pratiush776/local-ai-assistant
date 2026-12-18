@@ -18,6 +18,10 @@ describe('chat media', () => {
       expect([...fileNames(versions).values()]).toEqual(['Original', 'Edit 1', 'Edit 2', 'Edit 3', 'Video'])
     }
   })
+  it('preserves stored version numbers when an earlier version disappears', () => {
+    const files = [media('a'), { ...media('c', ['b']), version: 'Edit 2' }, { ...media('v', ['c'], true), version: 'Clip' }]
+    expect([...fileNames(files).values()]).toEqual(['Original', 'Edit 2', 'Clip'])
+  })
   it('never tries to render a removed parent or loops through a malformed cycle', () => {
     const files = history.filter(file => file.id !== 'b')
     expect(relatedFiles(files, 'v').map(file => file.id)).toEqual(['c', 'v'])
@@ -29,7 +33,11 @@ describe('chat media', () => {
   it('does not promise a deletion date until the chat is processed and unpinned', () => {
     const chat: ChatStorage = { thread_id: 'a', title: 'A', pinned: false, extracted: false, files: [], bytes: 0, expires_at: '2027-01-10T12:00:00Z' }
     expect(expiry(chat)).toBe('Awaiting memory save')
-    expect(expiry({ ...chat, extracted: true })).toContain('Expires')
+    const processed = { ...chat, extracted: true }
+    expect(expiry(processed, Date.parse('2026-11-01T01:00:00Z'))).toContain('Expires')
+    expect(expiry(processed, Date.parse('2027-01-02T12:00:00Z'))).toBe('8 days until deletion')
+    expect(expiry(processed, Date.parse('2027-01-10T11:30:00Z'))).toBe('1 day until deletion')
+    expect(expiry(processed, Date.parse('2027-01-11T00:00:00Z'))).toBe('Eligible for deletion')
     expect(expiry({ ...chat, pinned: true, extracted: true })).toBe('Pinned')
     expect(bytes(0)).toBe('0 B')
     expect(bytes(10_000_000_000)).toBe('10 GB')

@@ -12,6 +12,7 @@ at about 9 GB in place of 15.6 GB. The installed engine is not edited.
 
 import os
 import sys
+from pathlib import Path
 
 import mlx.core as mx
 from ltx_core_mlx.utils.memory import aggressive_cleanup
@@ -64,5 +65,11 @@ blocks.PromptEncoder.encode = _encode_in_turn
 
 from ltx_pipelines_mlx.cli import main
 
+# LTX expects an inline --prompt. Expand a private file only in the Python
+# argument list, so the parent never hands prompt text to the OS at exec.
+if "-p" not in sys.argv and "--prompt-file" in sys.argv:
+    index = sys.argv.index("--prompt-file")
+    text = Path(sys.argv[index + 1]).read_text(encoding="utf-8")
+    sys.argv[index : index + 2] = ["--prompt=" + text]
 sys.argv = ["ltx-2-mlx", *sys.argv[1:]]
 main()

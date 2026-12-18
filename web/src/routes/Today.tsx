@@ -77,6 +77,12 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
     show('view', message)
   }
 
+  function togglePlanner() {
+    setPlanning(!planning)
+    setReceipt(null)
+    open(0)
+  }
+
   const morning = !planning && offset === 0 ? day?.morning : null
   const at = morning?.at
   const date = at?.slice(0, 10)
@@ -171,6 +177,8 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
         {!day && !error && <p role="status">Opening your day…</p>}
         {morning ? !error && (
           <MorningView morning={morning} disabled={busy} change={change}
+            stalePlan={day?.accepted_stale && day.review?.status !== 'done'}
+            openPlanner={morning.live || (sample && morning.practical) ? togglePlanner : undefined}
             lowSpace={!privateSession && pressure?.low_space ? pressure.free_bytes : undefined} />
         ) : day && (
           <DayView key={`${offset}-${version}`} day={day} disabled={busy || !!error}
@@ -181,16 +189,9 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
   )
   return (
     <DayIsland key={date ? date + '/' + version : 'planner'}
-      planner={(morning?.live || (sample && morning?.practical) || planning) && <button type="button" disabled={busy}
-        aria-label={planning ? 'Back to Today' : 'Plan'}
-        title={planning ? 'Back to Today' : 'Plan'}
-        className="flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-paper px-2 text-chip font-semibold text-ink-muted hover:text-ink sm:px-3.5"
-        onClick={() => {
-          setPlanning(!planning)
-          setReceipt(null)
-          open(0)
-        }}>
-        <TodayIcon /><span className={sample && !planning ? 'max-sm:sr-only' : ''}>{planning ? 'Back to Today' : 'Plan'}</span>
+      planner={planning && <button type="button" disabled={busy} onClick={togglePlanner}
+        className="flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-paper px-2 text-chip font-semibold text-ink-muted hover:text-ink sm:px-3.5">
+        <TodayIcon />Back to Today
       </button>}
       screenRef={screen} morning={morning} receipt={receipt} unavailable={!!error} disabled={busy} change={change}>
       {content}

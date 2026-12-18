@@ -324,6 +324,10 @@ async function drawAndAnimate(page: Page, finishOnCancel = false) {
 
 test('one approval runs both jobs and each result stays in the chat once across reloads', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 })
+  const warnings: string[] = []
+  page.on('console', line => {
+    if (line.text().includes('Cannot update a component')) warnings.push(line.text())
+  })
   const pair = await drawAndAnimate(page)
   await page.reload()
   await expect(main(page).getByText('Video queued')).toBeVisible()
@@ -343,6 +347,7 @@ test('one approval runs both jobs and each result stays in the chat once across 
   await main(page).getByRole('button', { name: 'Edit', exact: true }).click()
   await expect(tray(page).getByRole('img')).toHaveAttribute('src', /attachments\/frame$/)
   expect(pair.requests).toEqual(['yes'])
+  expect(warnings).toEqual([])
 })
 
 test('cancel video leaves the drawing intact', async ({ page }) => {

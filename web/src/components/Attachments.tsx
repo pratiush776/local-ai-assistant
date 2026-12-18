@@ -4,7 +4,7 @@ import type { Attachment } from '../core/types'
 import { pictureHistory } from '../core/pictures'
 import { useAttachmentUrl, useServices } from '../services'
 import { KindIcon, PencilIcon } from './Icons'
-import { Download, ManageClip, MediaPopup, ThreadVersions } from './MediaVersions'
+import { Download, ManageClip, MediaPopup, ThreadVersions, ZoomPicture } from './MediaVersions'
 import { PictureActions } from './pictureActions'
 
 const ACTION = 'inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-meta font-semibold text-ink-muted pointer-fine:hover:text-ink'
@@ -143,11 +143,11 @@ export function Picture({
   const localViewer = (
     <>
       <div className="relative grid min-w-0 place-items-center">
-        <img
-          src={url || undefined}
+        {url && <ZoomPicture
+          src={url}
           alt={label}
           className="block h-auto max-h-[calc(100dvh-14rem)] w-auto max-w-full rounded-panel border border-rule bg-paper object-contain"
-        />
+        />}
       </div>
       <div className="mt-2 flex max-w-full flex-wrap items-center justify-center gap-x-2 rounded-card border border-rule bg-paper px-1.5 py-1">
         {versions.length > 1 && (

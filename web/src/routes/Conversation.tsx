@@ -297,8 +297,9 @@ export function ConversationView({ threadId }: { threadId: string }) {
         {/* The newest reply stays just above the composer. */}
         {privateSession && !entry && !recorded.length && (
           <div className="mx-auto mt-auto flex w-full max-w-sm flex-col items-center gap-2.5 px-2 py-5 text-center">
-            <h1 className="font-display text-panel-title text-ink">Private chat</h1>
-            <p className="text-message text-ink-muted">No chat history or new memories. This chat ends after 30 minutes of inactivity or when you leave.</p>
+            <h1 className="font-display text-panel-title text-ink">What’s on your mind?</h1>
+            <p className="text-message font-medium text-ink">No chat history or new memories</p>
+            <p className="text-meta text-ink-muted">Private chat ends when you leave or after 30 minutes of inactivity.</p>
             <p className="text-meta text-ink-muted">Downloads and actions you approve can leave records outside this chat.</p>
           </div>
         )}
@@ -307,6 +308,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
           className="mx-auto mt-auto flex w-full max-w-column flex-col gap-turn pt-4 pb-5 wide:pt-6"
         >
           <PictureActions value={{
+            home: splash,
             turns: thread?.turns ?? [],
             edit: attachment => composer.current?.choosePicture(attachment, 'edit'),
             animate: features?.video?.installed
@@ -369,6 +371,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
           {privateSession && <PrivateTools session={privateSession} running={running} />}
           <Composer
             ref={composer}
+            privateShortcuts={!!privateSession && !asking && recorded.length > 0 && !messagesWait.waits}
             running={running}
             answered={entry !== undefined && entry.turn.early !== null}
             saving={saving}

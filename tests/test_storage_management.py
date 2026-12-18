@@ -119,6 +119,11 @@ def test_generation_video_and_edit_survive_removal_of_the_parent(paired, db):
     edit = chat.ended(paired, chat.job_in(answer)["id"])["attachment"]["id"]
     chat.idle(paired, tid)
     files = paired.get(review(tid)).json()["files"]
+    assert [f["version"] for f in files] == ["Generated", "Clip", "Edit 1"]
+    assert files[1]["duration_s"] == 4
+    assert files[-1]["label"] == "Flip horizontally"
+    assert files[-1]["source_label"] == files[1]["source_label"] == "Generated"
+    assert "Flip horizontally" not in paired.get("/v0/storage").text
     assert [f["origin"] for f in files] == ["generation", "video", "edit"]
     assert [f["source_ids"] for f in files] == [[], [source], [source]]
     assert paired.delete(file(tid, source)).status_code == 204
@@ -173,6 +178,8 @@ def test_pending_sources_and_the_root_of_a_branch(paired, db):
             parent = child
     assert paired.delete(file(tid, parent)).status_code == 204
     first, latest = paired.get(review(tid)).json()["files"]
+    assert first["version"] == "Original"
+    assert latest["version"] == "Edit 2" and latest["source_label"] == "Edit 1"
     assert first["root_id"] == latest["root_id"] == original
     assert latest["source_ids"] == [parent] and latest["id"] == child
     for turn in chat.read_thread(paired, tid)["turns"]:

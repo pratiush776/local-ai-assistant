@@ -67,11 +67,13 @@ export function PrivateGate({ children }: { children: ReactNode }) {
   const regular = useQueryClient()
   const { key } = useLocation()
   const [phase, setPhase] = useState<keyof typeof states | 'active' | 'today'>('today')
+  const [ended, setEnded] = useState(false)
   const [profile, setProfile] = useState<ReturnType<typeof privateProfile> | null>(null)
   const visit = useRef({ id: 0, active: null as typeof profile })
   const [page, setPage] = useState(key)
   if (page !== key) {
     setPage(key)
+    setEnded(false)
     setPhase('today')
     setProfile(null)
   }
@@ -91,7 +93,10 @@ export function PrivateGate({ children }: { children: ReactNode }) {
     }, 8000)
     void old.close().then(
       () => {
-        if (id === visit.current.id) setPhase(expired ? 'expired' : 'today')
+        if (id === visit.current.id) {
+          setEnded(!expired)
+          setPhase(expired ? 'expired' : 'today')
+        }
       },
       () => { if (id === visit.current.id) setPhase('unconfirmed') },
     ).finally(() => clearTimeout(timeout))
@@ -106,6 +111,7 @@ export function PrivateGate({ children }: { children: ReactNode }) {
     voice.discard()
     voice.stopSpeaking()
     looks.set(NEW_CHAT, null)
+    setEnded(false)
     setPhase('opening')
     void api.startPrivate(() => {
       if (visit.current.id === id) finish(true)
@@ -156,7 +162,12 @@ export function PrivateGate({ children }: { children: ReactNode }) {
     }
   }, [phase, profile, finish])
 
-  if (phase === 'today') return <PrivateDoor value={start}>{children}</PrivateDoor>
+  useEffect(() => {
+    if (!ended) return
+    const timer = setTimeout(() => setEnded(false), 4200)
+    return () => clearTimeout(timer)
+  }, [ended])
+  if (phase === 'today') return <PrivateDoor value={{ start, ended }}>{children}</PrivateDoor>
   if (phase === 'active' && profile) return (
     <ServicesContext value={profile.services}>
       <QueryClientProvider client={profile.client}>
@@ -189,14 +200,14 @@ function PrivateLayout({ end }: { end: () => void }) {
   useVoiceFollowsFeatures()
   useAwayFollower()
   return (
-    <div className="relative flex h-full overflow-clip bg-tint/40 wide:gap-3 wide:p-3">
+    <div className="relative flex h-full overflow-clip bg-tint/55 wide:gap-3 wide:p-3">
       <div className="chats-side relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_3.5rem_minmax(0,1fr)] items-center px-side pt-4 pb-2 text-meta wide:pt-0">
           <span className="flex w-fit items-center gap-1.5 rounded-full bg-ink px-3 py-1.5 font-semibold text-paper">
             <LockIcon /> Private
           </span>
           <button type="button" aria-label="End private chat" onClick={end}
-            className="col-start-3 min-h-11 cursor-pointer justify-self-end rounded-full bg-paper px-3.5 font-semibold text-ink pointer-fine:hover:bg-tint">
+            className="col-start-3 min-h-11 cursor-pointer justify-self-end rounded-full border border-rule bg-paper px-3.5 font-semibold text-ink pointer-fine:hover:bg-tint">
             End<span className="hidden wide:inline"> private chat</span>
           </button>
         </header>
@@ -236,7 +247,7 @@ export function PrivateTools({ session, running }: { session: PrivateSession; ru
         Use my Knowledge
       </button>
       <span role="status">{failed ? 'Couldn’t confirm access. Try again.' : changing ? 'Updating…'
-        : enabled ? 'Read only for this chat' : 'Off'}</span>
+        : enabled ? 'Read-only access ends with this chat.' : 'Knowledge off'}</span>
     </div>
   )
 }

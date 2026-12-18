@@ -19,13 +19,17 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 launcher, mode, *rest = sys.argv[1:]
 parser = argparse.ArgumentParser()
 for flag in ("--distilled", "--low-ram"):
     parser.add_argument(flag, action="store_true", required=True)
-for flag in ("--model", "-p", "--seed", "-o"):
+for flag in ("--model", "--seed", "-o"):
     parser.add_argument(flag, required=True)
+prompt = parser.add_mutually_exclusive_group(required=True)
+prompt.add_argument("-p")
+prompt.add_argument("--prompt-file", type=Path)
 if mode == "generate":
     parser.add_argument("--image", nargs=5)
     for flag in ("-H", "-W", "-f", "--frame-rate"):
@@ -34,6 +38,8 @@ else:
     for flag in ("-v", "--extend-frames"):
         parser.add_argument(flag, required=True)
 args = parser.parse_args(rest)
+if args.prompt_file:
+    assert args.prompt_file.read_text(encoding="utf-8")
 if mode == "generate" and args.image:
     from PIL import Image
 

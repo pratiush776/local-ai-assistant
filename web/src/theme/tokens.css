@@ -88,6 +88,21 @@
   color-scheme: dark;
 }
 
+/* Storage's media chart and its legend share a category palette. */
+:root {
+  --storage-video: #526e6b;
+  --storage-edit: #d0a06f;
+  --storage-generation: #a77171;
+  --storage-upload: #aaa2be;
+}
+
+[data-theme='dark'] {
+  --storage-video: #8eb2ae;
+  --storage-edit: #dbae7d;
+  --storage-generation: #d49595;
+  --storage-upload: #b6a8c9;
+}
+
 /* Tailwind's own palette is cleared, so only these names exist as colour utilities. */
 @theme inline {
   --color-*: initial;

@@ -133,6 +133,31 @@ _DEFAULT_MOTION = (
 )
 
 
+def apply_quality(request: dict, text: str, default: str) -> None:
+    """Resolve the preference once, before recording the exact request for approval.
+
+    Read explicit quality words from the person's request, never the model's
+    expanded description. An edit has its own schedule.
+    """
+    if request["name"] not in (pictures.NAME, pictures.SEQUENCE):
+        return
+    args = request["arguments"]
+    if "description" not in args:  # the disabled tool accepts no parameters
+        return
+    quality = re.search(
+        r"\b(?:use |using |quality[:=] *)(normal|quick)\b(?=$|[.,!?;]| for | please\b)"
+        r"|\b(normal|full|high|best|quick|fast|draft)[ -]"
+        r"(?:quality|mode|draft|picture|image|illustration|drawing|photo|portrait|sketch)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if quality:
+        choice = (quality[1] or quality[2]).lower()
+        args["quality"] = "quick" if choice in {"quick", "fast", "draft"} else "normal"
+    elif not args.get("quality") and default == "quick":
+        args["quality"] = default
+
+
 def sequence(text: str) -> dict | None:
     """A new still followed by motion in the same message. Never look for a prior source."""
     text = " ".join(text.replace("’", "'").split())

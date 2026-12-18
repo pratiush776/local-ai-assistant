@@ -274,12 +274,14 @@ class Runs:
         *,
         speaking: Callable[[], bool] = lambda: False,
         away: Callable[[], bool] = lambda: False,
+        turn_settings: Callable[[], engine.Settings] = settings,
         on_change: Callable[[], None] = lambda: None,
         scoped_answer: Callable[[str, str], str] | None = None,
     ) -> None:
         self.db_path = db_path
         self.speaking = speaking
         self.away = away
+        self.turn_settings = turn_settings
         self.on_change = on_change
         self.scoped_answer = scoped_answer
         self._runs: dict[str, Run] = {}
@@ -456,7 +458,7 @@ class Runs:
                 thread_id,
                 text,
                 surface="web",
-                settings=settings(),
+                settings=self.turn_settings(),
                 attachments=attachments,
                 screen=screen,
                 **({"edit": True, "region": region} if edit else {}),
@@ -484,7 +486,7 @@ class Runs:
                     thread_id,
                     request_id,
                     yes,
-                    settings=settings(),
+                    settings=self.turn_settings(),
                     db_path=self.db_path,
                 )
             except engine.ApprovalError:

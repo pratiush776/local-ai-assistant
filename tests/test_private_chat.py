@@ -1,5 +1,12 @@
 """Private sessions through the complete web API with disposable profiles."""
 
+import runpy
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+
 import test_api_app as web
 import test_picture_sequence as sequence
 import test_pictures as pictures
@@ -7,6 +14,7 @@ from fake_model_server import final, reply, tool_call
 
 from assistant.api import private_chat
 from assistant.conversations import store
+from assistant.media import jobs
 from assistant.models import gateway
 
 db, start, client, names, ran = web.db, web.start, web.client, web.names, web.ran
@@ -121,7 +129,51 @@ def test_private_search_requires_review(client, model_server, ran):
     assert res.status_code == 200 and not ran.calls
 
 
-def test_private_media_uses_own_queue(paired, db):
+def test_private_sequences_read_but_cannot_set_generation_quality(paired):
+    quick = {"picture_quality": "quick"}
+    assert paired.put("/v0/settings", json=quick).status_code == 200
+    tid, h = begin(paired)
+    assert paired.get("/v0/settings", headers=h).json()["picture_quality"] == "quick"
+    assert (
+        paired.put(
+            "/v0/settings", json={"picture_quality": "normal"}, headers=h
+        ).status_code
+        == 403
+    )
+    for n, (text, expected) in enumerate(
+        [
+            (sequence.REQUEST, "Quick"),
+            ("Generate a normal quality picture of a boat, then animate it.", "Normal"),
+        ]
+    ):
+        card = ask(paired, tid, h, text, client_id=str(n))[-2]["data"]
+        rows = {row["label"]: row["value"] for row in card["rows"]}
+        assert rows["Quality"] == expected
+    assert paired.delete("/v0/private", headers=h).status_code == 204
+
+
+def test_private_media_uses_own_queue(paired, db, monkeypatch):
+    commands = []
+    launch = jobs.subprocess.Popen
+
+    def capture(argv, **kwargs):
+        env = kwargs.get("env") or {}
+        if "--prompt-file" in argv or "-filter_complex" in argv or "-vf" in argv:
+            command = tuple(map(str, argv))
+            scratch = Path(command[-1]).parent
+            prompt = None
+            if "--prompt-file" in command:
+                path = Path(command[command.index("--prompt-file") + 1])
+                assert path.parent == scratch
+                prompt = path.read_text(encoding="utf-8")
+            commands.append((command, prompt, scratch))
+            assert scratch.is_relative_to(db.parent / ".private")
+            assert all(env[k] == str(scratch) for k in ("TMPDIR", "TMP", "TEMP"))
+            assert "FFREPORT" not in env
+        return launch(argv, **kwargs)
+
+    monkeypatch.setattr(jobs.subprocess, "Popen", capture)
+    monkeypatch.setenv("FFREPORT", "file=unwanted.log")
     tid, h = begin(paired)
     paired.headers.update(h)
     request = sequence.preview(paired, tid)
@@ -131,6 +183,18 @@ def test_private_media_uses_own_queue(paired, db):
     video = pictures.ended(paired, second["id"])
     assert image["state"] == video["state"] == "done"
     assert video["source_ids"] == [image["attachment"]["id"]]
+    # The two-piece video makes a second process, cuts a tail and joins the pieces.
+    assert len(commands) == 5
+    assert [p for _, p, _ in commands if p] == [
+        image["description"],
+        video["description"],
+        video["description"],
+    ]
+    assert "--no-exif" in commands[0][0]
+    for args, _, _ in commands:
+        assert not any(
+            image["description"] in a or video["description"] in a for a in args
+        )
     url = f"/v0/threads/{tid}/attachments/{image['attachment']['id']}"
     assert paired.get(url).content == pictures.PNG
     assert not (db.parent / "attachments" / tid).exists()
@@ -139,6 +203,66 @@ def test_private_media_uses_own_queue(paired, db):
     assert paired.get(url).status_code == 404
     assert paired.get("/v0/jobs/" + first["id"]).status_code == 404
     assert not list((db.parent / ".private").iterdir())
+    assert all(not scratch.exists() for _, _, scratch in commands)
+
+
+def test_private_video_launcher_reads_file_inside_process(tmp_path, monkeypatch):
+    """Run the actual launcher with lightweight stand-ins for the MLX imports."""
+
+    class Encoder:
+        load = None
+
+    args = []
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("--motion starts gently\nthen slows 🌅", encoding="utf-8")
+    for name, value in {
+        "mlx": SimpleNamespace(core=None),
+        "mlx.core": SimpleNamespace(),
+        "ltx_core_mlx.utils.memory": SimpleNamespace(aggressive_cleanup=None),
+        "ltx_pipelines_mlx.utils": SimpleNamespace(
+            blocks=SimpleNamespace(PromptEncoder=Encoder)
+        ),
+        "ltx_pipelines_mlx.cli": SimpleNamespace(main=lambda: args.extend(sys.argv)),
+    }.items():
+        monkeypatch.setitem(sys.modules, name, value)
+    monkeypatch.setattr(
+        sys, "argv", [str(jobs.VIDEO_CODE), "generate", "--prompt-file", str(prompt)]
+    )
+    runpy.run_path(str(jobs.VIDEO_CODE))
+    assert args == ["ltx-2-mlx", "generate", "--prompt=" + prompt.read_text()]
+
+
+def test_private_render_stays_redacted_while_stopping(paired, monkeypatch, engine):
+    monkeypatch.setenv("FAKE_VIDEO_MODE", "hang")
+    tid, headers = begin(paired)
+    session = paired.app.state.private_sessions.items[headers[private_chat.HEADER]]
+    paired.headers.update(headers)
+    request = sequence.preview(paired, tid)
+    pictures.answered(paired, tid, request, "yes")
+    web.until(lambda: engine.log.stat().st_size > 0, "private video")
+    assert paired.get("/v0/status").json()["away"]["thread_id"] == tid
+    del paired.headers[private_chat.HEADER]
+    expected = {"thread_id": "private", "job_id": "private", "kind": "video"}
+    assert paired.get("/v0/status").json()["away"] == expected
+    stopping, release = threading.Event(), threading.Event()
+    stop = session.worker.stop
+
+    def paused_stop():
+        stopping.set()
+        release.wait(5)
+        stop()
+
+    monkeypatch.setattr(session.worker, "stop", paused_stop)
+    with ThreadPoolExecutor() as pool:
+        closing = pool.submit(paired.delete, "/v0/private", headers=headers)
+        try:
+            assert stopping.wait(5)
+            assert paired.get("/v0/threads/" + tid, headers=headers).status_code == 410
+            assert paired.get("/v0/status").json()["away"] == expected
+        finally:
+            release.set()
+        assert closing.result().status_code == 204
+    assert paired.get("/v0/status").json()["away"] is None
 
 
 def test_timeout_upload_and_crash_cleanup(db, start, model_server, names):

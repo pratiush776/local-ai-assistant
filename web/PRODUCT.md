@@ -63,6 +63,25 @@ happen. Nothing changes without a yes.
 - **Light and dark themes** from the first build, behind one switch, so a theme is never a
   later refactor. The dark theme is a soft, warm black with a warm white.
 
+## Today and private conversations
+
+The Schedule date has a **Plan** action for today and tomorrow. Previewing a
+block leaves Calendar alone. A changed schedule can make an accepted plan
+stale. Today then explains why its blocks are hidden and offers a review.
+
+On Today, use the lock **before** typing, uploading or recording. A private
+conversation starts with Knowledge off. **Use my Knowledge** permits lookups
+for this session. Turning it off stops future lookups. End the conversation to
+discard previously retrieved context. Search and reminder shortcuts prepare
+editable drafts. Review the actual request before it leaves Splash or makes
+a lasting change.
+
+**End private chat** returns to Today after cleanup. Leaving the page also
+requests cleanup. A session expires after 30 minutes without sending an action.
+An unsent draft does not extend that timer. A failed cleanup is reported
+separately. External services, approved reminders and downloads can retain
+records. Temporary local render and audio files may exist until cleanup.
+
 ## Storage and versions
 
 Ordinary chats save as the conversation progresses. After 30 days without
@@ -77,12 +96,12 @@ videos, edits, generated pictures and uploads. Expand **Other storage** to
 see Knowledge files, the database and logs, temporary files, local media and
 voice models, and any files retained outside chats. Chat models managed by
 Ollama are excluded. Below 10 GB free, Today offers a shortcut to review
-storage. Low space alone never authorizes deletion.
+storage through a summary in Splash Island. Low space alone never authorizes deletion.
 
 Open a conversation in Storage to see its expiry or pin status and review
 its files. To continue creating, open a picture within the chat or choose
 **Versions** under a clip. Select a thumbnail to see its source and size.
-**Compare** places another picture alongside the selected version. Choosing
+Open the picture again to inspect it at full resolution. **Compare** places another picture alongside the selected version. Choosing
 **Edit** or **Animate** on an earlier picture starts from that picture and
 leaves later results intact.
 
@@ -91,12 +110,19 @@ leaves later results intact.
   the original chat expires or is deleted. Shared media counts once. In a
   demo, the entire profile, including kept files, lasts for the session.
 - **Remove from chat** affects the selected file everywhere it appears in
-  that chat. Other edits, completed clips and messages remain. A kept file
+  that chat. Undo is available for eight seconds or until you leave the
+  review. **Remove now** commits immediately. Other edits, completed clips
+  and messages remain. A kept file
   still takes up space until removed from **Kept files** too.
 
 Deleting a conversation leaves previously saved memories in Knowledge.
 **Delete without saving** skips any messages still awaiting memory processing.
 Use **Knowledge → Memories** to erase an individual memory.
+
+**Settings → Pictures** shows the capabilities installed on this Mac.
+Generation defaults to Normal. Quick is available for drafts. A quality
+specified in the message overrides that preference. Editing uses its own
+schedule. From a conversation, pictures and video versions open in the Island.
 
 Private chats have no **Keep** action and never appear in Storage. A file
 explicitly downloaded from a private chat remains on the device.

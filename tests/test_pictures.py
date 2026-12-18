@@ -97,13 +97,19 @@ import argparse, json, os, sys, time
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
-for flag in ("--model", "--base-model", "--scheduler", "--guidance", "--prompt",
+for flag in ("--model", "--base-model", "--scheduler", "--guidance",
              "--steps", "--seed", "--width", "--height", "--output"):
     parser.add_argument(flag, required=True)
+prompt = parser.add_mutually_exclusive_group(required=True)
+prompt.add_argument("--prompt")
+prompt.add_argument("--prompt-file", type=Path)
+parser.add_argument("--no-exif", action="store_true")
 parser.add_argument("--lora", nargs=2, required=True)
 for flag in ("--no-bake-lora", "--low-ram"):
     parser.add_argument(flag, action="store_true", required=True)
 args = parser.parse_args()
+if args.prompt_file:
+    assert args.no_exif and args.prompt_file.read_text(encoding="utf-8")
 mode = os.environ.get("FAKE_ENGINE_MODE", "")
 pause = float(os.environ.get("FAKE_ENGINE_PAUSE", "0.02"))
 with open(os.environ["FAKE_ENGINE_LOG"], "a") as log:
@@ -481,9 +487,8 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
                             "description": "How many steps the picture is drawn in. "
                             "'normal' is 8 steps: the full quality, and there is "
                             "nothing higher. 'quick' is 4 steps: a faster draft. Give "
-                            "'quick' only when the user's message asks for a quick, "
-                            "fast or draft picture. Otherwise leave it out, and the "
-                            "picture is normal.",
+                            "the quality only when the user's message names one. "
+                            "Otherwise leave it out to use the saved preference.",
                         },
                     },
                     "required": ["description"],
@@ -675,6 +680,49 @@ def test_the_card_says_what_is_drawn_and_no_time(installed):
 
 
 # ---------- a turn that asks for a picture ----------
+
+
+def test_generation_quality_survives_restart_and_is_fixed_at_approval(
+    db, start, model_server, names, picture_engine
+):
+    with serving(db, picture_engine.engine, pictures_on=True) as client:
+        assert client.get("/v0/settings").json()["picture_quality"] == "normal"
+        assert (
+            client.put("/v0/settings", json={"picture_quality": "fast"}).status_code
+            == 422
+        )
+        assert (
+            client.put("/v0/settings", json={"picture_quality": "quick"}).status_code
+            == 200
+        )
+    with serving(db, picture_engine.engine) as client:
+        assert client.get("/v0/settings").json()["picture_quality"] == "quick"
+        tid = new_thread(client)
+        model_server.script(asks_for(FOX))
+        card = whole_turn(client, tid, "Draw a fox")[-2]["data"]
+        assert card["rows"][-1]["value"] == "Quick"
+        client.put("/v0/settings", json={"picture_quality": "normal"})
+        job = job_in(answered(client, tid, card["request_id"], "yes"))
+        assert job["steps"] == 4
+        assert ended(client, job["id"])["state"] == "done"
+
+
+@pytest.mark.parametrize(
+    ("default", "requested", "expected"),
+    [
+        ("quick", "Draw a normal quality picture of a fox", "Normal"),
+        ("normal", "Draw a quick picture of a fox", "Quick"),
+        ("quick", "Draw a fox. Use Normal.", "Normal"),
+        ("normal", "Draw a fox. Quality: Quick", "Quick"),
+    ],
+)
+def test_explicit_picture_quality_overrides_the_preference(
+    client, model_server, default, requested, expected
+):
+    client.put("/v0/settings", json={"picture_quality": default})
+    model_server.script(asks_for(FOX, quality=default))
+    card = whole_turn(client, new_thread(client), requested)[-2]["data"]
+    assert card["rows"][-1]["value"] == expected
 
 
 @pytest.mark.usefixtures("first_lines")
@@ -1590,6 +1638,7 @@ def test_installed_pictures_with_no_saved_switch_offer_the_stand_in(
         assert client.get("/v0/features").json()["pictures"] == {
             "installed": True,
             "on": False,
+            "generation": True,
             "editing": False,
         }
         assert len(worker_threads()) == 1  # the worker runs whatever the switch
@@ -1659,6 +1708,7 @@ def test_the_switch_swaps_the_tool_and_its_stand_in_in_their_place(
     assert switched.json()["pictures"] == {
         "installed": True,
         "on": True,
+        "generation": True,
         "editing": False,
     }
     turned_on = registry.menu()

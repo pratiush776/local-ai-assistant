@@ -188,13 +188,32 @@ def _chat(thread_id: str, db_path: Path) -> store.Thread | None:
 
 
 def _inventory(
-    thread: store.Thread, db_path: Path, sources: dict[tuple[str, str], list[str]]
+    thread: store.Thread, db_path: Path, outputs: dict[tuple[str, str], jobs.Output]
 ) -> dict:
     files = _contents(attachments.folder_for_review(thread.thread_id, db_path=db_path))
     kept = db_path.parent / KEPT
     roots: dict[str, str] = {}
+    uploads = [f["id"] for f in files if (thread.thread_id, f["id"]) not in outputs]
+    originals = {
+        key: ("Original" if i == 1 else f"Original {i}")
+        for i, key in enumerate(uploads, 1)
+    }
     for file in files:
-        inputs = sources.get((thread.thread_id, file["id"]))
+        output = outputs.get((thread.thread_id, file["id"]))
+        inputs = output.sources if output else None
+        if output:
+            file["version"] = output.version
+            if output.duration_s:
+                file["duration_s"] = output.duration_s
+            if output.label:
+                file["label"] = output.label
+        else:
+            file["version"] = originals[file["id"]]
+        if inputs:
+            parent = outputs.get((thread.thread_id, inputs[0]))
+            file["source_label"] = (
+                parent.version if parent else originals.get(inputs[0], "Original")
+            )
         if file["kind"] == "video":
             origin = "video"
         elif inputs is None:
@@ -209,10 +228,11 @@ def _inventory(
         while (
             root not in roots
             and root not in visited
-            and (parents := sources.get((thread.thread_id, root)))
+            and (ancestor := outputs.get((thread.thread_id, root)))
+            and ancestor.sources
         ):
             visited.add(root)
-            root = parents[0]
+            root = ancestor.sources[0]
         root = roots.get(root, root)
         for key in visited:
             roots[key] = root

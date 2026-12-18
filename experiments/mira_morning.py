@@ -297,15 +297,22 @@ def main():
 
     if args.week:
         pin_morning(current.morning.at)
+    installed = product_machine(args.model) if args.product else machine.Machine()
     if args.product:
         from assistant.today import demo_mail
 
+        sys.path.insert(0, str(ROOT / "experiments"))
+        try:
+            import demo_media
+        finally:
+            sys.path.pop(0)
         demo_mail.seed(work, current.morning)
+        demo_media.seed(work, installed)
 
     api = app.create_app(
         db_path=db,
         web_dist=web,
-        machine=product_machine(args.model) if args.product else machine.Machine(),
+        machine=installed,
         morning_demo=True,
         product_demo=args.product,
         decision_answer=reply if args.decision else None,

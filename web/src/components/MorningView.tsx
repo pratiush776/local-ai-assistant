@@ -189,44 +189,32 @@ function DemoClock({ morning, change }: { morning: Morning; change: Change }) {
 }
 
 
-export function MorningView({ morning, disabled, change, lowSpace }: { morning: Morning; disabled: boolean; change: Change; lowSpace?: number }) {
+export function MorningView({ morning, disabled, change, lowSpace, openPlanner, stalePlan }: {
+  morning: Morning; disabled: boolean; change: Change; lowSpace?: number; openPlanner?: () => void; stalePlan?: boolean
+}) {
   const { setBusy } = useDayIsland()
   const { at, exercise, name, phase } = morning
   const active = phase === 'active' && exercise?.prompt
   const welcome = greeting(new Date(at), name)
   const overview = morning.practical && !active
   const date = at.slice(0, 10)
-  const heading = overview ? (
-    <div className="min-w-0">
-      <h1 tabIndex={-1} className="text-balance font-display text-[1.125rem] leading-tight font-semibold tracking-tight @min-[34rem]:text-[1.375rem]">{welcome}</h1>
-      <p className="mt-1 flex items-center gap-x-1.5 text-chip text-ink-muted @max-[34rem]:[&>svg]:hidden">
-        <TodayIcon />
-        <time dateTime={at}>
-          <span className="hidden @min-[34rem]:inline">{dateName(date)}</span>
-          <span className="@min-[34rem]:hidden">{dateName(date, 'short')}</span>
-          {' · '}<span className="whitespace-nowrap">{clock(at.slice(11, 16))}</span>
-        </time>
-      </p>
-    </div>
-  ) : (
-    <div>
-      <p className="flex flex-wrap items-center gap-x-2 text-row text-ink-muted">
-        <TodayIcon />
-        <time dateTime={at}>{dateName(date)} · {clock(at.slice(11, 16))}</time>
-      </p>
-      <h1 tabIndex={-1} className="mt-1.5 text-balance font-display text-display">{active ? exercise.title : welcome}</h1>
-      {!active && <Brief morning={morning} change={change} />}
-    </div>
-  )
   if (overview) return (
     <fieldset disabled={disabled} className="h-full min-w-0 pt-2.5 @min-[34rem]:pt-4 [@media(max-height:44rem)]:pt-2">
-      <PracticalDay key={at.slice(0, 10)} heading={heading} morning={morning} disabled={disabled} change={change} lowSpace={lowSpace}
+      <PracticalDay key={date} welcome={welcome} morning={morning} disabled={disabled} change={change} lowSpace={lowSpace}
+        openPlanner={openPlanner} stalePlan={stalePlan}
         footer={!morning.live && <DemoDock morning={morning} disabled={disabled} change={change} />} />
     </fieldset>
   )
   return (
     <fieldset disabled={disabled} className="grid min-w-0 gap-5 pt-3 @min-[34rem]:gap-6 @min-[34rem]:pt-5">
-      {heading}
+      <div>
+        <p className="flex flex-wrap items-center gap-x-2 text-row text-ink-muted">
+          <TodayIcon />
+          <time dateTime={at}>{dateName(date)} · {clock(at.slice(11, 16))}</time>
+        </p>
+        <h1 tabIndex={-1} className="mt-1.5 text-balance font-display text-display">{active ? exercise.title : welcome}</h1>
+        {!active && <Brief morning={morning} change={change} />}
+      </div>
       {active ? <Question exercise={exercise} change={change} />
         : <DayAgenda onDrag={setBusy} morning={morning} disabled={disabled} change={change} />}
       {!active && <DemoClock morning={morning} change={change} />}

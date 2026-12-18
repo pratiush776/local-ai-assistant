@@ -732,6 +732,14 @@
     justify-content: center;
     pointer-events: none;
   }
+  /* An image review owns focus. Give it the space normally reserved for
+     conversation controls and leave a small outside dismissal target. */
+  .media-island .island-wrap {
+    --island-cap: calc(100dvh - 2rem);
+    position: relative;
+    inset: auto;
+    margin: 1rem;
+  }
   .island-wrap[data-fits] {
     --island-floor: 0rem;
   }

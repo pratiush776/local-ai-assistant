@@ -387,6 +387,7 @@ class Settings:
     tools: tuple[str, ...] | None = None
     lane: gateway.Lane = "foreground"
     task_guides: guides.Mode = None
+    picture_quality: str = jobs.DEFAULT_QUALITY
 
     def __post_init__(self) -> None:
         guides.validate(self.task_guides)
@@ -1140,6 +1141,7 @@ def run_turn(
             if isinstance(action, str):
                 return turn, _coded_answer(turn, action)
             if action:
+                picture_request.apply_quality(action, text, settings.picture_quality)
                 turn.note("scope", {"tools": [action["name"]]})
                 turn.note("trust_eligible", {"addresses": []})
                 return turn, _advance(turn, planned=action)
@@ -2841,6 +2843,8 @@ def _stream(
     waiting, written = _settling(turn) if settles else (None, None)
     with snapshot.settling(written):
         asked_for = [_request_of(made, waiting=waiting) for made in calls]
+    for requested in asked_for:
+        picture_request.apply_quality(requested, user, settings.picture_quality)
     # A preamble can name a guessed Space or promise a list we never read.
     if (check_search or check_space or check_calendar) and (cut_by or asked_for):
         text = ""

@@ -93,8 +93,14 @@ def test_native_editor_remains_usable_when_generation_adapter_is_missing(
         assert client.get("/v0/features").json()["pictures"] == {
             "installed": True,
             "on": True,
+            "generation": False,
             "editing": True,
         }
+        assert "picture_quality" not in client.get("/v0/settings").json()
+        assert (
+            client.put("/v0/settings", json={"picture_quality": "quick"}).status_code
+            == 422
+        )
         assert "edit_picture" in registry.names()
         assert not {pictures.NAME, pictures.SEQUENCE}.intersection(registry.names())
         assert jobs._edit_steps(native, "Change the sky", ("photo",), None) == 40

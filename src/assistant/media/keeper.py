@@ -28,7 +28,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
-from assistant import voice
+from assistant import voice, volatile
 from assistant.models import gateway
 
 log = logging.getLogger(__name__)
@@ -45,12 +45,18 @@ class Keeper:
         self._warm = warm
         self._lock = threading.Lock()
         self._away: dict | None = None
+        self._owner: volatile.Privacy | None = None
 
     def away(self) -> dict | None:
         """While the door is closed, the job it is closed for: ``{"job_id",
-        "thread_id", "kind"}``, its kind ``"video"`` or ``"picture"``; else None."""
+        "thread_id", "kind"}``, its kind ``"video"`` or ``"picture"``; else None.
+        Only the session running a private job can see its identifiers."""
         with self._lock:
-            return None if self._away is None else dict(self._away)
+            if self._away is None:
+                return None
+            if self._owner is not None and self._owner is not volatile.current.get():
+                return {**self._away, "thread_id": "private", "job_id": "private"}
+            return dict(self._away)
 
     @contextmanager
     def making(
@@ -68,6 +74,9 @@ class Keeper:
         before everything was put away, and nothing is to be made. Everything comes
         back however the block ends."""
         with self._lock:
+            # A cancelled session loses its token before the renderer exits.
+            # Keep ownership until the same lock clears the job.
+            self._owner = volatile.current.get()
             self._away = {"job_id": job_id, "thread_id": thread_id, "kind": kind}
         held = voiced = False
         try:
@@ -117,3 +126,4 @@ class Keeper:
         finally:
             with self._lock:
                 self._away = None
+                self._owner = None

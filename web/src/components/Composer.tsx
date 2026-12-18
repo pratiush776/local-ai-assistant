@@ -20,7 +20,7 @@ import { turnEnded } from '../core/held'
 import { Tray } from '../core/tray'
 import type { Attachment, PictureIntent } from '../core/types'
 import { featuresQuery, useServices, useVoice, voiceQuery } from '../services'
-import { Glyph, LockIcon, MicIcon, PlusIcon, SendIcon, StopIcon } from './Icons'
+import { AppIcon, SourceIcon, Glyph, LockIcon, MicIcon, PlusIcon, SendIcon, StopIcon } from './Icons'
 import { PictureTray } from './PictureTray'
 
 const NOTICE_MS = 4000
@@ -60,6 +60,7 @@ export interface MessageOptions extends PictureIntent {
 interface Props {
   /** Only on Today, before entering any message, voice note or file. */
   onPrivate?: () => void
+  privateShortcuts?: boolean
   /** A turn runs in this chat: the one button is Stop, and Enter does not send (but see `answered`). */
   running: boolean
   /**
@@ -114,6 +115,7 @@ export function Composer({
   onSend,
   onStop,
   onPrivate,
+  privateShortcuts,
   ref,
 }: Props) {
   const { api, voice, pictures: local, privateSession } = useServices()
@@ -441,8 +443,23 @@ export function Composer({
 
   const isKey = (key: string) => key === ' ' || key === 'Enter'
 
+  // Only prepare an editable draft. A tool still needs its own review
+  // after the person fills the details and sends the message.
+  function suggest(prefix: string) {
+    setText(prefix)
+    field.current?.focus()
+  }
+
   return (
     <div className="flex flex-col">
+      {privateSession && privateShortcuts && !text && !pictures.length && !stopping && !sending && (
+        <div className="order-first mb-2 flex flex-wrap gap-2 [@media(max-height:30rem)]:hidden">
+          <button type="button" className="flex min-h-10 cursor-pointer items-center gap-1.5 rounded-full border border-rule bg-paper px-3 text-meta hover:bg-tint"
+            onClick={() => suggest('Search the web for ')}><SourceIcon kind="web" />Search the web</button>
+          <button type="button" className="flex min-h-10 cursor-pointer items-center gap-1.5 rounded-full border border-rule bg-paper px-3 text-meta hover:bg-tint"
+            onClick={() => suggest('Remind me to ')}><AppIcon app="reminders" />Set a reminder</button>
+        </div>
+      )}
       {/* Pictures dropped anywhere on the box are attached; while a file is dragged over it,
           its edge turns ink on tint. The tray of pictures sits above the field, inside it. */}
       <form

@@ -160,7 +160,7 @@ function ShellLayout() {
           ref={dock}
           inert={leaving}
           data-leaving={leaving ? '' : undefined}
-          className="chats-dock hidden w-panel shrink-0 wide:flex"
+          className="chats-dock isolate hidden w-panel shrink-0 wide:flex"
         >
           <ChatsPanel variant="panel" />
         </div>

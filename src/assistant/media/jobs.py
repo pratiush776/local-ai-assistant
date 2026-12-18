@@ -534,21 +534,53 @@ def with_ahead(thread_id: str, *, db_path: Path) -> list[tuple[Job, int]]:
     return [(_job(row), row["ahead"]) for row in rows]
 
 
+@dataclass(frozen=True)
+class Output:
+    sources: list[str]
+    version: str
+    label: str
+    duration_s: int | None
+
+
 def outputs(
     *, db_path: Path, thread_id: str | None = None
-) -> dict[tuple[str, str], list[str]]:
-    """First-source lineage survives an intermediate file's removal. No prompts or bytes."""
+) -> dict[tuple[str, str], Output]:
+    """Number successful outputs in creation order, including removed ancestors.
+
+    Only a single chat review needs short descriptions. Never include them in
+    the overview or on the independent files a person has chosen to keep.
+    """
+    caption = "substr(description, 1, 90)" if thread_id is not None else "''"
     sql = (
-        "SELECT thread_id, COALESCE(attachment_id,removed_id), source_ids FROM media_jobs "
-        "WHERE state = 'done'"
+        "SELECT thread_id, COALESCE(attachment_id,removed_id), source_ids, kind, size, "
+        f"{caption} FROM media_jobs WHERE state = 'done'"
     )
+    arguments = ()
+    if thread_id is not None:
+        sql += " AND thread_id = ?"
+        arguments = (thread_id,)
+    counts: dict[tuple[str, str], int] = {}
+    result = {}
     with _connect(db_path) as db:
-        rows = (
-            db.execute(sql)
-            if thread_id is None
-            else db.execute(sql + " AND thread_id = ?", (thread_id,))
-        )
-        return {(row[0], row[1]): json.loads(row[2]) for row in rows if row[1]}
+        for tid, key, refs, kind, size, description in db.execute(
+            sql + " ORDER BY n", arguments
+        ):
+            if not key:
+                continue
+            sources = json.loads(refs)
+            name = "Clip" if kind == VIDEO else "Edit" if sources else "Generated"
+            number = counts[(tid, name)] = counts.get((tid, name), 0) + 1
+            version = f"{name} {number}" if name == "Edit" or number > 1 else name
+            label = " ".join(description.split())
+            if len(label) > 60:
+                label = label[:60].rsplit(" ", 1)[0] + "…"
+            result[(tid, key)] = Output(
+                sources,
+                version,
+                label,
+                int(size) if kind == VIDEO and str(size).isdigit() else None,
+            )
+    return result
 
 
 def _busy(db: sqlite3.Connection, thread_id: str) -> bool:
@@ -917,11 +949,29 @@ def pieces(seconds: int, video: machine.Video) -> int:
     return -(-seconds // video.piece_seconds)
 
 
-def _ffmpeg(command: list[str]) -> None:
+def _environment(folder: Path, *, renderer: bool = True) -> dict[str, str]:
+    """Keep the engines' own temporary files inside the private job too.
+
+    LTX uses tempfile for the soundtrack. A cancelled process can miss its
+    own unlink, but the worker still removes this folder after the process exits.
+    """
+    env = os.environ.copy()
+    if renderer:
+        env.update(ENGINE_ENV)
+    if volatile.current.get() is not None:
+        scratch = str(folder.absolute())
+        env.update(TMPDIR=scratch, TMP=scratch, TEMP=scratch)
+        # ffmpeg honors this even when embedded in another tool.
+        env.pop("FFREPORT", None)
+    return env
+
+
+def _ffmpeg(command: list[str], *, folder: Path) -> None:
     """Run ffmpeg; RuntimeError, with its last lines logged, when it fails."""
     done = subprocess.run(
         command,
         stdin=subprocess.DEVNULL,
+        env=_environment(folder, renderer=False),
         capture_output=True,
         timeout=PIECE_LIMIT_SECONDS,
         check=False,
@@ -955,7 +1005,8 @@ def _cut(
             f"atrim=start={start / video.fps:.6f},asetpts=PTS-STARTPTS",
             *_ENCODING,
             str(tail),
-        ]
+        ],
+        folder=tail.parent,
     )
 
 
@@ -1018,7 +1069,8 @@ def join(
             "[a]",
             *_ENCODING,
             str(joined),
-        ]
+        ],
+        folder=joined.parent,
     )
 
 
@@ -1376,6 +1428,17 @@ class Worker:
             result = editing.finish(inputs[0], data, job.region)
             self._keep(job, result, _since(began))
 
+    def _prompt(self, job: Job, folder: Path) -> list[str]:
+        """Keep private prompts out of the system's process list and PNG metadata."""
+        if not isinstance(self.db_path, volatile.PrivatePath):
+            return ["-p" if job.kind == VIDEO else "--prompt", job.description]
+        prompt = folder / "prompt.txt"
+        prompt.write_text(job.description, encoding="utf-8")
+        args = ["--prompt-file", str(prompt)]
+        if job.kind != VIDEO:
+            args.append("--no-exif")
+        return args
+
     def _draw(self, job: Job, folder: Path, began: float) -> None:
         """Have the engine draw the job's picture in `folder`, and end the job by how
         that went."""
@@ -1396,8 +1459,7 @@ class Worker:
             "--scheduler",
             engine.schedule,
             *engine.flags,
-            "--prompt",
-            job.description,
+            *self._prompt(job, folder),
             "--steps",
             str(job.steps),
             "--seed",
@@ -1430,7 +1492,7 @@ class Worker:
                 stdin=subprocess.DEVNULL,
                 stdout=printed,
                 stderr=subprocess.STDOUT,
-                env={**os.environ, **ENGINE_ENV},
+                env=_environment(folder),
                 start_new_session=True,
             )
             ended = self._watch(job, process, output, began)
@@ -1533,7 +1595,7 @@ class Worker:
             raise RuntimeError("no video engine is installed")
         engine = [str(video.python), str(VIDEO_CODE)]
         common = ["--distilled", "--low-ram", "--model", str(video.model)]
-        common += ["-p", job.description]
+        common += self._prompt(job, folder)
         ends: list[float] = []
         made: list[Path] = []
         for n in range(job.steps // PIECE_STEPS):
@@ -1596,7 +1658,7 @@ class Worker:
                     stdin=subprocess.DEVNULL,
                     stdout=printed,
                     stderr=subprocess.STDOUT,
-                    env={**os.environ, **ENGINE_ENV},
+                    env=_environment(folder),
                     start_new_session=True,
                 )
                 ended = self._watch(job, process, output, began, ends)

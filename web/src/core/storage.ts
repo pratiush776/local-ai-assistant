@@ -6,6 +6,11 @@ export interface Media extends Attachment {
   bytes: number
   source_ids: string[]
   root_id?: string
+  /** Permanent names survive deletion of a previous edit. Kept files omit lineage. */
+  version?: string
+  label?: string
+  source_label?: string
+  duration_s?: number
   kept: boolean
   created_at: string
 }
@@ -118,18 +123,22 @@ const names = { upload: 'Original', generation: 'Generated', edit: 'Edit', video
 export function fileNames(files: Media[]): Map<string, string> {
   const counts = { upload: 0, generation: 0, edit: 0, video: 0, kept: 0 }
   const namesById = new Map<string, string>()
-  for (const { id, origin } of files) {
+  for (const { id, origin, version } of files) {
     const n = ++counts[origin]
-    namesById.set(id, names[origin] + (n > 1 || origin === 'edit' ? ' ' + n : ''))
+    namesById.set(id, version || names[origin] + (n > 1 || origin === 'edit' ? ' ' + n : ''))
   }
   return namesById
 }
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 
-export function expiry(chat: ChatStorage) {
+export function expiry(chat: ChatStorage, now = Date.now()) {
   if (chat.pinned) return 'Pinned'
   if (!chat.extracted) return 'Awaiting memory save'
   if (!chat.expires_at) return 'No expiry scheduled'
-  return 'Expires ' + dateFormat.format(new Date(chat.expires_at))
+  const expires = new Date(chat.expires_at)
+  const days = Math.ceil((expires.getTime() - now) / 86_400_000)
+  if (days <= 0) return 'Eligible for deletion'
+  if (days <= 30) return days === 1 ? '1 day until deletion' : days + ' days until deletion'
+  return 'Expires ' + dateFormat.format(expires)
 }
