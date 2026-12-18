@@ -92,7 +92,7 @@ eligible immediately. Manual deletion still works while pinned.
 
 **Settings → Storage** shows the space used by this profile and the local
 media and speech models, along with free space on the Mac. The bar compares
-videos, edits, generated pictures and uploads. Expand **Other storage** to
+videos, edits, generated pictures and uploads. Expand **Storage on this Mac** to
 see Knowledge files, the database and logs, temporary files, local media and
 voice models, and any files retained outside chats. Chat models managed by
 Ollama are excluded. Below 10 GB free, Today offers a shortcut to review
