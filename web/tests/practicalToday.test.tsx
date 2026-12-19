@@ -57,7 +57,10 @@ describe('Practical Today', () => {
     expect(home).not.toContain('Bring the blue bag')
     expect(home).not.toContain('Demo clock')
     expect(home).not.toContain('overnight')
-    expect(draw({ ...live, findings: [] })).toContain('Nothing else scheduled today.')
+    const empty = draw({ ...live, findings: [] })
+    expect(empty).toContain('Nothing scheduled today')
+    expect(empty).not.toContain('Plan your day')
+    expect(empty).not.toContain('Plan today or tomorrow')
     const open = renderToStaticMarkup(
       <DayDetails morning={live} entry={due} close={() => {}} pick={() => {}} change={() => {}} />,
     )

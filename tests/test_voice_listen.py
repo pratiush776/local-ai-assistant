@@ -3,6 +3,7 @@
 import io
 import threading
 import wave
+from concurrent.futures import Future
 from types import SimpleNamespace
 
 import pytest
@@ -53,6 +54,117 @@ def test_onset_and_quiet_short_reply(audio):
     assert final["endpoint_ms"] == 640
     assert not mic.feed(b"")["final"]  # no resubmission on poll
     assert len(audio[-1][0]) == 9600 * 2 + 4 * FRAME
+
+
+@pytest.mark.parametrize(
+    "text, endpoint_ms",
+    [
+        ("What is the weather?", 448),
+        ("How does rain form.", 448),
+        ("What is the weather", 640),
+        ("When do I send it?", 640),
+        ("What is the weather in?", 1248),
+    ],
+)
+def test_early_decode_stays_private_until_endpoint(
+    audio, monkeypatch, text, endpoint_ms
+):
+    def decode(data, offset):
+        audio.append((data, offset))
+        return [stt.Word(text, offset, 1)]
+
+    monkeypatch.setattr(stt, "decode", decode)
+    mic = listener.Listener("handsfree")
+    speech = SPEECH * 8
+    mic.feed(speech + QUIET * 10)  # 320 ms of quiet, enough for the final padding
+    runtime.run(lambda: None)
+    assert audio == [(speech + bytes(300 * 32), 0)]
+    for event in (mic.feed(b""), mic.feed(QUIET * (endpoint_ms // 32 - 11))):
+        assert event["hearing"] and not event["pending"]
+        assert not event["partial"] and event["final"] is None
+    final = mic.feed(QUIET)["final"]
+    assert final["text"] == text and final["endpoint_ms"] == endpoint_ms
+    assert mic.feed(b"")["final"] is None
+    assert len(audio) == 1
+
+
+def test_resumed_speech_replaces_the_early_decode(audio, monkeypatch):
+    phrases = iter(["What is the weather?", "What is the weather in Rome?"])
+
+    def decode(data, offset):
+        audio.append((data, offset))
+        return [stt.Word(next(phrases), offset, 1)]
+
+    monkeypatch.setattr(stt, "decode", decode)
+    mic = listener.Listener("handsfree")
+    first = SPEECH * 6 + QUIET * 12
+    mic.feed(first)
+    runtime.run(lambda: None)
+    assert len(audio) == 1
+    resumed = mic.feed(SPEECH * 4 + QUIET * 10)
+    assert resumed["hearing"] and not resumed["partial"] and not resumed["final"]
+    runtime.run(lambda: None)
+    final = mic.feed(QUIET * 4)["final"]
+    assert final["text"] == "What is the weather in Rome?"
+    assert len(audio) == 2 and audio[-1][0] == first + SPEECH * 4 + bytes(300 * 32)
+
+
+def test_completed_statement_supersedes_an_unfinished_preview(audio, monkeypatch):
+    phrases = iter(["Remind me to", "Remind me to stretch."])
+    monkeypatch.setattr(stt, "decode", lambda *_: [stt.Word(next(phrases), 0, 1)])
+    mic = listener.Listener("handsfree")
+    mic.feed(SPEECH * 10)
+    runtime.run(lambda: None)
+    mic.feed(SPEECH * 4 + QUIET * 10)
+    runtime.run(lambda: None)
+    waiting = mic.feed(QUIET * 9)
+    assert waiting["partial"] == "Remind me to" and waiting["hearing"]
+    assert not waiting["pending"] and not waiting["final"]
+    final = mic.feed(QUIET)["final"]
+    assert final["text"] == "Remind me to stretch." and final["endpoint_ms"] == 640
+
+
+def test_unfinished_preview_holds_a_slow_final_without_resubmission(audio, monkeypatch):
+    mic = listener.Listener("handsfree")
+    monkeypatch.setattr(stt, "decode", lambda *_: [stt.Word("Remind me to", 0, 1)])
+    mic.feed(SPEECH * 10)
+    runtime.run(lambda: None)
+    jobs = []
+
+    def submit(*args):
+        jobs.append(Future())
+        return jobs[-1]
+
+    monkeypatch.setattr(runtime.pool, "submit", submit)
+    waiting = mic.feed(QUIET * 38)
+    assert waiting["partial"] == "Remind me to" and waiting["hearing"]
+    assert not waiting["pending"] and waiting["final"] is None
+    assert len(jobs) == 1
+    assert mic.feed(QUIET)["pending"]
+    assert len(jobs) == 1
+    jobs[0].set_result([stt.Word("Remind me to stretch.", 0, 1)])
+    final = mic.feed(b"")["final"]
+    assert final["text"] == "Remind me to stretch." and final["endpoint_ms"] == 1248
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_cancel_discards_queued_and_running_early_decode(audio, monkeypatch, running):
+    job = Future()
+    monkeypatch.setattr(runtime.pool, "submit", lambda *args: job)
+    mic = listener.Listener("handsfree")
+    mic.feed(SPEECH * 5 + QUIET * 10)
+    assert mic.candidate is not None
+    if running:
+        job.set_running_or_notify_cancel()
+    mic.cancel()
+    assert mic.candidate is None and not mic.pcm
+    if running:
+        job.set_result([stt.Word("Where am I?", 0, 1)])
+    else:
+        assert job.cancelled()
+    event = mic.feed(b"")
+    assert not event["hearing"] and not event["pending"]
+    assert not event["partial"] and event["final"] is None
 
 
 def test_hold_carries_a_pause_and_flushes_tail_once(audio):

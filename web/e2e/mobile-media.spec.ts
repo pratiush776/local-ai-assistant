@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, test, voiceOn } from './fixtures'
+import { expect, test, VOICE_ON, voiceOn } from './fixtures'
 
 // Chromium touch input, fake microphone and the local stand-in only.
 test.skip(({ browserName }) => browserName !== 'chromium', 'Requires Chromium fake devices and CDP touch input')
@@ -17,8 +17,8 @@ test.use({
 const mic = (page: Page) => page.getByRole('button', { name: /^Hold to talk/ })
 const free = (page: Page) => page.getByRole('button', { name: /^Hands-free is on/ })
 
-async function phone(page: Page, delay = false) {
-  await voiceOn(page)
+async function phone(page: Page, delay = false, streaming = false) {
+  await voiceOn(page, { ...VOICE_ON, streaming })
   await page.addInitScript((delay) => {
     const tracks: MediaStreamTrack[] = []
     const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
@@ -124,17 +124,44 @@ test('a stale permission check cannot open a microphone after a tap and hide', a
 })
 
 test('hands-free follows the conversation screen until another tap turns it off', async ({ page }) => {
-  await phone(page)
+  let completed = false
+  await page.route('**/v0/voice/listen/**', route => {
+    const req = route.request()
+    if (req.method() === 'DELETE') return route.fulfill({ status: 204 })
+    const finish = new URL(req.url()).searchParams.get('finish') === 'true'
+    const final = finish && !completed
+      ? { text: 'Show my reminders', ms: 20, review: null, error: null }
+      : null
+    if (final) completed = true
+    return route.fulfill({ json: {
+      candidate: false, hearing: !completed, partial: completed ? '' : 'Show my reminders',
+      pending: false, final,
+    } })
+  })
+  await phone(page, false, true)
   await mic(page).tap()
   await expect(free(page)).toBeVisible()
-  await page.getByLabel('Message Splash').fill('Show my reminders')
-  await page.getByRole('button', { name: 'Send', exact: true }).tap()
+  const session = page.getByTestId('voice-session')
+  const field = page.getByLabel('Message Splash')
+  await expect(field).toBeHidden()
+  await expect(session).toHaveAttribute('data-voice-state', 'hearing')
+  await expect(session).toContainText('Show my reminders')
+  await page.screenshot({ path: test.info().outputPath('hands-free.png') })
+  await session.getByRole('button', { name: 'Finish' }).tap()
   await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  await expect(field).toBeHidden()
   await expect(free(page)).toBeVisible()
+  await expect(session).toHaveAttribute('data-voice-state', 'thinking')
+  await expect.poll(() => session.getAttribute('data-voice-state'), {
+    intervals: [60], timeout: 10000,
+  }).toBe('speaking')
+  await session.getByRole('button', { name: 'Interrupt' }).tap()
+  await expect(session).toHaveAttribute('data-voice-state', 'listening')
   await expect.poll(() => tracks(page)).toContain('live')
   await free(page).tap()
   await expect.poll(() => tracks(page)).not.toContain('live')
   await expect(mic(page)).toBeEnabled()
+  await expect(field).toBeVisible()
 })
 
 test('a spoken touch hold submits just one clip and stops listening', async ({ page }) => {

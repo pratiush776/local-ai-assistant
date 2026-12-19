@@ -8,7 +8,7 @@ Open **Splash.app** from Applications. Type a question or introduce yourself on 
 - The introductory chat stays in history and skips automatic learning. Deleting it removes its unsaved notes and dated suggestions. Approved facts stay in Knowledge until you forget them. A private chat bypasses this process.
 - To pick something up another day, ask for it in the introduction, then open **Tomorrow · Review** and save the suggestion. It will appear in Today on that date. It does not book time or set a reminder. Preparation from other chats is optional and starts off.
 
-- Change the name in **Settings → General**. Use **Settings → Today** to change preparation, Knowledge access and search permissions. Voice and Pictures are separate switches and start off.
+- Change the name in **Settings → General**. Use **Settings → Today** to change preparation, Knowledge access and search permissions. On a fresh personal workspace, installed voice engines load while you get started. Tap the microphone to talk or hold it for one message. The microphone stays closed until you ask. Pictures start off.
 - Chats, saved memories, plans, files and settings live in `~/Library/Application Support/Splash/Personal/data`. Nothing is imported from the browser launcher or the demo. Machine configuration and installed model weights remain shared. Calendar and Reminders use Splash’s local data. Gmail requires a separately configured connection.
 - Regular chats can expire after 30 days of inactivity. Pin a chat to keep it. Saved memories can outlive chats and are managed in Knowledge. For a temporary session, choose **Private chat** in the sidebar.
 - Closing the window keeps Splash running. Quitting stops the local assistant and its scheduled checks. Due preparation can run when you next open Splash. Quitting keeps your normal workspace. The personal app has no sample reset command.
@@ -30,7 +30,7 @@ Open **Splash Demo.app** and allow time for the local engines to load. For the f
 
 ## Voice
 
-In Settings → Voice, enable Voice chat. Tap the microphone for hands-free conversation or hold it for a single message. Permission is requested on that first use. Finish ends the current utterance. Cancel discards it. Use Review before sending to check every transcript. A flagged name, number or negation can also prompt review. Spoken words go through the same tool approvals as typed words. Interrupt silences the response and leaves completed actions intact. Closing or hiding the window stops voice.
+In Settings → Voice, enable Voice chat. Tap the microphone for hands-free conversation or hold it for a single message. Permission is requested on that first use. Finish ends the current utterance. Cancel discards it. Use Review before sending to check every transcript. A flagged name, number or negation can also prompt review. Spoken words go through the same tool approvals as typed words. Tap Splash while she’s speaking to interrupt. When the microphone supports echo cancellation, an unexpected sound can briefly pause playback. If it produces no clear words, playback resumes from the same point. Interrupting leaves completed actions intact. Closing or hiding the window stops voice.
 
 Splash reads replies through the last sentence, including lists and table rows. Link labels are spoken. Raw URLs, citation markers and fenced code stay on screen. You can interrupt at any time.
 

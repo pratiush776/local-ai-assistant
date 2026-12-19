@@ -48,7 +48,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextvars import copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from assistant import surface, volatile
@@ -62,6 +62,7 @@ from assistant.events import Event
 from assistant.models import gateway
 from assistant.today import chat_context
 from assistant.trace import recorder
+from assistant.voice.prompt import speech_instruction
 from assistant.voice.tts import DEFAULT_TTS, TTSConfig
 
 log = logging.getLogger(__name__)
@@ -196,7 +197,10 @@ class Run:
         client_id: str | None,
         answer: Answer | None = None,
         speech: Speech | None = None,
+        voice_input: bool = False,
     ) -> None:
+        self.voice_input = voice_input
+        self.decision_id: str | None = None
         self.thread_id = thread_id
         self.text = text
         self.client_id = client_id
@@ -211,6 +215,10 @@ class Run:
         self._waiting: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
         self._lock = threading.Lock()
 
+    def yield_to_synthesis(self) -> None:
+        if self.speech:
+            self.speech.yield_to_synthesis()
+
     @property
     def ended(self) -> bool:
         return self.finished.is_set()
@@ -222,6 +230,8 @@ class Run:
         with self._lock:
             message_id = len(self._messages) + 1
             self._messages.append(Message(message_id, event, data))
+            if event == "decision":
+                self.decision_id = data["request_id"]
             if event == "done":
                 self.ended_at = time.monotonic()
                 self.finished.set()
@@ -423,16 +433,17 @@ class Runs:
         edit: bool = False,
         animate: bool = False,
         region: tuple[float, float, float, float] | None = None,
+        voice_input: bool | None = None,
     ) -> Run | str:
         """The run a message belongs to: the one `client_id` started on this thread
         (running, or still joinable), else a new turn answering `text` and the files it
         carries (`attachments`, as its record holds them) with what it says is on the
         person's screen (`screen`, as `engine.run_turn` takes it), read aloud too
-        in `voice` when the message was spoken (`speak`) and `speaking()` is true; the
+        in `voice` when audio was requested (`speak`) and `speaking()` is true; the
         speech of the chat's run before it is cancelled. With nothing started:
         ``"away"`` while `away()`, ``"busy"`` while another message's turn runs there
-        or the chat is held for its delete or its save. The turn is the same spoken or
-        typed."""
+        or the chat is held for its delete or its save. Voice input gets conversational
+        phrasing. Audio output is a separate preference."""
         with self._lock:
             if thread_id in self._held:
                 return "busy"
@@ -450,7 +461,9 @@ class Runs:
                 if speak and self.speaking()
                 else None
             )
-            run = Run(thread_id, text, client_id, speech=speech)
+            # Older clients only signal a spoken message by requesting audio.
+            spoken = voice_input if voice_input is not None else speech is not None
+            run = Run(thread_id, text, client_id, speech=speech, voice_input=spoken)
             run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
             self._runs[thread_id] = run
         if self.scoped_answer is not None:
@@ -474,7 +487,8 @@ class Runs:
                 thread_id,
                 text,
                 surface="web",
-                settings=self.turn_settings(),
+                settings=self._options(run),
+                before_summary=run.yield_to_synthesis if speech else None,
                 attachments=attachments,
                 screen=screen,
                 **({"edit": True, "region": region} if edit else {}),
@@ -483,6 +497,14 @@ class Runs:
             )
         self._begin(run, stream)
         return run
+
+    def _options(self, run: Run) -> engine.Settings:
+        options = self.turn_settings()
+        return (
+            replace(options, reply_hint=speech_instruction())
+            if run.voice_input
+            else options
+        )
 
     def answer(
         self,
@@ -506,35 +528,37 @@ class Runs:
                 return "away"
             if thread_id in self._held:
                 return "busy"
-            try:
-                stream = engine.resolve_approval(
-                    thread_id,
-                    request_id,
-                    yes,
-                    settings=self.turn_settings(),
-                    db_path=self.db_path,
-                )
-            except engine.ApprovalError:
-                return "decided"
-            run = self._get(thread_id)
-            if run is not None and not run.ended:
-                return (
-                    "busy"  # the unread stream holds nothing yet: dropping it is safe
-                )
-            if run is not None and run.speech is not None:
-                run.speech.cancel()
-            speech = (
-                Speech(time.monotonic(), voice, request="")
-                if client_id and self.speaking()
-                else None
-            )
+            previous = self._get(thread_id)
+            # Carry the input mode only for a matching live decision. A client
+            # asking for a spoken receipt may still have typed the request.
             run = Run(
                 thread_id,
                 "yes" if yes else "no",
                 client_id,
                 answer=Answer(request_id, yes),
-                speech=speech,
+                voice_input=bool(
+                    previous
+                    and previous.decision_id == request_id
+                    and previous.voice_input
+                ),
             )
+            try:
+                stream = engine.resolve_approval(
+                    thread_id,
+                    request_id,
+                    yes,
+                    settings=self._options(run),
+                    before_summary=run.yield_to_synthesis if client_id else None,
+                    db_path=self.db_path,
+                )
+            except engine.ApprovalError:
+                return "decided"
+            if previous is not None and not previous.ended:
+                return "busy"
+            if previous is not None and previous.speech is not None:
+                previous.speech.cancel()
+            if client_id and self.speaking():
+                run.speech = Speech(time.monotonic(), voice, request="")
             if client_id:
                 run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
             self._runs[thread_id] = run
@@ -626,7 +650,12 @@ class Runs:
                             and not run.stop_asked
                         ):
                             try:
-                                self.introduction.answered(run.thread_id)
+                                self.introduction.answered(
+                                    run.thread_id,
+                                    run.speech.yield_to_synthesis
+                                    if run.speech
+                                    else None,
+                                )
                             except Exception:  # noqa: BLE001 - no private data in logs
                                 log.warning("Could not start introductory note review")
                     elif message[0] == "done" and regular_chat:
@@ -653,6 +682,9 @@ class Runs:
         if not run.ended:  # it raised, or ended without done: no reader waits forever
             self._publish(run, "done", {"stopped": "model_error"})
         if naming:
+            # The title model shares the same chip as speech generation.
+            # A response is often still being synthesized after its last token.
+            run.yield_to_synthesis()
             self._name(run.thread_id)
 
     @staticmethod
@@ -713,7 +745,9 @@ class Runs:
         if self.running(thread_id):
             return  # a read-ahead would wait on the turn's own calls
         try:
-            engine.read_ahead(thread_id, settings=settings(), db_path=self.db_path)
+            engine.read_ahead(
+                thread_id, settings=self.turn_settings(), db_path=self.db_path
+            )
         except Exception:
             log.exception("reading ahead the chat %s failed", thread_id)
 

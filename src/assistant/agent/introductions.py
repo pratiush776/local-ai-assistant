@@ -23,9 +23,12 @@ def social(text: str) -> bool:
     return not _TASK.search(text)
 
 
+# The social introduction already enforces note review and has no tool menu.
+SPOKEN = "[Spoken conversation. Focus on them. One short sentence or question unless they ask for detail.]"
+
 INTRO = """You're Splash, a personal assistant on this Mac. This is a first conversation. You've already said hello. Talk like a person, in plain words. Be curious about one specific detail they chose to share. Answer direct questions immediately. Never give a questionnaire, a pep talk or an unsolicited list. Do not repeat sensitive disclosures or pry. Speak about what you can do together. Never invent feelings, experiences, facts or shared history. No tools are available this turn."""
 
-REVIEW = """The app handles note review. Never claim to have remembered or scheduled anything. If asked about memory, explain review in Knowledge → About me."""
+REVIEW = """Keep the focus on the person. Leave note taking to the app. Never promise to remember, save or schedule anything. Only discuss notes when asked, and explain review in Knowledge → About me."""
 
 
 def guidance(previous: str) -> str:
@@ -38,9 +41,16 @@ def guidance(previous: str) -> str:
             "Stop there. No evaluation or follow-up question."
         )
     return (
-        "Reply in under 35 words. If they’re stuck, ask one simple question about a detail "
+        "Use a sentence or two. When they introduce themselves, ask about one thing they mentioned. If they’re stuck, ask one simple question about a detail "
         "they love or remember. No multiple choices. Omit generic praise and offers to help."
     )
+
+
+def first_visit(path: Path) -> bool:
+    from assistant.today import daily, live
+
+    with daily.connect(path) as db:
+        return live.desktop_name(db) is None
 
 
 def profile(path: Path, text: str) -> str:
@@ -75,7 +85,7 @@ def profile(path: Path, text: str) -> str:
 # promises persistence before extraction, or turns every answer into a quiz.
 _CLAIM = re.compile(
     r"\b(?:i(?:['’]ve| have| just)? (?:saved|recorded|remembered|noted|stored|scheduled|added)|"
-    r"i(?:['’]ll| will) (?:remember|remind|save|note|record|store|keep (?:that|this|it) in mind|bring .* back)|"
+    r"i(?:['’]ll| will) (?:remember|remind|save|note|record|store|keep (?:that|this|it) in mind|keep .{1,100} in (?:my |our |your )?notes|bring .* back)|"
     r"(?:saved|added) (?:this|that|it|to) (?:to )?(?:your|my) (?:profile|memory|notes|schedule))\b",
     re.IGNORECASE,
 )

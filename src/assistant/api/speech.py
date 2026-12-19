@@ -138,6 +138,7 @@ class Speech:
         self._audio_s = 0.0  # the audio read so far
         self._read_end: float | None = None  # when its reading ended (`time.monotonic`)
         self._claimed_at = 0.0  # when a reader took it (`time.monotonic`)
+        self._quiet = threading.Event()
         self._reading = False  # True once its reader began reading it
         # the id of the message whose words each item starts, by the item's number
         self._starts: dict[int, int] = {}
@@ -204,7 +205,7 @@ class Speech:
             self.speaker.narration.outcome = data["outcome"]
         elif event == "done":
             if data.get("stopped") == "cancelled":
-                self.speaker.cancel()
+                self.cancel()
             else:
                 if self.speaker.narration:
                     self.speaker.narration.receipt = data.get("spoken", "")
@@ -219,6 +220,16 @@ class Speech:
     def cancel(self) -> None:
         """Stop the speech now: nothing more is synthesized, and its reader ends."""
         self.speaker.cancel()
+        self._quiet.set()
+
+    def yield_to_synthesis(self) -> None:
+        """Background work can use the accelerator once the last chunk is made."""
+        if self._quiet.wait(0.2):
+            return
+        with self._lock:
+            reading = self._reading
+        if reading:
+            self._quiet.wait(PLAY_CAP_SECONDS)
 
     def claim(self) -> bool:
         """Take the speech for one reader. False when it has one already."""

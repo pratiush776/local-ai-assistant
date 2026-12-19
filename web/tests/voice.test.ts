@@ -188,11 +188,11 @@ describe('the player', () => {
     player.play(waveform(400, 356), 24000)
     context.currentTime = 0.175
     player.duck(true)
-    expect(target).toHaveBeenCalledWith(0.16, 0.175, 0.01)
+    expect(target).toHaveBeenCalledWith(0.7, 0.175, 0.015)
     expect(player.echo(waveform(16, 356).map(v => v * 0.18), 24000)).toBe(true)
     expect(player.echo(waveform(16, 1000), 24000)).toBe(false)
     player.stop()
-    expect(target).toHaveBeenLastCalledWith(1, 0.175, 0.01)
+    expect(target).toHaveBeenLastCalledWith(1, 0.175, 0.015)
     expect(player.echo(waveform(16, 356), 24000)).toBe(false)
   })
 
@@ -203,6 +203,24 @@ describe('the player', () => {
     expect(made).toHaveBeenCalledWith(1, 2, 16000)
     const buffer = made.mock.results[0].value as unknown as { data: Float32Array }
     expect(Array.from(buffer.data)).toEqual([0.5, -0.5])
+  })
+
+  it('buffers only a slow startup, leaving a normal continuation sample exact', () => {
+    const { context } = fakeContext()
+    const made = vi.spyOn(context, 'createBuffer')
+    const player = new Player(context, () => {})
+    const piece = new Float32Array(4800).fill(0.5)
+    expect(player.play(piece, 24000, 800)).toBeCloseTo(0.08)
+    context.currentTime = 0.21
+    expect(player.play(piece, 24000, 210)).toBeCloseTo(0.28)
+    expect(made.mock.results[1].value.getChannelData(0)[0]).toBe(0.5)
+    context.currentTime = 0.6
+    expect(player.play(piece, 24000, 350)).toBe(0.6)
+    const recovered = made.mock.results[2].value.getChannelData(0)
+    expect(recovered[0]).toBe(0)
+    expect(recovered[80]).toBe(0.5)
+    player.stop()
+    expect(player.play(piece, 24000, 100)).toBe(0.6)
   })
 })
 
@@ -219,7 +237,7 @@ const audio = (seq: number, text: string) => ({
   pcm: pcm([0, 16384, -32768]),
   text,
   audio_ms: 0,
-  synth_ms: 120,
+  synth_ms: 10,
   since_start_ms: 900,
 })
 
@@ -285,7 +303,7 @@ describe('the spoken answer', () => {
    * speech stream the test writes; a press made (the microphone fails: no capture needed)
    * and the turn started, so the answer's speech is being read.
    */
-  async function speaking(options: { refuseRate?: boolean } = {}) {
+  async function speaking(options: { refuseRate?: boolean; handsFree?: boolean } = {}) {
     const { context, sources } = fakeContext()
     const made: unknown[] = []
     class FakeAudioContext {
@@ -322,7 +340,9 @@ describe('the spoken answer', () => {
       },
     } as unknown as Api
     const voice = new Voice(api, () => {})
-    await voice.press(() => {}, 24000)
+    if (options.handsFree) {
+      voice.spoken({ text: 'hello', review: null, error: null, ms: 140, endpoint_ms: 640 }, 24000)
+    } else await voice.press(() => {}, 24000)
     const lane = new VoiceLane()
     const cues: Cue[] = []
     lane.subscribe((cue) => cues.push(cue))
@@ -353,6 +373,58 @@ describe('the spoken answer', () => {
     } finally {
       vi.restoreAllMocks()
     }
+  })
+
+  it('pauses only the output clock and keeps arrivals queued at the original sample offsets', async () => {
+    const { voice, context, sources, stream, send, records, played } = await speaking()
+    const suspend = vi.fn(async () => {})
+    const resume = vi.fn(async () => {})
+    Object.assign(context, { suspend, resume })
+    expect(voice.current()).toMatchObject({ speaking: true, audible: false })
+    await send(piece(1, 'One here.', 480))
+    expect(voice.current().audible).toBe(true)
+    context.currentTime = 0.125
+    voice.pauseOutput(true)
+    voice.pauseOutput(true)
+    expect(voice.current()).toMatchObject({ speaking: true, audible: false })
+    expect(suspend).toHaveBeenCalledOnce()
+    await send(piece(2, '', 480))
+    await send(piece(3, 'Two here.', 200))
+    stream.push(speechEvent('end', {}))
+    expect(sources.map(s => s.startedAt)).toEqual([0, 0.48, 0.96])
+    expect(sources.some(s => s.stopped)).toBe(false)
+    expect(played).toEqual([])
+    expect(records).toEqual([])
+    voice.pauseOutput(false)
+    expect(resume).toHaveBeenCalledOnce()
+    expect(voice.current().audible).toBe(true)
+    for (const source of sources) source.onended?.()
+    await vi.waitFor(() => expect(records).toHaveLength(1))
+    expect(records[0]).toMatchObject({ gaps: 0, waits: 0 })
+    expect(played).toHaveLength(1)
+    expect(voice.current().audible).toBe(false)
+  })
+
+  it('records endpoint delay, recognition and a bounded playback lead in hands-free timing', async () => {
+    const { voice, send, records } = await speaking({ handsFree: true })
+    await send({ ...piece(1, 'First.', 100), synth_ms: 600 })
+    await vi.waitFor(() => expect(voice.current().audible).toBe(true))
+    voice.stopSpeaking()
+    expect(records[0]).toMatchObject({ release_to_words_ms: 780, endpoint_ms: 640 })
+    const t = records[0] as { release_to_first_audio_ms: number; release_to_first_sound_ms: number }
+    expect(t.release_to_first_sound_ms - t.release_to_first_audio_ms).toBeCloseTo(80, -1)
+  })
+
+  it('never plays a cancelled paused reply after a new turn or a late resume', async () => {
+    const { voice, context, send, sources, played } = await speaking()
+    Object.assign(context, { suspend: async () => {} })
+    await send(piece(1, 'One here.', 400))
+    voice.pauseOutput(true)
+    voice.stopSpeaking()
+    voice.pauseOutput(false)
+    expect(sources.every(source => source.stopped)).toBe(true)
+    expect(voice.current()).toMatchObject({ audible: false, speaking: false })
+    expect(played).toHaveLength(1)
   })
 
   it("tells the turn's lane that no sound is coming once the person stops it", async () => {

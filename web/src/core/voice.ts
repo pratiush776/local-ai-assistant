@@ -57,6 +57,8 @@ interface Watch extends Marks {
  */
 export interface VoiceState {
   speaking: boolean
+  /** Playback has started. Excludes model wait, tentative interruptions and underruns. */
+  audible: boolean
   partial: string
   last: VoiceTimings | null
 }
@@ -85,9 +87,12 @@ export class Voice {
   private readonly api: Api
   private readonly off: () => void
   private readonly listeners = new Set<() => void>()
-  private state: VoiceState = { speaking: false, partial: '', last: null }
+  private state: VoiceState = { speaking: false, audible: false, partial: '', last: null }
   private context: AudioContext | null = null
   private player: Player | null = null
+  private paused = false
+  private onset?: number
+  private onsetTimer?: ReturnType<typeof setTimeout>
   private hold?: Hold
   private tap?: Hold
   private tapTimer?: ReturnType<typeof setTimeout>
@@ -189,7 +194,8 @@ export class Voice {
   spoken(final: VoiceFinal, sampleRate: number | null): void {
     this.stopSpeaking()
     const now = performance.now()
-    const release = now - final.ms
+    // The pause that ended a hands-free utterance is part of the wait, too.
+    const release = now - final.ms - (final.endpoint_ms ?? 0)
     this.watch = {
       press: release, release, words: now, recorded: false, sttMs: final.ms,
       firstPartialMs: final.first_partial_ms, endpointMs: final.endpoint_ms, interruptMs: final.interrupt_ms,
@@ -204,6 +210,30 @@ export class Voice {
   get playing() { return this.player?.playing === true }
 
   duck(active: boolean): void { this.player?.duck(active) }
+
+  /** Capture has its own context. Freeze only the output clock, so existing
+   * sources and new packets retain their exact positions, even mid-word. */
+  pauseOutput(pause: boolean): void {
+    const context = this.context
+    if (!context || pause === this.paused) return
+    if (pause) {
+      if (!this.playing || !context.suspend) return
+      this.paused = true
+      clearTimeout(this.onsetTimer)
+      this.update({ audible: false })
+      const generation = this.generation
+      void context.suspend().then(() => {
+        // A very fast final may arrive before WebKit acknowledges suspend.
+        if (!this.paused && context.state === 'suspended') void context.resume().catch(() => {})
+      }).catch(() => {
+        if (generation === this.generation) this.pauseOutput(false)
+      })
+    } else {
+      this.paused = false
+      void context.resume().catch(() => {})
+      this.markAudible()
+    }
+  }
 
   echo(samples: Float32Array, rate: number): boolean {
     return this.player?.echo(samples, rate) === true
@@ -484,10 +514,13 @@ export class Voice {
     this.abort = null
     this.streaming = false
     this.player?.stop()
+    clearTimeout(this.onsetTimer)
+    this.onset = undefined
+    this.pauseOutput(false)
     this.recentWords.length = 0
     this.lane?.off()
     this.lane = null
-    this.update({ speaking: false })
+    this.update({ speaking: false, audible: false })
     this.ended()
   }
 
@@ -555,13 +588,35 @@ export class Voice {
     const context = this.context
     if (!context || !this.player) return
     const ended = this.player.endsAt
-    const at = this.player.play(samplesOf(audio.pcm), audio.sample_rate)
+    const at = this.player.play(samplesOf(audio.pcm), audio.sample_rate, audio.synth_ms)
     if (audio.text) {
       this.recentWords.push({ at, text: audio.text })
       if (this.recentWords.length > 64) this.recentWords.shift()
     }
     if (audio.event_id !== undefined) this.lane?.sound(audio.event_id, Math.max(0, (at - context.currentTime) * 1000))
     if (watch) this.time(audio, watch, context, ended, at)
+    if (this.onset === undefined) {
+      this.onset = at
+      this.markAudible()
+    }
+  }
+
+  /** Wait for scheduled playback, including any reversible interruption
+   * during the initial lead. A cancelled stream must never light up again. */
+  private markAudible(): void {
+    if (this.paused || this.onset === undefined || !this.context) return
+    const wait = Math.max(0, (this.onset - this.context.currentTime) * 1000)
+    const scheduled = performance.now() + wait
+    const started = () => {
+      const watch = this.speech
+      if (watch && watch.firstSound === undefined) {
+        watch.firstSound = scheduled
+        if (!watch.recorded && watch.chat === this.chat) this.update({ last: timingsOf(watch) })
+      }
+      this.update({ audible: true })
+    }
+    if (wait > 0) this.onsetTimer = setTimeout(started, wait)
+    else started()
   }
 
   /** A piece's place in the stopwatch: the first sound, or how late it came after the one before. */
@@ -578,11 +633,8 @@ export class Voice {
       watch.longestGapMs = Math.max(watch.longestGapMs ?? 0, lateMs)
       return
     }
-    const now = performance.now()
-    const wait = Math.max(0, (at - context.currentTime) * 1000)
     Object.assign(watch, {
-      firstAudio: now,
-      firstSound: now + wait,
+      firstAudio: performance.now(),
       firstSynthMs: audio.synth_ms,
       firstSentenceChars: audio.text.length,
       firstPieceMs: audio.audio_ms,
@@ -591,11 +643,6 @@ export class Voice {
       longestGapMs: 0,
       outputLatencyMs: context.outputLatency ? context.outputLatency * 1000 : undefined,
     })
-    // The line shows at the first sound, while its chat is still on screen; the record is
-    // made when the speech is over.
-    setTimeout(() => {
-      if (!watch.recorded && watch.chat === this.chat) this.update({ last: timingsOf(watch) })
-    }, wait)
   }
 
   /** The turn's stopwatch is done: sent once, and kept as the last record while its chat is on screen. */
@@ -609,7 +656,11 @@ export class Voice {
 
   /** Once nothing is left to play and no stream brings more, the speech is over: recorded. */
   private settle(): void {
-    if (this.streaming || this.player?.playing) return
+    if (this.player?.playing) return
+    clearTimeout(this.onsetTimer)
+    this.onset = undefined
+    this.update({ audible: false })
+    if (this.streaming) return
     this.recentWords.length = 0
     this.update({ speaking: false })
     this.ended()
@@ -617,7 +668,8 @@ export class Voice {
 
   private update(change: Partial<VoiceState>): void {
     const next = { ...this.state, ...change }
-    if (next.speaking === this.state.speaking && next.last === this.state.last && next.partial === this.state.partial) return
+    if (next.speaking === this.state.speaking && next.audible === this.state.audible &&
+        next.last === this.state.last && next.partial === this.state.partial) return
     this.state = next
     for (const listener of this.listeners) listener()
   }

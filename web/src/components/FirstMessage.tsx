@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState, type RefObject } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router'
 import { Composer, type MessageOptions } from './Composer'
+import { WorkingLine } from './WorkingLine'
 import { useDesktopProfile } from './useDesktopProfile'
 import { aboutMe, asksForMeeting, PROFILE } from '../core/meeting'
 import { pictureIntent } from '../core/pictures'
@@ -87,6 +88,7 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const starting = useRef(false)
+  const [creating, setCreating] = useState(false)
   const [couldNotStart, setCouldNotStart] = useState(false)
   // The chat the pictures attached here go to, made with the first; the message then goes there too.
   const pictureChat = useRef<Promise<string> | null>(null)
@@ -115,6 +117,7 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
   async function start(text: string, options?: MessageOptions): Promise<boolean> {
     if (starting.current) return true // a second press while the chat is being made
     starting.current = true
+    setCreating(true)
     setCouldNotStart(false)
     try {
       // Capture at Send, before making the chat. A later fold, refresh or
@@ -163,6 +166,7 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
       throw error
     } finally {
       starting.current = false
+      setCreating(false)
     }
   }
 
@@ -194,6 +198,7 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
         {privacy?.ended && <p role="status" className="mx-auto mb-2 w-fit rounded-full bg-paper px-3.5 py-2 text-meta text-ink">
           Private chat ended · No chat saved
         </p>}
+        {creating && <WorkingLine sentence={null} />}
         {couldNotStart && <p role="alert" className="mb-2 text-center text-meta text-ink-muted">
           Couldn’t start a chat. Your message is still here. Try sending again.
         </p>}

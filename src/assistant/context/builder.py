@@ -522,6 +522,7 @@ def _lay_out(
     pictures: Pictures | None,
     result_lines: Mapping[int, str],
     day_hints: DayHints | None,
+    reply_hint: tuple[str, str] | None = None,
 ) -> _Layout:
     out = _Layout()
 
@@ -604,6 +605,8 @@ def _lay_out(
             content = _user_content(
                 payload, settings.surface_hints, sees=pictures is not None, gone=gone
             )
+            if reply_hint and entry.turn_id == reply_hint[0]:
+                content = f"{content}\n\n{reply_hint[1]}"
             if day_hints and entry.id in day_hints.lines:
                 content = f"{day_hints.lines[entry.id]}\n{content}"
             if entry.id in snapshots:
@@ -858,6 +861,7 @@ def build(
     pictures: Pictures | None = None,
     result_lines: Mapping[int, str] | None = None,
     day_hints: DayHints | None = None,
+    reply_hint: tuple[str, str] | None = None,
 ) -> Request | DoesNotFit:
     """The request for the model's next call, or why there can not be one.
 
@@ -884,6 +888,8 @@ def build(
 
     `day_hints` prefixes an earlier user message with its local date and a key
     for relative dates in its text. Give the same hints to `plan_summary`.
+    `reply_hint` is a turn ID and a delivery instruction. It follows that
+    message only and counts against the request budget without entering history.
 
     The instructions, the menu, the profile and whether the model sees pictures are
     arguments, not record: if a caller passes different ones on the next call, the
@@ -903,6 +909,7 @@ def build(
         pictures,
         result_lines or {},
         day_hints,
+        reply_hint,
     )
     sizes, _ = _measure(layout, tools, settings)
     if sizes.total > sizes.limit:

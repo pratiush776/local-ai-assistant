@@ -116,6 +116,7 @@ function sessionRig(aec = true) {
     echo: vi.fn(() => false),
     spokenWords: () => 'I found two events today',
     duck: vi.fn(),
+    pauseOutput: vi.fn(),
     current: () => ({ speaking: playback.speaking }),
     stopSpeaking: vi.fn(() => { playback.speaking = playback.playing = false }),
   }
@@ -237,10 +238,66 @@ describe('the hands-free session', () => {
     expect(playback.duck).toHaveBeenLastCalledWith(false)
     await tick({ hearing: true })
     await tick({ hearing: true, partial: 'Friday' })
+    expect(playback.pauseOutput).toHaveBeenCalledWith(true)
+    expect(onBarge).not.toHaveBeenCalled()
+    expect(playback.stopSpeaking).not.toHaveBeenCalled()
+    await tick({ pending: true })
+    expect(playback.pauseOutput).toHaveBeenLastCalledWith(true)
+    await tick({ final })
     expect(onBarge).toHaveBeenCalledOnce()
     expect(playback.stopSpeaking).toHaveBeenCalledOnce()
-    await tick({ final })
     expect(heard).toHaveBeenCalledWith(expect.objectContaining({ ...final, interrupt_ms: expect.any(Number) }))
+  })
+
+  it.each(['Ahem.', '[Coughing]', 'uh, um', '...', '', 'noise', 'Ah!', '(clears throat)'])(
+    'resumes the reply after %s without submitting a message', async text => {
+      const { start, tick, playback, onBarge, heard } = sessionRig()
+      await start()
+      playback.speaking = playback.playing = true
+      await tick({ hearing: true })
+      await tick({ hearing: true, partial: 'I' })
+      await tick({ pending: true })
+      await tick({ final: { ...final, text, error: text ? null : 'silence' } })
+      expect(playback.pauseOutput.mock.calls).toEqual([[true], [false]])
+      expect(playback.stopSpeaking).not.toHaveBeenCalled()
+      expect(onBarge).not.toHaveBeenCalled()
+      expect(heard).not.toHaveBeenCalled()
+      expect(playback.playing).toBe(true)
+    })
+
+  it('resumes if a provisional transcript fails or is cancelled, including when output arrived late', async () => {
+    const { session, start, tick, playback, heard } = sessionRig()
+    await start()
+    playback.speaking = true
+    await tick({ hearing: true })
+    playback.playing = true
+    await tick({ pending: true })
+    expect(playback.pauseOutput).toHaveBeenLastCalledWith(true)
+    await tick({ final: { ...final, error: 'failed', text: '' } })
+    expect(playback.pauseOutput).toHaveBeenLastCalledWith(false)
+    await tick({ hearing: true })
+    session.cancel()
+    expect(playback.pauseOutput).toHaveBeenLastCalledWith(false)
+    expect(playback.stopSpeaking).not.toHaveBeenCalled()
+    expect(heard).not.toHaveBeenCalled()
+  })
+
+  it('bounds a wordless disturbance and still accepts a subsequent short correction', async () => {
+    vi.useFakeTimers()
+    try {
+      const { start, tick, playback, heard } = sessionRig()
+      await start()
+      playback.speaking = playback.playing = true
+      await tick({ hearing: true })
+      vi.advanceTimersByTime(1400)
+      await tick({ hearing: true })
+      expect(playback.pauseOutput.mock.calls).toEqual([[true], [false]])
+      await tick({ hearing: true, partial: 'Wait' })
+      expect(playback.pauseOutput).toHaveBeenLastCalledWith(true)
+      await tick({ final: { ...final, text: 'Um, wait.' } })
+      expect(heard).toHaveBeenCalledOnce()
+      expect(playback.stopSpeaking).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
   })
 
   it('suppresses playback repeats even if device echo cancellation leaked speech', async () => {
@@ -250,6 +307,12 @@ describe('the hands-free session', () => {
     await tick({ hearing: true })
     await tick({ final: { ...final, text: 'Two events today.' } })
     expect(heard).not.toHaveBeenCalled()
+    expect(playback.pauseOutput.mock.calls).toEqual([[true], [false]])
+    expect(playback.stopSpeaking).not.toHaveBeenCalled()
+    await tick({ hearing: true, partial: 'two events' })
+    await tick({ final: { ...final, text: 'two events' } })
+    expect(heard).not.toHaveBeenCalled()
+    expect(playback.stopSpeaking).not.toHaveBeenCalled()
     await tick({ hearing: true })
     await tick({ final })
     expect(heard).toHaveBeenCalledOnce()

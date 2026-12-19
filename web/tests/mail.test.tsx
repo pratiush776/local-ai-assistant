@@ -580,9 +580,10 @@ describe('Splash', () => {
     expect(rule('.splash[data-away]')).toContain('opacity: 0;')
   })
 
-  it('shows the work at home in place of the working dot', () => {
+  it('keeps the working dot visible while Splash is home, even before a tool label arrives', () => {
     expect(renderToStaticMarkup(<WorkingLine sentence="Checking your mail…" />)).toContain('working-dot')
-    expect(css).toMatch(/\.splash-home \.working-dot \{\s*display: none;/)
+    expect(renderToStaticMarkup(<WorkingLine sentence={null} />)).toContain('working-dot')
+    expect(css).not.toMatch(/\.working-dot\s*\{\s*display: none;/)
   })
 
   it('rests at the top centre at the same size on every screen', () => {

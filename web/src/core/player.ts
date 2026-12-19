@@ -35,14 +35,24 @@ export class Player {
     return this.sources.size > 0
   }
 
-  /** Schedules `samples` at their own `sampleRate`; returns the context time they start at. */
-  play(samples: Float32Array, sampleRate: number): number {
+  /** A slow first packet can leave little headroom for the next one. Give
+   * it up to 80 ms once, then schedule every sample contiguously. */
+  play(samples: Float32Array, sampleRate: number, synthMs = 0): number {
     const buffer = this.context.createBuffer(1, samples.length, sampleRate)
-    buffer.getChannelData(0).set(samples)
+    const output = buffer.getChannelData(0)
+    output.set(samples)
+    if (this.queuedUntil && this.context.currentTime - this.queuedUntil > 0.01) {
+      // A late continuation can start at full amplitude after silence. Ease
+      // that edge only; fading every packet makes uninterrupted speech pulse.
+      const ramp = Math.min(samples.length, Math.ceil(sampleRate * 0.003))
+      for (let i = 0; i < ramp; i++) output[i] *= i / ramp
+    }
     const source = this.context.createBufferSource()
     source.buffer = buffer
     source.connect(this.gain ?? this.context.destination)
-    const at = Math.max(this.context.currentTime, this.queuedUntil)
+    const lead = !this.queuedUntil && synthMs > 0
+      ? Math.max(0, Math.min(0.08, synthMs / 1000 + 0.08 - buffer.duration)) : 0
+    const at = Math.max(this.context.currentTime + lead, this.queuedUntil)
     source.start(at)
     this.reference.push({ at, samples, rate: sampleRate })
     this.queuedUntil = at + buffer.duration
@@ -63,7 +73,7 @@ export class Player {
   duck(active: boolean) {
     if (!this.gain || this.ducked === active) return
     this.ducked = active
-    this.gain.gain.setTargetAtTime(active ? 0.16 : 1, this.context.currentTime, 0.01)
+    this.gain.gain.setTargetAtTime(active ? 0.7 : 1, this.context.currentTime, 0.015)
   }
 
   /** Extra protection on top of device echo cancellation. Compare the input to

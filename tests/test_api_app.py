@@ -19,6 +19,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -3127,7 +3128,7 @@ def test_the_next_message_cancels_the_speech_before_it(voiced, model_server, eng
     assert engines.speakers == [speaker]
 
 
-def test_a_spoken_message_reaches_the_turn_and_the_model_as_a_typed_one(
+def test_a_spoken_message_keeps_the_tool_menu_record_and_prompt_prefix(
     voiced, model_server, engines, monkeypatch, db
 ):
     calls = []
@@ -3147,13 +3148,52 @@ def test_a_spoken_message_reaches_the_turn_and_the_model_as_a_typed_one(
     [(typed_args, typed_kwargs), (spoken_args, spoken_kwargs)] = calls
     assert typed_args == (typed, "2+2?")
     assert spoken_args == (spoken, "2+2?")
-    assert spoken_kwargs == typed_kwargs
+    hint = voice.speech_instruction()
+    assert callable(spoken_kwargs.pop("before_summary"))
+    assert typed_kwargs.pop("before_summary") is None
+    assert spoken_kwargs == {
+        **typed_kwargs,
+        "settings": replace(typed_kwargs["settings"], reply_hint=hint),
+    }
     assert spoken_kwargs["surface"] == "web"
-    # the model read the same, and the chat's record is the same
     typed_request, spoken_request = model_server.chats
-    assert spoken_request.json == typed_request.json
+    messages = typed_request.json["messages"]
+    last = {**messages[-1], "content": f"2+2?\n\n{hint}"}
+    assert spoken_request.json == {
+        **typed_request.json,
+        "messages": [*messages[:-1], last],
+    }
     assert recorded(spoken, db) == recorded(typed, db)
     assert len(engines.speakers) == 1
+
+
+def test_voice_input_is_independent_of_playback_and_only_applies_to_this_turn(
+    voiced, model_server, engines
+):
+    model_server.script(reply("Blue."), reply("Red."), reply("Green."))
+    thread = new_thread(voiced)
+    for client, microphone, playback in [
+        ("a", True, False),
+        ("b", False, True),
+        ("c", True, True),
+    ]:
+        response = voiced.post(
+            f"/v0/threads/{thread}/messages",
+            json={
+                "text": "A color?",
+                "client_id": client,
+                "voice_input": microphone,
+                "speak": playback,
+            },
+        )
+        assert response.status_code == 200
+        model_input = model_server.chats[-1].json["messages"]
+        hint = voice.speech_instruction()
+        assert all(hint not in m["content"] for m in model_input[:-1])
+        assert model_input[-1]["content"] == "A color?" + (
+            "\n\n" + hint if microphone else ""
+        )
+    assert len(engines.speakers) == 2
 
 
 def recorded(thread_id, db):
@@ -4200,6 +4240,18 @@ def saved_switches(db):
     return {key: saved.get(key) for key in SWITCHED_OFF}
 
 
+def test_personal_desktop_offers_voice_for_onboarding_and_respects_switch_off(
+    db, start, model_server, names, ran, engines, door_of_its_own, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(connection_settings, "CONNECTIONS_PATH", tmp_path / "none.json")
+    with serving(db, desktop=True, machine=VOICED) as client:
+        assert features_of(client)["voice"]["on"] is True
+        assert not client.get("/v0/profile").json()["onboarded"]
+        assert not switch(client, "voice", False).json()["voice"]["on"]
+    with serving(db, desktop=True, machine=VOICED) as client:
+        assert not features_of(client)["voice"]["on"]
+
+
 def test_installed_voice_with_no_saved_switch_is_off(voice_off, model_server, engines):
     assert features_of(voice_off) == {
         "voice": {"installed": True, "on": False, "state": "off"},
@@ -5134,6 +5186,12 @@ def test_personal_desktop_starts_without_sample_mail_or_accounts(
 ):
     monkeypatch.setattr(connection_settings, "CONNECTIONS_PATH", tmp_path / "none.json")
     with serving(db, desktop=True) as client:
+        until(lambda: start.read_ahead, "personal desktop read-ahead")
+        assert start.read_ahead[0][1].personal
+        start.read_ahead.clear()
+        assert client.post("/v0/prepare").status_code == 204
+        until(lambda: start.read_ahead, "personal chat read-ahead")
+        assert start.read_ahead[0][1].personal
         assert client.get("/v0/connections").json() == {"connections": []}
         assert mcp.status() == []
         assert mail_copy.door() is None
@@ -5362,6 +5420,31 @@ def test_a_model_that_sees_is_sent_the_pictures_on_this_turn_and_the_next(
         next_turn.json["messages"][: len(this_turn.json["messages"])]
         == (this_turn.json["messages"])
     )
+
+
+def test_a_voice_hint_keeps_the_picture_and_drops_out_of_history(seeing, model_server):
+    gateway.set_primary_model(SEES)
+    thread = new_thread(seeing)
+    picture = uploaded(seeing, thread)
+    model_server.script(reply("A dog."), reply("The ears."))
+    sent = seeing.post(
+        f"/v0/threads/{thread}/messages",
+        json={
+            "text": "What is this?",
+            "client_id": "c1",
+            "attachments": [picture],
+            "voice_input": True,
+        },
+    )
+    assert sent.status_code == 200
+    whole_turn(seeing, thread, "How do you know?", "c2")
+    first, second = model_server.chats
+    user = {"role": "user", "content": "What is this?", "images": [encoded(PNG)]}
+    assert first.json["messages"][-1] == {
+        **user,
+        "content": "What is this?\n\n" + voice.speech_instruction(),
+    }
+    assert message_saying(second, "What is this?") == user
 
 
 def test_a_model_that_can_not_see_says_so_without_a_model_call(
@@ -5649,6 +5732,33 @@ def test_a_voice_decision_has_its_own_single_spoken_receipt(
     assert engines.synthesized == [heard]
     assert voiced.post(route, json=body).status_code == 409
     assert len(ran.calls) == (1 if choice == "yes" else 0)
+
+
+@pytest.mark.parametrize("spoken", [True, False])
+def test_approval_keeps_the_original_input_mode(
+    voiced, model_server, monkeypatch, spoken
+):
+    seen = []
+    resolve = engine.resolve_approval
+
+    def capture(*args, **kwargs):
+        seen.append(kwargs["settings"].reply_hint)
+        return resolve(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "resolve_approval", capture)
+    model_server.script(
+        final(tool_calls=[tool_call("add_reminder", REMINDER)]), reply("Added.")
+    )
+    thread_id = new_thread(voiced)
+    send = whole_spoken_turn if spoken else whole_turn
+    messages = send(voiced, thread_id, "remind me to buy milk")
+    request = messages[-2]["data"]["request_id"]
+    route = f"/v0/threads/{thread_id}/decisions/{request}"
+    with voiced.stream(
+        "POST", route, json={"answer": "yes", "client_id": "read"}
+    ) as response:
+        assert list(parse(response))[-1]["event"] == "done"
+    assert seen == [voice.speech_instruction() if spoken else ""]
 
 
 def test_a_spoken_laugh_reaches_only_synthesis(voiced, model_server, engines):

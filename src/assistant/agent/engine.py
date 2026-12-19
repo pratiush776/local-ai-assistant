@@ -107,6 +107,7 @@ from assistant.agent import (
     snapshot,
     time_check,
     today_timing,
+    voice_list,
 )
 from assistant.agent import task_guides as guides
 from assistant.context import builder
@@ -195,6 +196,11 @@ _WITH_TODAY = _LOCAL_TODAY.replace(
     "If the user's name is unknown, ask.",
     "Check read_today for the user's name. Mail uses a local sample inbox.",
 )
+
+
+def _personal_instructions(instructions: str) -> str:
+    """The introduction owns this question on a personal desktop."""
+    return instructions.replace("If the user's name is unknown, ask.", "")
 
 
 def _today_available() -> bool:
@@ -391,6 +397,7 @@ class Settings:
     task_guides: guides.Mode = None
     picture_quality: str = jobs.DEFAULT_QUALITY
     personal: bool = False
+    reply_hint: str = ""  # Applies only to this part, never recorded or read ahead.
 
     def __post_init__(self) -> None:
         guides.validate(self.task_guides)
@@ -735,6 +742,7 @@ class _Turn:
     db_path: Path
     part: _Part
     model: str = field(default_factory=gateway.primary_model)
+    before_summary: Callable[[], None] | None = None
     context: builder.Settings = field(init=False)
     instructions: str = field(init=False)
     think: bool | str = field(init=False)  # off for good once thinking ran over (L2)
@@ -764,6 +772,7 @@ class _Turn:
     clarification: str | None = None
     # A direct availability check reads only the requested calendars or lists.
     availability_check: availability.Check | None = None
+    spoken_list: voice_list.Check | None = None
     timing_question: today_timing.Question | None = None
     today_selection: tuple[int, str] | None = None
     day_check: day_proposal.Check | None = None
@@ -853,9 +862,13 @@ class _Turn:
         call (D2), except the wrap-up's last call; an empty one is sent as no menu."""
         with_menu = self.with_tools if menu is None else menu
         entries = self.entries()
+        hint = self.settings.reply_hint
+        if hint and self.introduction:
+            hint = introductions.SPOKEN
         return builder.build(
             entries,
             instructions=self.instructions,
+            reply_hint=(self.turn_id, hint) if hint else None,
             tools=(self.schemas(entries) or None) if with_menu else None,
             profile=self.profile,
             settings=self.context,
@@ -1044,6 +1057,7 @@ def run_turn(
     *,
     surface: str,
     settings: Settings = DEFAULTS,
+    before_summary: Callable[[], None] | None = None,
     requests: Sequence[dict] = (),
     attachments: Sequence[dict] = (),
     edit: bool = False,
@@ -1118,6 +1132,7 @@ def run_turn(
     def begin(part: _Part) -> tuple[_Turn, Generator[Event, None, bool]]:
         between_turns.settle_earlier(thread_id, db_path)
         turn = _Turn(thread_id, record.new_turn_id(), settings, db_path, part)
+        turn.before_summary = before_summary
         selection = screen if isinstance(screen, chat_context.Selection) else None
         shown = None if isinstance(screen, chat_context.Selection) else screen
         if isinstance(shown, snapshot.NoScreen):
@@ -1260,6 +1275,16 @@ def run_turn(
                 scope = mail_reads
             scope = draft_evidence.source_scope(text, scope)
             turn.file_draft = draft_evidence.addressed_file_draft(text)
+            if (
+                settings.reply_hint
+                and surface == "web"
+                and not meeting
+                and selection is None
+                and volatile.current.get() is None
+            ):
+                turn.spoken_list = voice_list.plan(text, scope)
+                if turn.spoken_list:
+                    scope = (turn.spoken_list.name,)
         if scope is not None:
             turn.note("scope", {"tools": list(scope)})
         if not local and settings.task_guides is not None:
@@ -1272,9 +1297,7 @@ def run_turn(
         if personal and not chat_intent.chat_only(text):
             if not recall:
                 turn.profile = introductions.profile(db_path, text)
-            turn.instructions = turn.instructions.replace(
-                "If the user's name is unknown, ask.", ""
-            )
+            turn.instructions = _personal_instructions(turn.instructions)
             if meeting:
                 turn.instructions += "\n" + introductions.REVIEW
                 if not attachments and not first_step and not turn.today_selection:
@@ -1317,6 +1340,10 @@ def run_turn(
         turn.note("trust_eligible", {"addresses": sorted(security.known_contacts())})
         if revisit:
             return turn, _advance(turn, planned={"name": "read_today", "arguments": {}})
+        if turn.spoken_list:
+            return turn, _first_step(
+                turn, _checked_first_step([turn.spoken_list.request], scope)
+            )
         if not first_step and not attachments:
             if settings.tools is None:
                 if chat_intent.decline(text):
@@ -1522,6 +1549,7 @@ def resolve_approval(
     approved: bool,
     *,
     settings: Settings = DEFAULTS,
+    before_summary: Callable[[], None] | None = None,
     db_path: Path = APP_DB_PATH,
 ) -> Iterator[Event]:
     """Continue the turn that is waiting on `request_id`: run the request (or record
@@ -1541,6 +1569,7 @@ def resolve_approval(
     def begin(part: _Part) -> tuple[_Turn, Generator[Event, None, bool]]:
         waiting = _waiting_for_approval(thread_id, request_id, db_path)
         turn = _Turn(thread_id, waiting.turn_id, settings, db_path, part)
+        turn.before_summary = before_summary
         # The selection belongs to the original turn, including across process restarts.
         if (core := guides.restore(turn.own_entries())) is not None:
             turn.instructions = instructions_for(turn.model, core=core)
@@ -2082,6 +2111,7 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
     menu = (
         registry.names()
         if turn.availability_check is None
+        and turn.spoken_list is None
         and turn.day_check is None
         and not turn.named_reply
         and turn.file_question is None
@@ -2093,6 +2123,12 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
     if (answer := _search_reply(turn, entry.payload["requests"])) is not None:
         return (yield from _coded_answer(turn, answer))
     failed = _failed(turn, entry.payload["requests"])
+    if turn.spoken_list:
+        turn.spoken_list = None
+        if stop := turn.running.interruption():
+            return (yield from _end(turn, stop))
+        if failed:
+            return (yield from _coded_answer(turn, voice_list.FAILED))
     if turn.file_question is not None:
         return (
             yield from _coded_answer(
@@ -3398,8 +3434,11 @@ def _run_tool(
     words = apps.APPS.get(shown.app) if shown is not None else None
     if words is not None:
         words = words.of(shown.what)  # a tab's own words: Mail's drafts
+    if turn.spoken_list and trusted and shown is not None:
+        turn.coded = turn.spoken_list.answer(shown, result)
     listed = (
-        turn.availability_check is None
+        turn.coded is None
+        and turn.availability_check is None
         and turn.day_check is None
         # A named reply needs a stable snapshot. Classifying it as a
         # question about a list would replace the result with mail previews.
@@ -4161,6 +4200,10 @@ def _summaries_due(turn: _Turn, slot: _Running) -> Generator[Event, None, int]:
         plan = turn.plan_summary()
         if plan is None:
             break
+        # Only defer a real compaction, outside the thread hold. Foreground
+        # compaction must never wait for audio that still needs its reply.
+        if not written and turn.before_summary and not slot.interruption():
+            turn.before_summary()
         if not (yield from _summarise(turn, plan, lane="background", running=slot)):
             break
         written += 1
@@ -4233,11 +4276,27 @@ def _read_ahead(
     `settings.tools`; and it is sent with the thinking setting such a turn sends."""
     model = gateway.primary_model()
     entries = record.entries(thread_id, db_path=db_path) if thread_id else []
+    # A different identity line invalidates the rest of the cached prompt.
+    # Build the same stable prefix the next personal turn will actually use.
+    instructions = instructions_for(model)
+    profile = ""
+    scope = settings.tools
+    if settings.personal and volatile.current.get() is None:
+        if thread_id is None and introductions.first_visit(db_path):
+            # The welcome conversation has no tool menu. Prime its opening
+            # instead of contending with speech for a full unused tool prompt.
+            scope = ()
+            instructions = instructions_for(model, core=introductions.INTRO)
+            instructions += (
+                "\n" + introductions.REVIEW + "\n" + introductions.guidance("")
+            )
+        instructions = _personal_instructions(instructions)
+        profile = introductions.profile(db_path, "")
     built = builder.build(
         entries,
-        instructions=instructions_for(model),
-        tools=_model_menu(settings.tools) or None,
-        profile="",
+        instructions=instructions,
+        tools=_model_menu(scope) or None,
+        profile=profile,
         settings=settings.context or context_settings(model),
         snapshots=snapshot.texts(entries, snapshot.render)[0],
         day_hints=day_hints(entries),

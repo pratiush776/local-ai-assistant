@@ -125,6 +125,34 @@ def test_review_is_async_once_and_an_ordinary_thread_is_ignored(profile, monkeyp
     service.close()
 
 
+def test_opt_out_survives_quit_while_previous_speech_is_playing(profile, monkeypatch):
+    path, _ = profile
+    thread = create(desktop.client(profile))
+    service = Meeting(path)
+    paused, finish = Event(), Event()
+
+    def speaking():
+        paused.set()
+        assert finish.wait(5)
+
+    monkeypatch.setattr(owner.extract, "_classify", lambda _: ["interest"])
+    record.append_user(thread, "a", "I like gardening.", surface="web", db_path=path)
+    service.answered(thread, speaking)
+    assert paused.wait(5)
+    worker = service.worker
+    try:
+        record.append_user(
+            thread, "b", "Please stop taking notes.", surface="web", db_path=path
+        )
+        service.answered(thread, speaking)
+        assert owner.declined(path, thread)
+        service.close()
+    finally:
+        finish.set()
+        worker.join(5)
+    assert owner.declined(path, thread) and not owner.review(path, thread)
+
+
 def test_intro_does_not_promise_persistence_or_block_tasks():
     assert introductions.reviewed("I'll note that. Which part?", False) == "Which part?"
     assert (
@@ -132,6 +160,12 @@ def test_intro_does_not_promise_persistence_or_block_tasks():
         == "Try a wide shot."
     )
     assert introductions.reviewed("Which shot?", True) == "Which shot?"
+    assert (
+        introductions.reviewed(
+            "I’ll keep gardening in our notes. What do you grow?", False
+        )
+        == "What do you grow?"
+    )
     assert introductions.recall("What am I building?")
     assert not introductions.recall("Search my documents to see what am I building")
     for task in (

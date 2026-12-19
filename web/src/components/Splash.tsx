@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { handsFree } from '../core/handsfree'
+import { GridIcon } from './Icons'
 import { useDrawer } from './useDrawer'
 
 /** How Splash looks, by what goes on. */
@@ -31,8 +33,12 @@ interface Props {
 export function Splash({ ref, away, working, fieldId, privateChat = false }: Props) {
   const drawer = useDrawer()
   const typing = useTyping(fieldId, working)
+  // In hands-free the face moves down to the conversation. Keep the app
+  // launcher and the island's measured origin in their usual place.
+  const talking = useSyncExternalStore(handsFree.subscribe, handsFree.current, () => 'off') !== 'off'
   const [pressed, press] = usePress()
-  const state: State = working ? 'working' : typing ? 'typing' : 'rest'
+  const state: State = talking ? 'rest' : working ? 'working' : typing ? 'typing' : 'rest'
+  const hidden = away || (privateChat && talking)
 
   return (
     <button
@@ -41,16 +47,18 @@ export function Splash({ ref, away, working, fieldId, privateChat = false }: Pro
       title={privateChat ? 'Focus private message' : 'Apps'}
       aria-haspopup={privateChat ? undefined : 'menu'}
       aria-expanded={privateChat ? undefined : drawer.open}
-      aria-hidden={away || undefined}
-      tabIndex={away ? -1 : 0}
+      aria-hidden={hidden || undefined}
+      tabIndex={hidden ? -1 : 0}
       onClick={event => privateChat ? document.getElementById(fieldId)?.focus() : drawer.toggle(event.currentTarget)}
       onPointerDown={press}
       data-state={state}
-      data-away={away ? '' : undefined}
+      data-away={hidden ? '' : undefined}
       data-pressed={pressed ? '' : undefined}
       className="splash"
     >
-      <SplashFace ref={ref} fieldId={fieldId} away={away} />
+      {talking
+        ? <span ref={ref} className="grid size-10 place-items-center rounded-full bg-paper text-ink hover:bg-tint"><GridIcon /></span>
+        : <SplashFace ref={ref} fieldId={fieldId} away={away} />}
     </button>
   )
 }

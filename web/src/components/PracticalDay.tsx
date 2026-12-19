@@ -270,8 +270,7 @@ function StorageDetails({ free, close }: { free: number; close: () => void }) {
   </DayPanel>
 }
 
-function Overview({ morning, remaining, insights, open, lowSpace, reviewStorage, openPlanner }: {
-  openPlanner?: () => void
+function Overview({ morning, remaining, insights, open, lowSpace, reviewStorage }: {
   reviewStorage: () => void
   morning: Morning; remaining: MorningItem[]; insights: CalendarInsight[]; open: Open; lowSpace?: number
 }) {
@@ -308,14 +307,10 @@ function Overview({ morning, remaining, insights, open, lowSpace, reviewStorage,
     line: paused && exercise ? 'Question ' + (exercise.index + 1) + ' of ' + exercise.total : rationale || suggested.summary,
   })
   return <>
-    {morning.live && openPlanner && !morning.items.length && !morning.ideas.length && !morning.findings?.length ? (
+    {morning.live && !morning.items.length && !morning.ideas.length && !morning.findings?.length ? (
       <section className="flex grow flex-col items-start">
         <h2 className="font-display text-title @min-[34rem]:text-panel-title">Nothing scheduled today</h2>
         <p className="mt-2 max-w-measure text-row text-ink-muted">Ask Splash to set a reminder, or set aside time for one thing you want to finish.</p>
-        <button type="button" onClick={openPlanner}
-          className="mt-3 flex min-h-11 cursor-pointer items-center gap-1 text-row font-semibold hover:text-ink-muted">
-          Plan your day <RowChevronIcon />
-        </button>
       </section>
     ) : <Brief morning={morning} remaining={remaining} insights={insights} open={open} />}
     <ToastStack items={toasts} storageKey={toastKey(morning)}
@@ -476,7 +471,7 @@ export function PracticalDay({ welcome, footer, morning, disabled, change, lowSp
           onClick={openPlanner}>Review plan</button>
       </div>}
       <div role="tabpanel" ref={swipe.panel} id={id} aria-labelledby={id + tab} className="mt-7 flex min-h-0 min-w-0 flex-1 flex-col gap-3 @min-[34rem]:mt-9 @min-[34rem]:gap-5 [@media(max-height:44rem)]:mt-5 [@media(max-height:44rem)]:gap-3">
-        {tab === 'Overview' ? <Overview openPlanner={!disabled && !stalePlan ? openPlanner : undefined} morning={morning} remaining={remaining} insights={insights} open={open} lowSpace={lowSpace}
+        {tab === 'Overview' ? <Overview morning={morning} remaining={remaining} insights={insights} open={open} lowSpace={lowSpace}
           reviewStorage={() => {
             showPanel?.()
             if (requested) setViewed(viewRequest)

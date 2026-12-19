@@ -33,8 +33,9 @@ export type SendResult = 'started' | 'busy' | 'away' | 'missing' | 'decided'
 
 /** How a message is sent. */
 export interface SendOptions extends PictureIntent {
-  /** The message was spoken: its answer is read aloud too (on a stream of its own). */
+  /** Audio output and microphone input are independent preferences. */
   speak?: boolean
+  voiceInput?: boolean
   /** The pictures uploaded for the message, which it carries. */
   attachments?: Attachment[]
   /** What is on the screen as it is sent (`null`: no app open): sent again with a retry. */

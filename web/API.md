@@ -1840,7 +1840,8 @@ sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 
 Each feature has three layers. **Installed**: this Mac's machine file has it (read at
 the start). **On**: the person's switch, kept with the settings; an installed feature
-starts off until it is switched on. **Loaded**, for voice: its speech engines are in
+starts off except on a fresh personal desktop with both voice engines installed.
+There, voice loads for onboarding. Recording still requires a microphone gesture. **Loaded**, for voice: its speech engines are in
 memory, about 3 GB, so they are loaded only while voice is on.
 
 - **Voice on** answers at once with `state` `"loading"`; the engines load in the
@@ -1869,6 +1870,12 @@ Check `listen` and `speak` separately. Each can remain available when the other 
 Only `final` can become a chat message. Its `review` value flags an uncertain detail. A nonempty `error` prevents submission. A `time` or `name` flag may include the complete proposed wording as `suggestion`. Leave the transcript unchanged until the person chooses the suggestion and require a separate send action. A client can pass a bounded, percent-encoded list of names separated by newlines in the `X-Splash-Vocabulary` header for review suggestions. Private capture requires the same private token as its chat and expires with that session. Audio and tentative words stay in memory.
 
 `review_voice` defaults to false and opens an editable transcript before sending when enabled. `expressive` defaults to true and enables optional vocal cues in supported voices. The CPU preset `pocket-alba` has a fixed voice style and pace.
+
+For a chat message, `voice_input: true` requests conversational phrasing for
+this turn. Send `false` for a typed message read aloud. The independent
+`speak` flag requests audio. Older clients omitting `voice_input` receive
+conversational phrasing when the backend provides audio. A speech hint is
+never saved in the thread.
 
 ### The speech stream
 

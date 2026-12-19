@@ -755,7 +755,12 @@ def _save_settings(chosen: dict, db_path: Path) -> None:
         raise
 
 
-def _read_ahead(thread_id: str | None, db_path: Path, keeper: Keeper) -> None:
+def _read_ahead(
+    thread_id: str | None,
+    db_path: Path,
+    keeper: Keeper,
+    settings: engine.Settings,
+) -> None:
     """Have the model read ahead, on a thread of its own, with a web turn's settings:
     the part every request begins with (`thread_id` None), or that thread's next
     request. Nothing while Splash is away (`keeper`). A failure is logged."""
@@ -764,7 +769,7 @@ def _read_ahead(thread_id: str | None, db_path: Path, keeper: Keeper) -> None:
 
     def read() -> None:
         try:
-            engine.read_ahead(thread_id, settings=runs.settings(), db_path=db_path)
+            engine.read_ahead(thread_id, settings=settings, db_path=db_path)
         except Exception:
             log.exception("reading ahead failed")
 
@@ -1015,7 +1020,8 @@ class Preview:
 class NewMessage(BaseModel):
     text: str  # may be empty when the message carries a file
     client_id: str
-    speak: bool = False  # the message was spoken: its answer is read aloud too
+    speak: bool = False  # Request audio output.
+    voice_input: StrictBool | None = None  # Typed messages may also be read aloud.
     # the files it carries: ids uploaded to its chat, at most `MAX_ATTACHMENTS`
     attachments: list[str] = []
     edit: StrictBool = False
@@ -1303,6 +1309,15 @@ def create_app(
     voice_defaults = _voice_defaults(voice)
     # what Settings holds, as saved
     chosen = _saved_settings(db_path, offered, voice_defaults)
+    # Offer voice during personal onboarding. The Mac launcher uses local
+    # weights only. Loading them never opens a microphone.
+    if (
+        desktop
+        and listening
+        and speaking
+        and not (db_path.parent / SETTINGS_FILE).exists()
+    ):
+        chosen["voice_on"] = True
     gateway.set_primary_model(chosen["model"])  # before anything is warmed
 
     def voice_ready() -> bool:
@@ -1519,7 +1534,7 @@ def create_app(
                 registry.install(video_tools.SOURCE, video_tools.tools(drawing))
             # the copy of the mail brought up to date: never waited on
             _behind(lambda: _sync_mail(keeper))
-            _read_ahead(None, db_path, keeper)
+            _read_ahead(None, db_path, keeper, turn_settings())
             app.state.sweeps = _sweeps(db_path, distill, live, harvesting, keeper)
             app.state.sweeps.add_job(
                 worker.run,
@@ -1761,7 +1776,7 @@ def create_app(
             unload()
             status.warm(number)
             unload()
-        _read_ahead(None, db_path, keeper)
+        _read_ahead(None, db_path, keeper, turn_settings())
 
     @app.put(f"{API}/models/current")
     def set_model(body: ModelChoice):
@@ -1938,7 +1953,7 @@ def create_app(
                 return JSONResponse({"error": "busy"}, status_code=409)
         if name == "pictures":
             # the menu changed: what a new chat begins with
-            _read_ahead(None, db_path, keeper)
+            _read_ahead(None, db_path, keeper, turn_settings())
         return get_features()
 
     @app.put(f"{API}/features/{{name}}")
@@ -2043,8 +2058,11 @@ def create_app(
             and not running
             and not live.deleting(thread_id)
             and private_chat.current() is None
+            and not thread.meeting
+            and not live.naming(thread_id)
+            and live.speech_over(thread_id)
         ):
-            _read_ahead(thread_id, db_path, keeper)
+            _read_ahead(thread_id, db_path, keeper, turn_settings())
         stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
         return {
             "thread_id": thread_id,
@@ -2231,6 +2249,7 @@ def create_app(
             text,
             message.client_id,
             speak=message.speak,
+            voice_input=message.voice_input,
             voice=voice_saved(),
             attachments=attached,
             screen=on_screen,
@@ -2703,7 +2722,7 @@ def create_app(
         """When Today opens, have the model read ahead for a new chat.
         Skip this while the model is already answering."""
         if not scoped_chat and not live.any_running():
-            _read_ahead(None, db_path, keeper)
+            _read_ahead(None, db_path, keeper, turn_settings())
 
     @app.post(f"{API}/threads/{{thread_id}}/stop")
     def stop(thread_id: str) -> dict:

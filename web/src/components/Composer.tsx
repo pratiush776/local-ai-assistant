@@ -18,7 +18,7 @@ import { timingsLine } from '../core/stopwatch'
 import { handsFree } from '../core/handsfree'
 import type { MicError, VoiceFinal } from '../core/capture'
 import { needsReview, recentNames } from '../core/spokenInput'
-import { ListeningStrip, TranscriptReview } from './SpokenInput'
+import { HandsFreeDock, ListeningStrip, TranscriptReview } from './SpokenInput'
 import { turnEnded } from '../core/held'
 import { Tray } from '../core/tray'
 import type { Attachment, PictureIntent } from '../core/types'
@@ -129,7 +129,7 @@ export function Composer({
   const { data: ability } = useQuery(voiceQuery(api))
   const { data: features } = useQuery(featuresQuery(api))
   const { data: settings } = useQuery(settingsQuery(api))
-  const { speaking, last, partial } = useVoice()
+  const { speaking, audible, last, partial } = useVoice()
   const [review, setReview] = useState<VoiceFinal | null>(null)
   const [queued, setQueued] = useState<VoiceFinal | null>(null)
   const sendingVoice = useRef(false)
@@ -195,6 +195,7 @@ export function Composer({
     showBusy: () => setNotice(BUSY),
     choosePicture(attachment, action) {
       if (saving) return
+      handsFree.stop()
       void chat().then(async threadId => {
         const url = api.attachmentUrl(threadId, attachment.id)
         const source = privateSession ? await privateSession.media(url) : url
@@ -223,7 +224,7 @@ export function Composer({
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${el.scrollHeight}px`
-  }, [text])
+  }, [text, free, review])
 
   useEffect(() => {
     if (!notice) return
@@ -377,6 +378,7 @@ export function Composer({
   async function submit(message: string, options?: MessageOptions, putBack?: () => void) {
     if (options?.speak && (tray.current()[0]?.edit || tray.current()[0]?.animate)) {
       if (tray.waiting || message.trim().length > EDIT_LIMIT) {
+        handsFree.stop()
         setText(previous => [previous.trimEnd(), message].filter(Boolean).join(' '))
         return
       }
@@ -388,12 +390,14 @@ export function Composer({
     try {
       taken = await onSend(message, options)
     } catch {
-      // The backend can not be reached (the page says so): the message is not lost.
+      // Restore the editable field before putting the message back.
+      if (mounted.current) handsFree.stop()
       setText(previous => [previous.trimEnd(), message].filter(Boolean).join(' '))
       putBack?.()
       return
     }
     if (!taken) {
+      if (mounted.current) handsFree.stop()
       setText(previous => [previous.trimEnd(), message].filter(Boolean).join(' '))
       putBack?.()
       setNotice(BUSY)
@@ -427,6 +431,7 @@ export function Composer({
   /** Attaches the pictures among `files`; the field keeps the focus where it had it. */
   function attach(files: File[]) {
     if (saving || files.length === 0) return
+    if (free !== 'off') returnToTyping()
     setNotice(null)
     tray.add(files)
   }
@@ -455,12 +460,7 @@ export function Composer({
 
   /** The microphone is pressed: stop the old audio but leave pending actions intact. */
   function press() {
-    if (free !== 'off') {
-      setQueued(null)
-      handsFree.stop()
-      return
-    }
-    if (held.current || hold !== 'idle' || saving || review || sending) return
+    if (free !== 'off' || held.current || hold !== 'idle' || saving || review || sending) return
     held.current = true
     attempt.current++
     tapAllowed.current = true
@@ -514,15 +514,23 @@ export function Composer({
     }
   }
 
-  const recording = free === 'hearing' || hold === 'listening'
+  const inHandsFree = free !== 'off' && !review
+  const recording = hold === 'listening'
   const active = free !== 'off' || hold !== 'idle' || !!queued
-  const status = hold === 'opening' ? 'Starting microphone…'
-    : recording ? 'Listening'
-    : session.pending || hold === 'working' ? 'Finishing…'
-    : queued ? 'Next message'
-    : speaking ? 'Speaking'
-    : running ? 'Thinking'
-    : 'Listening'
+  const status = hold === 'opening' ? 'Starting microphone…' : recording ? 'Listening' : 'Finishing…'
+  // Playback can resume after a cough while the detector still reports sound.
+  const voiceState = audible ? 'speaking'
+    : free === 'hearing' ? 'hearing'
+    : session.pending ? 'finishing'
+    : queued ? 'queued'
+    : sending || running || speaking ? 'thinking'
+    : 'listening'
+
+  function returnToTyping() {
+    setQueued(null)
+    handsFree.stop()
+    requestAnimationFrame(() => field.current?.focus())
+  }
 
   const isKey = (key: string) => key === ' ' || key === 'Enter'
 
@@ -571,7 +579,7 @@ export function Composer({
           attach([...event.dataTransfer.files])
         }}
         data-dropping={dragDepth > 0 || undefined}
-        className={`flex min-h-15 flex-col rounded-[1.875rem] border p-1.5 pl-5 wide:pl-5.5 ${
+        className={inHandsFree ? '' : `flex min-h-15 flex-col rounded-[1.875rem] border p-1.5 pl-5 wide:pl-5.5 ${
           dragDepth > 0 ? 'border-ink bg-tint' : 'border-rule bg-paper has-[textarea:focus]:border-ink-muted'
         }`}
       >
@@ -580,19 +588,17 @@ export function Composer({
             disabled={running || sending || saving} onCancel={() => setReview(null)}
             onChange={value => setReview({ ...review, text: value, review: null, suggestion: null })}
             onSend={sendReview} />
+        ) : inHandsFree ? (
+          <HandsFreeDock state={voiceState} fieldId={MESSAGE_FIELD_ID}
+            partial={audible ? '' : [queued?.text, session.partial].filter(Boolean).join(' ')}
+            close={returnToTyping} interrupt={() => handsFree.interrupt()}
+            stop={stopping ? stop : undefined} finish={() => handsFree.finish()}
+            cancel={() => { setQueued(null); handsFree.cancel() }} />
         ) : active && (
-          <ListeningStrip status={status} active={recording}
-            partial={[queued?.text, free === 'off' ? partial : session.partial].filter(Boolean).join(' ')}
-            interrupt={speaking && free !== 'off' ? () => handsFree.interrupt() : undefined}
-            finish={free === 'hearing' ? () => handsFree.finish() : undefined}
-            cancel={recording || hold === 'working' || session.pending || queued ? () => {
-              setQueued(null)
-              if (free === 'off') discard()
-              else handsFree.cancel()
-            } : undefined}
-          />
+          <ListeningStrip status={status} active={recording} partial={partial}
+            cancel={recording || hold === 'working' ? discard : undefined} />
         )}
-        {pictures.length > 0 && (
+        {!inHandsFree && pictures.length > 0 && (
           <PictureTray
             pictures={pictures}
             onRemove={(key) => tray.remove(key)}
@@ -608,7 +614,7 @@ export function Composer({
             } : undefined}
           />
         )}
-        <div className={review ? 'hidden' : 'flex items-end gap-1 wide:gap-1.5'}>
+        <div className={review || inHandsFree ? 'hidden' : 'flex items-end gap-1 wide:gap-1.5'}>
           <input
             ref={picker}
             type="file"
@@ -652,15 +658,8 @@ export function Composer({
           {ability?.listen && (
             <button
               type="button"
-              aria-label={
-                free !== 'off'
-                  ? 'Hands-free is on. Click to turn it off'
-                  : hold === 'listening'
-                    ? 'Listening'
-                    : 'Hold to talk, or click for hands-free'
-              }
-              aria-pressed={free !== 'off'}
-              disabled={saving || hold === 'working' || !!review || (sending && free === 'off')}
+              aria-label={recording ? 'Listening' : 'Hold to talk, or click for hands-free'}
+              disabled={saving || hold === 'working' || !!review || sending}
               onClick={event => { if (event.detail === 0 && !held.current) { press(); void release() } }}
               onPointerDown={(event) => {
                 if (event.button !== 0) return
@@ -681,7 +680,7 @@ export function Composer({
               }}
               onContextMenu={(event) => event.preventDefault()}
               className={`grid size-send shrink-0 cursor-pointer touch-none place-items-center rounded-full text-ink select-none disabled:cursor-default disabled:text-ink-muted ${
-                free === 'hearing' ? 'bg-ink text-paper' : hold === 'listening' || free !== 'off' ? 'bg-tint' : ''
+                recording ? 'bg-tint' : ''
               }`}
             >
               <MicIcon />

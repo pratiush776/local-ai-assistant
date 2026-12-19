@@ -307,10 +307,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
         }}
         // `relative`: the labels for screen readers inside are placed out of the flow; held
         // here, they scroll with the conversation instead of making the page itself taller.
-        // While Splash is at home it shows the work, in place of the working dot.
-        className={`fade-top relative flex min-h-0 flex-1 flex-col overflow-y-auto px-side ${
-          phase === 'closed' ? 'splash-home' : ''
-        }`}
+        className="fade-top relative flex min-h-0 flex-1 flex-col overflow-y-auto px-side"
       >
         {/* The newest reply stays just above the composer. */}
         {privateSession && !entry && !recorded.length && (

@@ -225,6 +225,46 @@ def test_explicit_delivery_is_per_turn(question, style):
     assert config.style == "warm"
 
 
+@pytest.mark.parametrize(
+    "question,style",
+    [
+        ("I got the job!", "excited"),
+        ("Guess what? We won!", "excited"),
+        ("I feel really anxious about tomorrow.", "calm"),
+        ("That's hilarious!", "cheerful"),
+        ("Could you tell me a short joke?", "cheerful"),
+        ("Hey, Splash, tell me a knock-knock joke.", "cheerful"),
+        ("Tell me if this joke is offensive.", "warm"),
+        ("My friend said to tell a joke.", "warm"),
+        ("Explain the joke in this poem.", "warm"),
+        ("Please don't joke about this.", "warm"),
+        ("What is on my calendar?", "warm"),
+        ("I got the job but feel sad.", "warm"),
+    ],
+)
+def test_nina_varies_delivery_for_this_request_only(question, style):
+    speech = Speech(time.monotonic(), tts.DEFAULT_TTS, request=question)
+    assert speech.speaker._config.style == style
+    assert tts.DEFAULT_TTS.style == "warm"
+
+
+def test_one_line_humour_and_shared_laughter_get_a_cue_only_in_voice():
+    line = "A pizza joke would be too cheesy."
+    assert render([delta(line)], request="Tell me a pun.") == [line, "<chuckle>"]
+    assert render([delta("I thought so too.")], request="That is hilarious!") == [
+        "<chuckle> I thought so too."
+    ]
+    for request in ["Explain the joke.", "That's funny but I'm upset.", "Don’t laugh."]:
+        assert render([delta(line)], request=request) == [line]
+    assert render([delta(line)], request="Tell me a joke.", expressive=False) == [line]
+
+
+def test_automatic_tone_leaves_alba_and_custom_styles_alone():
+    for config in [tts.TTSConfig(voice="pocket-alba"), tts.TTSConfig(style="calm")]:
+        speech = Speech(time.monotonic(), config, request="We won!")
+        assert speech.speaker._config == config
+
+
 def test_a_user_declining_extra_expression_keeps_their_style():
     config = tts.TTSConfig(style="serious", expressive=False)
     speech = Speech(time.monotonic(), config, request="Sound excited!")

@@ -17,6 +17,35 @@ test.use({
 const isMessage = (request: Request) =>
   request.method() === 'POST' && /\/v0\/threads\/[^/]+\/messages$/.test(request.url())
 
+test('the working dot bridges Today, thread creation and the first reply', async ({ page }) => {
+  let create!: () => void, respond!: () => void
+  const pendingCreate = new Promise<void>(resolve => { create = resolve })
+  const pendingResponse = new Promise<void>(resolve => { respond = resolve })
+  await page.route('**/v0/threads', async route => {
+    if (route.request().method() === 'POST') await pendingCreate
+    return route.continue()
+  })
+  await page.route('**/v0/threads/*/messages', async route => {
+    if (isMessage(route.request())) await pendingResponse
+    return route.continue()
+  })
+  try {
+    await page.goto('/')
+    await page.getByLabel('Message Splash').fill('Show my reminders')
+    await page.getByRole('button', { name: 'Send', exact: true }).click()
+    const dot = page.locator('.working-dot')
+    await expect(dot).toBeVisible()
+    create()
+    await expect(page).toHaveURL(/\/c\/[^/]+$/)
+    await expect(dot).toBeVisible()
+    respond()
+    await expect(dot).toBeHidden()
+  } finally {
+    create()
+    respond()
+  }
+})
+
 test('a spoken message asks for its answer to be spoken, except under Never', async ({ page }) => {
   await voiceOn(page)
   await page.route('**/v0/voice/transcribe', (route) =>
@@ -188,6 +217,10 @@ test('hands-free never submits partial words or silently replaces a typed draft'
   await page.getByRole('button', { name: 'Hold to talk' }).click()
   const strip = page.getByTestId('voice-session')
   await expect(strip).toContainText('Thursday at four')
+  await expect(field).toBeHidden()
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await page.screenshot({ path: test.info().outputPath('hands-free-desktop.png') })
   await strip.getByRole('button', { name: 'Cancel' }).click()
   await expect.poll(() => cancelled.size).toBe(1)
   await expect(strip).toContainText('Thursday at four')

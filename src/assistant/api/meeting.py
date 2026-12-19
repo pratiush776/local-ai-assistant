@@ -3,6 +3,7 @@
 import logging
 import threading
 from collections import Counter, deque
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -40,7 +41,9 @@ class Meeting:
         self.closed = False
         self.worker = None
 
-    def answered(self, thread_id: str):
+    def answered(
+        self, thread_id: str, wait_for_audio: Callable[[], None] | None = None
+    ):
         # Called once before publishing done. A second turn cannot start yet.
         with store.connect(self.path) as db:
             entry = db.execute(
@@ -50,10 +53,26 @@ class Meeting:
             ).fetchone()
         if entry is None or not entry["body"] or not entry["turn_id"]:
             return
+        from assistant import owner
+        from assistant.today import together
+
+        # Privacy choices must survive a quit or a stalled speech reader.
+        # The opt-out path performs no inference and validates the saved source.
+        if owner.declines(entry["body"]):
+            owner.collect(self.path, thread_id, entry["turn_id"], entry["body"])
+            together.discard_drafts(self.path, thread_id)
+            return
         with self.lock:
             if self.closed:
                 return
-            self.todo.append((thread_id, entry, clock.local_now().replace(tzinfo=None)))
+            self.todo.append(
+                (
+                    thread_id,
+                    entry,
+                    clock.local_now().replace(tzinfo=None),
+                    wait_for_audio,
+                )
+            )
             self.pending[thread_id] += 1
             if self.worker is None:
                 self.worker = threading.Thread(
@@ -70,7 +89,7 @@ class Meeting:
                 if not self.todo or self.closed:
                     self.worker = None
                     break
-                thread_id, entry, at = self.todo.popleft()
+                thread_id, entry, at, wait_for_audio = self.todo.popleft()
             try:
                 thread = store.get_thread(thread_id, db_path=self.path)
                 if not thread or not thread.meeting:
@@ -80,12 +99,12 @@ class Meeting:
                 )
                 args = (self.path, thread_id, entry["turn_id"], entry["body"])
                 try:
-                    if owner.declines(entry["body"]):
-                        together.discard_drafts(self.path, thread_id)
-                    else:
+                    if not owner.declined(self.path, thread_id):
                         together.collect(*args, prior, at, previous_user=previous_user)
                 except Exception:  # noqa: BLE001 - keep private details out of background logs
                     log.warning("Could not prepare an introductory follow-up")
+                if wait_for_audio:
+                    wait_for_audio()
                 if not self.closed:
                     owner.collect(*args)
             except Exception:  # noqa: BLE001 - keep private details out of background logs

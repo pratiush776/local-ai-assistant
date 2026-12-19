@@ -4159,6 +4159,30 @@ def test_e5_reading_ahead_for_no_thread_leads_a_first_turn(model_server, db, ran
     assert messages(answering)[1:] == [{"role": "user", "content": "hello"}]
 
 
+def test_personal_read_ahead_warms_the_actual_first_introduction(model_server, db):
+    from assistant.conversations import store
+
+    settings = engine.Settings(personal=True, reply_hint="Full tools hint")
+    model_server.script(READ_AHEAD_REPLY, reply("What do you grow?"), READ_AHEAD_REPLY)
+    assert engine.read_ahead(settings=settings, db_path=db)
+    first = store.create_thread(meeting=True, db_path=db)
+    list(
+        engine.run_turn(
+            first, "I design gardens.", surface="web", settings=settings, db_path=db
+        )
+    )
+    assert engine.read_ahead(settings=settings, db_path=db)
+
+    welcome, answer, home = model_server.chats
+    assert not welcome.json.get("tools") and not answer.json.get("tools")
+    assert messages(welcome)[0] == messages(answer)[0]
+    assert "first conversation" in messages(welcome)[0]["content"]
+    assert "Spoken conversation" in messages(answer)[-1]["content"]
+    assert "Full tools hint" not in str(messages(answer))
+    assert home.json.get("tools")
+    assert "first conversation" not in messages(home)[0]["content"]
+
+
 def test_e5_reading_ahead_on_gemma_sends_the_system_text_its_turn_sends(
     model_server, db, ran
 ):
@@ -4347,7 +4371,20 @@ def test_e5_one_read_ahead_follows_a_summary_and_carries_it(model_server, db, ra
         *[by_purpose([reply("First."), reply("Second.")], [reply(DIGEST)] * 8)] * 16
     )
 
-    events = turn(db, "first", context=context)
+    before = []
+    events = list(
+        engine.run_turn(
+            THREAD,
+            "first",
+            surface="gui",
+            db_path=db,
+            settings=engine.Settings(context=context),
+            before_summary=lambda: before.append(
+                [c.purpose for c in model_server.chats]
+            ),
+        )
+    )
+    assert before == [["agent_step"]]
 
     purposes = [s.purpose for s in model_server.chats]
     assert purposes[0] == "agent_step" and purposes[-1] == "read_ahead"

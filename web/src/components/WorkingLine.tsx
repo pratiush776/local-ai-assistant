@@ -1,8 +1,4 @@
-/**
- * The amber dot, breathing, and one plain sentence naming the work (or none yet). While
- * Splash is at home it shows the work instead, and the dot is off (`splash-home` in
- * index.css).
- */
+/** Immediate feedback where the answer will appear, including before a tool starts. */
 export function WorkingLine({ sentence }: { sentence: string | null }) {
   return (
     <div

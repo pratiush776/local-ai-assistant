@@ -550,6 +550,110 @@
   .splash[data-state='working'] {
     scale: 1.1;
   }
+  /* Hands-free keeps the face near the latest words, including with an
+     island open. In quiet mode the label still gives every state. */
+  .voice-dock {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.75rem 0 0.25rem;
+  }
+  .voice-action {
+    display: grid;
+    width: var(--spacing-11);
+    height: var(--spacing-11);
+    place-items: center;
+    border-radius: 50%;
+    cursor: pointer;
+    background: var(--color-paper);
+    color: var(--color-ink-muted);
+    transition: scale var(--motion-press) var(--ease-out);
+  }
+  .voice-action:hover {
+    color: var(--color-ink);
+  }
+  .voice-action:active,
+  .voice-face:enabled:active {
+    scale: 0.94;
+  }
+  .voice-action.voice-stop {
+    color: var(--color-paper);
+    background: var(--color-ink);
+  }
+  .voice-face {
+    --splash-size: 3.875rem;
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: calc(var(--splash-size) + 1.5rem);
+    height: calc(var(--splash-size) + 0.5rem);
+    border-radius: 50%;
+    transition: scale var(--motion-press) var(--ease-out);
+    -webkit-tap-highlight-color: transparent;
+  }
+  .voice-face:enabled {
+    cursor: pointer;
+  }
+  .voice-face .splash-eyes {
+    gap: 0.6rem;
+  }
+  .voice-face .splash-eye {
+    width: 0.575rem;
+    height: 0.8125rem;
+  }
+  .voice-face::before {
+    content: '';
+    position: absolute;
+    width: var(--splash-size);
+    height: var(--splash-size);
+    border-radius: 50%;
+    border: 1px solid var(--color-amber);
+    scale: 1.13;
+    opacity: 0.45;
+  }
+  [data-voice-state='hearing'] .splash-edge,
+  [data-voice-state='speaking'] .splash-edge {
+    background: var(--color-amber);
+  }
+  [data-voice-state='thinking'] .voice-face::before,
+  [data-voice-state='finishing'] .voice-face::before {
+    opacity: 0;
+  }
+  @media (max-height: 32rem) {
+    .voice-dock {
+      padding-block: 0;
+      gap: 0;
+    }
+    .voice-face {
+      --splash-size: 2.875rem;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .voice-face::before {
+      animation: splash-ripple 2.4s ease-out infinite;
+    }
+    [data-voice-state='hearing'] .voice-face::before,
+    [data-voice-state='speaking'] .voice-face::before {
+      animation-duration: 1s;
+    }
+    [data-voice-state='hearing'] .splash-hop {
+      animation: splash-lean 1.2s ease-in-out infinite;
+    }
+    [data-voice-state='speaking'] .splash-hop {
+      animation: splash-talk 760ms ease-in-out infinite;
+    }
+    .voice-dock:is([data-voice-state='thinking'], [data-voice-state='finishing']) .voice-face::before {
+      animation: none;
+    }
+    .voice-dock:is([data-voice-state='thinking'], [data-voice-state='finishing']) .splash-hop {
+      animation: splash-hop 900ms linear infinite;
+    }
+    .voice-dock:is([data-voice-state='thinking'], [data-voice-state='finishing']) .splash-kicks i {
+      animation: splash-kick 900ms linear infinite;
+    }
+  }
+
   /* Splash and the island trade places in one frame, where they look the same. */
   .splash[data-away] {
     opacity: 0;
@@ -671,10 +775,6 @@
   .splash-kicks i:nth-child(4) {
     --kick-x: 1.75rem;
     --kick-y: -0.1875rem;
-  }
-  /* While Splash is at home it shows that work goes on: the conversation's own dot is off. */
-  .splash-home .working-dot {
-    display: none;
   }
 
   /*
@@ -1134,6 +1234,24 @@
       display: flex;
     }
   }
+}
+
+@keyframes splash-ripple {
+  0% { scale: 1; opacity: 0.55; }
+  85%, 100% { scale: 1.38; opacity: 0; }
+}
+
+@keyframes splash-lean {
+  0%, 100% { transform: rotate(-5deg); }
+  50% { transform: rotate(5deg) scale(1.05); }
+}
+
+@keyframes splash-talk {
+  0%, 100% { transform: scale(1); }
+  20% { transform: scale(0.94, 1.1); }
+  38% { transform: scale(1.05, 0.97); }
+  63% { transform: scale(0.97, 1.05); }
+  80% { transform: scale(1.02, 0.98); }
 }
 
 @keyframes splash-drift {

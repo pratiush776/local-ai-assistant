@@ -14,6 +14,8 @@ const ONSET_MS = 60
 /** Quiet kept after the last sound of the message. */
 export const TAIL_MS = 200
 const SPEAKER_TAIL_MS = 240
+/** Do not let a sustained noise hold an answer indefinitely. */
+const UNCONFIRMED_MS = 1300
 /** Sound is loud when it is over this, and over `LOUDER` times the room's own level. */
 const QUIETEST = 0.012
 const LOUDER = 3.5
@@ -124,6 +126,15 @@ function normalized(text: string): string {
   return text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 }
 
+// Only the whole utterance is classified. "Um, wait", "no", "stop" and
+// other short spoken corrections must still be able to interrupt.
+const NON_SPEECH = /^(?:(?:ahe+m+|u+h+|u+m+|e+r+m*|h+m+|m+m+|a+h+|cough(?:s|ing)?|sneez(?:e|es|ing)|throat clearing|clears throat|breathing|noise|silence|inaudible)(?: |$))+$/u
+const CORRECTION = /^(?:no|yes|stop|pause|wait|cancel|repeat|hold on|go on|go back)$/u
+
+function matchesPlayback(words: string, playback: string): boolean {
+  return !!words && !!playback && (' ' + normalized(playback) + ' ').includes(' ' + words + ' ')
+}
+
 /** The page owns one hands-free visit. It can follow the initial transition
  * into chat. Changing chats, cancellation and late API results cannot splice
  * one person's unfinished phrase into the next turn. */
@@ -142,6 +153,9 @@ export class HandsFreeSession {
   private handler?: Handler
   private blockedUntil = 0
   private playback = ''
+  private pausedAt?: number
+  private resumeTimer?: ReturnType<typeof setTimeout>
+  private expired = false
   private beginning?: number
   private interrupted?: number
   private partialAt?: number
@@ -197,15 +211,21 @@ export class HandsFreeSession {
     const voice = this.voice
     const device = this.device
     if (!voice || !device) return
-    // If output started in the middle of an utterance, preserve the input.
-    if (voice.playing && this.state === 'hearing' && !this.value.protected) this.interrupt()
+    // If output arrived in the middle of a phrase, hold it too. The device
+    // may lack echo cancellation, so do this before masking microphone input.
+    if (voice.playing && this.state === 'hearing' && !this.value.protected &&
+        this.pausedAt === undefined && !this.expired)
+      this.checkSpeech(this.value.partial)
     // No AEC guarantee on this route. Keep detector time aligned with silence
     // through playback and a short speaker tail. Tap-to-interrupt remains live.
-    if (voice.playing && (!this.streaming || device.settings?.echoCancellation !== true))
+    if (voice.playing && this.pausedAt === undefined &&
+        (!this.streaming || device.settings?.echoCancellation !== true))
       this.blockedUntil = performance.now() + SPEAKER_TAIL_MS
     const blocked = performance.now() < this.blockedUntil
     if (blocked !== this.value.protected) this.set(this.state, { ...this.value, protected: blocked })
-    if (blocked || (voice.playing && voice.echo(samples, device.rate))) samples = new Float32Array(samples.length)
+    const tail = this.pausedAt === undefined || performance.now() - this.pausedAt < SPEAKER_TAIL_MS
+    if (blocked || (tail && voice.playing && voice.echo(samples, device.rate)))
+      samples = new Float32Array(samples.length)
     if (this.wire) {
       this.initialBlocks?.push(samples)
       this.wire.feed(samples)
@@ -216,10 +236,49 @@ export class HandsFreeSession {
         if (this.legacyBytes > 9 * 1024 * 1024) return this.lost('failed')
       } else this.legacyBytes = 0
       if (clip) this.queueClip(clip)
+      else if (!this.legacy.hearing && !this.legacyPending) this.clearTurn()
       if (this.legacy) this.set(this.legacy.hearing ? 'hearing' : 'listening', {
         ...this.value, pending: this.legacyPending > 0,
       })
     }
+  }
+
+  /** Voice activity is provisional. Keep the playback cursor, the network
+   * stream and its queued packets until recognition has a usable final. */
+  private checkSpeech(partial: string): void {
+    const voice = this.voice
+    if (!voice?.playing) return
+    if (this.pausedAt === undefined) this.playback = voice.spokenWords()
+    const words = normalized(partial)
+    if (words && (NON_SPEECH.test(words) || (matchesPlayback(words, this.playback) && !CORRECTION.test(words)))) {
+      this.resume()
+      return
+    }
+    if (!words && this.expired) return
+    if (this.pausedAt === undefined) {
+      this.pausedAt = performance.now()
+      voice.pauseOutput(true)
+    }
+    if (!words) this.limitPause()
+    else {
+      clearTimeout(this.resumeTimer)
+      this.resumeTimer = undefined
+    }
+  }
+
+  private limitPause(): void {
+    if (this.resumeTimer !== undefined || this.pausedAt === undefined) return
+    this.resumeTimer = setTimeout(() => {
+      this.expired = true
+      this.resume()
+    }, UNCONFIRMED_MS)
+  }
+
+  private resume(): void {
+    clearTimeout(this.resumeTimer)
+    this.resumeTimer = undefined
+    if (this.pausedAt !== undefined) this.voice?.pauseOutput(false)
+    this.pausedAt = undefined
   }
 
   private result = (update: ListenResult): void => {
@@ -228,30 +287,39 @@ export class HandsFreeSession {
     this.initialBlocks = undefined
     const { candidate, hearing, partial, pending, final } = update
     const now = performance.now()
-    if (voice.playing && (candidate || hearing)) this.playback = voice.spokenWords()
-    voice.duck(!this.value.protected && candidate && !hearing)
+    if (voice.playing && candidate) this.playback = voice.spokenWords()
+    voice.duck(voice.playing && !this.value.protected && candidate && !hearing)
     if (candidate || hearing) this.beginning ??= now
     if (partial) this.partialAt ??= now
-    if (hearing && !this.value.protected && voice.current().speaking) this.interrupt()
+    if (hearing && !this.value.protected) this.checkSpeech(partial)
+    else if (pending) this.limitPause()
     this.set(hearing ? 'hearing' : 'listening', {
       partial, pending, protected: this.value.protected,
     })
-    if (final) {
-      // A second guard against retransmitting Splash when device AEC leaked a
-      // recognizable phrase. Limit this to words heard over actual playback.
-      const words = normalized(final.text)
-      const echo = words && this.playback && (' ' + normalized(this.playback) + ' ').includes(' ' + words + ' ')
-      const first = this.partialAt !== undefined && this.beginning !== undefined
-        ? Math.round(this.partialAt - this.beginning) : undefined
-      const interrupt = this.interrupted
+    if (final) this.accept(final)
+    else if (!hearing && !pending && !candidate) this.clearTurn()
+  }
+
+  private accept(final: VoiceFinal): void {
+    const words = normalized(final.text)
+    const echo = matchesPlayback(words, this.playback)
+    const speaking = this.voice?.current().speaking
+    const overlap = speaking || !!this.playback || this.pausedAt !== undefined
+    if (overlap && (final.error || !words || NON_SPEECH.test(words) || (echo && !CORRECTION.test(words)))) {
       this.clearTurn()
-      // A shared short word may be a genuine correction, including “no”.
-      // Ask for review instead of discarding or executing an ambiguous reply.
-      if (!echo || words.split(' ').length < 3) this.handler?.heard({
-        ...final, review: echo ? final.review ?? 'unclear' : final.review,
-        first_partial_ms: first, interrupt_ms: interrupt,
-      })
-    } else if (!hearing && !pending && !candidate) this.clearTurn()
+      return
+    }
+    if (speaking) this.interrupt()
+    const first = this.partialAt !== undefined && this.beginning !== undefined
+      ? Math.round(this.partialAt - this.beginning) : undefined
+    const interrupt = this.interrupted
+    this.clearTurn()
+    // A correction such as “no” can be genuine even if it was also spoken
+    // in the reply. Have the person review it before taking any action.
+    this.handler?.heard({
+      ...final, review: echo ? final.review ?? 'unclear' : final.review,
+      first_partial_ms: first, interrupt_ms: interrupt,
+    })
   }
 
   private queueClip(clip: Float32Array): void {
@@ -278,7 +346,7 @@ export class HandsFreeSession {
         this.stop()
         return
       }
-      this.handler?.heard({ ...result, review: null, error: result.text ? null : 'silence' })
+      this.accept({ ...result, review: null, error: result.text ? null : 'silence' })
     } catch {
       if (detector === this.legacy) this.lost('offline')
     } finally {
@@ -299,7 +367,7 @@ export class HandsFreeSession {
         (!this.streaming || this.device?.settings?.echoCancellation !== true))
       this.blockedUntil = start + SPEAKER_TAIL_MS
     this.voice.stopSpeaking()
-    this.interrupted = Math.round(performance.now() - (this.beginning ?? start))
+    this.interrupted = Math.round((this.pausedAt ?? start) - (this.beginning ?? start))
     this.set(this.state, { ...this.value, protected: start < this.blockedUntil })
     this.handler?.onBarge?.()
   }
@@ -338,6 +406,8 @@ export class HandsFreeSession {
   }
 
   private clearTurn(): void {
+    this.resume()
+    this.expired = false
     this.playback = ''
     this.beginning = this.partialAt = this.interrupted = undefined
   }

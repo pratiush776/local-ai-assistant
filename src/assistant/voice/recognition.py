@@ -54,6 +54,27 @@ def unfinished(text: str) -> bool:
     return text.endswith((",", "…", "...")) or bool(_ENDS_OPEN.search(text))
 
 
+_QUESTION = re.compile(
+    r"^(?:who|what|where|when|how|why|which|is|are|do|does|did|can you explain|tell me|name)\b",
+    re.IGNORECASE,
+)
+_COMMAND = re.compile(
+    r"\b(?:send|call|book|schedule|cancel|move|delete|add|save|edit|set|remind|change my|remember|forget)\b",
+    re.IGNORECASE,
+)
+
+
+def complete_question(text: str) -> bool:
+    """A short pause is enough for a complete question. Keep room for corrections."""
+    return bool(
+        text.endswith(("?", ".", "!"))
+        and len(text.split()) >= 3
+        and _QUESTION.match(text)
+        and not _COMMAND.search(text)
+        and not unfinished(text)
+    )
+
+
 def text_of(words: list[stt.Word]) -> str:
     return "".join(w.text for w in words).strip()
 

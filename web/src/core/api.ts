@@ -589,9 +589,9 @@ export function createApi(base: string, session?: PrivateSession) {
     },
 
     /**
-     * Sends a message, with the ids of the pictures uploaded for it (`attachments`); `speak`
-     * when it was spoken, so its answer is read aloud too; `screen`, what is on the screen:
-     * always sent, `null` when no app is open (the key left out is a surface with no screen).
+     * Send the message with any uploaded picture IDs. `speak` requests audio output.
+     * `voiceInput` tells Splash the user spoke, regardless of playback preferences.
+     * Send `screen` even when no app is open (null). Clients without a screen omit it.
      */
     send: (
       id: string,
@@ -600,7 +600,7 @@ export function createApi(base: string, session?: PrivateSession) {
       speak?: boolean,
       attachments: string[] = [],
       screen: MessageScreen | null = null,
-      intent?: PictureIntent,
+      options?: PictureIntent & { voiceInput?: boolean },
     ) =>
       fetch(url(`${thread(id)}/messages`), {
         method: 'POST',
@@ -609,8 +609,9 @@ export function createApi(base: string, session?: PrivateSession) {
           text,
           client_id: clientId,
           ...(speak ? { speak: true } : {}),
+          ...(options?.voiceInput === undefined ? {} : { voice_input: options.voiceInput }),
           ...(attachments.length > 0 ? { attachments } : {}),
-          ...(attachments.length > 0 && pictureIntent(intent)),
+          ...(attachments.length > 0 && pictureIntent(options)),
           screen,
         }),
       }),

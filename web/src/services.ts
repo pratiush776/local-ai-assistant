@@ -248,12 +248,12 @@ export function useReplyVoice(): (threadId: string, spoken: boolean) => SendOpti
   const { data: settings } = useQuery(settingsQuery(api))
   return (threadId, spoken) => {
     voice.sent()
-    if (!ability?.speak || !settings) return {}
-    const choice = settings.spoken_replies
-    if (!speaksReply(choice, spoken)) return {}
+    if (!ability?.speak || !settings || !speaksReply(settings.spoken_replies, spoken)) {
+      return spoken ? { voiceInput: true } : {}
+    }
     if (!spoken) voice.speakTyped(ability?.sample_rate ?? null)
     const lane = new VoiceLane()
-    return { speak: true, onEvent: voice.follow(threadId, lane), lane }
+    return { speak: true, voiceInput: spoken, onEvent: voice.follow(threadId, lane), lane }
   }
 }
 
@@ -390,7 +390,7 @@ export function useAwayFollower(): void {
       const foreground = voice.viewing(message.threadId) && !document.hidden
       if (foreground && message.speak && ability?.speak) voice.speakTyped(ability.sample_rate)
       const result = await live.send(message.threadId, message.text, base, {
-        ...(foreground && replyVoice(message.threadId, message.speak)),
+        ...(foreground ? replyVoice(message.threadId, message.speak) : { voiceInput: message.speak }),
         attachments: message.attachments,
         ...pictureIntent(message),
         screen: message.screen,

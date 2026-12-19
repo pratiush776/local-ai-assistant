@@ -24,20 +24,42 @@ _LAUGH = re.compile(
     r"\b[ ,.!–—-]*",
     re.IGNORECASE,
 )
+_DIRECT = r"^(?:hey,? )?(?:splash,? )?(?:(?:can|could|would|will) you )?(?:please )?"
 _EXPLICIT = re.compile(
-    r"^(?:hey,? )?(?:splash,? )?(?:(?:can|could|would|will) you )?(?:please )?"
-    r"(?:(?:give|show|let out|do|make|try|play) (?:me )?(?:your |a )?(?:best |little |big |soft )?"
+    _DIRECT
+    + r"(?:(?:give|show|let out|do|make|try|play) (?:me )?(?:your |a )?(?:best |little |big |soft )?"
     r"|(?:say|read|tell|answer|start|respond) .{0,100}?with (?:a )?(?:little )?|just )?"
     r"(laugh|chuckle|giggle|sigh|gasp|yawn|phew)\b"
     r"(?=\s*(?:[!?,.]|$|for me|out loud|please|a little|and |like |before |right now))",
     re.IGNORECASE,
 )
 _HUMOUR = re.compile(
-    r"\b(?:joke|pun|make me laugh|tell me something funny)\b", re.IGNORECASE
+    _DIRECT + r"(?:(?:make (?:me|us) laugh|tell (?:me|us) something funny|"
+    r"(?:tell|give|share|crack|say|make)(?: me| us)? "
+    r"(?:(?:a|an|another|your|one|\d+) (?:[\w-]+ ){0,3})?(?:joke|pun)s?)\b"
+    r"|(?:a |another )?(?:joke|pun)s?[!?.]*$)",
+    re.IGNORECASE,
+)
+_AMUSED = re.compile(
+    r"^(?:that(?:['’]s| is| was)|you(?:['’]re| are)) (?:so |really |too )?"
+    r"(?:funny|hilarious)\b|^you (?:crack me up|made me laugh)\b",
+    re.IGNORECASE,
+)
+_CELEBRATE = re.compile(
+    r"^(?:guess what[!?,. ]+|good news[!,:. ]+)?(?:i|we) (?:just |finally )?"
+    r"(?:won|graduated|did it|got (?:the job|promoted|accepted|engaged)|"
+    r"passed (?:the|my|our) (?:test|exam|interview))\b[!,. ]*$",
+    re.IGNORECASE,
+)
+_COMFORT = re.compile(
+    r"^(?:i['’]m|i am|i feel|i['’]ve been feeling) (?:very |so |really |a bit )?"
+    r"(?:anxious|stressed|overwhelmed|nervous|heartbroken|scared|sad|lonely)\b",
+    re.IGNORECASE,
 )
 _SENSITIVE = re.compile(
-    r"\b(?:don['’]?t|do not|never|no|stop|without|sad|funeral|died|death|grief|sick|sorry|"
-    r"depressed|depression|anxi\w+|hurts?|crisis|afraid|scared|serious|upset|lost|failed)\b",
+    r"\b(?:don['’]?t|do not|never|no|not|stop|without|sad|funeral|died|death|grief|sick|sorry|"
+    r"depressed|depression|anxi\w+|hurts?|crisis|afraid|scared|serious|upset|lost|failed|"
+    r"passed away|trauma|panic|suicid\w*|abuse|heartbroken|stressed|cancer|layoff|fired|pain)\b",
     re.IGNORECASE,
 )
 # Protect passive completions when a user asked for a change but the model
@@ -59,8 +81,8 @@ _ACK = re.compile(
     re.IGNORECASE,
 )
 _DELIVERY = re.compile(
-    r"^(?:hey,? )?(?:splash,? )?(?:(?:can|could|would|will) you )?(?:please )?"
-    r"(?:whisper\b|(?:sound|speak|say (?:it|this|that)|tell (?:it|this|that)|read (?:it|this|that)) "
+    _DIRECT
+    + r"(?:whisper\b|(?:sound|speak|say (?:it|this|that)|tell (?:it|this|that)|read (?:it|this|that)) "
     r"(?:(?:a little |more |in a |in an )?)(cheerful|excited|calm|dramatic|serious|warm|soft|quiet)"
     r"(?:ly| voice| tone)?\b)",
     re.IGNORECASE,
@@ -110,15 +132,30 @@ def caption(text: str) -> str:
     return _CUE.sub("", text).strip() or ("…" if text else "")
 
 
+def _amused(text: str) -> bool:
+    return bool(_AMUSED.match(text) or _LAUGH.match(text))
+
+
 def delivery(request: str, config: voice.TTSConfig) -> voice.TTSConfig:
-    """An explicit delivery request lasts for this answer alone."""
-    if not config.expressive:
+    """Give the default voice an inflection for this reply alone."""
+    if not config.expressive or config.voice == "pocket-alba":
         return config
-    if match := _DELIVERY.match(" ".join(request.split())):
+    request = " ".join(request.split())
+    if match := _DELIVERY.match(request):
         style = (match[1] or "whispering").lower()
         if style in {"soft", "quiet"}:
             style = "calm"
         return replace(config, style=style)
+    # Preserve a deliberately selected style. Infer tone only from the user's
+    # own words, never a quoted stage direction, document or tool result.
+    if config.style == "warm" and not _WRITE.search(request):
+        if _COMFORT.match(request):
+            return replace(config, style="calm")
+        if not _SENSITIVE.search(request):
+            if _CELEBRATE.match(request):
+                return replace(config, style="excited")
+            if _amused(request) or _HUMOUR.match(request):
+                return replace(config, style="cheerful")
     return config
 
 
@@ -129,9 +166,10 @@ class Narration:
         request = " ".join(request.strip().split())
         cue = _EXPLICIT.match(request) if expressive else None
         self.cue = cue[1].lower() if cue else None
-        self.playful = expressive and not _SENSITIVE.search(request)
-        self.joke = self.playful and bool(_HUMOUR.search(request))
         self.change = bool(_WRITE.search(request))
+        self.playful = expressive and not self.change and not _SENSITIVE.search(request)
+        self.joke = self.playful and bool(_HUMOUR.match(request))
+        self.amused = self.playful and not self.joke and _amused(request)
         self.said = 0
         self.last = ""
         self.suppressed = False
@@ -199,7 +237,7 @@ class Narration:
         if _SENSITIVE.search(sentence):
             self.playful = False
         if self.playful:
-            if self.said == 1 and _LAUGH.match(sentence):
+            if self.said == 1 and (self.amused or _LAUGH.match(sentence)):
                 self.playful = False
                 return ("<chuckle> " + _LAUGH.sub("", sentence)).strip()
             if self.joke and self.said >= 2 and sentence.endswith((".", "!")):
@@ -219,6 +257,14 @@ class Narration:
             if not line or self.last.casefold() == line.casefold():
                 return []
             return voice.sentences(line)
+        # A one-line joke has no second sentence for the usual punchline cue.
+        if (
+            self.joke
+            and self.playful
+            and self.said == 1
+            and self.last.endswith((".", "!"))
+        ):
+            return ["<chuckle>"]
         if self.said:
             return []
         if self.outcome == "failed":
