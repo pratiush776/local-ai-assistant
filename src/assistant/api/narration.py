@@ -136,6 +136,10 @@ def _amused(text: str) -> bool:
     return bool(_AMUSED.match(text) or _LAUGH.match(text))
 
 
+def asks_for_joke(request: str) -> bool:
+    return bool(_HUMOUR.match(" ".join(request.split())))
+
+
 def delivery(request: str, config: voice.TTSConfig) -> voice.TTSConfig:
     """Give the default voice an inflection for this reply alone."""
     if not config.expressive or config.voice == "pocket-alba":
@@ -154,7 +158,7 @@ def delivery(request: str, config: voice.TTSConfig) -> voice.TTSConfig:
         if not _SENSITIVE.search(request):
             if _CELEBRATE.match(request):
                 return replace(config, style="excited")
-            if _amused(request) or _HUMOUR.match(request):
+            if _amused(request) or asks_for_joke(request):
                 return replace(config, style="cheerful")
     return config
 
@@ -168,7 +172,7 @@ class Narration:
         self.cue = cue[1].lower() if cue else None
         self.change = bool(_WRITE.search(request))
         self.playful = expressive and not self.change and not _SENSITIVE.search(request)
-        self.joke = self.playful and bool(_HUMOUR.match(request))
+        self.joke = self.playful and asks_for_joke(request)
         self.amused = self.playful and not self.joke and _amused(request)
         self.said = 0
         self.last = ""

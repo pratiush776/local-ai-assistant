@@ -500,11 +500,10 @@ class Runs:
 
     def _options(self, run: Run) -> engine.Settings:
         options = self.turn_settings()
-        return (
-            replace(options, reply_hint=speech_instruction())
-            if run.voice_input
-            else options
-        )
+        if not run.voice_input:
+            return options
+        hint = speech_instruction(joke=narration.asks_for_joke(run.text))
+        return replace(options, reply_hint=hint)
 
     def answer(
         self,
