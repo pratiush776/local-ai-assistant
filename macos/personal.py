@@ -35,6 +35,26 @@ class WindowOnly:
         await self.app(scope, receive, send)
 
 
+def profile_keychain():
+    """Keep a new profile separate from other launchers and previous resets.
+
+    Preserve existing manually configured connections in their original Keychain.
+    Only a public identifier is stored next to the personal data.
+    """
+    from assistant.mcp import keychain, settings
+
+    marker = Path("data/.connections-profile")
+    if not marker.exists():
+        if settings.CONNECTIONS_PATH.exists():
+            return
+        with marker.open("x") as stream:
+            stream.write(secrets.token_hex(16))
+    identifier = marker.read_text()
+    if len(identifier) != 32 or not all(c in "0123456789abcdef" for c in identifier):
+        raise OSError("Invalid connection profile")
+    keychain.SERVICE = f"app.splash.personal.{identifier}"
+
+
 def serve():
     import uvicorn
 
@@ -54,6 +74,7 @@ def serve():
         say("settings-error")
         return 1
 
+    profile_keychain()
     token = secrets.token_hex(32)
     app = create_app(machine=settings, desktop=True)
     server = WindowServer(

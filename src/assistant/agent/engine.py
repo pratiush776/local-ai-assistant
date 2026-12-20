@@ -93,6 +93,7 @@ from assistant.agent import (
     day_proposal,
     draft_evidence,
     file_citation,
+    getting_started,
     honesty,
     introductions,
     minute_budget,
@@ -782,6 +783,7 @@ class _Turn:
     named_reply: bool = False
     profile: str = ""
     introduction: bool = False
+    explaining: bool = False
     follow_up: bool = False
     needs_step: bool = False
     mail_question: bool = False
@@ -865,6 +867,8 @@ class _Turn:
         hint = self.settings.reply_hint
         if hint and self.introduction:
             hint = introductions.SPOKEN
+        elif hint and self.explaining:
+            hint = "[Explain in everyday spoken language. Give a different concrete example now, with no introduction, technical jargon or formatting.]"
         return builder.build(
             entries,
             instructions=self.instructions,
@@ -1209,6 +1213,73 @@ def run_turn(
             conversations.get_thread(thread_id, db_path=db_path) if personal else None
         )
         meeting = bool(current and current.meeting)
+        guide = getting_started.snapshot(db_path, thread_id) if meeting else None
+        legacy = meeting and guide is None
+        news = None
+        if personal and not first_step and not attachments and not turn.today_selection:
+            previous_user, previous = introductions.previous_exchange(
+                db_path, thread_id, message.id
+            )
+            if meeting:
+                from assistant import owner
+
+                if owner.declines(text):
+                    return turn, _coded_answer(
+                        turn,
+                        "I’ll drop the unsaved notes and stop suggesting more here. You can change anything already saved in Knowledge → About me.",
+                    )
+                from assistant.today import together
+
+                at = clock.local_now()
+                pickup = together.response(
+                    text, previous, at, previous_user=previous_user
+                )
+                if pickup and not owner.declined(db_path, thread_id):
+                    if guide:
+                        # These explicit, dated suggestions remain separate from
+                        # profile review and still require their own approval.
+                        together.collect(
+                            db_path,
+                            thread_id,
+                            turn.turn_id,
+                            text,
+                            previous,
+                            at,
+                            previous_user=previous_user,
+                        )
+                    return turn, _coded_answer(turn, pickup)
+            if guide and guide["state"] == "active":
+                answer = getting_started.respond(
+                    db_path, thread_id, turn.turn_id, text, message.id
+                )
+                if answer:
+                    return turn, _coded_answer(turn, answer)
+            if getting_started.name_question(text):
+                with conversations.connect(db_path) as db:
+                    label = getting_started.desktop_name(db)
+                answer = (
+                    f"You asked me to call you {label}."
+                    if label
+                    else "I don’t know your name yet. What should I call you?"
+                )
+                return turn, _coded_answer(turn, answer)
+            if reliability.asking_source(text):
+                return turn, _coded_answer(
+                    turn, reliability.source_answer(turn.entries(), turn.turn_id)
+                )
+            news = reliability.headlines(text)
+            if isinstance(news, str):
+                return turn, _coded_answer(turn, news)
+            if news and (
+                "web_search" not in registry.names()
+                or (scope is not None and "web_search" not in scope)
+            ):
+                return turn, _coded_answer(
+                    turn,
+                    "I can’t check today’s headlines because web search isn’t available in this chat.",
+                )
+            if not news:
+                turn.explaining = introductions.explain(text, previous)
         if (
             not first_step
             and not attachments
@@ -1227,27 +1298,33 @@ def run_turn(
         )
         if recall and not chat_intent.chat_only(text):
             turn.profile = introductions.profile(db_path, text)
-        local = not first_step and (
-            (recall and bool(turn.profile))
-            or (
-                meeting
-                and not attachments
-                and not turn.today_selection
-                and introductions.social(text)
-            )
-            or chat_intent.chat_only(text)
-            or (today_enabled and chat_intent.greeting(text))
-            or (
-                not attachments
-                and chat_intent.next_step(text, turn.entries, turn.turn_id)
+        local = (
+            not news
+            and not first_step
+            and (
+                turn.explaining
+                or (recall and bool(turn.profile))
+                or (
+                    legacy
+                    and not attachments
+                    and not turn.today_selection
+                    and introductions.social(text)
+                )
+                or chat_intent.chat_only(text)
+                or (today_enabled and chat_intent.greeting(text))
+                or (
+                    not attachments
+                    and chat_intent.next_step(text, turn.entries, turn.turn_id)
+                )
             )
         )
-        if today_enabled and not local:
+        if today_enabled and not local and not news:
             turn.timing_question = today_timing.question(
                 text, turn.entries, turn.turn_id
             )
         revisit = (
             today_enabled
+            and not news
             and not local
             and (
                 turn.timing_question is not None
@@ -1259,12 +1336,16 @@ def run_turn(
             scope = ()
             core = (
                 introductions.INTRO
-                if meeting and not chat_intent.chat_only(text)
+                if legacy and not chat_intent.chat_only(text)
                 else chat_intent.CHAT_ONLY
             )
             if recall and turn.profile and not chat_intent.chat_only(text):
                 core = introductions.RECALL
+            if turn.explaining:
+                core = introductions.EXPLANATION
             turn.instructions = instructions_for(turn.model, core=core)
+        elif news:
+            scope = ("web_search",)
         elif revisit:
             scope = ("read_today",)
         elif not first_step and not attachments:
@@ -1298,27 +1379,11 @@ def run_turn(
             if not recall:
                 turn.profile = introductions.profile(db_path, text)
             turn.instructions = _personal_instructions(turn.instructions)
-            if meeting:
+            if legacy and not turn.explaining and not news:
                 turn.instructions += "\n" + introductions.REVIEW
                 if not attachments and not first_step and not turn.today_selection:
-                    from assistant import owner
-                    from assistant.today import together
-
-                    if owner.declines(text):
-                        return turn, _coded_answer(
-                            turn,
-                            "I’ll drop the unsaved notes and stop suggesting more here. You can change anything already saved in Knowledge → About me.",
-                        )
                     if owner.declined(db_path, thread_id):
                         turn.instructions += "\nThey opted out of note suggestions. Do not mention memory or ask personal questions."
-                    previous_user, previous = introductions.previous_exchange(
-                        db_path, thread_id, message.id
-                    )
-                    pickup = together.response(
-                        text, previous, clock.local_now(), previous_user=previous_user
-                    )
-                    if pickup:
-                        return turn, _coded_answer(turn, pickup)
                     if local:
                         turn.introduction = True
                         turn.follow_up = "?" in previous and "?" not in text
@@ -1338,6 +1403,9 @@ def run_turn(
         # launder a send in the same turn. Written once, before any tool runs, and read
         # back across an approval pause (even in another process).
         turn.note("trust_eligible", {"addresses": sorted(security.known_contacts())})
+        if news:
+            turn.instructions += "\nSummarize one or two timely stories using only the returned sources. Include why they matter and cite the links. Mention uncertain dates. Do not search again."
+            return turn, _advance(turn, planned=news)
         if revisit:
             return turn, _advance(turn, planned={"name": "read_today", "arguments": {}})
         if turn.spoken_list:
@@ -2842,6 +2910,7 @@ def _stream(
     buffered = (
         hold
         or turn.introduction
+        or turn.explaining
         or check_reminder
         or check_draft
         or check_search
@@ -2959,17 +3028,25 @@ def _stream(
         text = "" if cut_by else introductions.reviewed(text, turn.follow_up)
     calls = result.message.get("tool_calls", [])
     if (
-        turn.needs_step
+        (turn.needs_step or turn.explaining)
         and text
         and not revised
         and not calls
         and not cut_by
         and not request.tools
-        and introductions.incomplete(text)
+        and (
+            introductions.stall(text)
+            if turn.explaining
+            else introductions.incomplete(text)
+        )
     ):
         # One revision of an unshown acknowledgement. It is counted as a
         # model call, but only the delivered answer belongs in the chat.
-        turn.instructions += "\nGive a usable first step now. Use this structure in your own words: Start with ... Then ..."
+        turn.instructions += (
+            "\nStart with a concrete example and explain how it works now. Do not offer or announce an explanation."
+            if turn.explaining
+            else "\nGive a usable first step now. Use this structure in your own words: Start with ... Then ..."
+        )
         revised_request = turn.build(menu=False)
         if isinstance(revised_request, builder.Request):
             turn.unrecorded.append(

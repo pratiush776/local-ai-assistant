@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Outlet, useMatch } from 'react-router'
+import { Navigate, Outlet, useLocation, useMatch } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
 import { NEW_CHAT, openLook } from '../core/looks'
 import { chatTitle } from '../core/time'
@@ -41,6 +41,13 @@ export function Shell() {
 
 function RegularShell() {
   const drawer = useAppDrawer()
+  const profile = useDesktopProfile()
+  const location = useLocation()
+  // Resume only at launch. Today and Finish later must still open the dashboard.
+  const [initial] = useState(() => ({ key: location.key, thread: profile?.resume }))
+  if (initial.thread && initial.key === location.key && ['/', '/today'].includes(location.pathname)) {
+    return <Navigate replace to={`/c/${encodeURIComponent(initial.thread)}`} />
+  }
   return <DrawerContext value={drawer}><ShellLayout /></DrawerContext>
 }
 
@@ -53,7 +60,7 @@ function ShellLayout() {
   const pending = usePendingMessage(threadId)
   const profile = useDesktopProfile()
   const [revealed, reveal] = useState(false)
-  const hideDock = !!profile && !profile.onboarded && !threadId && !revealed
+  const hideDock = !!profile && !profile.onboarded && !profile.resume && !threadId && !revealed
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open' && !hideDock
   const { data: apps } = useQuery(appsQuery(api))
   useVoiceFollowsFeatures()

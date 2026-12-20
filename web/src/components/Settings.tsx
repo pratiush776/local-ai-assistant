@@ -5,6 +5,7 @@ import { Menu } from '@base-ui/react/menu'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useDesktopProfile } from './useDesktopProfile'
 import { ApiError, type VoiceAbility } from '../core/api'
 import { REFUSED_LINE } from '../core/apps'
 import {
@@ -14,6 +15,9 @@ import {
   clientGiven,
   clientRefusedLine,
   connectionLine,
+  desktopClient,
+  googleClient,
+  PERSONAL_GOOGLE_SETUP,
   SAME_ACCOUNT,
   takesAnotherClient,
 } from '../core/connections'
@@ -808,6 +812,7 @@ function PicturesSection() {
  * widened or signed out here.
  */
 function ConnectionsSection() {
+  const personal = useDesktopProfile() !== null
   const { api, live, looks } = useServices()
   const queryClient = useQueryClient()
   const connectionsRead = connectionsQuery(api)
@@ -816,12 +821,14 @@ function ConnectionsSection() {
 
   function put(connection: Connection) {
     queryClient.setQueryData<Connection[]>(connectionsRead.queryKey, (list) =>
-      list?.map((c) => (c.name === connection.name ? connection : c)),
+      list?.some((c) => c.name === connection.name)
+        ? list.map((c) => (c.name === connection.name ? connection : c))
+        : [...(list ?? []), connection],
     )
   }
 
   /** Keep the client typed for `name` and start its sign-in; the line to show when that failed. */
-  async function setUp(name: string, client: OAuthClient): Promise<string | null> {
+  async function setUp(name: string, client?: OAuthClient): Promise<string | null> {
     setFailed(null)
     try {
       put(await api.signIn(name, client))
@@ -846,17 +853,23 @@ function ConnectionsSection() {
 
   if (isError) return <Problem>Can't reach Splash on this Mac.</Problem>
   if (!connections) return null
-  if (connections.length === 0) {
+  // Offer setup without creating a provider or touching Keychain until the person opts in.
+  const rows: Connection[] = personal && connections.length === 0
+    ? [{ name: 'gmail', service: 'Gmail', state: 'needs_setup' }]
+    : connections
+  if (rows.length === 0) {
     return (
       <p className="text-row text-ink-muted">No accounts connected.</p>
     )
   }
   return (
     <div className="flex flex-col gap-4">
-      {connections.map((connection) => (
+      {rows.map((connection) => (
         <ConnectionRow
           key={connection.name}
           connection={connection}
+          desktopGmail={personal && connection.name === 'gmail'}
+          onSaved={connections.length === 0 ? () => setUp(connection.name) : undefined}
           onSignIn={() => void act(connection.name, api.signIn)}
           onSetUp={(client) => setUp(connection.name, client)}
           onAgain={() => void act(connection.name, api.signInAgain)}
@@ -880,6 +893,8 @@ function ConnectionsSection() {
  */
 export function ConnectionRow({
   connection,
+  desktopGmail = false,
+  onSaved,
   onSignIn,
   onSetUp,
   onAgain,
@@ -887,6 +902,8 @@ export function ConnectionRow({
   onSignOut,
 }: {
   connection: Connection
+  desktopGmail?: boolean
+  onSaved?: () => Promise<string | null>
   onSignIn: () => void
   onSetUp: (client: OAuthClient) => Promise<string | null>
   onAgain: () => void
@@ -930,6 +947,8 @@ export function ConnectionRow({
       {asking && (
         <ClientForm
           service={service}
+          desktopGmail={desktopGmail}
+          onSaved={onSaved}
           onSetUp={async (client) => {
             const line = await onSetUp(client)
             if (line === null) setReplacing(false)
@@ -967,10 +986,14 @@ export function ConnectionRow({
  */
 function ClientForm({
   service,
+  desktopGmail,
+  onSaved,
   onSetUp,
   onClose,
 }: {
   service: string
+  desktopGmail: boolean
+  onSaved?: () => Promise<string | null>
   onSetUp: (client: OAuthClient) => Promise<string | null>
   onClose?: () => void
 }) {
@@ -980,12 +1003,33 @@ function ClientForm({
   const [line, setLine] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
 
+  async function reuseSetup() {
+    if (!onSaved || sending) return
+    setSending(true)
+    setLine(await onSaved())
+    setSending(false)
+  }
+
+  async function importFile(file: File) {
+    setLine(null)
+    setSending(true)
+    const client = await desktopClient(file)
+    setSending(false)
+    setClientId(client?.client_id ?? '')
+    setClientSecret(client?.client_secret ?? '')
+    if (!client) setLine('Choose the JSON for a Google Desktop app, or paste your client details below.')
+  }
+
   async function send(event: FormEvent) {
     event.preventDefault()
     if (sending) return
     const client = clientGiven(clientId, clientSecret)
     if (client === null) {
       setLine(CLIENT_MISSING)
+      return
+    }
+    if (desktopGmail && !googleClient(client)) {
+      setLine('Use the Desktop client ID from Google. It ends in .apps.googleusercontent.com.')
       return
     }
     setClientId('')
@@ -1005,6 +1049,43 @@ function ClientForm({
       aria-describedby={`${ids}-from`}
       className="flex min-w-0 basis-full flex-col gap-3"
     >
+      {desktopGmail && (
+        <div className="flex flex-col items-start gap-2 text-meta leading-relaxed">
+          {onSaved && (
+            <div className="flex w-full flex-wrap items-center justify-between gap-1">
+              <span>Used Gmail with Splash on this Mac?</span>
+              <button type="button" disabled={sending} className={`${button} bg-tint text-ink`} onClick={() => void reuseSetup()}>
+                Use saved setup
+              </button>
+            </div>
+          )}
+          {line && <Problem>{line}</Problem>}
+          <p>
+            <a className="font-medium underline underline-offset-2" href={PERSONAL_GOOGLE_SETUP} rel="noreferrer">
+              Open Google setup
+            </a>{' '}
+            and create a Desktop app for Splash. Keep “Use this client for an AI-powered agent” selected.
+          </p>
+          <p>
+            Paste the two details below or{' '}
+            <label className="relative cursor-pointer font-medium underline underline-offset-2 focus-within:outline">
+              import Google’s JSON file
+              <input
+                type="file"
+                disabled={sending}
+                accept=".json,application/json"
+                aria-label="Import Google client JSON"
+                className="absolute inset-0 size-full cursor-pointer opacity-0"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0]
+                  event.currentTarget.value = ''
+                  if (file) void importFile(file)
+                }}
+              />
+            </label>.
+          </p>
+        </div>
+      )}
       <div className="flex flex-col gap-1.5">
         <label htmlFor={`${ids}-id`} className={labelled}>
           Client ID
@@ -1038,7 +1119,9 @@ function ClientForm({
         />
       </div>
       <p id={`${ids}-from`} className="text-meta text-ink-muted">
-        {CLIENT_FROM}
+        {desktopGmail
+          ? 'This Mac keeps the client in Keychain. Sign in with Google in your browser to let Splash read, organize and send mail.'
+          : CLIENT_FROM}
       </p>
       <div className="flex flex-wrap gap-2">
         <button type="submit" disabled={sending} className={`${button} bg-tint text-ink`}>
@@ -1050,7 +1133,7 @@ function ClientForm({
           </button>
         )}
       </div>
-      {line && <Problem>{line}</Problem>}
+      {!desktopGmail && line && <Problem>{line}</Problem>}
     </form>
   )
 }

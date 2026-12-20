@@ -164,6 +164,52 @@ test('hands-free follows the conversation screen until another tap turns it off'
   await expect(field).toBeVisible()
 })
 
+for (const hidden of [false, true]) {
+  test(hidden ? 'hiding a review cancels the mic restart' : 'correcting a spoken name resumes hands-free in the new chat', async ({ page }) => {
+    const phrases = [
+      { text: 'Uh.', ms: 8, review: null, error: null },
+      { text: 'Mm.', ms: 7, review: null, error: null },
+      { text: 'My name is Rain', suggestion: 'My name is Ray', ms: 11, review: 'name', error: null },
+    ]
+    await page.route('**/v0/voice/listen/**', route => {
+      const req = route.request()
+      if (req.method() === 'DELETE') return route.fulfill({ status: 204 })
+      const final = phrases.shift() ?? null
+      return route.fulfill({ json: { candidate: false, hearing: false, partial: '', pending: false, final } })
+    })
+    await phone(page, false, true)
+    const sent: unknown[] = []
+    page.on('request', req => {
+      if (req.method() === 'POST' && req.url().endsWith('/messages')) sent.push(req.postDataJSON())
+    })
+    await mic(page).tap()
+    await expect(page.getByLabel('Did I hear the name right?')).toHaveValue('My name is Rain')
+    await expect.poll(() => tracks(page)).toEqual(['ended'])
+    const notice = page.getByText('Mic paused. Send to resume hands-free.')
+    await expect(notice).toBeVisible()
+    if (hidden) {
+      await page.evaluate(() => window.dispatchEvent(new Event('splash-window-hidden')))
+      await expect(notice).toBeHidden()
+    }
+    await page.getByRole('button', { name: 'Use “Ray”' }).tap()
+    expect(sent).toEqual([])
+    await page.getByRole('button', { name: 'Send message' }).tap()
+    await expect(page).toHaveURL(/\/c\/[^/]+$/)
+    await expect.poll(() => sent.length).toBe(1)
+    expect(sent[0]).toMatchObject({ text: 'My name is Ray', voice_input: true, speak: true })
+    if (!hidden) {
+      await expect(free(page)).toBeVisible()
+      await expect(page.getByLabel('Message Splash')).toBeHidden()
+      await expect.poll(() => tracks(page)).toEqual(['ended', 'live'])
+      await expect(page.getByTestId('voice-session')).toHaveAttribute('data-voice-state', 'listening', { timeout: 15000 })
+      await free(page).tap()
+    }
+    await expect(page.getByLabel('Message Splash')).toBeVisible()
+    await expect.poll(() => tracks(page)).toEqual(hidden ? ['ended'] : ['ended', 'ended'])
+    expect(sent).toHaveLength(1)
+  })
+}
+
 test('a spoken touch hold submits just one clip and stops listening', async ({ page }) => {
   let clips = 0
   await page.route('**/v0/voice/transcribe', async (route) => {

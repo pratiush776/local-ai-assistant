@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures'
-import type { NoteChange, OwnerNote } from '../src/core/meeting'
+import type { DesktopProfile } from '../src/core/api'
+import type { Draft, IntroField, NoteChange, OwnerNote, Reflection, ReviewTime } from '../src/core/meeting'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const field = (page: Page) => page.getByLabel('Message Splash')
@@ -25,7 +26,7 @@ async function personalMac(page: Page, name?: string) {
   const chats = new Set<string>()
   const notes: OwnerNote[] = []
   let waiting = true
-  let profile = { name: name ?? '', onboarded: name !== undefined }
+  let profile: DesktopProfile = { name: name ?? '', onboarded: name !== undefined }
   await page.route('**/v0/profile', route => {
     const request = route.request()
     if (request.method() === 'PUT') {
@@ -44,6 +45,7 @@ async function personalMac(page: Page, name?: string) {
   })
   await page.route('**/v0/meeting', async route => {
     expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toEqual({ guided: true })
     const json = await (await page.request.post('/v0/threads')).json()
     chats.add(json.thread_id)
     profile.onboarded = true
@@ -91,13 +93,15 @@ async function personalMac(page: Page, name?: string) {
     }
     return route.fulfill({ json: {} })
   })
-  return { writes, actions, chats, notes }
+  return { writes, actions, chats, notes, profile }
 }
 
 test('a first conversation uses the composer, keeps a draft on skip and never repeats after relaunch', async ({ page }, info) => {
   const { writes, chats } = await personalMac(page)
   await page.goto('/today')
   await expect(greeting(page, 'Hi, I’m Splash.')).toBeVisible()
+  await expect(page.getByText('What should I call you?', { exact: true })).toBeVisible()
+  await expect(page.getByText('This chat stays on your Mac. You’ll choose what I remember.')).toBeVisible()
   await expect(field(page)).toBeFocused()
   await expect(button(page, 'Chats')).toBeVisible()
   await expect(page.getByLabel('Preferred name')).toHaveCount(0)
@@ -191,6 +195,7 @@ test('existing profile can opt in from Knowledge, update General and start an in
   await expect(greeting(page, 'Good morning, Luz.')).toBeVisible()
   await button(page, 'Get to know me').click()
   await expect(greeting(page, 'Let’s get to know each other.')).toBeVisible()
+  await expect(page.getByText('Hi Luz. What’s taking up most of your time lately?')).toBeVisible()
   await button(page, 'Back to Today').click()
   await expect(greeting(page, 'Good morning, Luz.')).toBeVisible()
   expect(writes).toEqual([{ name: 'Luz' }])
@@ -261,4 +266,116 @@ test('ordinary pages skip desktop onboarding, note collection and About me', asy
   await expect(button(page, 'Spaces')).toBeVisible()
   await expect(button(page, 'About me')).toHaveCount(0)
   expect(reads).toEqual([])
+})
+
+/** A guided conversation on a fresh Mac. The regular fixtures above cover earlier, unguided chats. */
+async function guidedIntroduction(page: Page) {
+  const { profile, chats, actions, writes } = await personalMac(page)
+  const draft: Draft = {
+    state: 'active', revision: 3, next: 'preference', waiting: true,
+    notes: [
+      { kind: 'name', text: 'Jo', turn_id: 'first' },
+      { kind: 'project', text: 'Editing a short film', turn_id: 'first' },
+      { kind: 'routine', text: 'Editing in the morning', turn_id: 'first' },
+    ],
+  }
+  const finished: { revision: number; mode: ReviewTime; selected: IntroField[] }[] = []
+  const reviews: { mode: ReviewTime }[] = []
+  let reflection: Reflection = { mode: null, state: 'none', count: 0 }
+  await page.route('**/v0/meeting/*', route => {
+    const id = route.request().url().split('/').at(-1)!
+    expect(chats.has(id)).toBe(true)
+    if (!finished.length) profile.resume = id
+    const guide = finished.length ? { state: 'finished' } : draft
+    return route.fulfill({ json: { meeting: true, busy: false, notes: [], guide, reflection } })
+  })
+  await page.route('**/v0/meeting/*/finish', route => {
+    expect(route.request().method()).toBe('POST')
+    const choice = route.request().postDataJSON()
+    finished.push(choice)
+    delete profile.resume
+    profile.name = choice.selected.includes('name') ? 'Jo' : ''
+    reflection = { mode: choice.mode, state: choice.mode === 'skip' ? 'skipped' : 'queued', count: 0 }
+    return route.fulfill({ json: reflection })
+  })
+  await page.route('**/v0/meeting/*/review', route => {
+    expect(route.request().method()).toBe('POST')
+    const choice = route.request().postDataJSON()
+    reviews.push(choice)
+    reflection = { mode: choice.mode, state: choice.mode === 'skip' ? 'skipped' : 'queued', count: 0 }
+    return route.fulfill({ json: reflection })
+  })
+  await page.goto('/today')
+  await expect(page.getByText('What should I call you?', { exact: true })).toBeVisible()
+  await field(page).fill('I’m Jo. I’m editing a short film, usually in the morning.')
+  await field(page).press('Enter')
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  await firstAnswerFinished(page)
+  await expect(button(page, 'Review and finish')).toBeEnabled()
+  return {
+    chats, finished, reviews, actions, writes,
+    update(state: 'running' | 'ready') {
+      reflection = { mode: 'now', state, count: state === 'ready' ? 1 : 0 }
+    },
+  }
+}
+
+test('Finish later resumes the same introduction at launch and accepts a subset without extra learning', async ({ page }) => {
+  const { chats, finished, reviews, actions, writes } = await guidedIntroduction(page)
+  const thread = page.url()
+  await button(page, 'Finish later').click()
+  await expect(page).toHaveURL(/\/today$/)
+  await expect(page.getByRole('link', { name: 'Continue introduction' })).toBeVisible()
+  await page.reload()
+  await expect(page).toHaveURL(thread)
+  await page.goto('/')
+  await expect(page).toHaveURL(thread)
+  expect(chats.size).toBe(1)
+  await button(page, 'Review and finish').click()
+  const dialog = page.getByRole('dialog', { name: 'What should I remember?' })
+  await expect(dialog.getByRole('radio', { name: 'Skip review' })).toBeChecked()
+  await expect(dialog.getByRole('status')).toContainText('only the details')
+  await dialog.getByRole('checkbox', { name: /Your day/ }).uncheck()
+  expect(finished).toEqual([])
+  await button(page, 'Save and finish').click()
+  await expect(page.getByText('Introduction complete', { exact: true })).toBeVisible()
+  expect(finished).toEqual([{ revision: 3, mode: 'skip', selected: ['name', 'project'] }])
+  expect(reviews).toEqual([])
+  expect(actions).toEqual([])
+  expect(writes).toEqual([])
+  await button(page, 'Back to Today').click()
+  await expect(greeting(page, 'Good morning, Jo.')).toBeVisible()
+  await page.reload()
+  await expect(greeting(page, 'Good morning, Jo.')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Continue introduction' })).toHaveCount(0)
+})
+
+test('on a small screen overnight review can start now and reports progress without reopening', async ({ page }, info) => {
+  const { finished, reviews, update } = await guidedIntroduction(page)
+  await page.setViewportSize({ width: 375, height: 560 })
+  await button(page, 'Review and finish').click()
+  const dialog = page.getByRole('dialog', { name: 'What should I remember?' })
+  await expect(dialog).toBeInViewport()
+  await dialog.getByRole('checkbox', { name: /Your focus/ }).uncheck()
+  await dialog.getByText('Now', { exact: true }).click()
+  await expect(dialog.getByRole('status')).toContainText('keep chatting')
+  await dialog.getByText('Overnight', { exact: true }).click()
+  await expect(dialog.getByRole('radio', { name: 'Overnight' })).toBeChecked()
+  await expect(dialog.getByRole('status')).toContainText('3 am')
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await button(page, 'Save and finish').scrollIntoViewIfNeeded()
+  await expect(button(page, 'Save and finish')).toBeInViewport()
+  await page.screenshot({ path: info.outputPath('guided-review-mobile.png'), animations: 'disabled' })
+  await button(page, 'Save and finish').click()
+  await expect(page.getByText('Review scheduled for 3 am')).toBeVisible()
+  expect(finished).toEqual([{ revision: 3, mode: 'overnight', selected: ['name', 'routine'] }])
+  await button(page, 'Review now').click()
+  await expect(page.getByText('Review starts when idle')).toBeVisible()
+  expect(reviews).toEqual([{ mode: 'now' }])
+  update('running')
+  await expect(page.getByText('Looking for more details…')).toBeVisible({ timeout: 8_000 })
+  await expect(button(page, 'Cancel review')).toBeVisible()
+  update('ready')
+  await expect(button(page, 'Review 1 more')).toBeVisible({ timeout: 8_000 })
+  await expect(button(page, 'Cancel review')).toHaveCount(0)
 })

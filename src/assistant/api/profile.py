@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from assistant.agent import getting_started
 from assistant.today import daily
 from assistant.today.live import desktop_name
 
@@ -29,9 +30,9 @@ class ProfileChange(BaseModel):
         return value.strip()
 
 
-def _result(name: str | None) -> JSONResponse:
+def _result(name: str | None, **setup) -> JSONResponse:
     return JSONResponse(
-        {"name": name or "", "onboarded": name is not None},
+        {"name": name or "", "onboarded": name is not None and not setup, **setup},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -43,7 +44,7 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
             if not path.exists():
                 return _result(None)
             with daily.connect(path) as db:
-                return _result(desktop_name(db))
+                return _result(desktop_name(db), **getting_started.status(db))
         except (sqlite3.Error, OSError) as exc:
             raise HTTPException(503, "Couldn’t read your profile.") from exc
 
@@ -56,7 +57,14 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
                     # A repeated setup request (e.g. after a lost response) must
                     # never overwrite a later name or regrant revoked access.
                     if current is not None:
-                        return _result(current)
+                        pending = getting_started.status(db)
+                        if pending.get("welcome"):
+                            db.execute(
+                                "CREATE TABLE IF NOT EXISTS intro_skipped(id INTEGER PRIMARY KEY)"
+                            )
+                            db.execute("INSERT OR IGNORE INTO intro_skipped VALUES(1)")
+                            pending = {}
+                        return _result(current, **pending)
                     db.execute("""CREATE TABLE IF NOT EXISTS desktop_profile(
                         id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL)""")
                     db.execute("INSERT INTO desktop_profile VALUES(1,?)", (body.name,))
@@ -68,6 +76,6 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
                     db.execute(
                         "UPDATE desktop_profile SET name=? WHERE id=1", (body.name,)
                     )
-            return _result(body.name)
+                return _result(body.name, **getting_started.status(db))
         except (sqlite3.Error, OSError) as exc:
             raise HTTPException(503, "Couldn’t save your profile.") from exc

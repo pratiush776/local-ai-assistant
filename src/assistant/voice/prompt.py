@@ -6,16 +6,22 @@ requests. Vocal cues belong to the renderer and never enter model history.
 
 _SPEECH_INSTRUCTION = (
     "[Use your tools exactly as you would for a typed message. "
-    "Voice conversation: answer directly in one short sentence, under 25 words. "
-    "Then stop and let me respond. No preamble, markdown or stage directions. "
-    "For multi-part or detailed requests, give the full detail and format requested.]"
+    "Respond to what I just said in natural spoken language. Keep simple replies brief. "
+    "Stay on my current topic. Only explain when asked. "
+    "For multi-part or detailed requests, give the full detail and format requested. "
+    "Otherwise skip preambles, markdown and stage directions.]"
 )
 
 
-def speech_instruction(*, joke: bool = False) -> str:
+def speech_instruction(*, joke: bool = False, reaction: bool = False) -> str:
     """Voice style is independent of the speaker or its expression settings."""
+    if reaction:
+        return (
+            "[This is a social moment. Respond only to my latest words in one short, "
+            "natural sentence. No advice, examples, or return to the previous topic.]"
+        )
     if joke:
-        # The ordinary one-sentence default can strand the setup on its own.
+        # A short answer should still include both the setup and the payoff.
         return (
             "[Use your tools exactly as you would for a typed message. "
             "Tell the complete joke, including the punchline. Speak naturally, "

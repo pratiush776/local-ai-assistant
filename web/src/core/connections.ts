@@ -40,6 +40,27 @@ export function clientGiven(clientId: string, clientSecret: string): OAuthClient
   return client.client_id && client.client_secret ? client : null
 }
 
+/** Google's personal setup, preselecting a Desktop client for an AI agent. */
+export const PERSONAL_GOOGLE_SETUP =
+  'https://console.cloud.google.com/auth/overview/personal?apis=ws%2Cwsmcp%2Ctasksmcp&clientType=desktop&isAgent=true'
+
+export function googleClient(client: OAuthClient): boolean {
+  return /^[0-9]+(?:-[a-zA-Z0-9_-]+)?\.apps\.googleusercontent\.com$/.test(client.client_id)
+}
+
+/** Read only the two client fields. Never import URLs, tokens or web/service account keys. */
+export async function desktopClient(file: File): Promise<OAuthClient | null> {
+  if (file.size > 64 * 1024) return null
+  try {
+    const value = JSON.parse(await file.text())?.installed
+    if (typeof value?.client_id !== 'string' || typeof value.client_secret !== 'string') return null
+    const client = clientGiven(value.client_id, value.client_secret)
+    return client && googleClient(client) ? client : null
+  } catch {
+    return null
+  }
+}
+
 /** Said under the client's form when a value is missing (`400 client` too). */
 export const CLIENT_MISSING = 'Enter both the Client ID and the Client secret.'
 
@@ -47,6 +68,8 @@ export const CLIENT_MISSING = 'Enter both the Client ID and the Client secret.'
 export function clientRefusedLine(error: unknown): string {
   const word = error instanceof ApiError ? error.error : null
   if (word === 'client') return CLIENT_MISSING
+  if (word === 'no_saved_client') return 'No previous Gmail setup found on this Mac. Start with Google below.'
+  if (word === 'setup') return "Splash couldn't save Gmail settings on this Mac. Check your profile and try again."
   if (word === 'busy') return REFUSED_LINE.busy
   if (word === 'keychain') return "The Keychain couldn't be used. Unlock it and try again."
   return "That didn't work. Try again."

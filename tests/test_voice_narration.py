@@ -6,6 +6,7 @@ import time
 import numpy as np
 import pytest
 
+from assistant.api.narration import performance
 from assistant.api.speech import Speech
 from assistant.voice import pocket, tts
 
@@ -40,6 +41,100 @@ def test_direct_requests_for_an_expression_get_one_local_cue(question, cue):
     text = "That was a good one. You got me."
     items = render(map(delta, text), request=question)
     assert items == [f"<{cue}> That was a good one.", "You got me."]
+
+
+@pytest.mark.parametrize(
+    "question,cue",
+    [
+        ("Can you gasp?", "gasp"),
+        ("Please take a breath.", "breath"),
+        ("Can you take a deep breath?", "heavy breath"),
+        ("Please exhale.", "exhales"),
+        ("Clear your throat for me.", "throat-clearing"),
+        ("Can you sneeze?", "sneeze"),
+        ("Give me a little snicker.", "snicker"),
+        ("Can you groan?", "groan"),
+    ],
+)
+def test_gestures_reach_libra_as_one_supported_event(question, cue):
+    text = performance(question, tts.DEFAULT_TTS)
+    assert text and "<" not in text
+    assert f"<{cue}>" in tts.KNOWN_TAGS
+    delivery = {
+        "throat-clearing": "<cough>",
+        "gasp": "<gasp> Oh!",
+        "sneeze": "<sneeze> Achoo!",
+    }
+    assert render(map(delta, text), request=question) == [delivery.get(cue, f"<{cue}>")]
+
+
+def test_a_request_for_humour_isnt_a_request_to_play_a_sound():
+    question = "Can you make me laugh?"
+    assert performance(question, tts.DEFAULT_TTS) is None
+    assert render(
+        [delta("Why don't skeletons fight? They lack the guts.")], request=question
+    ) == ["Why don't skeletons fight?", "They lack the guts. <chuckle>"]
+
+
+@pytest.mark.parametrize(
+    "question,answer,cue",
+    [
+        ("I got the job!", "Congratulations!", "gasp"),
+        ("I’m so relieved!", "Me too.", "phew"),
+        ("Haha, you got me!", "You nearly had me.", "laugh"),
+        ("That cracked me up!", "I thought so too.", "chuckle"),
+    ],
+)
+def test_conversational_cues_keep_the_chosen_speaker_style_and_pace(
+    question, answer, cue
+):
+    config = tts.TTSConfig(voice="omar", style="calm", pace="fast")
+    speech = Speech(time.monotonic(), config, request=question)
+    for i, ch in enumerate(answer + " Tell me more."):
+        speech.hear(*delta(ch), i + 1)
+    speech.hear("done", {}, i + 2)
+    assert list(speech.speaker._queue) == [f"<{cue}> {answer}", "Tell me more."]
+    assert speech.speaker._config == config
+    assert render([delta(answer)], request=question, expressive=False) == [answer]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Haha, please don't laugh.",
+        "I got the job, but I'm upset.",
+        "My email says I got the job!",
+        "What's the word for <gasp>?",
+        "Haha, send a reminder to Pat.",
+        "My friend said to clear your throat.",
+    ],
+)
+def test_neither_context_nor_quoted_text_can_request_a_performance(question):
+    assert performance(question, tts.DEFAULT_TTS) is None
+    assert render([delta("I'm listening.")], request=question) == ["I'm listening."]
+
+
+def test_a_tool_or_a_sensitive_answer_cancels_even_a_strong_reaction():
+    answer = "Your message says <laugh> hello."
+    items = render(
+        [("tool_call", {"name": "list_mail"}), delta(answer)], request="I got the job!"
+    )
+    assert items == ["Your message says hello."]
+    assert render([delta("I'm sorry.")], request="Haha.") == ["I'm sorry."]
+
+
+def test_spontaneous_interjections_are_voiced_once_without_stage_directions():
+    for answer, event in [("Haha, good one.", "chuckle"), ("Phew, good one.", "phew")]:
+        assert render(map(delta, answer), request="I beat you by a point.") == [
+            f"<{event}> good one."
+        ]
+    assert render(
+        [delta("Why can't you trust stairs? They’re up to something.")],
+        request="Tell a joke.",
+    ) == ["Why can't you trust stairs?", "They’re up to something. <chuckle>"]
+    assert render([delta("I can't tell that joke.")], request="Tell a joke.") == [
+        "I can't tell that joke."
+    ]
 
 
 def test_one_automatic_chuckle_after_the_punchline():
@@ -85,7 +180,7 @@ def test_quoted_tags_never_control_the_speaker_or_leak_to_the_caption(monkeypatc
         return [item["text"] async for item in speech.read()]
 
     captions = asyncio.run(drain())
-    assert made == ["<laugh>", "You got me."]
+    assert made == ["<laugh> Ha ha!", "You got me."]
     assert all("<" not in item for item in captions)
 
 
@@ -216,6 +311,8 @@ def test_cancelling_a_continuation_drops_an_unheard_outcome():
         ("Can you sound excited?", "excited"),
         ("Please read this in a calm voice.", "calm"),
         ("They asked for a whisper.", "warm"),
+        ("Please read it in a wry voice.", "wry"),
+        ("Read this in a tender tone.", "tender"),
     ],
 )
 def test_explicit_delivery_is_per_turn(question, style):
@@ -250,7 +347,7 @@ def test_nina_varies_delivery_for_this_request_only(question, style):
 
 def test_one_line_humour_and_shared_laughter_get_a_cue_only_in_voice():
     line = "A pizza joke would be too cheesy."
-    assert render([delta(line)], request="Tell me a pun.") == [line, "<chuckle>"]
+    assert render([delta(line)], request="Tell me a pun.") == [line, "<chuckle> Heh!"]
     assert render([delta("I thought so too.")], request="That is hilarious!") == [
         "<chuckle> I thought so too."
     ]

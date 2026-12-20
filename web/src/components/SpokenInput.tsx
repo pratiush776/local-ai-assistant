@@ -6,10 +6,11 @@ import { CloseIcon, StopIcon } from './Icons'
 
 const action = 'min-h-11 cursor-pointer rounded-full px-3 text-meta font-medium text-ink hover:bg-tint disabled:cursor-default disabled:text-ink-muted'
 
-export function TranscriptReview({ result, pending, draft, disabled, onChange, onCancel, onSend }: {
+export function TranscriptReview({ result, pending, draft, resumes, disabled, onChange, onCancel, onSend }: {
   result: VoiceFinal
   pending: boolean
   draft: boolean
+  resumes?: boolean
   disabled: boolean
   onChange(text: string): void
   onCancel(): void
@@ -44,6 +45,7 @@ export function TranscriptReview({ result, pending, draft, disabled, onChange, o
         </button>
       )}
       <div className="flex flex-wrap items-center justify-end gap-1">
+        {resumes && <span className="me-auto text-chip text-ink-muted">Mic paused. Send to resume hands-free.</span>}
         <button type="button" className={action} onClick={onCancel}>Discard</button>
         <button type="button" disabled={disabled || !result.text.trim()} onClick={onSend}
           className="min-h-11 cursor-pointer rounded-full bg-ink px-4 text-meta font-medium text-paper disabled:cursor-default disabled:opacity-45">

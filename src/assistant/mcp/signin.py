@@ -24,7 +24,7 @@ import webbrowser
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx2
 from mcp import Client
@@ -47,7 +47,7 @@ from mcp.shared.auth import (
 from mcp.shared.auth_utils import calculate_token_expiry
 
 from assistant import mail_copy
-from assistant.mcp import keychain
+from assistant.mcp import keychain, settings
 from assistant.mcp.keychain import KeychainProblem
 from assistant.mcp.settings import Server
 
@@ -186,7 +186,9 @@ def provider(server: Server, *, interactive: bool) -> _Provider:
     closed with `provider.callback.close()`) and sends the browser to the sign-in page;
     the app's one never does, and fails with `NeedsSignIn` where a sign-in would be
     needed."""
-    return _Provider(server, _Callback(printed=True) if interactive else None)
+    return _Provider(
+        server, _Callback(printed=True, server=server) if interactive else None
+    )
 
 
 log = logging.getLogger(__name__)
@@ -260,12 +262,15 @@ class _Callback:
     terminal (`login`); the app's does not print it, where it would reach the app's
     output: Settings opens the page again."""
 
-    def __init__(self, *, printed: bool) -> None:
+    def __init__(self, *, printed: bool, server: Server | None = None) -> None:
         self._printed = printed
         self._socket = socket.socket()
         self._socket.bind(("127.0.0.1", 0))
         self._socket.listen()
-        self.uri = f"http://127.0.0.1:{self._socket.getsockname()[1]}/callback"
+        # Google Desktop clients use a bare loopback origin with an ephemeral
+        # port. Other providers retain their registered /callback path.
+        self._path = "/" if server and server.url == settings.GMAIL_URL else "/callback"
+        self.uri = f"http://127.0.0.1:{self._socket.getsockname()[1]}{self._path}"
         self.address: str | None = None  # the sign-in page, once sent there
         self._state: str | None = None
         self._guard = threading.Lock()
@@ -288,7 +293,14 @@ class _Callback:
     async def open(self, url: str) -> None:
         """Send the person's browser to the sign-in page `url` (and print it when
         `printed`, for when no browser opens)."""
-        self._state = _first(parse_qs(urlsplit(url).query), "state")
+        page = urlsplit(url)
+        query = parse_qs(page.query)
+        self._state = _first(query, "state")
+        if page.scheme == "https" and page.netloc == "accounts.google.com":
+            # Google uses access_type instead of the OIDC offline_access scope.
+            # Ask for a refresh token even when reconnecting a prior grant.
+            query.update(access_type=["offline"], prompt=["consent"])
+            url = page._replace(query=urlencode(query, doseq=True)).geturl()
         self.address = url
         if self._printed:
             print("Sign in in the browser. If it did not open, visit this address:")
@@ -297,7 +309,7 @@ class _Callback:
 
     async def wait(self) -> AuthorizationCodeResult:
         """The code the browser comes back with, at most `CALLBACK_SECONDS` from now.
-        Only `/callback` is answered; the listener closes after the one callback."""
+        Only the registered path is answered; the listener closes after the one callback."""
         loop = asyncio.get_running_loop()
         back = loop.create_future()
         with self._guard:
@@ -339,7 +351,7 @@ class _Callback:
         except (TimeoutError, ConnectionError):
             return
         target = urlsplit(line[1]) if len(line) == 3 else None
-        if line[:1] != ["GET"] or target is None or target.path != "/callback":
+        if line[:1] != ["GET"] or target is None or target.path != self._path:
             await _reply(writer, 404, "Not found.")
             return
         query = parse_qs(target.query)
@@ -360,17 +372,17 @@ class _Callback:
         )
 
     def _result(self, query: dict[str, list[str]]) -> AuthorizationCodeResult:
+        state = _first(query, "state")
+        if self._state is None or state != self._state:
+            raise SignInFailed(
+                "the browser came back from a sign-in this login did not start"
+            )
         error = _first(query, "error")
         if error is not None:
             if error == "access_denied":
                 raise SignInFailed("the sign-in was declined in the browser")
             said = re.sub(r"[^a-z_]", "", error)[:40]
             raise SignInFailed(f"the sign-in page answered with an error ({said})")
-        state = _first(query, "state")
-        if self._state is None or state != self._state:
-            raise SignInFailed(
-                "the browser came back from a sign-in this login did not start"
-            )
         return AuthorizationCodeResult(
             code=_first(query, "code"), state=state, iss=_first(query, "iss")
         )
@@ -394,6 +406,9 @@ async def _reply(writer: asyncio.StreamWriter, status: int, text: str) -> None:
     head = (
         f"HTTP/1.1 {status} {_STATUS[status]}\r\n"
         "Content-Type: text/html; charset=utf-8\r\n"
+        "Cache-Control: no-store\r\n"
+        "Referrer-Policy: no-referrer\r\n"
+        "Content-Security-Policy: default-src 'none'\r\n"
         f"Content-Length: {len(body)}\r\n"
         "Connection: close\r\n\r\n"
     )
@@ -530,7 +545,7 @@ class Round:
         self.changed = False  # the Keychain's item of the server was written
         self._lock = threading.Lock()  # the cancel, and the round's keeping its tokens
         self._stopped = threading.Event()
-        self._callback = _Callback(printed=False)
+        self._callback = _Callback(printed=False, server=server)
         self._storage = _RoundStorage(client, self._stopped)
 
     @property

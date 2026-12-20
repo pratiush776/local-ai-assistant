@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
+import { IntroControls } from '../components/IntroControls'
 import { NoteReceipt } from '../components/OwnerNotes'
 import { useDesktopProfile } from '../components/useDesktopProfile'
 import { useMeeting } from '../components/useNotes'
@@ -216,6 +217,10 @@ export function ConversationView({ threadId }: { threadId: string }) {
     // A stand-alone request gets a protected chat. Never carry the current
     // conversation, its attachments, or its open island into that chat.
     const start = !!profile && !introduction && !asking && !options?.attachments?.length && asksForMeeting(text)
+    if (start && profile?.resume) {
+      navigate(`/c/${encodeURIComponent(profile.resume)}`)
+      return true
+    }
     const target = start ? await createChat(api, queryClient, true) : threadId
     if (start) navigate(`/c/${encodeURIComponent(target)}`)
     // The message says what is on the screen as it is sent: the app open and its rows in sight.
@@ -388,7 +393,11 @@ export function ConversationView({ threadId }: { threadId: string }) {
 
       <div className="composer-dock">
         <div className="mx-auto w-full max-w-column">
-          {introduction && <div className="mb-1 flex flex-wrap items-center justify-center gap-4 text-meta text-ink-muted">
+          {introduction && meeting.data?.guide ? <IntroControls meeting={meeting.data} threadId={threadId}
+            busy={running || asking || saving || messagesWait.waits}
+            resume={() => void send('Continue setup')}
+            about={opener => openLook({ app: 'knowledge', list: { tab: ABOUT_TAB }, open: null }, opener)} />
+            : introduction && <div className="mb-1 flex flex-wrap items-center justify-center gap-4 text-meta text-ink-muted">
             {meeting.isError && <button type="button" className="min-h-9 cursor-pointer" onClick={() => void meeting.refetch()}>
               Couldn’t load notes. Try again
             </button>}

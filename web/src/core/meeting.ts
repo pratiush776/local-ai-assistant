@@ -28,7 +28,24 @@ export interface NoteChange {
   space_id?: string
 }
 
+export type IntroField = 'name' | 'project' | 'routine' | 'preference'
+export type ReviewTime = 'now' | 'overnight' | 'skip'
+export interface Draft {
+  state: 'active'
+  notes: { kind: IntroField; text: string; turn_id: string }[]
+  revision: number
+  next: IntroField | null
+  waiting: boolean
+}
+export interface Reflection {
+  mode: ReviewTime | null
+  state: 'none' | 'queued' | 'running' | 'ready' | 'skipped' | 'failed'
+  count: number
+}
+
 export interface Meeting {
+  guide?: Draft | { state: 'finished' | 'declined' }
+  reflection?: Reflection
   meeting: boolean
   busy: boolean
   notes: OwnerNote[]

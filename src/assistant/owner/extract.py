@@ -121,7 +121,7 @@ def _classify(passages: list[str]) -> list[str]:
             {
                 "role": "system",
                 "content": (
-                    "Choose useful About me notes from the user's own statements. Return one label per "
+                    "Choose useful About me notes from the user's own statements. Skip repeats, corrections that are unclear and superseded facts. Return one label per "
                     "passage in order. name = a clear self-introduction with a personal name. "
                     "interest = an enjoyment or hobby. routine = a recurring activity. "
                     "project = ongoing work or goal. preference = enduring response style. "
@@ -148,7 +148,7 @@ def _classify(passages: list[str]) -> list[str]:
         and all(label in kinds for label in labels)
     ):
         return labels
-    return ["skip"] * len(passages)
+    raise ValueError("Invalid note categories.")
 
 
 def _name(sentence: str) -> Proposal | None:
@@ -170,14 +170,14 @@ def _name(sentence: str) -> Proposal | None:
     return Proposal("name", value, sentence, direct)
 
 
-def batches(text: str, *, direct_only=False) -> Iterator[list[Proposal]]:
+def passages(text: str) -> tuple[list[Proposal], list[str]]:
     """Return complete first-person clauses, with separate deterministic commands.
 
     Negations, pasted material and requests not to retain information take
     priority over all positive matches in the same utterance.
     """
     if len(text) > 1400 or declines(text) or _SKIP.search(text) or _SECRET.search(text):
-        return
+        return [], []
     selected = []
     candidates = []
     for part in re.split(
@@ -230,14 +230,43 @@ def batches(text: str, *, direct_only=False) -> Iterator[list[Proposal]]:
             selected.append(Proposal(kind, fact, sentence, True))
         elif name or _PERSON.match(sentence):
             candidates.append(sentence)
+    return selected, candidates
+
+
+def classify(candidates: list[str]) -> list[Proposal]:
+    """Only notes supported by their source passages. No tool or memory writes."""
+    labels = _classify(candidates)
+    selected = []
+    for passage, kind in zip(candidates, labels, strict=True):
+        if kind == "skip":
+            continue
+        name = _name(passage)
+        if kind == "name":
+            if name:
+                selected.append(name)
+        elif _PERSON.match(passage):
+            if kind == "project" and re.search(
+                r"\b(?:every|on (?:weekends|weekdays)|usually)\b",
+                passage,
+                re.IGNORECASE,
+            ):
+                kind = "routine"
+            elif kind == "project" and re.match(
+                r"i(?:['’]m| am) an? \w+$", passage, re.IGNORECASE
+            ):
+                kind = "fact"
+            selected.append(Proposal(kind, passage, passage))
+    return selected
+
+
+def batches(text: str, *, direct_only=False) -> Iterator[list[Proposal]]:
+    selected, candidates = passages(text)
     # Make a command visible before any optional background inference.
     if selected:
         yield selected[:6]
     if candidates and not direct_only:
-        selected = []
-        candidates = candidates[:6]
         try:
-            labels = _classify(candidates)
+            selected = classify(candidates[:6])
         except (
             ValueError,
             httpx.HTTPError,
@@ -246,24 +275,5 @@ def batches(text: str, *, direct_only=False) -> Iterator[list[Proposal]]:
         ):
             # A preempted suggestion must not cancel an explicit request.
             return
-        for passage, kind in zip(candidates, labels, strict=True):
-            if kind == "skip":
-                continue
-            name = _name(passage)
-            if kind == "name":
-                if name:
-                    selected.append(name)
-            elif _PERSON.match(passage):
-                if kind == "project" and re.search(
-                    r"\b(?:every|on (?:weekends|weekdays)|usually)\b",
-                    passage,
-                    re.IGNORECASE,
-                ):
-                    kind = "routine"
-                elif kind == "project" and re.match(
-                    r"i(?:['’]m| am) an? \w+$", passage, re.IGNORECASE
-                ):
-                    kind = "fact"
-                selected.append(Proposal(kind, passage, passage))
         if selected:
             yield selected

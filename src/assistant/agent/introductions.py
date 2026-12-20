@@ -8,7 +8,7 @@ from pathlib import Path
 _TASK = re.compile(
     r"\b(?:remind|reminders?|calendar|agenda|schedule|meetings?|appointments?|"
     r"alarms?|timers?|availability|free time|what(?:’s|'s| is) on|what do i have|"
-    r"search|look up|browse|web|latest|news|weather|online|research|find|"
+    r"search|look up|browse|web|latest|news|headlines?|current events|weather|online|research|find|"
     r"write to|e-?mail|mail|inbox|messages?|send|contacts?|draft|"
     r"create|generate|draw|render|animate|make (?:a|an|me)|image|photo|pictures?|videos?|"
     r"compute|calculate|convert|files?|documents?|open|(?<!i )play|spaces?|knowledge|"
@@ -18,31 +18,140 @@ _TASK = re.compile(
 
 
 def social(text: str) -> bool:
+    from assistant.agent import reliability
+
     # In "I play music" the person is talking about a hobby. In "play
     # music" they may be asking for a tool. Do not collapse the two.
-    return not _TASK.search(text)
+    return not _TASK.search(text) and reliability.headlines(text) is None
 
 
 # The social introduction already enforces note review and has no tool menu.
-SPOKEN = "[Spoken conversation. Reply in one sentence under 15 words unless asked for detail. Focus on them.]"
+SPOKEN = (
+    "[Spoken conversation. Keep small talk brief. Answer their question fully "
+    "in plain words. If they ask for an explanation, give a concrete example now.]"
+)
 
 INTRO = """You're Splash, a personal assistant on this Mac. This is a first conversation. You've already said hello. Talk like a person, in plain words. Be curious about one specific detail they chose to share. Answer direct questions immediately. Never give a questionnaire, a pep talk or an unsolicited list. Do not repeat sensitive disclosures or pry. Speak about what you can do together. Never invent feelings, experiences, facts or shared history. No tools are available this turn."""
 
 REVIEW = """Keep the focus on the person. Leave note taking to the app. Never promise to remember, save or schedule anything. Only discuss notes when asked, and explain review in Knowledge → About me."""
 
 
+EXPLANATION = (
+    "Explain the point they asked about now. Resolve 'it' or 'the latter' from the "
+    "preceding exchange. Start with what it means in plain words. Walk through one "
+    "concrete example showing what changes, why, and the result. Use a fresh example "
+    "if the last answer didn't land. Make clear when an example is hypothetical. "
+    "Preserve the facts and qualifications in the source. Avoid invented quantities or analogies. No preamble, promises, offers or follow-up question."
+)
+
+
+def _words(text: str) -> str:
+    return " ".join(text.casefold().replace("’", "'").split()).strip(" .?!,")
+
+
+# A request to explain is different from assent to an action. Only accept a
+# bare "yes" when the adjacent assistant message actually offered to explain.
+_EXPLAIN = re.compile(
+    r"(?:(?:okay|ok|so|yeah|sure|no|well|sorry|but|wait)[,. ]+)*"
+    r"(?:(?:(?:can|could|would|will) you )?(?:please )?(?:explain|clarify|elaborate|"
+    r"break (?:it|this|that) down|give me (?:an?|another) (?:concrete )?example|"
+    r"go into (?:more )?detail)|what (?:do|did) you mean|what does that mean|"
+    r"i (?:still )?(?:don't|do not|didn't|did not) (?:really )?(?:understand|get (?:it|this|that))|"
+    r"i(?:'m| am) still (?:confused|lost)|that (?:still )?doesn't make sense)\b"
+)
+_AGREE = re.compile(
+    r"(?:(?:yes|yeah|yep|sure|ok|okay|please|absolutely|of course|please do|"
+    r"(?:let's |let us )?go ahead|let's do (?:it|that)|go on|do tell)(?:[,.! ]+|$)){1,5}"
+)
+_DETAIL = (
+    r"(?:explain|clarify|elaborate|rephrase|restate|simplify|break (?:(?:it|this|that) )?down|"
+    r"walk (?:you|us) through|go into (?:more )?detail|dive deeper|"
+    r"(?:give|show) you (?:a|an|another) (?:\w+ ){0,2}example)"
+)
+_OFFER = re.compile(
+    r"(?:(?:do you |would you )?(?:like|want) (?:me to )?|shall i |should i |"
+    r"would it help (?:if i |to )?)"
+    rf"(?:{_DETAIL}|(?:a|an|another) (?:\w+ ){{0,2}}(?:example|explanation|breakdown))\b"
+)
+_LATER = re.compile(
+    r"(?:let's|let me|i'll|i will|i can|we can|we'll) "
+    rf"(?:{_DETAIL}|start with (?:the )?(?:(?:core|main|basic|key) )?"
+    r"(?:goals?|ideas?|basics|bigger picture|details|fundamentals))\b"
+)
+_SUBSTANCE = re.compile(
+    r"\d|[;:]|\b(?:because|for example|imagine|suppose|say you|if you (?!like|want)|"
+    r"which|instead|so that)\b"
+)
+
+
+def _preface(answer: str) -> str:
+    return re.sub(
+        r"^(?:(?:yes|yeah|sure|ok|okay|of course|absolutely|certainly|no problem|"
+        r"good question|great question|all right)(?:[ ,.!—]+|$))+",
+        "",
+        _words(answer),
+    )
+
+
+def _promise(line: str) -> bool:
+    if len(line.split()) > 24 or re.search(r"[.!?]", line):
+        return False
+    if _OFFER.match(line):
+        return True
+    # A brief restatement with no mechanism or example is another repeat.
+    restatement = re.fullmatch(r"(?:i'll|let me) restate (?:it|that|this): (.+)", line)
+    if restatement:
+        return not _SUBSTANCE.search(restatement[1])
+    return bool(_LATER.match(line) and not _SUBSTANCE.search(line))
+
+
+def explain(text: str, previous_assistant_text: str) -> bool:
+    """Recognize requests for clarity, never grant an action through this route."""
+    words = _words(text)
+    if not social(words):
+        return False
+    if match := _EXPLAIN.match(words):
+        # A new subject may need fresh facts or tools. Reserve the tool-free
+        # explanation pass for references to an existing exchange.
+        rest = words[match.end() :].strip(" ,")
+        return bool(previous_assistant_text) and (
+            not rest
+            or bool(
+                re.fullmatch(
+                    r"(?:(?:by |about |on )?(?:it|that|this|them|the (?:first|second|former|latter)(?: one| part)?|your (?:point|answer))\b *)?"
+                    r"(?:(?:a little |a bit )?(?:further|more|again|in (?:more )?detail|in simpler (?:terms|words)|please) *)*",
+                    rest,
+                )
+            )
+        )
+    if not _AGREE.fullmatch(words):
+        return False
+    last = re.split(r"(?<=[.!?])\s+", previous_assistant_text.strip())[-1]
+    if re.search(
+        r"\b(?:book|buy|order|share|approve|confirm|post|publish|pay)\b",
+        last,
+        re.IGNORECASE,
+    ):
+        return False
+    return social(last) and _promise(_preface(last))
+
+
+def stall(answer: str) -> bool:
+    """For explanation turns only. Keep even a short, substantive answer."""
+    line = _preface(answer)
+    return not line or _promise(line)
+
+
 def guidance(previous: str) -> str:
     if "?" in previous:
         return (
-            "They answered you. If they're making something, show them exactly how to start. "
-            "Use two or three concrete actions. Start with a verb and use their actual details. "
-            "For a short film, describe the shots and cuts in order. Let a joke land. "
-            "If they just want to talk, respond to what they said. "
-            "Stop there. No evaluation or follow-up question."
+            "Respond to their answer in their own context. If they asked how to begin, "
+            "show the first step using their details. Leave room for them to speak. "
+            "Avoid appraising their answer or asking a series of questions."
         )
     return (
-        "Use a sentence or two. When they introduce themselves, ask about one thing they mentioned. If they’re stuck, ask one simple question about a detail "
-        "they love or remember. No multiple choices. Omit generic praise and offers to help."
+        "Follow their lead. Ask at most one natural question about something "
+        "they mentioned. Skip generic praise and offers to help."
     )
 
 

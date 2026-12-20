@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { mailNotice, type MailNotice } from '../core/connections'
 import { QUIET } from '../core/hand'
 import { connectionsQuery, gmailConnected, useServices } from '../services'
+import { useDesktopProfile } from './useDesktopProfile'
 import { openSettings } from './settingsDoor'
 
 /**
@@ -11,6 +12,7 @@ import { openSettings } from './settingsDoor'
  * connected (signed in here or in Settings), Mail's lists are read again.
  */
 export function MailConnect() {
+  const personal = useDesktopProfile() !== null
   const { api } = useServices()
   const queryClient = useQueryClient()
   const { data: connections } = useQuery(connectionsQuery(api))
@@ -18,14 +20,13 @@ export function MailConnect() {
   const state = gmail?.state
   const was = useRef(state)
   useEffect(() => {
-    if (state === 'connected' && was.current !== undefined && was.current !== 'connected') {
+    if (state === 'connected' && was.current !== 'connected') {
       void gmailConnected(queryClient)
     }
     was.current = state
   }, [state, queryClient])
-  const personal = typeof window !== 'undefined' && 'splashDesktop' in window && window.splashDesktop === true
   const notice = personal && connections && !gmail
-    ? { line: 'No inbox is connected. You can still write and save drafts on this Mac.', action: null }
+    ? { line: 'No inbox is connected. You can still write and save drafts on this Mac.', action: 'Connect Gmail' }
     : mailNotice(gmail)
   return <MailNoticeBlock notice={notice} onAction={() => openSettings('connections')} />
 }

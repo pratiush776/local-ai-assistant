@@ -21,7 +21,8 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from mcp.shared.auth_utils import calculate_token_expiry
 from pydantic import ValidationError
 
-SERVICE = "assistant-connections"
+DEFAULT_SERVICE = "assistant-connections"
+SERVICE = DEFAULT_SERVICE
 # A background token refresh must not overtake a sign-out or a new sign-in
 # between checking the saved item and replacing it in this process.
 _WRITING = threading.RLock()
@@ -48,8 +49,22 @@ def _problem(exc: KeyringError) -> KeychainProblem:
 
 def read(name: str) -> SignIn | None:
     """The item of the server `name`, or None when there is none."""
+    return _read(SERVICE, name)
+
+
+def previous_client(name: str) -> tuple[str, str] | None:
+    """A previous launcher's client, only at the user's request. Never reuse tokens."""
+    if SERVICE == DEFAULT_SERVICE:
+        return None
+    kept = _read(DEFAULT_SERVICE, name)
+    if kept and kept.client.client_id and kept.client.client_secret:
+        return kept.client.client_id, kept.client.client_secret
+    return None
+
+
+def _read(service: str, name: str) -> SignIn | None:
     try:
-        text = keyring.get_password(SERVICE, name)
+        text = keyring.get_password(service, name)
     except KeyringError as exc:
         raise _problem(exc) from None
     if text is None:

@@ -29,7 +29,8 @@ _EXPLICIT = re.compile(
     _DIRECT
     + r"(?:(?:give|show|let out|do|make|try|play) (?:me )?(?:your |a )?(?:best |little |big |soft )?"
     r"|(?:say|read|tell|answer|start|respond) .{0,100}?with (?:a )?(?:little )?|just )?"
-    r"(laugh|chuckle|giggle|sigh|gasp|yawn|phew)\b"
+    r"(laugh|chuckle|giggle|snicker|sigh|gasp|yawn|phew|cough|sneeze|groan|tsk|"
+    r"breathe|breath|take a (?:deep )?breath|exhale|clear your throat)\b"
     r"(?=\s*(?:[!?,.]|$|for me|out loud|please|a little|and |like |before |right now))",
     re.IGNORECASE,
 )
@@ -42,7 +43,7 @@ _HUMOUR = re.compile(
 )
 _AMUSED = re.compile(
     r"^(?:that(?:['’]s| is| was)|you(?:['’]re| are)) (?:so |really |too )?"
-    r"(?:funny|hilarious)\b|^you (?:crack me up|made me laugh)\b",
+    r"(?:funny|hilarious)\b|^(?:you|that) (?:crack(?:ed)? me up|made me laugh)\b",
     re.IGNORECASE,
 )
 _CELEBRATE = re.compile(
@@ -51,13 +52,22 @@ _CELEBRATE = re.compile(
     r"passed (?:the|my|our) (?:test|exam|interview))\b[!,. ]*$",
     re.IGNORECASE,
 )
+_RELIEF = re.compile(
+    r"^(?:phew[!,. ]+)?(?:(?:i['’]m|i am|we['’]re|we are) (?:so |really )?relieved"
+    r"|(?:what|that(?:['’]s| is| was)(?: such)?) a relief)[!,. ]*$",
+    re.IGNORECASE,
+)
 _COMFORT = re.compile(
     r"^(?:i['’]m|i am|i feel|i['’]ve been feeling) (?:very |so |really |a bit )?"
     r"(?:anxious|stressed|overwhelmed|nervous|heartbroken|scared|sad|lonely)\b",
     re.IGNORECASE,
 )
+_NEGATIVE = re.compile(
+    r"\b(?:don['’]?t|do not|never|no|not|stop|without)\b", re.IGNORECASE
+)
 _SENSITIVE = re.compile(
-    r"\b(?:don['’]?t|do not|never|no|not|stop|without|sad|funeral|died|death|grief|sick|sorry|"
+    r"^(?:i|we) (?:can['’]?t|cannot|won['’]?t|don['’]?t|will not|do not)\b|"
+    r"\b(?:sad|funeral|died|death|grief|sick|sorry|"
     r"depressed|depression|anxi\w+|hurts?|crisis|afraid|scared|serious|upset|lost|failed|"
     r"passed away|trauma|panic|suicid\w*|abuse|heartbroken|stressed|cancer|layoff|fired|pain)\b",
     re.IGNORECASE,
@@ -83,7 +93,8 @@ _ACK = re.compile(
 _DELIVERY = re.compile(
     _DIRECT
     + r"(?:whisper\b|(?:sound|speak|say (?:it|this|that)|tell (?:it|this|that)|read (?:it|this|that)) "
-    r"(?:(?:a little |more |in a |in an )?)(cheerful|excited|calm|dramatic|serious|warm|soft|quiet)"
+    r"(?:a little |more |in a |in an )?(cheerful|excited|calm|dramatic|serious|warm|soft|quiet|"
+    r"sad|frightened|wry|tender|whispering|documentary)"
     r"(?:ly| voice| tone)?\b)",
     re.IGNORECASE,
 )
@@ -103,23 +114,61 @@ _SOUND_CAPTION = {
     "yawn": "Yawn.",
     "gasp": "Gasp!",
     "phew": "Phew!",
+    "snicker": "Snicker.",
+    "breath": "A breath.",
+    "heavy breath": "A deep breath.",
+    "exhales": "An exhale.",
+    "throat-clearing": "Ahem.",
+    "cough": "Cough.",
+    "sneeze": "Achoo!",
+    "groan": "Groan.",
+    "tsk": "Tsk.",
 }
+# A bare event can make Libra complete a phrase or read a cue name.
+# Ground short gestures in a speakable interjection. Use a light cough for
+# throat clearing, which both tested voices pronounced as words.
+_SOLO = {
+    "laugh": "<laugh> Ha ha!",
+    "chuckle": "<chuckle> Heh!",
+    "giggle": "<giggle> He he!",
+    "gasp": "<gasp> Oh!",
+    "phew": "<phew> Phew!",
+    "yawn": "<yawn> Ahh.",
+    "throat-clearing": "<cough>",
+    "sneeze": "<sneeze> Achoo!",
+}
+_SOUND_ALIASES = {
+    "breathe": "breath",
+    "take a breath": "breath",
+    "take a deep breath": "heavy breath",
+    "exhale": "exhales",
+    "clear your throat": "throat-clearing",
+}
+
+
+def _requested_sound(text: str) -> tuple[str, str] | None:
+    """Resolve a spoken gesture and retain any further instructions."""
+    match = _EXPLICIT.match(text)
+    if not match or asks_for_joke(text):
+        return None
+    sound = match[1].lower()
+    return _SOUND_ALIASES.get(sound, sound), text[match.end() :].strip()
 
 
 def performance(request: str, config: voice.TTSConfig) -> str | None:
     """Answer a request for a vocal gesture locally and keep its caption in history."""
     text = " ".join(request.split())
-    match = _EXPLICIT.match(text)
-    if not match or not _CUE_ONLY_END.fullmatch(text[match.end() :].strip()):
+    sound = _requested_sound(text)
+    if not sound or not _CUE_ONLY_END.fullmatch(sound[1]):
         return None
     # A quoted phrase followed by 'with a laugh' is not a bare gesture.
-    if re.search(r"\bwith\b", match[0], re.IGNORECASE):
+    if re.search(r"\bwith\b", text, re.IGNORECASE):
         return None
     if config.voice == "pocket-alba":
         return "Choose Nina in Voice settings to hear expressions."
     if not config.expressive:
         return "Turn on Expressive voice in Voice settings to hear that."
-    return _SOUND_CAPTION[match[1].lower()]
+    return _SOUND_CAPTION[sound[0]]
 
 
 def _url(match: re.Match) -> str:
@@ -132,8 +181,35 @@ def caption(text: str) -> str:
     return _CUE.sub("", text).strip() or ("…" if text else "")
 
 
-def _amused(text: str) -> bool:
-    return bool(_AMUSED.match(text) or _LAUGH.match(text))
+def _reaction(text: str) -> str | None:
+    """Select one sound from the speaker's own words, never from a tool or a tag."""
+    if _CELEBRATE.match(text):
+        return "gasp"
+    if _RELIEF.match(text):
+        return "phew"
+    if _LAUGH.match(text):
+        return "laugh"
+    if _AMUSED.match(text):
+        return "chuckle"
+    return None
+
+
+def social_reaction(request: str) -> bool:
+    """Only a standalone reaction. A task after a laugh needs a full answer."""
+    text = " ".join(request.split())
+    return bool(
+        _RELIEF.fullmatch(text)
+        or _CELEBRATE.fullmatch(text)
+        or _AMUSED.fullmatch(text.rstrip("!."))
+        or (
+            _LAUGH.match(text)
+            and re.fullmatch(
+                r"(?:you got me|good one|so funny|that was funny)?[.!, ]*",
+                _LAUGH.sub("", text),
+                re.IGNORECASE,
+            )
+        )
+    )
 
 
 def asks_for_joke(request: str) -> bool:
@@ -155,10 +231,13 @@ def delivery(request: str, config: voice.TTSConfig) -> voice.TTSConfig:
     if config.style == "warm" and not _WRITE.search(request):
         if _COMFORT.match(request):
             return replace(config, style="calm")
-        if not _SENSITIVE.search(request):
-            if _CELEBRATE.match(request):
+        if not _SENSITIVE.search(request) and not _NEGATIVE.search(request):
+            reaction = _reaction(request)
+            if reaction == "gasp":
                 return replace(config, style="excited")
-            if _amused(request) or asks_for_joke(request):
+            if reaction == "phew":
+                return replace(config, style="calm")
+            if reaction in {"laugh", "chuckle"} or asks_for_joke(request):
                 return replace(config, style="cheerful")
     return config
 
@@ -168,12 +247,18 @@ class Narration:
 
     def __init__(self, request: str, expressive: bool):
         request = " ".join(request.strip().split())
-        cue = _EXPLICIT.match(request) if expressive else None
-        self.cue = cue[1].lower() if cue else None
         self.change = bool(_WRITE.search(request))
-        self.playful = expressive and not self.change and not _SENSITIVE.search(request)
+        self.playful = (
+            expressive
+            and bool(request)
+            and not self.change
+            and not _SENSITIVE.search(request)
+            and not _NEGATIVE.search(request)
+        )
+        sound = _requested_sound(request) if self.playful else None
+        self.cue = sound[0] if sound else None
         self.joke = self.playful and asks_for_joke(request)
-        self.amused = self.playful and not self.joke and _amused(request)
+        self.reaction = _reaction(request) if self.playful else None
         self.said = 0
         self.last = ""
         self.suppressed = False
@@ -235,15 +320,36 @@ class Narration:
             cue, self.cue = self.cue, None
             self.playful = False
             if sentence == _SOUND_CAPTION[cue]:
-                return f"<{cue}>"
+                return _SOLO.get(cue, f"<{cue}>")
+            if cue == "throat-clearing":
+                cue = "cough"
             sentence = _LAUGH.sub("", sentence)
             return f"<{cue}> {sentence}".strip()
-        if _SENSITIVE.search(sentence):
+        # A setup such as “Why don't skeletons …?” isn't an opt-out. Keep
+        # subject and refusal checks active even when a joke was requested.
+        if _SENSITIVE.search(sentence) or (
+            not self.joke and _NEGATIVE.search(sentence)
+        ):
             self.playful = False
         if self.playful:
-            if self.said == 1 and (self.amused or _LAUGH.match(sentence)):
+            # Preserve a natural spoken interjection even when the user's
+            # turn contained no cue. Only ordinary opening words qualify.
+            if self.said == 1 and not self.reaction:
+                if _LAUGH.match(sentence):
+                    self.reaction = "chuckle"
+                elif re.match(r"^phew[!,]", sentence, re.IGNORECASE):
+                    self.reaction = "phew"
+            if self.said == 1 and self.reaction:
                 self.playful = False
-                return ("<chuckle> " + _LAUGH.sub("", sentence)).strip()
+                if self.reaction in {"laugh", "chuckle"}:
+                    sentence = _LAUGH.sub("", sentence)
+                elif self.reaction == "phew":
+                    sentence = re.sub(
+                        r"^phew\b[!,. ]*", "", sentence, flags=re.IGNORECASE
+                    )
+                if not sentence:
+                    return _SOLO[self.reaction]
+                return f"<{self.reaction}> {sentence}"
             if self.joke and self.said >= 2 and sentence.endswith((".", "!")):
                 self.playful = False
                 return sentence + " <chuckle>"
@@ -268,7 +374,7 @@ class Narration:
             and self.said == 1
             and self.last.endswith((".", "!"))
         ):
-            return ["<chuckle>"]
+            return [_SOLO["chuckle"]]
         if self.said:
             return []
         if self.outcome == "failed":

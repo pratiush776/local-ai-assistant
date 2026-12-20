@@ -19,10 +19,19 @@ export function useMeeting(threadId: string | null, running = false) {
     enabled: !!threadId && !privateSession,
     gcTime: 0,
     retry: 1,
-    refetchInterval: query => running || query.state.data?.busy ? 1_000 : false,
+    refetchInterval: query => {
+      if (running || query.state.data?.busy) return 1_000
+      const review = query.state.data?.reflection
+      return review?.state === 'running' || (review?.state === 'queued' && review.mode === 'now') ? 2_000 : false
+    },
   })
   // Explicit requests can be committed after the reply finishes streaming.
   const notes = query.data?.notes
+  const state = query.data?.guide?.state
+  const ready = query.data?.reflection?.state === 'ready'
+  useEffect(() => {
+    if (state && !privateSession) void refreshOwner(client)
+  }, [state, ready, client, privateSession])
   useEffect(() => {
     if (threadId && !privateSession && notes?.some(n => n.state === 'saved')) void refreshOwner(client)
   }, [client, notes, threadId, privateSession])

@@ -5829,6 +5829,6 @@ def test_direct_gesture_uses_local_voice_and_keeps_clean_history(voiced, engines
     assert glued(events) == "Ha ha!"
     with speech_of(voiced, thread) as heard:
         list(parse(heard))
-    assert engines.synthesized == ["<laugh>"]
+    assert engines.synthesized == ["<laugh> Ha ha!"]
     idle(voiced, thread)
     assert text_of(read_thread(voiced, thread)["turns"][0]) == "Ha ha!"

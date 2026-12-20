@@ -12,8 +12,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from assistant import clock
-from assistant.agent import introductions
+from assistant.agent import getting_started, introductions
 from assistant.conversations import store
+from assistant.owner import reflection
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +25,23 @@ class Choice(BaseModel):
     revision: int
     text: str | None = Field(default=None, max_length=600)
     space_id: str | None = Field(default=None, max_length=160)
+
+
+class Start(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    guided: bool = False
+
+
+class Finish(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: int
+    selected: list[Literal["name", "project", "routine", "preference"]]
+    mode: Literal["now", "overnight", "skip"]
+
+
+class ReviewTime(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    mode: Literal["now", "overnight", "skip"]
 
 
 class Meeting:
@@ -61,6 +79,10 @@ class Meeting:
         if owner.declines(entry["body"]):
             owner.collect(self.path, thread_id, entry["turn_id"], entry["body"])
             together.discard_drafts(self.path, thread_id)
+            getting_started.finish(self.path, thread_id, "declined")
+            return
+        if getting_started.snapshot(self.path, thread_id):
+            # Guided answers are a draft until the review at the end.
             return
         with self.lock:
             if self.closed:
@@ -142,13 +164,16 @@ def _result(payload):
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
-def install(app: FastAPI, prefix: str, service: Meeting):
+def install(
+    app: FastAPI, prefix: str, service: Meeting, worker: reflection.Worker, live
+):
     path = service.path
 
     @app.post(f"{prefix}/meeting", status_code=201)
-    def start():
+    def start(body: Start | None = None):
+        guided = bool(body and body.guided)
         thread_id = store.create_thread(
-            title="Getting to know you", meeting=True, db_path=path
+            title="Getting to know you", meeting=True, db_path=path, guided=guided
         )
         return {"thread_id": thread_id}
 
@@ -163,13 +188,62 @@ def install(app: FastAPI, prefix: str, service: Meeting):
         with service.lock:
             busy = bool(service.pending[thread_id])
         notes = owner.review(path, thread_id) + together.review(path, thread_id)
-        return _result({"meeting": True, "busy": busy, "notes": notes})
+        result = {"meeting": True, "busy": busy, "notes": notes}
+        if guide := getting_started.snapshot(path, thread_id):
+            result.update(guide=guide, reflection=reflection.status(path, thread_id))
+        return _result(result)
+
+    @app.post(f"{prefix}/meeting/{{thread_id}}/finish")
+    def finish(thread_id: str, body: Finish):
+        from assistant import owner
+
+        if live.hold(thread_id, "saving") != "held":
+            raise HTTPException(409, "Wait for this reply to finish.")
+        try:
+            guide = getting_started.snapshot(path, thread_id)
+            if (
+                not guide
+                or guide["state"] != "active"
+                or guide["revision"] != body.revision
+            ):
+                raise HTTPException(409, "Check the latest answers before finishing.")
+            chosen = set(body.selected)
+            if not chosen.issubset({n["kind"] for n in guide["notes"]}):
+                raise HTTPException(422, "Check the selected notes.")
+            owner.save_intro(
+                path, thread_id, [n for n in guide["notes"] if n["kind"] in chosen]
+            )
+            excluded = {n["turn_id"] for n in guide["notes"] if n["kind"] not in chosen}
+            result = worker.choose(thread_id, body.mode, excluded_turns=excluded)
+            getting_started.finish(path, thread_id)
+            return _result(result)
+        except LookupError as exc:
+            raise HTTPException(
+                409, "The introduction changed. Review it again."
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(422, "Check the notes you selected.") from exc
+        finally:
+            live.release(thread_id, gone=False)
+
+    @app.post(f"{prefix}/meeting/{{thread_id}}/review")
+    def reschedule(thread_id: str, body: ReviewTime):
+        guide = getting_started.snapshot(path, thread_id)
+        if not guide or guide["state"] != "finished":
+            raise HTTPException(409, "This introduction isn’t available.")
+        try:
+            return _result(worker.choose(thread_id, body.mode))
+        except LookupError as exc:
+            raise HTTPException(409, "This introduction changed.") from exc
 
     @app.get(f"{prefix}/owner")
     def about():
         from assistant import owner
 
-        return _result({"notes": owner.saved(path)})
+        result = {"notes": owner.saved(path)}
+        if suggestions := reflection.suggestions(path):
+            result["suggestions"] = suggestions
+        return _result(result)
 
     @app.post(f"{prefix}/owner/{{note_id}}")
     def decide(note_id: str, choice: Choice):

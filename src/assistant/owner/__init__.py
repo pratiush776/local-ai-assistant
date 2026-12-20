@@ -11,7 +11,7 @@ from assistant.storage import empty_write_ahead_log
 from assistant.today import daily
 from assistant.today.live import desktop_name
 
-from . import extract, store
+from . import extract, reflection, store
 from .extract import declines as declines
 
 
@@ -52,6 +52,7 @@ def _items(path: Path, thread_id=None) -> list[dict]:
             row["undoable"] = bool(previous and previous[0] == row["revision"])
             notes.append(row)
         if thread_id is not None:
+            notes.extend(reflection._notes(db, thread_id))
             notes.extend(
                 dict(row)
                 for row in state.pending.values()
@@ -125,6 +126,7 @@ def collect(path: Path, thread_id: str, turn_id: str, text: str) -> None:
             return
         state = _sessions.setdefault(path, _Session())
         if declines(text):
+            reflection.erase(db, thread_id)
             # Retain only the opt-out, never the wording of a declined detail.
             db.execute(
                 "CREATE TABLE IF NOT EXISTS owner_declined(thread_id TEXT PRIMARY KEY)"
@@ -195,7 +197,7 @@ def collect(path: Path, thread_id: str, turn_id: str, text: str) -> None:
 
 
 def _wording(note: dict, body: dict):
-    text = body.get("text", note["text"])
+    text = body.get("text", note.get("text"))
     if (
         not isinstance(text, str)
         or not text.strip()
@@ -209,6 +211,60 @@ def _wording(note: dict, body: dict):
     return text.strip()
 
 
+def save_intro(path: Path, thread_id: str, notes: list[dict]) -> None:
+    """Commit one reviewed selection, sourcing each field from the same introduction."""
+    if not _personal(path):
+        raise LookupError("Introduction unavailable.")
+    if not notes:
+        return
+    with _lock, store.write(path) as db:
+        if _declined(db, thread_id):
+            raise LookupError("Note taking declined.")
+        known = {_key(n["text"]) for n in store.approved(db) if n["kind"] != "name"}
+        accepted = set()
+        for item in notes:
+            kind, turn = item.get("kind"), item.get("turn_id")
+            if (
+                not isinstance(kind, str)
+                or kind not in reflection.KINDS
+                or not turn
+                or not isinstance(turn, str)
+            ):
+                raise ValueError("Choose a valid introductory note.")
+            text = _wording(item, item)
+            passage = store.source(db, thread_id, turn)
+            if not passage or text not in passage["text"]:
+                raise LookupError("Note source changed.")
+            if declines(passage["text"]) or extract.sensitive(text):
+                raise ValueError("Choose a different detail.")
+            start = passage["text"].index(text)
+            reflection.exclude(db, thread_id, passage["id"], start, start + len(text))
+            key = _key(text)
+            accepted.add(key)
+            if kind == "name":
+                if desktop_name(db) == text:
+                    continue
+            elif (
+                key in known
+                or db.execute(
+                    "SELECT 1 FROM memories WHERE essence=?", (text,)
+                ).fetchone()
+            ):
+                continue
+            choice = extract.Proposal(kind, text, text)
+            note = _proposal(choice, thread_id, turn, passage["created_at"])
+            store.persist(db, note, text)
+            known.add(key)
+        state = _sessions.get(path)
+    if state:
+        with _lock:
+            state.pending = {
+                ident: row
+                for ident, row in state.pending.items()
+                if row["thread_id"] != thread_id or _key(row["text"]) not in accepted
+            }
+
+
 def act(path: Path, ident: str, body: dict) -> None:
     """Fail closed on stale revisions, including changes through ordinary Knowledge."""
     if not _personal(path):
@@ -217,6 +273,9 @@ def act(path: Path, ident: str, body: dict) -> None:
     if type(body.get("revision")) is not int:
         raise ValueError("Missing note revision.")
     with _lock:
+        if ident.startswith("review-"):
+            reflection.act(path, ident, body)
+            return
         state = _sessions.setdefault(path, _Session())
         draft = state.pending.get(ident)
         if draft:
@@ -269,6 +328,7 @@ def dropped(path: Path, thread_id: str) -> None:
             state.pending = {
                 k: v for k, v in state.pending.items() if v["thread_id"] != thread_id
             }
+        reflection.erase(db, thread_id)
         if store.exists(db, "owner_processed"):
             db.execute("DELETE FROM owner_processed WHERE thread_id=?", (thread_id,))
         if store.exists(db, "owner_declined"):

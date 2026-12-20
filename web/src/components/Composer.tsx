@@ -15,7 +15,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { PICTURE_TYPES, pictureIntent, preparePicture } from '../core/pictures'
 import { timingsLine } from '../core/stopwatch'
-import { handsFree } from '../core/handsfree'
+import { handsFree, idleFiller } from '../core/handsfree'
 import type { MicError, VoiceFinal } from '../core/capture'
 import { needsReview, recentNames } from '../core/spokenInput'
 import { HandsFreeDock, ListeningStrip, TranscriptReview } from './SpokenInput'
@@ -305,15 +305,13 @@ export function Composer({
       setNotice(final.error === 'failed' ? 'Couldn’t transcribe that. Try speaking again.' : MISSED)
       return
     }
-    if (mode !== 'approved' && needsReview(final, {
-      review: !settings || settings.review_voice, draft: keepDraft || saving || (mode === 'hold' && runningNow.current), pending: approvalPending,
-    })) {
-      handsFree.stop()
+    const busy = runningNow.current || sendingVoice.current || sending || saving
+    if (busy || (mode !== 'approved' && needsReview(final, {
+      review: !settings || settings.review_voice, draft: keepDraft, pending: approvalPending,
+    }))) {
+      if (mode === 'free' && !keepDraft && !approvalPending) handsFree.pauseForReview()
+      else handsFree.stop()
       voice.stopSpeaking()
-      setReview(final)
-      return
-    }
-    if (runningNow.current || sendingVoice.current || sending || saving) {
       setReview(final)
       return
     }
@@ -339,6 +337,7 @@ export function Composer({
 
   useLayoutEffect(() => handsFree.attach(
     final => setQueued(previous => {
+      if (idleFiller(final.text, approvalPending)) return previous
       if (!previous) return final
       // A following correction can arrive during the previous final pass. Keep
       // both, and ask for review instead of acting on an incomplete instruction.
@@ -358,9 +357,17 @@ export function Composer({
     if (!review || !review.text.trim() || running || saving || sending) return
     setReview(null)
     if (keepDraft || approvalPending) {
+      returnToTyping()
       setText(previous => [previous.trimEnd(), review.text.trim()].filter(Boolean).join(' '))
-      requestAnimationFrame(() => field.current?.focus())
-    } else void accept(review, 'approved')
+      return
+    }
+    // Reopen on this gesture, before a first message navigates to its chat.
+    // A hide, device change or exit during review already cancelled that visit.
+    if (handsFree.current() === 'review') {
+      if (listen && !document.hidden) void startHandsFree()
+      else handsFree.stop()
+    }
+    void accept(review, 'approved')
   }
 
   /** A click on the microphone: it stays open, and each pause sends what was said. */
@@ -585,7 +592,9 @@ export function Composer({
       >
         {review ? (
           <TranscriptReview result={review} pending={approvalPending} draft={keepDraft}
-            disabled={running || sending || saving} onCancel={() => setReview(null)}
+            resumes={free === 'review' && !!listen && !keepDraft && !approvalPending}
+            disabled={running || sending || saving}
+            onCancel={() => { setReview(null); returnToTyping() }}
             onChange={value => setReview({ ...review, text: value, review: null, suggestion: null })}
             onSend={sendReview} />
         ) : inHandsFree ? (

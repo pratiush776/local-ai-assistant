@@ -124,6 +124,12 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
       // queued delivery must never substitute a different item.
       const look = looks.get(NEW_CHAT)
       const requested = !!profile && !pictureChat.current && asksForMeeting(text)
+      if (requested && profile?.resume) {
+        const target = `/c/${encodeURIComponent(profile.resume)}`
+        transferMicTo.current = target
+        navigate(target)
+        return true
+      }
       const meeting = hello || requested
       const onScreen = requested || aboutMe(look) ? null : look === null ? context ?? null : screen.current?.() ??
         screenOf(look, queryClient.getQueryData(appsQuery(api).queryKey)?.find(app => app.app === look.app), [], [])

@@ -768,6 +768,7 @@ export function showLive(
  * question locked is free.
  */
 export function chatDeleted(queryClient: QueryClient, api: Api, looks: Looks, threadId: string): void {
+  void queryClient.invalidateQueries({ queryKey: ['desktop-profile'] })
   queryClient.removeQueries({ queryKey: ['meeting', threadId] })
   queryClient.removeQueries({ queryKey: threadQuery(api, threadId).queryKey })
   looks.set(threadId, null)

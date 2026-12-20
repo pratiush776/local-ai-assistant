@@ -15,6 +15,7 @@ import dataclasses
 import json
 import os
 import re
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,6 +26,7 @@ CONNECTIONS_PATH = Path(
     os.environ.get("ASSISTANT_CONNECTIONS", "data/connections.json")
 )
 DEFINITIONS_DIR = Path(__file__).with_name("definitions")
+GMAIL_URL = "https://gmailmcp.googleapis.com/mcp/v1"
 
 _ENTRY_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # A server's name is also a file name (its log) and a definition's name a file in
@@ -147,6 +149,28 @@ _LABELS = ("asks", "outside_text", "destroys", "trust_changing", "confirms")
 
 class _Fault(Exception):
     """A structural fault: the whole server is skipped. Its message is the sentence."""
+
+
+def install_personal_gmail() -> None:
+    """Publish just the provider, atomically. Never replace a user's settings.
+
+    Google's desktop download supplies only a client ID and secret to Keychain.
+    Neither those nor any URL from the download belongs in this file.
+    """
+    gmail = {
+        "definition": "gmail",
+        "url": GMAIL_URL,
+        "sign_in": {"scopes": ["https://www.googleapis.com/auth/gmail.modify"]},
+    }
+    with tempfile.NamedTemporaryFile(
+        mode="w", dir=CONNECTIONS_PATH.parent, delete=False
+    ) as temp:
+        try:
+            json.dump({"servers": {"gmail": gmail}}, temp)
+            temp.flush()
+            os.link(temp.name, CONNECTIONS_PATH)
+        finally:
+            os.unlink(temp.name)
 
 
 def load(path: Path | None = None) -> tuple[list[Server], list[str]]:

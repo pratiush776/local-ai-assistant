@@ -321,6 +321,58 @@ def _terms(text: str) -> str | None:
     return lookup["query"]
 
 
+_NEWS = re.compile(
+    r"(?:(?:ok(?:ay)?|so|hey splash|well|uh|um)[, ]+)*"
+    r"(?:(?:is there )?anything (?:new|interesting|happening|exciting)|what(?:['’]s| is) (?:new|happening|going on)|(?:any|the latest) (?:news|updates|headlines))"
+    r"(?: today| right now)? (?:in|with|from) (?:the )?"
+    r"(tech(?:nology)?|ai|science|business|sports|gaming|space)(?: world| news)?(?: today| right now)?[?!.]*",
+    re.IGNORECASE,
+)
+
+
+def headlines(text: str) -> str | dict | None:
+    """Route unambiguous public requests. Never forward the conversation."""
+    match = _NEWS.fullmatch(" ".join(text.split()))
+    if match:
+        return _public_search(match[1].lower() + " news today")
+    return None
+
+
+def asking_source(text: str) -> bool:
+    return bool(
+        re.fullmatch(
+            r"(?:(?:so|okay|wait|and)[, ]+)*(?:how (?:how )?did you (?:find (?:that|this) out|know (?:that|this))|where did you (?:find|get|read) (?:this|that)(?: from)?|what(?:['’]s| is| was) your source)[?!. ]*",
+            text.strip(),
+            re.IGNORECASE,
+        )
+    )
+
+
+def source_answer(entries: Sequence[Entry], current: str) -> str:
+    """Only attribute lookups performed for the immediately preceding answer."""
+    prior = next(
+        (
+            e.turn_id
+            for e in reversed(entries)
+            if e.turn_id != current and e.kind == "user"
+        ),
+        None,
+    )
+    labels = {
+        "web_search": "web search",
+        "web_fetch": "a web page",
+        "read_today": "Today",
+    }
+    tools = dict.fromkeys(
+        labels.get(e.payload["tool_name"], e.payload["tool_name"].replace("_", " "))
+        for e in entries
+        if prior and e.turn_id == prior and e.kind == "tool" and _ran(e.payload)
+    )
+    if not tools:
+        return "I didn’t look up a source for my last reply. Treat it as unverified."
+    return "For my last reply I used " + " and ".join(tools) + "."
+
+
 def search_only(text: str) -> bool:
     """Hold any proposed result narration until we have actual sources."""
     text = " ".join(text.split()).rstrip(".!?")
@@ -357,6 +409,12 @@ def search_answer(own: Sequence[Entry], pieces: Sequence[dict]) -> str | None:
     text = " ".join(user["text"].split()).rstrip(".!?")
     results = [e.payload for e in own if e.kind == "tool"]
     names = [result["tool_name"] for result in results]
+    if headlines(text) and names == ["web_search"]:
+        if issue := _search_status(results[-1]):
+            return issue
+        if not any(p.get("kind") == "web" and p.get("url") for p in pieces):
+            return "I couldn’t verify any headlines from that search."
+        return None
     if close := _CLOSE.fullmatch(text):
         if (
             names != ["screen", "web_search"]
@@ -391,6 +449,16 @@ def web_pause(own: Sequence[Entry], name: str, args: dict) -> str | None:
     user = next((e.payload for e in own if e.kind == "user"), None)
     if not user:
         return None
+    if planned := headlines(user["text"]):
+        if isinstance(planned, str):
+            return planned
+        if (
+            name == planned["name"]
+            and args == planned["arguments"]
+            and not any(e.kind == "tool" for e in own)
+        ):
+            return None
+        return "I can only look up the public topic you asked about."
     if source_reply(user["text"]):
         # No free-form follow-on web call can borrow a previous topic. Only
         # the single request built by resume_lookup may leave the Mac.

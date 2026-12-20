@@ -195,6 +195,7 @@ def create_thread(
     *,
     title: str = "",
     meeting: bool = False,
+    guided: bool = False,
     job_id: str | None = None,
     now: str | None = None,
     db_path: Path = APP_DB_PATH,
@@ -217,6 +218,10 @@ def create_thread(
             db.execute("""CREATE TABLE IF NOT EXISTS desktop_profile(
                 id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL)""")
             db.execute("INSERT OR IGNORE INTO desktop_profile VALUES (1,'')")
+            if guided:
+                from assistant.agent import getting_started
+
+                getting_started.create(db, thread_id)
     return thread_id
 
 
@@ -415,6 +420,10 @@ def _drop_meeting(db_path: Path, thread_id: str) -> None:
     owner.dropped(db_path, thread_id)
     together.dropped(db_path, thread_id)
     with connect(db_path) as db:
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='intro_guide'"
+        ).fetchone():
+            db.execute("DELETE FROM intro_guide WHERE thread_id=?", (thread_id,))
         db.execute("DELETE FROM meeting_threads WHERE thread_id=?", (thread_id,))
 
 

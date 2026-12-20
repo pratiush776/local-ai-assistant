@@ -5,6 +5,7 @@ import {
   Endpointer,
   freeLine,
   HandsFreeSession,
+  idleFiller,
   LEAD_MS,
   SILENCE_MS,
   TAIL_MS,
@@ -144,6 +145,16 @@ function sessionRig(aec = true) {
   }
 }
 
+describe('idle hands-free input', () => {
+  it.each(['Uh.', 'mm', 'Mmm…', 'Uhh?', 'Hmm!', 'Um.'])('drops standalone %s unless confirming', text => {
+    expect(idleFiller(text, false)).toBe(true)
+    expect(idleFiller(text, true)).toBe(false)
+  })
+  it.each(['No', 'Yes.', 'Um, actually…', 'Uh-huh', 'Mm-hmm', 'Wait', 'Silence', 'Uh, stop'])('keeps %s intact', text => {
+    expect(idleFiller(text, false)).toBe(false)
+  })
+})
+
 describe('the hands-free session', () => {
   const final = { text: 'Friday at four', ms: 22, error: null, review: null }
 
@@ -168,6 +179,27 @@ describe('the hands-free session', () => {
     expect([session.current(), session.fresh()]).toEqual(['off', false])
     await rig.start()
     expect(session.fresh()).toBe(true)
+  })
+
+  it('pauses for correction with no open device and resumes on a fresh recognition stream', async () => {
+    const { session, device, start, tick, transport, voice } = sessionRig()
+    await start()
+    await tick({ hearing: true, partial: 'Friday' })
+    const first = transport.listen.mock.calls[0][0]
+    session.pauseForReview()
+    expect(session.current()).toBe('review')
+    expect(session.details().partial).toBe('')
+    expect(device.close).toHaveBeenCalledOnce()
+    expect(transport.closeListen).toHaveBeenCalledWith(first)
+    expect(voice.session).toBe(session)
+    await tick()
+    expect(transport.listen).toHaveBeenCalledTimes(1)
+    await start()
+    expect(session.current()).toBe('listening')
+    await tick()
+    expect(transport.listen.mock.calls[1][0]).not.toBe(first)
+    session.stop()
+    expect(voice.session).toBeUndefined()
   })
 
   it('stays off when stopped before an already requested microphone arrives', async () => {

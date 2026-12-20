@@ -389,7 +389,8 @@ class Connections:
     account change under it; and either is refused while a turn runs or a chat is held
     (409 ``busy``), as a model switch is."""
 
-    def __init__(self, turns: runs.Runs) -> None:
+    def __init__(self, turns: runs.Runs, *, desktop: bool = False) -> None:
+        self._desktop = desktop
         self._lock = threading.Lock()
         self._rounds: dict[str, signin.Round] = {}
         self._problems: dict[str, str] = {}
@@ -462,6 +463,16 @@ class Connections:
         """No turn runs and no chat is held, now."""
         return self._turns.when_idle(lambda: None)
 
+    def _install_gmail(self) -> None:
+        """First setup, under the same idle lock as a change of account.
+
+        The personal app started with an empty tool registry for mail. Rebuild
+        that empty hub now so the first sign-in works without a relaunch.
+        """
+        connection_settings.install_personal_gmail()
+        mcp.stop()
+        _open_door(demo_mail=False)
+
     def sign_in(
         self, name: str, given: tuple[str, str] | None = None
     ) -> tuple[int, dict]:
@@ -472,6 +483,29 @@ class Connections:
         client given while a sign-in is kept (409 ``signed_in``: nothing is written),
         one signing in already, or with a Keychain that can not be read or written
         (409), and while a turn runs or a chat is held (409 ``busy``)."""
+        if self._desktop and name == signin.MAIL:
+            fresh = not connection_settings.CONNECTIONS_PATH.exists()
+            if fresh and given is None:
+                # The button to use a previous setup copies only its app client.
+                # No mailbox, token or account is imported. Consent runs again.
+                if not self._idle():
+                    return 409, {"error": "busy"}
+                try:
+                    given = keychain.previous_client(name)
+                except KeychainProblem:
+                    return 409, {"error": "keychain"}
+                if given is None:
+                    return 400, {"error": "no_saved_client"}
+            if given and not re.fullmatch(
+                r"[0-9]+(?:-[a-zA-Z0-9_-]+)?\.apps\.googleusercontent\.com", given[0]
+            ):
+                return 400, {"error": "client"}
+            if fresh:
+                try:
+                    if not self._turns.when_idle(self._install_gmail):
+                        return 409, {"error": "busy"}
+                except OSError:
+                    return 409, {"error": "setup"}
         server, refused = self._signing_in(name)
         if server is None:
             return refused
@@ -1367,7 +1401,7 @@ def create_app(
         scoped_answer=scoped_answer,
         introduction=introductions,
     )
-    connections = Connections(live)
+    connections = Connections(live, desktop=desktop)
     if distill is None:
 
         def distill(
@@ -1466,15 +1500,21 @@ def create_app(
         )
     )
 
-    worker = daily.Worker(
-        db_path,
-        lambda: chosen["model"],
-        lambda: (
+    def idle_for_review():
+        return (
             not away()
             and not live.any_running()
             and not (sessions and sessions.any_running())
-        ),
-    )
+        )
+
+    worker = daily.Worker(db_path, lambda: chosen["model"], idle_for_review)
+
+    if introductions is not None:
+        from assistant.owner.reflection import Worker as IntroReview
+
+        intro_review = IntroReview(db_path, allowed=idle_for_review)
+    else:
+        intro_review = None
 
     def runtime():
         session = private_chat.current()
@@ -1546,6 +1586,18 @@ def create_app(
                 max_instances=1,
                 misfire_grace_time=None,
             )
+            if intro_review:
+                intro_review.recover()
+                app.state.sweeps.add_job(
+                    intro_review.run,
+                    "interval",
+                    minutes=1,
+                    id="intro-review",
+                    next_run_time=datetime.now(UTC),
+                    coalesce=True,
+                    max_instances=1,
+                    misfire_grace_time=None,
+                )
             sessions.start()
             app.state.sweeps.start()
             yield
@@ -1555,6 +1607,8 @@ def create_app(
             await asyncio.to_thread(live.stop_all)
         finally:
             listeners.clear()
+            if intro_review:
+                intro_review.close()
             if introductions is not None:
                 introductions.close()
             await asyncio.to_thread(sessions.shutdown)
@@ -1593,7 +1647,7 @@ def create_app(
 
             profile.install(app, API, db_path)
             if introductions is not None:
-                meeting.install(app, API, introductions)
+                meeting.install(app, API, introductions, intro_review, live)
 
     def chat(thread_id: str) -> conversations.Thread | None:
         """The thread, when it exists and is not deleted."""

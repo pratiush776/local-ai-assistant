@@ -105,7 +105,7 @@ export class Endpointer {
 /** How turning hands-free on went: `stopped` when it was turned off before it was on. */
 export type HandsFreeStart = 'on' | 'denied' | 'failed' | 'stopped'
 
-export type Free = 'off' | 'listening' | 'hearing'
+export type Free = 'off' | 'listening' | 'hearing' | 'review'
 
 interface Details {
   partial: string
@@ -130,6 +130,12 @@ function normalized(text: string): string {
 // other short spoken corrections must still be able to interrupt.
 const NON_SPEECH = /^(?:(?:ahe+m+|u+h+|u+m+|e+r+m*|h+m+|m+m+|a+h+|cough(?:s|ing)?|sneez(?:e|es|ing)|throat clearing|clears throat|breathing|noise|silence|inaudible)(?: |$))+$/u
 const CORRECTION = /^(?:no|yes|stop|pause|wait|cancel|repeat|hold on|go on|go back)$/u
+
+// At rest, normal words like “silence” are valid requests. Ignore only a
+// single hesitation, never an answer to a confirmation or part of a phrase.
+export function idleFiller(text: string, confirming: boolean): boolean {
+  return !confirming && /^(?:u+h+|u+m+|e+r+m*|h+m+|m+m+)$/u.test(normalized(text))
+}
 
 function matchesPlayback(words: string, playback: string): boolean {
   return !!words && !!playback && (' ' + normalized(playback) + ' ').includes(' ' + words + ' ')
@@ -427,6 +433,16 @@ export class HandsFreeSession {
     this.handler?.interrupted?.(reason)
   }
 
+  /** Keep the conversation's mode, never a live microphone or recognition
+   * buffer. A send gesture can open a new stream on this same visit. */
+  pauseForReview(): void {
+    if (this.state === 'off') return
+    this.reset()
+    this.device?.close()
+    this.device = this.opening = undefined
+    this.set('review', EMPTY)
+  }
+
   stop(): void {
     this.reset()
     if (this.voice?.session === this) this.voice.session = undefined
@@ -449,7 +465,7 @@ export class HandsFreeSession {
 export type FreeLine = 'instruction' | 'hearing' | 'waiting'
 
 export function freeLine(free: Free, fresh: boolean, busy: boolean): FreeLine | null {
-  if (free === 'off') return null
+  if (free === 'off' || free === 'review') return null
   if (free === 'hearing') return 'hearing'
   if (busy) return 'waiting'
   return fresh ? 'instruction' : null

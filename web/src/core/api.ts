@@ -41,9 +41,11 @@ import { PrivateSession } from './private'
 import type { Preparation, PreparationChoices } from './preparation'
 import { storageApi } from './storage'
 
-import type { Meeting, NoteChange, OwnerNote } from './meeting'
+import type { IntroField, Meeting, NoteChange, OwnerNote, Reflection, ReviewTime } from './meeting'
 
-interface DesktopProfile {
+export interface DesktopProfile {
+  resume?: string
+  welcome?: boolean
   name: string
   onboarded: boolean
 }
@@ -433,10 +435,21 @@ export function createApi(base: string, session?: PrivateSession) {
     },
 
     createMeeting: async () =>
-      (await json<{ thread_id: string }>('/v0/meeting', { method: 'POST' })).thread_id,
+      (await json<{ thread_id: string }>('/v0/meeting', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ guided: true }),
+      })).thread_id,
     meeting: (id: string) =>
       json<Meeting>(`/v0/meeting/${encodeURIComponent(id)}`, { cache: 'no-store' }),
-    owner: () => json<{ notes: OwnerNote[] }>('/v0/owner', { cache: 'no-store' }),
+    finishMeeting: (id: string, choice: { revision: number; selected: IntroField[]; mode: ReviewTime }) =>
+      json<Reflection>(`/v0/meeting/${encodeURIComponent(id)}/finish`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(choice),
+      }),
+    reviewMeeting: (id: string, mode: ReviewTime) =>
+      json<Reflection>(`/v0/meeting/${encodeURIComponent(id)}/review`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }),
+      }),
+    owner: () => json<{ notes: OwnerNote[]; suggestions?: OwnerNote[] }>('/v0/owner', { cache: 'no-store' }),
     changeNote: (id: string, change: NoteChange) =>
       json<unknown>(`/v0/owner/${encodeURIComponent(id)}`, {
         method: 'POST',

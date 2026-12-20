@@ -487,7 +487,9 @@ class Runs:
                 thread_id,
                 text,
                 surface="web",
-                settings=self._options(run),
+                settings=self._options(
+                    run, allow_reaction=not attachments and not edit and not animate
+                ),
                 before_summary=run.yield_to_synthesis if speech else None,
                 attachments=attachments,
                 screen=screen,
@@ -498,10 +500,14 @@ class Runs:
         self._begin(run, stream)
         return run
 
-    def _options(self, run: Run) -> engine.Settings:
+    def _options(self, run: Run, *, allow_reaction: bool = False) -> engine.Settings:
         options = self.turn_settings()
         if not run.voice_input:
             return options
+        if allow_reaction and narration.social_reaction(run.text):
+            return replace(
+                options, tools=(), reply_hint=speech_instruction(reaction=True)
+            )
         hint = speech_instruction(joke=narration.asks_for_joke(run.text))
         return replace(options, reply_hint=hint)
 

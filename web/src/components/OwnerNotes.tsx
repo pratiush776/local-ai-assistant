@@ -167,6 +167,11 @@ export function AboutMe({ threadId, review, start, done }: {
       </div>}
       {!review && <>
         <GreetingName />
+        {!!owner.data?.suggestions?.length && <div>
+          <h3 className="font-display text-panel-title">From your introduction</h3>
+          <p className="mb-2 text-row text-ink-muted">Choose what to remember. These suggestions haven’t been saved to your profile.</p>
+          {owner.data.suggestions.map(note => noteRow(note, true))}
+        </div>}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display text-panel-title">Saved notes</h3>
           <button type="button" className={QUIET} onClick={start}>Get to know me</button>

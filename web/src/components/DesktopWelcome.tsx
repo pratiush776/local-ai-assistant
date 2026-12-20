@@ -30,6 +30,7 @@ export function Hello({ first }: { first: boolean }) {
   const { api } = useServices()
   const client = useQueryClient()
   const navigate = useNavigate()
+  const profile = useDesktopProfile()
   useEffect(() => {
     document.getElementById(MESSAGE_FIELD_ID)?.focus()
   }, [])
@@ -45,8 +46,10 @@ export function Hello({ first }: { first: boolean }) {
       <div className="mx-auto my-auto flex max-w-[27rem] flex-col items-center gap-3 py-6">
         <h1 className="font-display text-display text-balance">{first ? 'Hi, I’m Splash.' : 'Let’s get to know each other.'}</h1>
         <p className="text-body leading-relaxed text-balance">
-          {first ? 'I can help you work through an idea or find time for it. What’s on your mind?'
-            : 'What’s been taking up your time lately?'}
+          {profile?.name ? `Hi ${profile.name}. What’s taking up most of your time lately?` : 'What should I call you?'}
+        </p>
+        <p className="max-w-[21rem] text-row leading-relaxed text-balance text-ink-muted">
+          {profile?.welcome ? 'We missed introductions last time. Your chats are still here.' : 'I’ll ask a few questions about your day and how I can help. You can skip any question.'}
         </p>
         <button type="button" disabled={skip.isPending}
           className="min-h-11 cursor-pointer rounded-full px-4 text-row font-medium text-ink-muted hover:bg-tint hover:text-ink"
@@ -56,7 +59,7 @@ export function Hello({ first }: { first: boolean }) {
         {skip.isError && <p role="alert" className="text-row text-ink-muted">Couldn’t save your choice. Try again.</p>}
       </div>
       <p className="mx-auto mb-3 max-w-[32rem] text-meta leading-relaxed text-balance text-ink-muted">
-        Chats are saved on this Mac. I’ll ask before saving notes unless you tell me to remember something.
+        This chat stays on your Mac. You’ll choose what I remember.
       </p>
     </div>
   )
