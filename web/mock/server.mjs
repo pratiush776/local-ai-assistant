@@ -1450,7 +1450,7 @@ const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state ==
  */
 /**
  * @typedef {{
- *   turn_id: string, user: string, user_attachments: Attachment[], parts: Part[],
+ *   turn_id: string, user: string, voice_input?: boolean, user_attachments: Attachment[], parts: Part[],
  *   reply_attachments: Attachment[], jobIds: string[], steps: Step[], sources: Source[],
  *   stopped: string | null, ending: string | null
  * }} Turn
@@ -2601,7 +2601,7 @@ function decisionPart(thread, requestId) {
 
 /**
  * A running (or recently ended) turn, or the rest of one after an answer: its events so
- * far (ids from 1) and who is reading them. `clientId` is `null` for an answer's.
+ * far (ids from 1) and who is reading them. `clientId` is `null` for a silent approval.
  */
 class Run {
   constructor(thread, turn, clientId, steps) {
@@ -2617,7 +2617,7 @@ class Run {
     this.endedAt = 0
     /** A step's line sent early, while no text or next step has come after it. */
     this.early = null
-    /** The message was spoken: its answer is read aloud (`speech`), each piece ready `voiceMs` after its words. */
+    /** Playback requested: the answer is read aloud (`speech`), each piece ready `voiceMs` after its words. */
     this.speak = false
     this.voiceMs = VOICE_READY_MS
     /** The words read aloud so far that a message started, as `{ id, text }`, and the readers of the speech. */
@@ -4198,6 +4198,7 @@ async function handle(req, res) {
     const turn = {
       turn_id: randomUUID(),
       user: text,
+      voice_input: body.voice_input === true,
       user_attachments: attachments,
       parts: [],
       reply_attachments: [],
@@ -4234,7 +4235,9 @@ async function handle(req, res) {
     // Recorded at once, so a join reads from here: doing for a yes, declined for a no.
     waiting.outcome = body.answer === 'yes' ? 'doing' : 'declined'
     const turn = thread.turns.at(-1)
-    thread.run = new Run(thread, turn, null, answerScript(requestId, body.answer))
+    const clientId = typeof body.client_id === 'string' ? body.client_id : null
+    thread.run = new Run(thread, turn, clientId, answerScript(requestId, body.answer))
+    thread.run.speak = !!clientId
     thread.run.start()
     return stream(res, thread.run, 0)
   }

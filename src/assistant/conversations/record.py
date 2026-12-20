@@ -9,7 +9,9 @@ tool use teaches the model to answer a request to act with a sentence.
 Four kinds of entry, the same four things a chat model's own conversation format has:
 
 ``user``
-    ``{"text", "surface"}``, and ``"attachments"`` when it carries files. Explicit
+    ``{"text", "surface"}``, with ``"voice_input"`` (boolean) when the client
+    identifies how the person sent the message. Playback and audio are not stored.
+    ``"attachments"`` when it carries files. Explicit
     media requests also store ``"edit"`` with optional normalized ``"region"``
     or ``"animate"`` with one source picture for a retried message. `surface` is
     where the message came from ("gui", "cli", "voice", ...): any non-empty string.
@@ -203,7 +205,13 @@ _FIELDS: dict[str, dict[str, _Check]] = {
 _REQUEST_FIELDS: dict[str, _Check] = {"id": _NAME, "name": _NAME, "arguments": _OBJECT}
 # The fields a payload of a kind may hold besides its own, checked when present.
 _OPTIONAL: dict[str, dict[str, _Check]] = {
-    USER: {"attachments": _LIST, "edit": _FLAG, "animate": _FLAG, "region": _LIST},
+    USER: {
+        "attachments": _LIST,
+        "voice_input": _FLAG,
+        "edit": _FLAG,
+        "animate": _FLAG,
+        "region": _LIST,
+    },
     ASSISTANT: {"attachments": _LIST},
 }
 _ATTACHMENT_FIELDS: dict[str, _Check] = {
@@ -378,6 +386,7 @@ def append_user(
     text: str,
     *,
     surface: str,
+    voice_input: bool | None = None,
     attachments: Sequence[dict] = (),
     edit: bool = False,
     animate: bool = False,
@@ -392,6 +401,8 @@ def append_user(
     there by its picture (`attachments.MARKER`)."""
     stamp = now or _now()
     payload = _with_attachments({"text": text, "surface": surface}, attachments)
+    if voice_input is not None:
+        payload["voice_input"] = voice_input
     if edit:
         payload["edit"] = True
     if animate:
@@ -816,6 +827,27 @@ def latest_note(
     """The thread's most recent note named `what`, or None."""
     with store.connect(db_path) as db:
         return _latest_note(db, thread_id, what)
+
+
+def approval_voice_input(thread_id: str, request_id: str, *, db_path: Path) -> bool:
+    """Recover only the input flag of this approval's turn, never another reply.
+
+    Older records have no input marker. A spoken receipt alone cannot establish
+    microphone input. The engine revalidates the approval before acting on it.
+    """
+    with store.connect(db_path) as db:
+        row = db.execute(
+            """SELECT json_type(payload,'$.voice_input') FROM thread_entries
+               WHERE thread_id=? AND kind='user' AND turn_id=(
+                   SELECT turn_id FROM thread_entries
+                   WHERE thread_id=? AND kind='note'
+                   AND json_extract(payload,'$.what')='approval_requested'
+                   AND json_extract(payload,'$.data.request_id')=?
+                   ORDER BY id DESC LIMIT 1
+               ) ORDER BY id DESC LIMIT 1""",
+            (thread_id, thread_id, request_id),
+        ).fetchone()
+    return row is not None and row[0] == "true"
 
 
 def unanswered_requests(

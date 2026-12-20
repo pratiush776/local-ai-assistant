@@ -76,7 +76,7 @@ def serve():
 
     profile_keychain()
     token = secrets.token_hex(32)
-    app = create_app(machine=settings, desktop=True)
+    app = create_app(machine=settings, desktop=True, require_onboarding=True)
     server = WindowServer(
         uvicorn.Config(
             WindowOnly(app, token),

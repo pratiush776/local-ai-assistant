@@ -2,12 +2,14 @@
 
 ## Daily use
 
-Open **Splash.app** from Applications. Splash asks what to call you, what you’re working on, when you have time and how you like to get help. Type or speak normally. You can answer several questions at once, say “skip”, or just ask for help. **Explore on my own** skips the introduction. **Finish later** returns to Today. Choose **Continue introduction** there or reopen Splash to pick up where you left off. Start again from **Apps → Knowledge → About me → Get to know me**.
+Open **Splash.app** from Applications. On first use, Splash asks what to call you, what takes up your time, what your days look like and how you like to get help. Type or speak naturally, answer several questions at once, or say “skip” to pass on one. Closing and reopening Splash brings you back to the same question.
+
+Today, other chats, apps and Settings become available once you finish. Splash remembers completion even if you clear your name or delete the chat. Later you can start a separate introduction from **Apps → Knowledge → About me → Get to know me**.
 
 - Choose **Review and finish** to check the details you want Splash to use immediately. Correct a name in the chat by saying “Actually, call me Jo”. Until you finish, draft answers stay in this conversation and aren’t part of your profile.
 - Choose **Now** to look for more details in the background, **Overnight** to start at 3 am local time or when the app is next open and idle, or **Skip review** to use only your selection. Keep using Splash while it works. You can cancel a pending review from this chat. This choice leaves automatic day preparation unchanged.
 - Decide which suggestions to save in **Knowledge → About me**. The introduction stays in history outside automatic learning. Deleting it removes its drafts and pending suggestions. Approved facts remain until you forget them. A private chat bypasses this process.
-- To pick something up another day, ask for it in the introduction, then open **Tomorrow · Review** and save the suggestion. It will appear in Today on that date. It does not book time or set a reminder.
+- To pick something up another day, ask for it in an optional follow-up introduction, then open **Tomorrow · Review** and save the suggestion. It will appear in Today on that date. It does not book time or set a reminder.
 
 - Change the name in **Settings → General**. Use **Settings → Today** to change preparation, Knowledge access and search permissions. On a fresh personal workspace, installed voice engines load while you get started. Tap the microphone to talk or hold it for one message. The microphone stays closed until you ask. Pictures start off.
 - Chats, saved memories, plans, files and settings live in `~/Library/Application Support/Splash/Personal/data`. The desktop profile starts without data from the browser launcher or demo. Machine configuration and installed model weights remain shared. Calendar and Reminders use Splash’s local data.
@@ -32,7 +34,7 @@ Open **Splash Demo.app** and allow time for the local engines to load. For the f
 
 ## Voice
 
-In Settings → Voice, enable Voice chat. Tap the microphone for hands-free conversation or hold it for a single message. Permission is requested on that first use. Finish ends the current utterance. Cancel discards it. Use Review before sending to check every transcript. A flagged name, number or negation can also prompt review. Spoken words go through the same tool approvals as typed words. Tap Splash while she’s speaking to interrupt. When the microphone supports echo cancellation, an unexpected sound can briefly pause playback. If it produces no clear words, playback resumes from the same point. Interrupting leaves completed actions intact. Closing or hiding the window stops voice.
+In Settings → Voice, enable Voice chat. Tap the microphone for hands-free conversation or hold it for a single message. Permission is requested on that first use. Finish ends the current utterance. Cancel discards it. Use Review before sending to check every transcript. A flagged name, number or negation can also prompt review. Correcting a transcript keeps it a voice message. Switching to the keyboard makes the next message a typed one. Your spoken reply setting controls playback independently. Spoken words go through the same tool approvals as typed words. Tap Splash while she’s speaking to interrupt. When the microphone supports echo cancellation, an unexpected sound can briefly pause playback. If it produces no clear words, playback resumes from the same point. Interrupting leaves completed actions intact. Closing or hiding the window stops voice.
 
 Splash reads replies through the last sentence, including lists and table rows. Link labels are spoken. Raw URLs, citation markers and fenced code stay on screen. You can interrupt at any time.
 
@@ -61,3 +63,8 @@ uv sync --locked --extra voice
 The session reuses local Ollama, starting a loopback server if needed. It only stops a model server it started itself. Ollama and model weights remain on the Mac. Voice, pictures, editing and video use the same installed engines, model cache and machine configuration as the product. Web searches require connectivity. This build is ad hoc signed for local use. It has no Developer ID signature or Apple notarization.
 
 The personal build check uses a disposable directory, completes setup, quits, then reopens that directory to verify the saved profile. The sample check verifies Maya’s mailbox and Knowledge. The web app connects to a fresh loopback port. A private pipe keeps the server tied to the window process. The launch check waits for the app, expected sample and model, and verifies listener ownership. UI state is held by an ephemeral WebKit store. Approved documents can be opened and exported using native file dialogs. Only microphone requests from the app’s own page can request permission.
+
+
+## Checking a personal build
+
+Run `python3 macos/check_onboarding.py /path/to/Splash.app` from the project root on a Mac with the Swift toolchain, local models and a GUI session. This uses an invisible WebKit window and an isolated profile. It tests first launch, a direct chat link, reloading partway through, review, workspace access and a full relaunch.

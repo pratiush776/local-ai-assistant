@@ -17,7 +17,34 @@ const explanations = {
   skip: 'I’ll use only the details you’ve selected above.',
 }
 
-function CheckDetails({ draft, threadId, busy }: { draft: Draft; threadId: string; busy: boolean }) {
+interface ReviewProps {
+  threadId: string
+  busy: boolean
+  setup?: boolean
+}
+
+export function ReviewIntro({ guide, threadId, busy, setup }: ReviewProps & { guide: Draft }) {
+  const { voice } = useServices()
+  return <Dialog.Root onOpenChange={open => {
+    if (open) {
+      handsFree.stop()
+      voice.stopSpeaking()
+    }
+  }}>
+    <Dialog.Trigger className={setup ? FILLED : guide.next ? action : QUIET} disabled={busy}>
+      {guide.notes.length ? 'Review and finish' : 'Finish introduction'}
+    </Dialog.Trigger>
+    <Dialog.Portal>
+      <Dialog.Backdrop className="fixed z-40 inset-0 bg-ink/15" />
+      <Dialog.Popup className="fixed z-40 top-1/2 left-1/2 max-h-[calc(100dvh-2rem)] w-[min(28rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-panel border border-rule bg-bone p-5 text-ink shadow-sm min-[40em]:p-7">
+        <CheckDetails key={guide.revision} draft={guide} threadId={threadId} busy={busy} setup={setup} />
+      </Dialog.Popup>
+    </Dialog.Portal>
+  </Dialog.Root>
+}
+
+function CheckDetails({ draft, threadId, busy, setup }: ReviewProps & { draft: Draft }) {
+  const navigate = useNavigate()
   const { api } = useServices()
   const client = useQueryClient()
   const [selected, choose] = useState<IntroField[]>(draft.notes.map(note => note.kind))
@@ -25,6 +52,9 @@ function CheckDetails({ draft, threadId, busy }: { draft: Draft; threadId: strin
   const save = useMutation({
     mutationFn: () => api.finishMeeting(threadId, { revision: draft.revision, selected, mode }),
     networkMode: 'always',
+    onSuccess() {
+      if (setup) void navigate('/today', { replace: true })
+    },
     onSettled: () => Promise.all([refreshOwner(client), client.invalidateQueries({ queryKey: [...MEETING, threadId] })]),
   })
   return <>
@@ -57,7 +87,7 @@ function CheckDetails({ draft, threadId, busy }: { draft: Draft; threadId: strin
     </fieldset>
     {save.isError && <p role="alert" className="mb-2 text-row">Couldn’t finish. Check the selected details and try again.</p>}
     <div className="mt-3 flex items-center justify-end gap-2">
-      <Dialog.Close disabled={save.isPending} className={action + ' text-row text-ink-muted'}>Keep chatting</Dialog.Close>
+      <Dialog.Close disabled={save.isPending} className={action + ' text-row text-ink-muted'}>{setup ? 'Go back' : 'Keep chatting'}</Dialog.Close>
       <button type="button" className={FILLED} disabled={busy || save.isPending} onClick={() => save.mutate()}>
         {save.isPending ? 'Finishing…' : selected.length ? 'Save and finish' : 'Finish'}
       </button>
@@ -69,7 +99,7 @@ export function IntroControls({ meeting, threadId, busy, resume, about }: {
   meeting: Meeting; threadId: string; busy: boolean; resume: () => void; about: (opener: HTMLElement) => void
 }) {
   const navigate = useNavigate()
-  const { api, voice } = useServices()
+  const { api } = useServices()
   const client = useQueryClient()
   const { guide, reflection } = meeting
   const review = useMutation({
@@ -84,22 +114,7 @@ export function IntroControls({ meeting, threadId, busy, resume, about }: {
   return <div className="mb-1 flex flex-wrap items-center justify-center gap-x-2 text-meta text-ink-muted">
     {guide?.state === 'active' ? <>
       {!guide.waiting && guide.next && <button type="button" disabled={busy} className={action} onClick={resume}>Continue introduction</button>}
-      <Dialog.Root onOpenChange={open => {
-        if (open) {
-          handsFree.stop()
-          voice.stopSpeaking()
-        }
-      }}>
-        <Dialog.Trigger className={guide.next ? action : QUIET} disabled={busy}>
-          {guide.notes.length ? 'Review and finish' : 'Finish introduction'}
-        </Dialog.Trigger>
-        <Dialog.Portal>
-          <Dialog.Backdrop className="fixed inset-0 bg-ink/15" />
-          <Dialog.Popup className="fixed top-1/2 left-1/2 max-h-[calc(100dvh-2rem)] w-[min(28rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-panel border border-rule bg-bone p-5 text-ink shadow-sm min-[40em]:p-7">
-            <CheckDetails key={guide.revision} draft={guide} threadId={threadId} busy={busy} />
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
+      <ReviewIntro guide={guide} threadId={threadId} busy={busy} />
       <button type="button" className={action} onClick={() => navigate('/today')}>Finish later</button>
     </> : <>
       <span role="status">{running ? 'Looking for more details…' : queued

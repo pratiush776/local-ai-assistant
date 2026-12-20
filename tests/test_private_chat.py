@@ -50,9 +50,18 @@ def test_private_history_is_volatile(client, model_server, db, names, monkeypatc
     other, second = begin(client)
     base = f"/v0/threads/{tid}"
     model_server.script(reply("A private response."), reply("Ready."))
-    messages = ask(client, tid, h, marker, screen={"app": "today", "item": "secret"})
+    messages = ask(
+        client,
+        tid,
+        h,
+        marker,
+        voice_input=True,
+        screen={"app": "today", "item": "secret"},
+    )
     assert web.glued(messages) == "A private response.", messages
-    assert client.get(base, headers=h).json()["memory"] == "none"
+    view = client.get(base, headers=h).json()
+    assert view["memory"] == "none"
+    assert view["turns"][0]["voice_input"] is True
     assert client.get(base).status_code == 404
     assert client.get(base, headers=second).status_code == 403
     assert client.get(f"/v0/threads/{other}", headers=h).status_code == 403
@@ -72,7 +81,9 @@ def test_private_history_is_volatile(client, model_server, db, names, monkeypatc
     assert not names.chats
     assert not (db.parent / "traces").exists()
     assert not (db.parent / "calls").exists()
-    ask(client, tid, h, "Repeat that", client_id="2")
+    ask(client, tid, h, "Repeat that", client_id="2", voice_input=False)
+    turns = client.get(base, headers=h).json()["turns"]
+    assert [turn["voice_input"] for turn in turns] == [True, False]
     assert marker in str(model_server.chats[-1].json["messages"])
     assert not any(
         marker.encode() in p.read_bytes() for p in db.parent.rglob("*") if p.is_file()

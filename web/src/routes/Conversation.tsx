@@ -29,12 +29,12 @@ import { ApiError } from '../core/api'
 import { APP_SWITCHER_ID, appName, fitsContent } from '../core/apps'
 import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
-import type { LiveEntry } from '../core/live'
+import type { LiveEntry, Recorded } from '../core/live'
 import { type Look, lookOfShow } from '../core/looks'
 import { displayNumbers, sourceLabel } from '../core/sources'
 import { momentOf } from '../core/turn'
 import { pictureIntent } from '../core/pictures'
-import type { Attachment, Job, Part, Screen, ShownList, Source, Step } from '../core/types'
+import type { Part, Screen, ShownList, Source } from '../core/types'
 import {
   createChat,
   featuresQuery,
@@ -48,7 +48,6 @@ import {
   useReplyVoice,
   useServices,
   useShell,
-  voiceQuery,
 } from '../services'
 import { useIsland } from '../theme/island'
 import { handFocusTo, isWide, subscribeWide } from '../theme/panel'
@@ -66,7 +65,7 @@ export function Conversation() {
 
 /** Answers a question of the turn it sits in: that turn, and how many turns come before it. */
 type AnswerCard = (
-  turn: { user: string; user_attachments: Attachment[]; parts: Part[]; jobs: Job[]; steps: Step[] },
+  turn: Recorded,
   base: number,
   requestId: string,
   answer: 'yes' | 'no',
@@ -76,7 +75,6 @@ export function ConversationView({ threadId }: { threadId: string }) {
   const { api, live, looks, voice, waiting, privateSession } = useServices()
   const { data: features } = useQuery(featuresQuery(api))
   const replyVoice = useReplyVoice()
-  const { data: ability } = useQuery(voiceQuery(api))
   const messagesWait = useMessagesWait()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -211,7 +209,15 @@ export function ConversationView({ threadId }: { threadId: string }) {
   const liveParts = entry ? shownParts(entry.turn.parts, true, replaced) : []
   const asking = waitingDecision(entry ? liveParts : (drawn.at(-1) ?? [])) !== undefined
 
-  async function send(text: string, options?: MessageOptions): Promise<boolean> {
+  function retry(turn: Recorded) {
+    void send(turn.user, {
+      attachments: turn.user_attachments,
+      voiceInput: turn.voice_input === true,
+      ...pictureIntent(turn),
+    }, 'resume')
+  }
+
+  async function send(text: string, options?: MessageOptions, mode?: 'resume'): Promise<boolean> {
     following.current = true
     setPressed(null)
     // A stand-alone request gets a protected chat. Never carry the current
@@ -230,12 +236,8 @@ export function ConversationView({ threadId }: { threadId: string }) {
       waiting.add(target, text, { ...options, screen: onScreen })
       return true
     }
-    // An answer that is not read aloud (Settings' spoken replies) is answered in silence:
-    // what is still being said stops.
-    const spoken = replyVoice(target, options?.speak === true)
-    if (!spoken.speak) voice.stopSpeaking()
     const result = await live.send(target, text, start ? 0 : thread?.turns.length ?? 0, {
-      ...spoken,
+      ...replyVoice(target, options?.voiceInput === true, mode),
       attachments: options?.attachments,
       ...pictureIntent(options),
       screen: onScreen,
@@ -282,10 +284,8 @@ export function ConversationView({ threadId }: { threadId: string }) {
   const answer: AnswerCard = (turn, base, requestId, choice) => {
     following.current = true
     setPressed(requestId)
-    const continueAloud = voice.canContinue(threadId)
-    voice.stopSpeaking()
-    if (continueAloud) voice.speakTyped(ability?.sample_rate ?? null)
-    const continuation = continueAloud ? replyVoice(threadId, true) : undefined
+    // A decision continues the original turn, even after navigating away or reloading.
+    const continuation = replyVoice(threadId, turn.voice_input === true, 'resume')
     void live.answer(threadId, requestId, choice, base, turn, continuation).then((result) => {
       if (result === 'missing') navigate('/today', { replace: true })
       // Splash is away making a video: the card stays as it was, to be answered once it is back.
@@ -348,11 +348,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
                   steps={turn.steps}
                   sources={turn.sources}
                   ending={endingFor(turn.stopped, turn.ending)}
-                  onRetry={
-                    last && !running
-                      ? () => void send(turn.user, { attachments: turn.user_attachments, ...pictureIntent(turn) })
-                      : undefined
-                  }
+                  onRetry={last && !running ? () => retry(turn) : undefined}
                   finished
                   onAnswer={
                     last ? (requestId, choice) => answer(turn, index, requestId, choice) : undefined
@@ -377,9 +373,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
               threadId={threadId}
               entry={entry}
               parts={liveParts}
-              onRetry={() => void send(entry.turn.user, {
-                attachments: entry.turn.user_attachments, ...pictureIntent(entry.turn),
-              })}
+              onRetry={() => retry(entry.turn)}
               onAnswer={(requestId, choice) => answer(entry.turn, entry.base, requestId, choice)}
               pressed={pressed}
               onShow={privateSession ? undefined : showList}

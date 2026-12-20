@@ -334,13 +334,8 @@ export class Voice {
     for (const block of hold.blocks) hold.wire.feed(block)
   }
 
-  /**
-   * A typed message whose answer is to be read aloud (Settings' spoken replies, "Always"):
-   * what is being said stops, the context is made or woken (the send is a gesture), and the
-   * message's turn is then followed as a spoken one's is (`follow`). It keeps no stopwatch:
-   * that is for spoken turns, from the microphone's release.
-   */
-  speakTyped(sampleRate: number | null): void {
+  /** Wake playback without a fresh microphone capture, e.g. typing or resuming a turn. */
+  preparePlayback(sampleRate: number | null): void {
     this.stopSpeaking()
     this.update({ last: null })
     this.watch = { press: performance.now(), recorded: true }
@@ -498,7 +493,7 @@ export class Voice {
    * aloud already; nothing is then played.
    */
   speakJob(threadId: string, jobId: string): void {
-    if (this.chat !== threadId || this.aloud !== threadId || this.state.speaking) return
+    if (!this.canContinue(threadId) || this.state.speaking) return
     void this.play((signal) => this.api.jobSpeech(jobId, signal), null)
   }
 

@@ -591,7 +591,7 @@ describe('the spoken answer', () => {
     await send(piece(1, 'Previous thread.', 480))
     voice.leave('t', true)
     voice.enter('next')
-    voice.speakTyped(24000)
+    voice.preparePlayback(24000)
     voice.follow('next', new VoiceLane())({ id: 1, event: 'turn', data: { thread_id: 'next', client_id: 'z' } }, 'z')
     await Promise.resolve()
     expect(sources[0].stopped).toBe(true)
@@ -612,7 +612,7 @@ describe('the spoken answer', () => {
     await next.send(piece(1, 'One here.', 480))
     next.voice.stopSpeaking()
     expect(next.voice.current().last).not.toBeNull()
-    next.voice.speakTyped(24000) // a typed message read aloud starts
+    next.voice.preparePlayback(24000) // a typed message read aloud starts
     expect(next.voice.current().last).toBeNull()
 
     const typed = await speaking()
@@ -844,7 +844,7 @@ describe('the microphone', () => {
 
   it('never opens a microphone just for focus or for typed audio playback', async () => {
     const rig = microphoneRig()
-    rig.voice.speakTyped(24000)
+    rig.voice.preparePlayback(24000)
     await settled()
     expect(rig.opened).toHaveLength(0)
     expect(rig.permission.queries).toBe(0)
@@ -1196,7 +1196,7 @@ describe('a spoken message', () => {
     vi.unstubAllGlobals()
   })
 
-  it('carries speak only when it was spoken', async () => {
+  it('keeps a typed message typed even when read aloud', async () => {
     const bodies: unknown[] = []
     vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
       bodies.push(JSON.parse(init.body as string))
@@ -1208,8 +1208,8 @@ describe('a spoken message', () => {
     await api.send('t', 'Hi', 'c2', true)
 
     expect(bodies).toEqual([
-      { text: 'Hi', client_id: 'c1', screen: null },
-      { text: 'Hi', client_id: 'c2', speak: true, screen: null },
+      { text: 'Hi', client_id: 'c1', voice_input: false, screen: null },
+      { text: 'Hi', client_id: 'c2', speak: true, voice_input: false, screen: null },
     ])
   })
 

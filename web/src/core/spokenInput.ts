@@ -1,5 +1,18 @@
 import type { VoiceFinal } from './capture'
 
+interface MessageDraft {
+  text: string
+  voiceInput: boolean
+}
+
+/** A reviewed or retried recording stays voice unless mixed with a typed draft. */
+export function mergeDraft(previous: MessageDraft, added: MessageDraft): MessageDraft {
+  return {
+    text: [previous.text.trimEnd(), added.text].filter(Boolean).join(' '),
+    voiceInput: added.voiceInput && (!previous.text.trim() || previous.voiceInput),
+  }
+}
+
 /** Only user-supplied name candidates already in this conversation. */
 export function recentNames(text: string): string[] {
   const candidates = text.slice(-1500).match(/\b[A-Z][a-z]{2,24}(?:['-][A-Z][a-z]+)?\b/g) ?? []

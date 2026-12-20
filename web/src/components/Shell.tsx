@@ -21,6 +21,7 @@ import { currentPanel, subscribePanel } from '../theme/panel'
 import { DrawerContext, useAppDrawer } from './useDrawer'
 import { ChatsPanel } from './ChatsPanel'
 import { SettingsDoor } from './Settings'
+import { FirstRun } from './FirstRun'
 import { useDesktopProfile } from './useDesktopProfile'
 import { TopBar } from './TopBar'
 import { PrivateGate } from './PrivateChat'
@@ -36,6 +37,8 @@ const SAVE_FAILED_MS = 6000
  * over the top bar too.
  */
 export function Shell() {
+  const setup = useDesktopProfile()?.setup
+  if (setup) return <FirstRun key={setup} threadId={setup} />
   return <PrivateGate><RegularShell /></PrivateGate>
 }
 

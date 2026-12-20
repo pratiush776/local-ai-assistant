@@ -3,7 +3,16 @@ import WebKit
 
 // A window owns the service across Cmd-W. Only the demo profile is disposable.
 final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
-    let personal = Bundle.main.object(forInfoDictionaryKey:"SplashPersonal") as? Bool == true
+    let personal: Bool
+    let settingsItem = NSMenuItem(title:"Settings…",action:#selector(settings),keyEquivalent:",")
+
+    init(personal: Bool = Bundle.main.object(forInfoDictionaryKey:"SplashPersonal") as? Bool == true) {
+        self.personal = personal
+        super.init()
+        settingsItem.target = self
+        settingsItem.isHidden = personal
+    }
+
     var window: NSWindow!
     var page: WKWebView!
     let status = NSTextField(labelWithString: "")
@@ -87,7 +96,7 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         let app = menu("Splash")
         item(app,"About Splash",#selector(about),"",self)
         app.addItem(.separator())
-        item(app,"Settings…",#selector(settings),",",self)
+        app.addItem(settingsItem)
         if !personal {item(app,"Start Fresh…",#selector(confirmReset),"",self)}
         app.addItem(.separator())
         item(app,"Hide Splash",#selector(NSApplication.hide(_:)),"h")
@@ -124,7 +133,7 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             attributes:[.foregroundColor:NSColor.secondaryLabelColor])])
     }
     @objc func settings() {
-        guard ready else {return}
+        guard ready, !settingsItem.isHidden else {return}
         page.evaluateJavaScript("""
             (() => {
                const button = name => document.querySelector('button[aria-label="'+name+'"]')
@@ -181,18 +190,17 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             closeSession(process)
         } else {launch()}
     }
-    func launch() {
+    func launch(resources: URL = Bundle.main.resourceURL!,
+                workspace: URL = URL.applicationSupportDirectory.appending(path:"Splash/Personal",directoryHint:.isDirectory)) {
         attempt += 1
         let token = attempt
         failure = nil
         buffer = ""
         endpoint = nil
         loading(personal ? "Opening your workspace…" : "Opening your sample day…")
-        let resources = Bundle.main.resourceURL!
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = resources.appendingPathComponent("runtime/bin/python3.13")
         if personal {
-            let workspace = URL.applicationSupportDirectory.appending(path:"Splash/Personal",directoryHint:.isDirectory)
             process.arguments = ["-IBu",resources.appendingPathComponent("launcher/personal.py").path,workspace.path]
         } else {
             process.arguments = ["-IBu",resources.appendingPathComponent("experiments/session.py").path]
@@ -302,6 +310,13 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         let script = """
             if (location.origin === 'http://127.0.0.1:\(url.port!)') {
                 window.splashDesktop = true
+                // Keep the native shortcut hidden until the ordinary workspace mounts.
+                const workspace = new MutationObserver(() => {
+                    if (!document.querySelector('button[aria-label="Chats"],button[aria-label="Settings"]')) return
+                    workspace.disconnect()
+                    window.webkit.messageHandlers.splashWorkspace.postMessage("ready")
+                })
+                workspace.observe(document, {childList:true, subtree:true})
                 const saved = \(String(decoding:json,as:UTF8.self))
                 for (const [key, value] of Object.entries(saved)) {
                     if (value === 'system') localStorage.removeItem(key)
@@ -312,10 +327,16 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         let controller = config.userContentController
         controller.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         controller.add(self,name:"splashPreference")
+        controller.add(self,name:"splashWorkspace")
     }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard personal, message.webView === page, message.frameInfo.isMainFrame,
-              sameOrigin(message.frameInfo.request.url), let body=message.body as? [String:String],
+              sameOrigin(message.frameInfo.request.url) else {return}
+        if message.name == "splashWorkspace", message.body as? String == "ready" {
+            settingsItem.isHidden = false
+            return
+        }
+        guard message.name == "splashPreference", let body=message.body as? [String:String],
               let key=body["key"], let value=body["value"], choices[key]?.contains(value)==true else {return}
         UserDefaults.standard.set(value,forKey:key)
     }
@@ -351,6 +372,9 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     func sameOrigin(_ url:URL?) -> Bool {
         guard let url=url,let base=endpoint else {return false}
         return url.scheme == base.scheme && url.host == base.host && url.port == base.port
+    }
+    func webView(_ view:WKWebView, didStartProvisionalNavigation navigation:WKNavigation!) {
+        if personal, view === page {settingsItem.isHidden = true}
     }
     func webView(_ view:WKWebView, didFinish navigation:WKNavigation!) {
         guard view === page, sameOrigin(view.url) else {return}
@@ -413,8 +437,12 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     }
 }
 
+#if SPLASH_ONBOARDING_CHECK
+runOnboardingCheck()
+#else
 let app=NSApplication.shared
 let delegate=Splash()
 app.setActivationPolicy(.regular)
 app.delegate=delegate
 app.run()
+#endif

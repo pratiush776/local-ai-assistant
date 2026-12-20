@@ -466,12 +466,20 @@ class Runs:
             run = Run(thread_id, text, client_id, speech=speech, voice_input=spoken)
             run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
             self._runs[thread_id] = run
+        options = self._options(
+            run, allow_reaction=not attachments and not edit and not animate
+        )
         if self.scoped_answer is not None:
             stream = engine.run_scoped_answer(
-                thread_id, text, self.scoped_answer, db_path=self.db_path
+                thread_id,
+                text,
+                self.scoped_answer,
+                voice_input=voice_input,
+                db_path=self.db_path,
             )
         elif (
             speech is not None
+            and not options.first_run
             and not attachments
             and not edit
             and not animate
@@ -480,16 +488,19 @@ class Runs:
             # Keep the same thread lock, history, cancellation and terminal events.
             # A text model cannot perform (and can incorrectly deny) a vocal cue.
             stream = engine.run_scoped_answer(
-                thread_id, text, lambda *_: line, db_path=self.db_path
+                thread_id,
+                text,
+                lambda *_: line,
+                voice_input=voice_input,
+                db_path=self.db_path,
             )
         else:
             stream = engine.run_turn(
                 thread_id,
                 text,
                 surface="web",
-                settings=self._options(
-                    run, allow_reaction=not attachments and not edit and not animate
-                ),
+                voice_input=voice_input,
+                settings=options,
                 before_summary=run.yield_to_synthesis if speech else None,
                 attachments=attachments,
                 screen=screen,
@@ -504,7 +515,11 @@ class Runs:
         options = self.turn_settings()
         if not run.voice_input:
             return options
-        if allow_reaction and narration.social_reaction(run.text):
+        if (
+            allow_reaction
+            and not options.first_run
+            and narration.social_reaction(run.text)
+        ):
             return replace(
                 options, tools=(), reply_hint=speech_instruction(reaction=True)
             )
@@ -534,17 +549,19 @@ class Runs:
             if thread_id in self._held:
                 return "busy"
             previous = self._get(thread_id)
-            # Carry the input mode only for a matching live decision. A client
-            # asking for a spoken receipt may still have typed the request.
+            # A decision continues the original turn, even after a relaunch or
+            # eviction. Its optional audio client id only controls playback.
             run = Run(
                 thread_id,
                 "yes" if yes else "no",
                 client_id,
                 answer=Answer(request_id, yes),
-                voice_input=bool(
-                    previous
-                    and previous.decision_id == request_id
-                    and previous.voice_input
+                voice_input=(
+                    previous.voice_input
+                    if previous and previous.decision_id == request_id
+                    else record.approval_voice_input(
+                        thread_id, request_id, db_path=self.db_path
+                    )
                 ),
             )
             try:

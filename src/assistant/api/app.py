@@ -1286,6 +1286,7 @@ def create_app(
     morning_demo: bool = False,
     product_demo: bool = False,
     desktop: bool = False,
+    require_onboarding: bool = False,
     decision_answer: Callable[[str], str] | None = None,
     initiative_answer: Callable[[str, str], str] | None = None,
 ) -> FastAPI:
@@ -1320,6 +1321,11 @@ def create_app(
     elif initiative_answer is not None:
         scoped_chat = "initiative_chat"
     desktop = desktop and not morning_demo
+    onboarding = None
+    if desktop and require_onboarding:
+        from assistant.api.first_run import DuringSetup, FirstRun
+
+        onboarding = FirstRun(db_path)
     if scoped_chat and not morning_demo:
         raise ValueError("A scoped handler requires the fictional morning demo.")
     if product_demo and (not morning_demo or scoped_chat):
@@ -1388,6 +1394,7 @@ def create_app(
         return replace(
             runs.settings(),
             personal=desktop,
+            first_run=bool(onboarding and onboarding.thread_id),
             picture_quality=chosen.get("picture_quality", media_jobs.DEFAULT_QUALITY),
         )
 
@@ -1634,6 +1641,8 @@ def create_app(
         app.state.daily_worker = worker
         day_preparation.install(app, API, worker)
         app.state.private_sessions = sessions
+    if onboarding:
+        app.add_middleware(DuringSetup, setup=onboarding, prefix=API)
     app.add_middleware(LocalOnly)
     if morning_demo:
         # Only the explicitly launched fictional profile has a demo clock.
@@ -1645,9 +1654,9 @@ def create_app(
         if desktop:
             from assistant.api import profile
 
-            profile.install(app, API, db_path)
+            profile.install(app, API, db_path, onboarding)
             if introductions is not None:
-                meeting.install(app, API, introductions, intro_review, live)
+                meeting.install(app, API, introductions, intro_review, live, onboarding)
 
     def chat(thread_id: str) -> conversations.Thread | None:
         """The thread, when it exists and is not deleted."""
@@ -2259,6 +2268,8 @@ def create_app(
             not message.edit or not files.valid_region(message.region)
         ):
             return JSONResponse({"error": "region"}, status_code=422)
+        if onboarding and onboarding.thread_id and (ids or message.screen):
+            return JSONResponse({"error": "setup_required"}, status_code=409)
         if scoped_chat and ids:
             return JSONResponse({"error": "attachments"}, status_code=422)
         if len(ids) > MAX_ATTACHMENTS or len(set(ids)) != len(ids):
@@ -2931,6 +2942,14 @@ def create_app(
         if exc.status_code == 404 and request.method == "GET" and outside:
             page = _page(dist, path)
             if page is not None:
+                if onboarding and page == dist.resolve() / "index.html":
+                    return Response(
+                        page.read_bytes().replace(
+                            b"<html ", b"<html data-splash-personal ", 1
+                        ),
+                        media_type="text/html",
+                        headers={"Cache-Control": "no-store"},
+                    )
                 return FileResponse(page, headers={"Cache-Control": "no-cache"})
         return await http_exception_handler(request, exc)
 

@@ -3,6 +3,10 @@ import { test, expect } from './fixtures'
 import type { DesktopProfile } from '../src/core/api'
 import type { Draft, IntroField, NoteChange, OwnerNote, Reflection, ReviewTime } from '../src/core/meeting'
 
+// Profile refreshes can still be reading a routed response when the last
+// assertion succeeds. Drain them before Playwright disposes the request context.
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'wait' }) })
+
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const field = (page: Page) => page.getByLabel('Message Splash')
 const greeting = (page: Page, name: string) => page.getByRole('heading', { name, exact: true })

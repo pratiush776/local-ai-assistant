@@ -234,26 +234,26 @@ export const settingsQuery = (api: Api) =>
   queryOptions({ queryKey: ['settings'], queryFn: api.settings, staleTime: Infinity })
 
 /**
- * How a message from this screen is sent, by Settings' spoken replies (the voice's record of
- * the turn before it goes, `Voice.sent`): the function gives,
- * for the chat `threadId` and a message that was `spoken` or typed, the options to send it
- * with. An answer read aloud is followed as a spoken message's is (`Voice.follow`); a typed
- * message's needs the voice woken first (`Voice.speakTyped`). Its lane lets the response's
- * screen change and words wait for their sound (`BeatGate`). Where the backend can not
- * speak or until settings arrive, keep replies on the screen.
+ * Input belongs to the original message. Choose playback at delivery, including
+ * after an async chat creation, queue flush or decision. Resumed turns need a
+ * fresh playback session because there's no current microphone gesture.
  */
-export function useReplyVoice(): (threadId: string, spoken: boolean) => SendOptions {
+export function useReplyVoice(): (threadId: string, voiceInput: boolean, mode?: 'resume') => SendOptions {
   const { api, voice } = useServices()
-  const { data: ability } = useQuery(voiceQuery(api))
-  const { data: settings } = useQuery(settingsQuery(api))
-  return (threadId, spoken) => {
+  const queryClient = useQueryClient()
+  useQuery(voiceQuery(api))
+  useQuery(settingsQuery(api))
+  return (threadId, voiceInput, mode) => {
+    const ability = queryClient.getQueryData(voiceQuery(api).queryKey)
+    const settings = queryClient.getQueryData(settingsQuery(api).queryKey)
     voice.sent()
-    if (!ability?.speak || !settings || !speaksReply(settings.spoken_replies, spoken)) {
-      return spoken ? { voiceInput: true } : {}
+    if (!ability?.speak || !settings || !speaksReply(settings.spoken_replies, voiceInput)) {
+      voice.stopSpeaking()
+      return { voiceInput }
     }
-    if (!spoken) voice.speakTyped(ability?.sample_rate ?? null)
+    if (!voiceInput || mode === 'resume') voice.preparePlayback(ability.sample_rate)
     const lane = new VoiceLane()
-    return { speak: true, voiceInput: spoken, onEvent: voice.follow(threadId, lane), lane }
+    return { speak: true, voiceInput, onEvent: voice.follow(threadId, lane), lane }
   }
 }
 
@@ -355,7 +355,6 @@ function turnOver(live: LiveTurns, threadId: string): Promise<void> {
 export function useAwayFollower(): void {
   const { api, live, waiting, voice } = useServices()
   const queryClient = useQueryClient()
-  const { data: ability } = useQuery(voiceQuery(api))
   const replyVoice = useReplyVoice()
   const queued = useSyncExternalStore(waiting.subscribe, waiting.all).length > 0
   const refused = useSyncExternalStore(waiting.subscribe, waiting.refused)
@@ -388,9 +387,8 @@ export function useAwayFollower(): void {
         throw error
       }
       const foreground = voice.viewing(message.threadId) && !document.hidden
-      if (foreground && message.speak && ability?.speak) voice.speakTyped(ability.sample_rate)
       const result = await live.send(message.threadId, message.text, base, {
-        ...(foreground ? replyVoice(message.threadId, message.speak) : { voiceInput: message.speak }),
+        ...(foreground ? replyVoice(message.threadId, message.voiceInput, 'resume') : { voiceInput: message.voiceInput }),
         attachments: message.attachments,
         ...pictureIntent(message),
         screen: message.screen,

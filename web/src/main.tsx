@@ -88,7 +88,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ServicesContext value={{ api, live, saves, looks, voice, pictures, waiting }}>
       <QueryClientProvider client={queryClient}>
-        {'splashDesktop' in window && window.splashDesktop === true ? <DesktopWelcome>{app}</DesktopWelcome> : app}
+        {document.documentElement.hasAttribute('data-splash-personal') || ('splashDesktop' in window && window.splashDesktop === true) ? <DesktopWelcome>{app}</DesktopWelcome> : app}
       </QueryClientProvider>
     </ServicesContext>
   </StrictMode>,

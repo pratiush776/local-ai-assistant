@@ -398,6 +398,7 @@ class Settings:
     task_guides: guides.Mode = None
     picture_quality: str = jobs.DEFAULT_QUALITY
     personal: bool = False
+    first_run: bool = False
     reply_hint: str = ""  # Applies only to this part, never recorded or read ahead.
 
     def __post_init__(self) -> None:
@@ -1060,6 +1061,7 @@ def run_turn(
     text: str,
     *,
     surface: str,
+    voice_input: bool | None = None,
     settings: Settings = DEFAULTS,
     before_summary: Callable[[], None] | None = None,
     requests: Sequence[dict] = (),
@@ -1146,11 +1148,20 @@ def run_turn(
             turn.turn_id,
             text,
             surface=surface,
+            voice_input=voice_input,
             attachments=attachments,
             **({"edit": True, "region": region} if edit else {}),
             **({"animate": True} if animate else {}),
             db_path=db_path,
         )
+        if settings.first_run:
+            turn.note("scope", {"tools": []})
+            return turn, _coded_answer(
+                turn,
+                getting_started.first_answer(
+                    db_path, thread_id, turn.turn_id, text, message
+                ),
+            )
         if shown is not None:
             snapshot.record(thread_id, turn.turn_id, shown, db_path=db_path)
         # Only the person's message can take this route. Allow an explicit edit
@@ -1667,6 +1678,7 @@ def run_scoped_answer(
     text: str,
     answer: Callable[[str, str], str],
     *,
+    voice_input: bool | None = None,
     db_path: Path,
 ) -> Iterator[Event]:
     """Run a read-only web answer against evidence provided by the caller.
@@ -1696,7 +1708,12 @@ def run_scoped_answer(
         between_turns.settle_earlier(thread_id, db_path)
         turn = _Turn(thread_id, record.new_turn_id(), settings, db_path, part)
         record.append_user(
-            thread_id, turn.turn_id, text, surface="web", db_path=db_path
+            thread_id,
+            turn.turn_id,
+            text,
+            surface="web",
+            voice_input=voice_input,
+            db_path=db_path,
         )
         turn.note("scope", {"tools": []})
         return turn, respond(turn)
@@ -1830,8 +1847,9 @@ def history(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
 def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     """The turns of the thread, oldest first, from the record alone, as ``{"turn_id",
     "user", "user_attachments", "parts", "reply_attachments", "stopped", "ending",
-    "sources"}``: the user's message (empty for a reply with no user message before it,
-    which a migrated thread can have) and the files it carries; what the turn showed, in
+    "sources"}``, plus ``"voice_input"`` when specified. The user's message (empty
+    for a reply with no user message before it, which a migrated thread can have)
+    and the files it carries; what the turn showed, in
     order, without the sentence it ended with (`_turn_parts`), and the files its replies
     carry, in order; how it stopped (`_stopped`), None when it ended naturally or has
     not ended; and the sentence written at the turn that it ended with (`_written`), None
@@ -1870,7 +1888,7 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
                 key: e.payload[key]
                 for e in own
                 if e.kind == "user"
-                for key in ("edit", "region", "animate")
+                for key in ("edit", "region", "animate", "voice_input")
                 if key in e.payload
             },
             "parts": _turn_parts(own, decisions, replaced),

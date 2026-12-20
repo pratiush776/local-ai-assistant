@@ -3193,6 +3193,9 @@ def test_voice_input_is_independent_of_playback_and_only_applies_to_this_turn(
         assert model_input[-1]["content"] == "A color?" + (
             "\n\n" + hint if microphone else ""
         )
+    turns = read_thread(voiced, thread)["turns"]
+    assert [turn["voice_input"] for turn in turns] == [True, False, True]
+    assert [turn["user"] for turn in turns] == ["A color?"] * 3
     assert len(engines.speakers) == 2
 
 
@@ -5759,6 +5762,67 @@ def test_approval_keeps_the_original_input_mode(
     ) as response:
         assert list(parse(response))[-1]["event"] == "done"
     assert seen == [voice.speech_instruction() if spoken else ""]
+
+
+@pytest.mark.parametrize("microphone", [True, False])
+def test_approval_after_restart_uses_the_turns_input_not_the_audio_client(
+    db, start, model_server, names, ran, microphone, monkeypatch
+):
+    model_server.script(
+        final(tool_calls=[tool_call("add_reminder", REMINDER)]), reply("Added.")
+    )
+    with serving(db) as client:
+        thread_id = new_thread(client)
+        response = client.post(
+            f"/v0/threads/{thread_id}/messages",
+            json={
+                "text": "remind me to buy milk",
+                "client_id": "request",
+                "voice_input": microphone,
+                "speak": False,
+            },
+        )
+        request = list(parse(response))[-2]["data"]["request_id"]
+
+    seen = []
+    resolve = engine.resolve_approval
+
+    def capture(*args, **kwargs):
+        seen.append(kwargs["settings"].reply_hint)
+        return resolve(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "resolve_approval", capture)
+    with serving(db) as client:
+        [turn] = read_thread(client, thread_id)["turns"]
+        assert turn["voice_input"] is microphone
+        body = {"answer": "yes"}
+        if not microphone:
+            body["client_id"] = "read"
+        response = client.post(
+            f"/v0/threads/{thread_id}/decisions/{request}", json=body
+        )
+        assert list(parse(response))[-1]["event"] == "done"
+        assert seen == [voice.speech_instruction() if microphone else ""]
+        assert len(ran.calls) == 1
+
+
+def test_vocal_gesture_cannot_bypass_first_run(db, monkeypatch):
+    calls = []
+
+    def options():
+        calls.append("settings")
+        return engine.Settings(first_run=True)
+
+    def run_turn(*args, **kwargs):
+        calls.append((kwargs["settings"].first_run, kwargs["voice_input"]))
+
+    live = runs.Runs(db, speaking=lambda: True, turn_settings=options)
+    monkeypatch.setattr(engine, "run_turn", run_turn)
+    monkeypatch.setattr(live, "_begin", lambda run, stream: None)
+    request = "Can you laugh?"
+    assert runs.narration.performance(request, runs.DEFAULT_TTS)
+    live.start("thread", request, "one", speak=True, voice_input=True)
+    assert calls == ["settings", (True, True)]
 
 
 def test_a_spoken_laugh_reaches_only_synthesis(voiced, model_server, engines):

@@ -118,6 +118,9 @@ BAD_APPENDS = {
     "user text is not a string": lambda db, turn: record.append_user(
         "t-1", turn, None, surface="gui", db_path=db
     ),
+    "user voice flag is a string": lambda db, turn: record.append_user(
+        "t-1", turn, "hello", surface="web", voice_input="false", db_path=db
+    ),
     "user surface is empty": lambda db, turn: record.append_user(
         "t-1", turn, "hello", surface="", db_path=db
     ),
@@ -242,6 +245,7 @@ def test_an_entry_can_not_be_changed(db):
         "messages",
         "stats",
         "latest_note",
+        "approval_voice_input",
         "unanswered_requests",
         "delete_thread",
     }
@@ -511,6 +515,21 @@ def test_a_summary_or_cleared_note_reaches_only_over_what_exists(db):
             {"text": "less", "through": answer.id - 1},
             db_path=db,
         )
+
+
+def test_voice_marker_is_specific_to_the_turn_and_its_approval(db):
+    turn = record.new_turn_id()
+    record.append_user(
+        "t-1", turn, "Remind me", surface="web", voice_input=True, db_path=db
+    )
+    asked = _reply(db, turn, requests=[_call("add_reminder", text="call Dana")])
+    request = asked.payload["requests"][0]["id"]
+    assert not record.approval_voice_input("t-1", request, db_path=db)
+    _note(db, turn, "approval_requested", request)
+    _, legacy = _asked_for_approval(db)
+    assert record.approval_voice_input("t-1", request, db_path=db)
+    assert not record.approval_voice_input("t-1", legacy, db_path=db)
+    assert not record.approval_voice_input("t-2", request, db_path=db)
 
 
 def test_an_approval_note_must_name_a_request_of_the_thread(db):

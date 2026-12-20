@@ -17,7 +17,7 @@ import { PICTURE_TYPES, pictureIntent, preparePicture } from '../core/pictures'
 import { timingsLine } from '../core/stopwatch'
 import { handsFree, idleFiller } from '../core/handsfree'
 import type { MicError, VoiceFinal } from '../core/capture'
-import { needsReview, recentNames } from '../core/spokenInput'
+import { mergeDraft, needsReview, recentNames } from '../core/spokenInput'
 import { HandsFreeDock, ListeningStrip, TranscriptReview } from './SpokenInput'
 import { turnEnded } from '../core/held'
 import { Tray } from '../core/tray'
@@ -57,16 +57,15 @@ export interface ComposerHandle {
   showBusy(): void
 }
 
-/**
- * What a message carries besides its text, and how it was given: the pictures uploaded for
- * it; `speak` when it was spoken, so its answer is read aloud too.
- */
+/** Input origin belongs to the message. Settings control playback separately. */
 export interface MessageOptions extends PictureIntent {
   attachments?: Attachment[]
-  speak?: boolean
+  voiceInput: boolean
 }
 
 interface Props {
+  /** The first conversation accepts only text and speech. */
+  setup?: boolean
   transferMicTo?: RefObject<string | null>
   recentWords?: string
   approvalPending?: boolean
@@ -103,8 +102,8 @@ type Hold = 'idle' | 'opening' | 'listening' | 'working'
 /**
  * A paper pill: the message field and one filled circle, Send or Stop. Where the backend
  * can listen, a microphone sits beside it: hold it to talk, let go to send the words as a
- * spoken message, whose answer is read aloud too. While a spoken answer plays and no turn
- * runs, the circle is Stop, for the speech. Under the field, on the development server, the
+ * spoken message. Playback follows the user's preference. While a spoken answer plays and
+ * no turn runs, Stop ends the speech. Under the field, on the development server, the
  * stopwatch of the last spoken turn of the chat on screen (`Voice`).
  *
  * Pictures are picked, pasted or dropped. A spoken message uses them only when the user
@@ -112,6 +111,7 @@ type Hold = 'idle' | 'opening' | 'listening' | 'working'
  */
 export function Composer({
   running,
+  setup = false,
   answered = false,
   recentWords = '',
   approvalPending = false,
@@ -127,7 +127,7 @@ export function Composer({
 }: Props) {
   const { api, voice, pictures: local, privateSession } = useServices()
   const { data: ability } = useQuery(voiceQuery(api))
-  const { data: features } = useQuery(featuresQuery(api))
+  const { data: features } = useQuery({ ...featuresQuery(api), enabled: !setup })
   const { data: settings } = useQuery(settingsQuery(api))
   const { speaking, audible, last, partial } = useVoice()
   const [review, setReview] = useState<VoiceFinal | null>(null)
@@ -137,7 +137,8 @@ export function Composer({
     api.voiceNames(privateSession ? [] : recentNames(recentWords))
     return () => api.voiceNames([])
   }, [api, recentWords, privateSession])
-  const [text, setText] = useState('')
+  const [draft, setDraft] = useState({ text: '', voiceInput: false })
+  const { text } = draft
   const [notice, setNotice] = useState<string | null>(null)
   const [hold, setHold] = useState<Hold>('idle')
   const free = useSyncExternalStore(handsFree.subscribe, handsFree.current)
@@ -194,7 +195,7 @@ export function Composer({
   useImperativeHandle(ref, () => ({
     showBusy: () => setNotice(BUSY),
     choosePicture(attachment, action) {
-      if (saving) return
+      if (setup || saving) return
       handsFree.stop()
       void chat().then(async threadId => {
         const url = api.attachmentUrl(threadId, attachment.id)
@@ -203,7 +204,7 @@ export function Composer({
         field.current?.focus()
       }).catch(() => setNotice('Couldn’t load this picture. Try again.'))
     },
-  }), [api, chat, saving, tray, privateSession])
+  }), [api, chat, saving, tray, privateSession, setup])
 
   useLayoutEffect(() => {
     runningNow.current = running
@@ -320,7 +321,7 @@ export function Composer({
     setNotice(null)
     try {
       if (mode !== 'hold') voice.spoken(final, ability?.sample_rate ?? null)
-      await submit(final.text, { speak: true })
+      await submit(final.text, { voiceInput: true })
     } finally {
       sendingVoice.current = false
       setSending(false)
@@ -358,7 +359,7 @@ export function Composer({
     setReview(null)
     if (keepDraft || approvalPending) {
       returnToTyping()
-      setText(previous => [previous.trimEnd(), review.text.trim()].filter(Boolean).join(' '))
+      setDraft(previous => mergeDraft(previous, { text: review.text.trim(), voiceInput: true }))
       return
     }
     // Reopen on this gesture, before a first message navigates to its chat.
@@ -372,21 +373,23 @@ export function Composer({
 
   /** A click on the microphone: it stays open, and each pause sends what was said. */
   async function startHandsFree() {
-    voice.speakTyped(ability?.sample_rate ?? null) // the click wakes the sound for the answers
+    voice.preparePlayback(ability?.sample_rate ?? null) // the click wakes the sound for the answers
     const started = await handsFree.start(voice, ability?.streaming === true)
     if (started === 'denied') setNotice(MIC_REFUSED)
     if (started === 'failed') setNotice(MIC_FAILED)
   }
 
-  /**
-   * Sends `message`; when it is not taken it returns to the field, as typed, and its
-   * pictures to the tray (`putBack`).
-   */
-  async function submit(message: string, options?: MessageOptions, putBack?: () => void) {
-    if (options?.speak && (tray.current()[0]?.edit || tray.current()[0]?.animate)) {
+  /** Restore a refused message to the field with its original input mode. */
+  async function submit(message: string, options: MessageOptions, putBack?: () => void) {
+    const { voiceInput } = options
+    const restore = () => {
+      if (mounted.current) handsFree.stop()
+      setDraft(previous => mergeDraft(previous, { text: message, voiceInput }))
+      putBack?.()
+    }
+    if (voiceInput && !options.attachments && (tray.current()[0]?.edit || tray.current()[0]?.animate)) {
       if (tray.waiting || message.trim().length > EDIT_LIMIT) {
-        handsFree.stop()
-        setText(previous => [previous.trimEnd(), message].filter(Boolean).join(' '))
+        restore()
         return
       }
       const taken = tray.take()
@@ -398,15 +401,11 @@ export function Composer({
       taken = await onSend(message, options)
     } catch {
       // Restore the editable field before putting the message back.
-      if (mounted.current) handsFree.stop()
-      setText(previous => [previous.trimEnd(), message].filter(Boolean).join(' '))
-      putBack?.()
+      restore()
       return
     }
     if (!taken) {
-      if (mounted.current) handsFree.stop()
-      setText(previous => [previous.trimEnd(), message].filter(Boolean).join(' '))
-      putBack?.()
+      restore()
       setNotice(BUSY)
     }
   }
@@ -417,27 +416,33 @@ export function Composer({
    * goes on past `TURN_ENDING_MS`, it returns to the field.
    */
   async function send() {
-    if (review || empty || saving || tooLong || sending) return
+    if (active || review || empty || saving || tooLong || sending) return
     if (running && !answered) {
       setNotice(BUSY)
       return
     }
     if (waiting) return
-    const message = text
-    setText('')
+    setDraft({ text: '', voiceInput: false })
     const { attachments, putBack, ...intent } = tray.take()
     if (running && !(await turnEnded(() => runningNow.current))) {
-      setText(previous => [previous.trimEnd(), message].filter(Boolean).join(' '))
+      setDraft(previous => mergeDraft(previous, draft))
       putBack()
       setNotice(BUSY)
       return
     }
-    await submit(message, attachments.length > 0 ? { attachments, ...intent } : undefined, putBack)
+    // A restored recording has no active microphone gesture to wake playback.
+    if (draft.voiceInput && ability?.speak && settings?.spoken_replies !== 'never') {
+      voice.preparePlayback(ability.sample_rate)
+    }
+    await submit(text, {
+      voiceInput: draft.voiceInput,
+      ...(attachments.length > 0 && { attachments, ...intent }),
+    }, putBack)
   }
 
   /** Attaches the pictures among `files`; the field keeps the focus where it had it. */
   function attach(files: File[]) {
-    if (saving || files.length === 0) return
+    if (setup || saving || files.length === 0) return
     if (free !== 'off') returnToTyping()
     setNotice(null)
     tray.add(files)
@@ -544,13 +549,13 @@ export function Composer({
   // Only prepare an editable draft. A tool still needs its own review
   // after the person fills the details and sends the message.
   function suggest(prefix: string) {
-    setText(prefix)
+    setDraft({ text: prefix, voiceInput: false })
     field.current?.focus()
   }
 
   return (
     <div className="flex flex-col">
-      {privateSession && privateShortcuts && !review && !active && !text && !pictures.length && !stopping && !sending && (
+      {!setup && privateSession && privateShortcuts && !review && !active && !text && !pictures.length && !stopping && !sending && (
         <div className="order-first mb-2 flex flex-wrap gap-2 [@media(max-height:30rem)]:hidden">
           <button type="button" className="flex min-h-10 cursor-pointer items-center gap-1.5 rounded-full border border-rule bg-paper px-3 text-meta hover:bg-tint"
             onClick={() => suggest('Search the web for ')}><SourceIcon kind="web" />Search the web</button>
@@ -569,12 +574,12 @@ export function Composer({
         onDragEnter={(event) => {
           if (!holdsFiles(event)) return
           event.preventDefault()
-          setDragDepth((depth) => depth + 1)
+          if (!setup) setDragDepth((depth) => depth + 1)
         }}
         onDragOver={(event) => {
           if (!holdsFiles(event)) return
           event.preventDefault()
-          event.dataTransfer.dropEffect = saving ? 'none' : 'copy'
+          event.dataTransfer.dropEffect = setup || saving ? 'none' : 'copy'
         }}
         onDragLeave={(event) => {
           if (holdsFiles(event)) setDragDepth((depth) => Math.max(depth - 1, 0))
@@ -607,7 +612,7 @@ export function Composer({
           <ListeningStrip status={status} active={recording} partial={partial}
             cancel={recording || hold === 'working' ? discard : undefined} />
         )}
-        {!inHandsFree && pictures.length > 0 && (
+        {!setup && !inHandsFree && pictures.length > 0 && (
           <PictureTray
             pictures={pictures}
             onRemove={(key) => tray.remove(key)}
@@ -624,28 +629,32 @@ export function Composer({
           />
         )}
         <div className={review || inHandsFree ? 'hidden' : 'flex items-end gap-1 wide:gap-1.5'}>
-          <input
-            ref={picker}
-            type="file"
-            accept={PICTURE_TYPES.join(',')}
-            hidden
-            multiple
-            onChange={event => {
-              attach(Array.from(event.currentTarget.files ?? []))
-              event.currentTarget.value = ''
-              field.current?.focus()
-            }}
-          />
-          <button
-            type="button"
-            aria-label="Attach pictures"
-            title="Attach pictures"
-            disabled={saving || animating}
-            onClick={() => picker.current?.click()}
-            className="-ms-3 grid size-send shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
-          >
-            <PlusIcon />
-          </button>
+          {!setup && (
+            <>
+              <input
+                ref={picker}
+                type="file"
+                accept={PICTURE_TYPES.join(',')}
+                hidden
+                multiple
+                onChange={event => {
+                  attach(Array.from(event.currentTarget.files ?? []))
+                  event.currentTarget.value = ''
+                  field.current?.focus()
+                }}
+              />
+              <button
+                type="button"
+                aria-label="Attach pictures"
+                title="Attach pictures"
+                disabled={saving || animating}
+                onClick={() => picker.current?.click()}
+                className="-ms-3 grid size-send shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
+              >
+                <PlusIcon />
+              </button>
+            </>
+          )}
           <label htmlFor={MESSAGE_FIELD_ID} className="sr-only">
             Message Splash
           </label>
@@ -659,7 +668,7 @@ export function Composer({
             value={text}
             disabled={saving}
             placeholder={animating ? 'Describe the motion' : editing ? 'Describe your edit' : placeholder}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => setDraft({ text: event.target.value, voiceInput: false })}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
@@ -700,7 +709,7 @@ export function Composer({
             type={stopping ? 'button' : 'submit'}
             aria-label={stopping ? 'Stop' : 'Send'}
             onClick={stopping ? stop : undefined}
-            disabled={!stopping && (empty || saving || waiting || tooLong)}
+            disabled={!stopping && (active || empty || saving || sending || waiting || tooLong)}
             className="grid size-send shrink-0 cursor-pointer place-items-center rounded-full bg-ink text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
           >
             <Glyph shown={!stopping}>
@@ -721,7 +730,7 @@ export function Composer({
           <p className="pt-2">{notice}</p>
         ) : null}
       </div>
-      {TIMINGS_SHOWN && !privateSession && last && <p className="px-5.5 pt-1 text-chip text-ink-muted">{timingsLine(last)}</p>}
+      {!setup && TIMINGS_SHOWN && !privateSession && last && <p className="px-5.5 pt-1 text-chip text-ink-muted">{timingsLine(last)}</p>}
     </div>
   )
 }

@@ -165,7 +165,12 @@ def _result(payload):
 
 
 def install(
-    app: FastAPI, prefix: str, service: Meeting, worker: reflection.Worker, live
+    app: FastAPI,
+    prefix: str,
+    service: Meeting,
+    worker: reflection.Worker,
+    live,
+    onboarding=None,
 ):
     path = service.path
 
@@ -190,6 +195,12 @@ def install(
         notes = owner.review(path, thread_id) + together.review(path, thread_id)
         result = {"meeting": True, "busy": busy, "notes": notes}
         if guide := getting_started.snapshot(path, thread_id):
+            if (
+                onboarding
+                and onboarding.thread_id == thread_id
+                and guide["state"] == "active"
+            ):
+                guide["prompt"] = getting_started.prompt(path, thread_id, guide)
             result.update(guide=guide, reflection=reflection.status(path, thread_id))
         return _result(result)
 
@@ -201,9 +212,17 @@ def install(
             raise HTTPException(409, "Wait for this reply to finish.")
         try:
             guide = getting_started.snapshot(path, thread_id)
+            required = bool(onboarding and onboarding.thread_id == thread_id)
+            if required and guide and guide["state"] == "declined":
+                if body.selected or body.mode != "skip":
+                    raise HTTPException(409, "Note taking is off.")
+                getting_started.finish(path, thread_id, "declined", complete=True)
+                onboarding.thread_id = None
+                return _result(reflection.status(path, thread_id))
             if (
                 not guide
                 or guide["state"] != "active"
+                or (required and guide["next"] is not None)
                 or guide["revision"] != body.revision
             ):
                 raise HTTPException(409, "Check the latest answers before finishing.")
@@ -215,7 +234,9 @@ def install(
             )
             excluded = {n["turn_id"] for n in guide["notes"] if n["kind"] not in chosen}
             result = worker.choose(thread_id, body.mode, excluded_turns=excluded)
-            getting_started.finish(path, thread_id)
+            getting_started.finish(path, thread_id, complete=required)
+            if required:
+                onboarding.thread_id = None
             return _result(result)
         except LookupError as exc:
             raise HTTPException(

@@ -276,9 +276,9 @@ describe('a message with pictures', () => {
     await api.send('t', 'Hi', 'c2', true, ['x'])
     await api.send('t', 'Hi', 'c3')
     expect(bodies).toEqual([
-      { text: '', client_id: 'c1', attachments: ['x', 'y'], screen: null },
-      { text: 'Hi', client_id: 'c2', speak: true, attachments: ['x'], screen: null },
-      { text: 'Hi', client_id: 'c3', screen: null },
+      { text: '', client_id: 'c1', voice_input: false, attachments: ['x', 'y'], screen: null },
+      { text: 'Hi', client_id: 'c2', speak: true, voice_input: false, attachments: ['x'], screen: null },
+      { text: 'Hi', client_id: 'c3', voice_input: false, screen: null },
     ])
   })
 

@@ -3,6 +3,7 @@ import type { Attachment, DecisionPart, Job, Part, PictureIntent, Show, ShownPar
 
 /** A turn as it is being drawn from its event stream. */
 export interface LiveTurn extends PictureIntent {
+  voice_input?: boolean
   /** Your message. */
   user: string
   /** The files attached to your message. */

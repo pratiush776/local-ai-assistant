@@ -196,6 +196,7 @@ def create_thread(
     title: str = "",
     meeting: bool = False,
     guided: bool = False,
+    initial: bool = False,
     job_id: str | None = None,
     now: str | None = None,
     db_path: Path = APP_DB_PATH,
@@ -221,6 +222,11 @@ def create_thread(
             if guided:
                 from assistant.agent import getting_started
 
+                if initial:
+                    db.execute(
+                        "INSERT OR REPLACE INTO desktop_onboarding VALUES(1,?,0)",
+                        (thread_id,),
+                    )
                 getting_started.create(db, thread_id)
     return thread_id
 
@@ -537,8 +543,7 @@ def drop_screen_state(*, db_path: Path = APP_DB_PATH) -> tuple[int, int]:
     so what an older version kept of each chat's own screen goes. In one transaction,
     every entry of a turn code made for a list asked for on the screen (its
     ``screen_call`` note) and every note of `_SCREEN_NOTES` are dropped; then every
-    hidden draft (a chat with neither a message from the user nor a reply, that is
-    not the live-chat cursor's) is deleted as the user deletes a chat (`delete_chat`);
+    hidden draft (empty, outside meetings and the live chat) is deleted via `delete_chat`;
     then the mark is kept. Once marked it does nothing, so a chat of this version that
     holds no message yet (a picture not sent) is never taken for a hidden draft.
     Returns how many entries and drafts went."""
@@ -566,6 +571,7 @@ def drop_screen_state(*, db_path: Path = APP_DB_PATH) -> tuple[int, int]:
             row["thread_id"]
             for row in db.execute(
                 "SELECT thread_id FROM conversations c WHERE job_id IS NULL "
+                "AND thread_id NOT IN (SELECT thread_id FROM meeting_threads) "
                 "AND status != 'deleted' AND NOT EXISTS (SELECT 1 FROM thread_entries "
                 f"e WHERE e.thread_id = c.thread_id AND e.{_SAID}) "
                 "AND thread_id IS NOT (SELECT thread_id FROM conversation_cursor "

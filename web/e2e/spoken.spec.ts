@@ -46,7 +46,7 @@ test('the working dot bridges Today, thread creation and the first reply', async
   }
 })
 
-test('a spoken message asks for its answer to be spoken, except under Never', async ({ page }) => {
+test('switching from voice to text keeps the origin independent of spoken replies', async ({ page }) => {
   await voiceOn(page)
   await page.route('**/v0/voice/transcribe', (route) =>
     route.fulfill({ json: { text: `A spoken one ${Date.now()}`, ms: 5 } }),
@@ -83,12 +83,99 @@ test('a spoken message asks for its answer to be spoken, except under Never', as
       await expect(page.getByRole('button', { name: 'Listening' })).toBeVisible()
       await page.waitForTimeout(600) // held past the shortest hold
       await page.keyboard.up(' ')
-      expect((await sent).postDataJSON().speak, choice).toBe(speak)
-      await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+      const spoken = (await sent).postDataJSON()
+      expect(spoken.voice_input, choice).toBe(true)
+      expect(spoken.speak, choice).toBe(speak)
+      await expect(page).toHaveURL(/\/c\/[^/]+$/)
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible({ timeout: 15_000 })
+
+      const next = page.waitForRequest(isMessage)
+      const field = page.getByLabel('Message Splash')
+      await field.fill('This time I typed.')
+      await field.press('Enter')
+      const typed = (await next).postDataJSON()
+      expect(typed.voice_input, choice).toBe(false)
+      expect(typed.speak, choice).toBe(choice === 'Always' ? true : undefined)
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible({ timeout: 15_000 })
     }
   } finally {
     await page.request.put('/v0/settings', { data: { spoken_replies: 'spoken' } })
   }
+})
+
+test('approval after reload follows the original input even if audio was off', async ({ page }) => {
+  await voiceOn(page)
+  for (const voiceInput of [true, false]) {
+    const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+    // Simulate a message sent with different playback preferences before the reload.
+    const seed = await page.request.post(`/v0/threads/${id}/messages`, { data: {
+      text: 'Remind me Thursday at four to submit the receipt.',
+      client_id: id, voice_input: voiceInput, speak: !voiceInput,
+    } })
+    expect(seed.ok()).toBe(true)
+    await page.goto(`/c/${id}`)
+    await expect(page.getByRole('button', { name: 'Hold to talk' })).toBeVisible()
+    const answer = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/decisions/'))
+    await page.getByRole('button', { name: 'Add reminder' }).click()
+    expect(!!(await answer).postDataJSON().client_id).toBe(voiceInput)
+    await expect(page.getByRole('main').getByText(/Reminder added/)).toBeVisible()
+  }
+})
+
+test('retrying a spoken message after a reload preserves its origin', async ({ page }) => {
+  await voiceOn(page)
+  const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+  const seed = page.request.post(`/v0/threads/${id}/messages`, { data: {
+    text: 'Tell me something slow', client_id: id, voice_input: true,
+  } })
+  await page.goto(`/c/${id}`)
+  await expect(page.getByRole('main').getByText('Part 1.')).toBeVisible()
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  expect((await seed).ok()).toBe(true)
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Hold to talk' })).toBeVisible()
+  const send = page.waitForRequest(isMessage)
+  await page.getByRole('button', { name: 'Try again' }).click()
+  expect((await send).postDataJSON()).toMatchObject({ text: 'Tell me something slow', voice_input: true, speak: true })
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+})
+
+test('voice refused as busy with media keeps its origin ahead of a typed follow-up', async ({ page }) => {
+  await voiceOn(page)
+  const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+  const spoken = 'My first message'
+  const typed = 'My second message'
+  let rendering = false
+  await page.route('**/v0/voice/transcribe', route => route.fulfill({ json: { text: spoken, ms: 5 } }))
+  await page.route('**/v0/status', async route => {
+    if (!rendering) return route.continue()
+    const status = await (await route.fetch()).json()
+    return route.fulfill({ json: { ...status, away: { job_id: 'job', thread_id: id, kind: 'video' } } })
+  })
+  await page.route('**/v0/threads/*/messages', route => {
+    rendering = true
+    return route.fulfill({ status: 409, json: { error: 'away' } })
+  }, { times: 1 })
+  await page.goto(`/c/${id}`)
+  await page.getByRole('button', { name: 'Hold to talk' }).focus()
+  await page.keyboard.down(' ')
+  await expect(page.getByRole('button', { name: 'Listening' })).toBeVisible()
+  await page.waitForTimeout(600)
+  await page.keyboard.up(' ')
+  await expect(page.getByRole('button', { name: 'Remove: ' + spoken })).toBeVisible()
+  const sent: Request[] = []
+  page.on('request', req => { if (isMessage(req)) sent.push(req) })
+  const field = page.getByLabel('Message Splash')
+  await field.fill(typed)
+  await field.press('Enter')
+  await expect(page.getByRole('button', { name: 'Remove: ' + typed })).toBeVisible()
+  expect(sent).toHaveLength(0)
+  rendering = false
+  await expect.poll(() => sent.length, { timeout: 12_000 }).toBe(2)
+  expect(sent[0].postDataJSON()).toMatchObject({ text: spoken, voice_input: true, speak: true })
+  expect(sent[1].postDataJSON()).toMatchObject({ text: typed, voice_input: false })
+  expect(sent[1].postDataJSON().speak).toBeUndefined()
 })
 
 test('only a deliberate press opens the device and the final transcript starts a reply', async ({
@@ -232,6 +319,11 @@ test('hands-free never submits partial words or silently replaces a typed draft'
   await expect(field).toHaveValue('Existing words Friday at six')
   await expect.poll(() => cancelled.size).toBe(2)
   expect(sent).toEqual([])
+  const message = page.waitForRequest(isMessage)
+  await field.press('Enter')
+  const mixed = (await message).postDataJSON()
+  expect(mixed).toMatchObject({ text: 'Existing words Friday at six', voice_input: false })
+  expect(mixed.speak).toBeUndefined()
 })
 
 test('a spoken message preserves the picture tray for deliberate review and send', async ({
@@ -285,6 +377,7 @@ test('a spoken message preserves the picture tray for deliberate review and send
   expect(sent).toHaveLength(0)
   await field.press('Enter')
   await expect.poll(() => sent.length).toBe(1)
+  expect(sent[0].postDataJSON()).toMatchObject({ voice_input: true, speak: true })
   expect(sent[0].postDataJSON().attachments).toHaveLength(1)
   await expect(tray).toHaveCount(0)
 })

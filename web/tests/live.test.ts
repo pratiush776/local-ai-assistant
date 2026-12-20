@@ -131,8 +131,8 @@ describe('LiveTurns', () => {
     const h = hooks()
     const live = new LiveTurns(api, h)
     const gone = settled(live, 't')
-    live.join('t', { user: 'Hi', user_attachments: [], parts: [], jobs: [], steps: [] }, 0)
-    expect(live.get('t')?.turn.user).toBe('Hi')
+    live.join('t', { user: 'Hi', voice_input: true, user_attachments: [], parts: [], jobs: [], steps: [] }, 0)
+    expect(live.get('t')?.turn).toMatchObject({ user: 'Hi', voice_input: true })
     await gone
     expect(h.turnEnded).toHaveBeenCalledWith('t')
   })
@@ -215,7 +215,8 @@ describe('LiveTurns answering a question', () => {
     const states = watch(live)
     const gone = settled(live, 't')
 
-    const result = live.answer('t', 'call_1', 'yes', 3, recorded)
+    const result = live.answer('t', 'call_1', 'yes', 3, { ...recorded, voice_input: true })
+    expect(live.get('t')?.turn.voice_input).toBe(true)
     expect(live.get('t')).toMatchObject({ base: 3, seeded: 2, answered: 'call_1' })
     expect(live.get('t')?.turn.parts).toEqual([text('Sure.'), asked(question, 'doing')])
     expect(await result).toBe('started')

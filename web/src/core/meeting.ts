@@ -31,6 +31,7 @@ export interface NoteChange {
 export type IntroField = 'name' | 'project' | 'routine' | 'preference'
 export type ReviewTime = 'now' | 'overnight' | 'skip'
 export interface Draft {
+  prompt?: string
   state: 'active'
   notes: { kind: IntroField; text: string; turn_id: string }[]
   revision: number

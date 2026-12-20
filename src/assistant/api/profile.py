@@ -37,13 +37,17 @@ def _result(name: str | None, **setup) -> JSONResponse:
     )
 
 
-def install(app: FastAPI, prefix: str, path: Path) -> None:
+def install(app: FastAPI, prefix: str, path: Path, onboarding=None) -> None:
     @app.get(f"{prefix}/profile")
     def get_profile():
         try:
             if not path.exists():
                 return _result(None)
             with daily.connect(path) as db:
+                if onboarding:
+                    if onboarding.thread_id:
+                        return _result(desktop_name(db), setup=onboarding.thread_id)
+                    return _result(desktop_name(db) or "")
                 return _result(desktop_name(db), **getting_started.status(db))
         except (sqlite3.Error, OSError) as exc:
             raise HTTPException(503, "Couldn’t read your profile.") from exc
@@ -57,7 +61,7 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
                     # A repeated setup request (e.g. after a lost response) must
                     # never overwrite a later name or regrant revoked access.
                     if current is not None:
-                        pending = getting_started.status(db)
+                        pending = {} if onboarding else getting_started.status(db)
                         if pending.get("welcome"):
                             db.execute(
                                 "CREATE TABLE IF NOT EXISTS intro_skipped(id INTEGER PRIMARY KEY)"
@@ -76,6 +80,10 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
                     db.execute(
                         "UPDATE desktop_profile SET name=? WHERE id=1", (body.name,)
                     )
-                return _result(body.name, **getting_started.status(db))
+                return (
+                    _result(body.name)
+                    if onboarding
+                    else _result(body.name, **getting_started.status(db))
+                )
         except (sqlite3.Error, OSError) as exc:
             raise HTTPException(503, "Couldn’t save your profile.") from exc

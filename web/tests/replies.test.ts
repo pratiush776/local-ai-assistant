@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import { mergeDraft } from '../src/core/spokenInput'
+import { WaitingMessages } from '../src/core/waiting'
 import { createApi } from '../src/core/api'
 import { speaksReply, SPOKEN_REPLIES } from '../src/core/replies'
 
@@ -20,6 +22,29 @@ describe("Settings' spoken replies", () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('preserves input origin through a queue refusal and the next message', async () => {
+    const queue = new WaitingMessages()
+    queue.add('t', 'Spoken', { voiceInput: true })
+    queue.add('t', 'Typed')
+    const origins: boolean[] = []
+    await queue.flush(async message => {
+      origins.push(message.voiceInput)
+      return 'away'
+    })
+    await queue.flush(async message => {
+      origins.push(message.voiceInput)
+      return 'started'
+    })
+    expect(origins).toEqual([true, true, false])
+  })
+
+  it('keeps a restored recording spoken unless combined with typed words', () => {
+    const spoken = { text: 'Friday', voiceInput: true }
+    expect(mergeDraft({ text: '', voiceInput: false }, spoken)).toEqual(spoken)
+    expect(mergeDraft({ text: 'On', voiceInput: false }, spoken)).toEqual({ text: 'On Friday', voiceInput: false })
+    expect(mergeDraft(spoken, { text: 'at four', voiceInput: true })).toEqual({ text: 'Friday at four', voiceInput: true })
   })
 
   it('are offered as When I speak, Always, Never', () => {

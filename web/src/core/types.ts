@@ -422,6 +422,8 @@ export interface Source {
 
 export interface Turn extends PictureIntent {
   turn_id: string
+  /** Whether this message came from the microphone. Legacy turns may omit this. */
+  voice_input?: boolean
   user: string
   /** The files attached to the person's message. */
   user_attachments: Attachment[]

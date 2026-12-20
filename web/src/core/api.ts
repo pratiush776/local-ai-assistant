@@ -44,6 +44,7 @@ import { storageApi } from './storage'
 import type { IntroField, Meeting, NoteChange, OwnerNote, Reflection, ReviewTime } from './meeting'
 
 export interface DesktopProfile {
+  setup?: string
   resume?: string
   welcome?: boolean
   name: string
@@ -622,7 +623,7 @@ export function createApi(base: string, session?: PrivateSession) {
           text,
           client_id: clientId,
           ...(speak ? { speak: true } : {}),
-          ...(options?.voiceInput === undefined ? {} : { voice_input: options.voiceInput }),
+          voice_input: options?.voiceInput === true,
           ...(attachments.length > 0 ? { attachments } : {}),
           ...(attachments.length > 0 && pictureIntent(options)),
           screen,

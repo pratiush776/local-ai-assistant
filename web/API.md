@@ -100,8 +100,10 @@ always groups activity by the device's local date, even during a demo.
   sentences). Each file is an
   **Attachment** `{"id", "kind", "media_type"}`, `kind` one of `"image"`, `"audio"`,
   `"video"` (only pictures are sent today); both lists are always there, `[]` when
-  there are none. `user` is the message's text as it was typed: `""` for a message of
-  pictures alone. A **part** is one of `{"type": "text", "text"}` (Markdown,
+  there are none. `user` contains the submitted text, including any corrections
+  to a transcript, or `""` for pictures alone. When supplied, `voice_input` is
+  `true` for a microphone message and `false` for a typed one. Older turns may
+  omit the field. A **part** is one of `{"type": "text", "text"}` (Markdown,
   without any closing sentence about how the turn ended; the texts of replies that follow
   one another are one part, joined by a blank line; never empty), `{"type": "decision",
   "decision": Decision, "outcome": Outcome}`: a question asked before a change, and what
@@ -120,23 +122,32 @@ always groups activity by the device's local date, even during a demo.
 
 ## Personal desktop profile
 
-The personal Mac window sets `window.splashDesktop` to `true` before the
-page loads. Only this window checks the profile before opening Today.
+The personal Mac server marks its HTML with `data-splash-personal`. WebKit
+also sets `window.splashDesktop` before loading. Either signal requires
+reading `GET /v0/profile` before rendering a workspace.
 
-- `GET /v0/profile` returns `{"name": "", "onboarded": false}` on first use.
-- **Explore on my own** uses `PUT /v0/profile` with `{"name": "", "prepare": false}`.
-  Repeating this call returns the saved profile without overwriting it.
-- A guided introduction keeps `onboarded` false with `resume` set to its
-  thread ID until you finish. A legacy blank first conversation without
-  notes or opt-out may return `welcome: true`. Neither path enables
-  preparation, Knowledge access or public searches.
-- Later name changes use `PUT /v0/profile` with only `{"name": "..."}`.
-  An empty name clears the personalized greeting. Updating a name leaves
-  Today preferences alone.
-
-Both writes return the same shape as the read. Names are trimmed and can
-have up to 40 printable characters, excluding angle brackets. A validation
-failure returns 422. A name-only edit before setup returns 409.
+- During setup the response is `{"name":"","onboarded":false,"setup":"<thread_id>"}`.
+  The server owns this one thread. Its ID persists across restarts. Read its
+  current question from `GET /v0/meeting/{thread_id}` in `guide.prompt`.
+  Refresh after the reply completes. A draft can advance during generation.
+- Only this thread, the profile, voice and needed read-only capabilities
+  are available. Opening another chat, uploading files or accessing apps or
+  settings changes returns 409 with `{"error":"setup_required"}`.
+  Explicitly identify typed and spoken messages with `voice_input`.
+- Ask for each missing detail. A reply can answer several questions or
+  pass on one. Only finish an active guide when `next` is null. A person
+  who explicitly declined notes can confirm that choice with revision 0,
+  no selections and mode `skip`. Neither path enables background preparation.
+- A successful finish clears `setup` and returns the profile to
+  `{"name":"…","onboarded":true}` on the next read. Completion is independent
+  of the name, the chat lifetime and later optional introductory chats.
+  Legacy profiles with saved details or completed introductions are migrated
+  once. A stalled first chat with no answers stays in history.
+- Later changes use `PUT /v0/profile` with only `{"name":"…"}`. An empty name
+  clears the greeting. Names are trimmed and accept up to 40 printable
+  characters excluding angle brackets. A validation failure returns 422.
+  The legacy browser flow can still return `resume` or `welcome` when
+  running a desktop server without the personal launcher.
 
 ### Introductory chats and personal notes
 
@@ -1888,11 +1899,17 @@ Only `final` can become a chat message. Its `review` value flags an uncertain de
 
 `review_voice` defaults to false and opens an editable transcript before sending when enabled. `expressive` defaults to true and enables optional vocal cues in supported voices. The CPU preset `pocket-alba` has a fixed voice style and pace.
 
-For a chat message, `voice_input: true` requests conversational phrasing for
-this turn. Send `false` for a typed message read aloud. The independent
-`speak` flag requests audio. Older clients omitting `voice_input` receive
-conversational phrasing when the backend provides audio. A speech hint is
-never saved in the thread.
+Send `voice_input` on every message. Use `true` for speech, including a
+reviewed transcript, and `false` for typing. Speech gets conversational
+phrasing for that turn. The independent `speak` flag requests audio for
+either kind of message. Answering a pending approval continues the original
+turn's input mode, even after a restart. Its optional `client_id` controls
+playback. The thread keeps the input flag and the submitted text. Audio and
+phrasing instructions stay out of the record.
+
+Older clients omitting `voice_input` receive conversational phrasing when
+the backend provides audio. If the original run is gone and no input was
+recorded, a pending approval resumes as text.
 
 ### The speech stream
 

@@ -1,7 +1,7 @@
 import type { Api } from './api'
 import { BeatGate, type VoiceLane } from './beat'
 import { readEvents } from './sse'
-import type { Attachment, Job, Part, PictureIntent, Ref, MessageScreen, Show, ShowClosed, Step, TurnEvent } from './types'
+import type { Attachment, PictureIntent, Ref, MessageScreen, Show, ShowClosed, Turn, TurnEvent } from './types'
 import { pictureIntent } from './pictures'
 import { answerStart, applyEvent, joinStart, startTurn, withoutMail, type LiveTurn } from './turn'
 
@@ -53,7 +53,7 @@ export interface SendOptions extends PictureIntent {
 }
 
 /** What a turn is drawn from: the message, its attachments and the parts, jobs and steps recorded for it. */
-type Recorded = PictureIntent & { user: string; user_attachments: Attachment[]; parts: Part[]; jobs: Job[]; steps: Step[] }
+export type Recorded = PictureIntent & Pick<Turn, 'user' | 'voice_input' | 'user_attachments' | 'parts' | 'jobs' | 'steps'>
 
 export interface LiveHooks {
   /** The backend has the message (the `turn` event arrived). */
@@ -125,15 +125,17 @@ export class LiveTurns {
   send(threadId: string, text: string, base: number, options: SendOptions = {}): Promise<SendResult> {
     const clientId = crypto.randomUUID()
     const attachments = options.attachments ?? []
+    const { speak, voiceInput = false } = options
+    const intent = pictureIntent(options)
     const key = this.begin(
       threadId,
-      { user: text, user_attachments: attachments, ...pictureIntent(options), parts: [], jobs: [], steps: [] },
+      { user: text, voice_input: voiceInput, user_attachments: attachments, ...intent, parts: [], jobs: [], steps: [] },
       base,
     )
     const ids = attachments.map((attachment) => attachment.id)
     const screen = options.screen ?? null
     // Sending the same client_id again joins the turn it already started (web/API.md).
-    const open = () => this.api.send(threadId, text, clientId, options.speak, ids, screen, options)
+    const open = () => this.api.send(threadId, text, clientId, speak, ids, screen, { ...intent, voiceInput })
     const { onEvent, lane } = options
     const told = onEvent && ((event: TurnEvent) => onEvent(event, clientId))
     return new Promise((resolve) => {
@@ -202,6 +204,7 @@ export class LiveTurns {
       key,
       turn: {
         ...startTurn(from.user, from.parts, from.user_attachments, from.jobs, from.steps),
+        voice_input: from.voice_input,
         ...pictureIntent(from),
       },
       base,

@@ -50,47 +50,69 @@ def check(resources, folder=None, *, restart=False):
         def get(endpoint, body=None, *, method=None):
             request = Request(base + "/v0/" + endpoint, headers=headers, method=method)
             if body is not None:
-                request.method = "PUT"
+                request.method = method or "PUT"
                 request.add_header("Content-Type", "application/json")
                 request.data = json.dumps(body).encode()
-            with opener.open(request, timeout=20) as resp:
+            with opener.open(request, timeout=30) as resp:
+                if resp.headers.get_content_type() == "text/event-stream":
+                    assert b"event: done" in resp.read().splitlines()
+                    return None
                 return None if resp.status == 204 else json.load(resp)
 
-        if folder:
+        def forbidden(endpoint, code, *, method="GET"):
             try:
-                get("profile")
+                get(endpoint, method=method)
             except HTTPError as exc:
-                assert exc.code == 403
+                assert exc.code == code
             else:
-                raise RuntimeError(
-                    "The server accepted a request from outside the window"
-                )
+                raise RuntimeError(f"Unexpected access to {method} {endpoint}")
+
+        if folder:
+            forbidden("profile", 403)
             headers["Cookie"] = "splash_window=" + msg.split()[2]
             assert "demo_at" not in get("status")
+            if not restart:
+                first = get("profile")
+                intro = first["setup"]
+                assert intro and not first["name"] and not first["onboarded"]
+                forbidden("threads", 409)
+                forbidden("threads", 409, method="POST")
+                forbidden("apps/knowledge/items", 409)
+                thread = get("threads/" + intro)
+                assert thread["meeting"] and thread["memory"] == "none"
+                assert get("meeting/" + intro)["guide"]["next"] == "name"
+                get(
+                    f"threads/{intro}/messages",
+                    {
+                        "client_id": "startup-check",
+                        "text": "Call me Jo. I study art. I usually work in the evenings. Keep replies short.",
+                        "voice_input": False,
+                    },
+                    method="POST",
+                )
+                guide = get("meeting/" + intro)["guide"]
+                assert guide["next"] is None
+                assert get("profile") == first
+                result = get(
+                    f"meeting/{intro}/finish",
+                    {
+                        "revision": guide["revision"],
+                        "selected": ["name"],
+                        "mode": "skip",
+                    },
+                    method="POST",
+                )
+                assert result["state"] == "skipped"
+                assert get("profile") == {"name": "Jo", "onboarded": True}
+                get("threads/" + intro, method="DELETE")
+            # The setup marker and approved name must survive deletion and restart.
+            assert get("profile") == {"name": "Jo", "onboarded": True}
             assert not get("connections")["connections"]
             assert not get("threads")["threads"]
             assert not get("preparation")["enabled"]
             assert not get("apps/knowledge/items")["rows"]
-            assert get("profile") == {
-                "name": "Jo" if restart else "",
-                "onboarded": restart,
-            }
-            # Both first use and an existing user must be able to open a
-            # protected chat without overwriting profile choices.
-            intro = get("meeting", method="POST")["thread_id"]
-            thread = get("threads/" + intro)
-            assert thread["meeting"] and thread["memory"] == "none"
-            assert not get("meeting/" + intro)["notes"]
-            assert get("profile") == {
-                "name": "Jo" if restart else "",
-                "onboarded": True,
-            }
-            assert not get("preparation")["enabled"]
-            if not restart:
-                assert get("profile", {"name": "Jo"})["name"] == "Jo"
             (name,) = get("owner")["notes"]
             assert name["kind"] == "name" and name["text"] == "Jo"
-            get("threads/" + intro, method="DELETE")
             morning = get("day?offset=0&overview=true")["morning"]
             assert morning["live"] and morning["name"] == "Jo"
             assert not any(morning[key] for key in ("items", "ideas", "findings"))

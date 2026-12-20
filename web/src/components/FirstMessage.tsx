@@ -153,7 +153,7 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
       // is read in the chat it opens.
       void live
         .send(id, text, 0, {
-          ...replyVoice(id, options?.speak === true),
+          ...replyVoice(id, options?.voiceInput === true),
           attachments: options?.attachments,
           ...pictureIntent(options),
           screen: onScreen,
