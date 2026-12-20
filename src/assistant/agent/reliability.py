@@ -334,7 +334,13 @@ def headlines(text: str) -> str | dict | None:
     """Route unambiguous public requests. Never forward the conversation."""
     match = _NEWS.fullmatch(" ".join(text.split()))
     if match:
-        return _public_search(match[1].lower() + " news today")
+        topic = match[1].lower()
+        subject = {
+            "tech": "technology",
+            "ai": "artificial intelligence",
+            "science": "scientific discoveries",
+        }.get(topic, topic)
+        return _public_search(subject + " news today")
     return None
 
 

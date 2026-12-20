@@ -303,3 +303,13 @@ def test_guided_chat_keeps_explicit_tomorrow_requests_separate(web):
     latest = review(web, thread)
     assert [n["kind"] for n in latest["notes"]] == ["tomorrow"]
     assert texts(latest["guide"]["notes"]) == {"name": "Jo"}
+
+
+def test_preferred_name_wins_in_a_single_natural_introduction(web):
+    thread = begin(web)
+    assert "Nice to meet you, Jo." in turn(
+        web, thread, "Hi, I'm Joanna, but you can call me Jo. I study art."
+    )
+    guide = review(web, thread)["guide"]
+    assert texts(guide["notes"]) == {"name": "Jo", "project": "I study art"}
+    assert guide["next"] == "routine"

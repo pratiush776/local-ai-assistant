@@ -26,14 +26,33 @@ _PREFIX = re.compile(
     re.IGNORECASE,
 )
 _NAME = re.compile(
-    r"^(?:you can |please )?(?:call me|my (?:preferred )?name(?: is|['’]s)|i go by|i am|i['’]m|it['’]s)\s+([^,.;!?]{1,40}?)(?=\s+(?:and|but)\b|[,.;!?]|$)",
+    r"^(?:(?:my name(?: is|['’]s)|i am|i['’]m) [^,.;!?]{1,40}?,? (?:but |and )?"
+    r"(?=(?:you can |please )?call me ))?"
+    r"(?:you can |please )?(?:call me|my (?:preferred )?name(?: is|['’]s)|i go by|i am|i['’]m|it['’]s)"
+    r"\s+([^,.;!?]{1,40}?)(?=\s+(?:and|but)\b|[,.;!?]|$)",
     re.IGNORECASE,
 )
 # Short replies can be a name, a greeting, or an ordinary sentence.
 # Keep doubtful fragments out of the draft. An explicit "call me" allows
 # a name that doubles as an adjective or a verb.
 _NOT_NAME = frozenset(
-    ["a", "about", "actually", "again", "am", "amazed", "an", "and", "another", "anxious", "any", "anyone", "anywhere", "are", "artist", "as", "assistant", "at", "awesome", "back", "based", "because", "better", "between", "blessed", "bored", "building", "busy", "can", "confused", "could", "curious", "currently", "day", "designer", "designing", "developer", "did", "does", "doing", "don", "done", "else", "engineer", "even", "excited", "feeling", "fine", "for", "forgot", "from", "frustrated", "glad", "going", "gonna", "good", "goodbye", "great", "growing", "guess", "happy", "have", "having", "hello", "help", "here", "hey", "hi", "how", "huh", "hungry", "i", "if", "in", "instead", "interested", "interviewing", "is", "issue", "it", "just", "kind", "late", "later", "learning", "like", "living", "looking", "lost", "love", "making", "maybe", "much", "my", "myself", "nervous", "nice", "no", "not", "nothing", "now", "ok", "okay", "only", "other", "overwhelmed", "personal", "planning", "playing", "please", "prefer", "preparing", "pretty", "probably", "proud", "quite", "ready", "really", "relieved", "right", "sad", "said", "serious", "shocked", "should", "sick", "so", "someone", "something", "sorry", "start", "stop", "stressed", "struggling", "stuck", "student", "studying", "super", "sure", "surprised", "talking", "tell", "terrible", "testing", "thanks", "that", "the", "then", "there", "think", "thinking", "this", "tired", "today", "tomorrow", "trying", "unsure", "upset", "using", "very", "wait", "want", "was", "well", "what", "whatever", "who", "why", "work", "working", "worried", "would", "wow", "yeah", "yep", "you"]
+    str.split(
+        """a about actually again am amazed an and another anxious any anyone anywhere are
+        artist as assistant at awesome back based because better between blessed bored
+        building busy can confused could curious currently day designer designing
+        developer did does doing don done else engineer even excited feeling fine for
+        forgot from frustrated glad going gonna good goodbye great growing guess happy
+        have having hello help here hey hi how huh hungry i if in instead interested
+        interviewing is issue it just kind late later learning like living looking lost
+        love making maybe much my myself nervous nice no not nothing now ok okay only
+        other overwhelmed personal planning playing please prefer preparing pretty
+        probably proud quite ready really relieved right sad said serious shocked
+        should sick so someone something sorry start stop stressed struggling stuck
+        student studying super sure surprised talking tell terrible testing thanks that
+        the then there think thinking this tired today tomorrow trying unsure upset
+        using very wait want was well what whatever who why work working worried would
+        wow yeah yep you"""
+    )
 )
 _NAME_QUESTION = re.compile(
     r"(?:what(?:['’]s| is) my (?:first |preferred )?name|do you (?:know|remember) my name|what (?:do|should) you call me|(?:you|assistant) (?:who )?(?:still )?do(?:es)?n['’]t know my name|who am i)\b",
@@ -171,8 +190,9 @@ def _name(text, bare):
         return None
     value = (match[1] if match else text).strip()
     value = re.sub(r" (?:instead|please)$", "", value, flags=re.IGNORECASE)
-    explicit = match and not match[0].casefold().startswith(
-        ("i ", "i’", "i'", "it’", "it'")
+    explicit = match and (
+        "call me " in match[0].casefold()
+        or not match[0].casefold().startswith(("i ", "i’", "i'", "it’", "it'"))
     )
     if _HELLO.fullmatch(value) or (
         not explicit and _NOT_NAME.intersection(value.casefold().split())
@@ -282,15 +302,19 @@ def _capture(text, current, waiting):
             re.IGNORECASE,
         ):
             continue
-        elif _ROUTINE.search(line) and (current == "routine" or notes.get("project")) or (
-            current == "routine"
-            and waiting
-            and not name
-            and not notes
-            and re.match(
-                r"^(?:I (?:work|study|wake|start|finish|sleep)|my day)",
-                line,
-                re.IGNORECASE,
+        elif (
+            _ROUTINE.search(line)
+            and (current == "routine" or notes.get("project"))
+            or (
+                current == "routine"
+                and waiting
+                and not name
+                and not notes
+                and re.match(
+                    r"^(?:I (?:work|study|wake|start|finish|sleep)|my day)",
+                    line,
+                    re.IGNORECASE,
+                )
             )
         ):
             notes["routine"] = line

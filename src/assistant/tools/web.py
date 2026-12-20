@@ -37,6 +37,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from typing import ClassVar
 from urllib.parse import urljoin, urlparse
@@ -86,6 +87,13 @@ def _provider_search(query: str, k: int) -> list[dict]:
 
     with DDGS() as ddgs:
         backends = "duckduckgo,brave,bing,yahoo" if _DIRECT_LINKS.get() else "auto"
+        if not _DIRECT_LINKS.get() and query.endswith(" news today"):
+            # Broad text results tend to be section fronts without a date.
+            # Use the provider's news index and check the returned timestamps.
+            raw = ddgs.news(
+                query.removesuffix(" news today"), max_results=k, timelimit="d"
+            )
+            return _recent_articles(raw, datetime.now(UTC))
         raw = ddgs.text(query, max_results=k, backend=backends)
     return [
         {
@@ -95,6 +103,25 @@ def _provider_search(query: str, k: int) -> list[dict]:
         }
         for r in raw
     ]
+
+
+def _recent_articles(hits: list[dict], now: datetime) -> list[dict]:
+    articles = []
+    for hit in hits:
+        try:
+            published = datetime.fromisoformat(hit.get("date") or "")
+        except (TypeError, ValueError):
+            continue
+        if published.tzinfo is None or not now - timedelta(days=1) <= published <= now:
+            continue
+        title = (hit.get("title") or "").strip()
+        body = (hit.get("body") or "").strip()
+        url = (hit.get("url") or "").strip()
+        if title and body and _has_address(url):
+            articles.append(
+                {"title": title, "snippet": f"{published.date()} · {body}", "url": url}
+            )
+    return articles
 
 
 _fetch_checks: ContextVar[tuple[Callable[[str], bool], ...]] = ContextVar(
