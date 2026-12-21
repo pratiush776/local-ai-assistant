@@ -25,7 +25,7 @@ possible, so here the human decides, warned.
 import os
 import re
 import secrets
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 
 from assistant.tools.tool import Tool
 
@@ -231,11 +231,77 @@ def taint_warning(tool: Tool, *, read: Sequence[tuple[str, str | None]]) -> str 
     use the assistant, and it is the case the hard floors deliberately leave to the human."""
     if not read or not (tool.sensitive or tool.name == "draft_email"):
         return None
+    return _naming(read)
+
+
+def _naming(read: Sequence[tuple[str, str | None]]) -> str:
+    """The warning that names what was read (`read`, as `taint_warning` takes it): the
+    first of an email, a web page, a file, an invitation, else someone else's text."""
     kinds = {_READS.get((name, source is not None)) for name, source in read}
     return next(
         (TAINT_WARNINGS[kind] for kind in TAINT_WARNINGS if kind in kinds),
         SOMEONE_ELSES_TEXT,
     )
+
+
+# The tools that send a request to the open web: its words, or a page's address.
+WEB = ("web_search", "web_fetch")
+
+
+def web_warning(
+    name: str,
+    args: dict,
+    *,
+    read: Sequence[tuple[str, str | None]],
+    found: Collection[str],
+    message: str,
+) -> str | None:
+    """The warning a web request (`WEB`) waits for the person's yes with, or None when
+    it runs at once. `read` is what the turn had read of text written by others before
+    the request was written, as `taint_warning` takes it; `found` the page addresses
+    the turn's own web searches returned; `message` the person's message of the turn.
+
+    What the person wrote, and what Splash's own searches returned, goes out whatever
+    was read: a search whose every word is a word of the message (`_words`), a page
+    whose address the person wrote (`_written`) or a search returned. Any other request
+    waits after private text (anything read but a web page: an email, a file or a file
+    name, an invitation, Today, a picture), as its words or its address could carry
+    that text out; the card shows them. After web pages alone a search runs, and a page
+    at any other address waits, as a page can plant one. With nothing read, every web
+    request runs. The warning names what was read (`taint_warning`'s)."""
+    if name not in WEB or not read:
+        return None
+    if name == "web_search":
+        words = _words(args.get("query"))
+        if words and words <= _words(message):
+            return None
+        if all(_READS.get((n, source is not None)) == "web page" for n, source in read):
+            return None
+    else:
+        url = args.get("url")
+        url = url.strip() if isinstance(url, str) else ""
+        if url and (url in found or url in _written(message)):
+            return None
+    return _naming(read)
+
+
+_WORD = re.compile(r"(?:[^\W_]|['-])+")
+
+
+def _words(text: object) -> set[str]:
+    """The words of `text` (none when it is not text), compared without case: each a
+    run of letters, digits, apostrophes or hyphens, without the apostrophes and hyphens
+    at its ends."""
+    if not isinstance(text, str):
+        return set()
+    text = text.casefold().replace("’", "'").replace("‘", "'")
+    return {w.strip("'-") for w in _WORD.findall(text)} - {""}
+
+
+def _written(message: str) -> set[str]:
+    """The words of `message`, split at white space, each without the quotes, brackets
+    and sentence marks around it: an address the person wrote is one of them."""
+    return {word.strip("\"'“”‘’()[]{}<>.,;:!?") for word in message.split()}
 
 
 def wrap_untrusted(tool: Tool, result: str) -> str:

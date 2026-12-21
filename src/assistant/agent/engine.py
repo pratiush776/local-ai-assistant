@@ -66,9 +66,11 @@ What a real surface may do to a turn, and what the loop guarantees:
 
 The safety checks: the turn's menu as its scope, the request's shape against the
 tool's schema (`registry.check`), `security.check_call`, approval for the requests
-that ask (`registry.asks`) and for sensitive tools after a stranger's text was read
-(`security.taint_warning`), the fence around such text, and the repeat guard. Tools run
-through `registry.run`; a tool that fails is recorded as an error.
+that ask (`registry.asks`), for sensitive tools after a stranger's text was read
+(`security.taint_warning`) and for a web request after it that carries more than the
+person's words or the turn's own search results (`security.web_warning`), the fence
+around such text, and the repeat guard. Tools run through `registry.run`; a tool that
+fails is recorded as an error.
 """
 
 import json
@@ -714,6 +716,60 @@ def _read(names: list[str]) -> list[tuple[str, str | None]]:
     """Each tool of `names` with the outside server it runs on (None for a built-in, or
     a tool no longer on the menu), as `security.taint_warning` reads them."""
     return [(name, _source(name).get("source")) for name in names]
+
+
+def _searched(own: list[record.Entry], pieces: Sequence[dict]) -> frozenset[str]:
+    """The page addresses the web searches of the turn whose entries are `own`
+    returned: each web piece the turn read (`pieces`; its id is its address) whose
+    address stands on a line of its own in the result of a ``web_search`` that ran.
+    Only a hit with an address is a piece, so an address inside a snippet is none,
+    and a page the turn only fetched is none either."""
+    lines = {
+        line.strip()
+        for e in own
+        if e.kind == "tool"
+        and e.payload["tool_name"] == "web_search"
+        and e.payload["ms"] is not None
+        and not e.payload["is_error"]
+        for line in e.payload["result"].splitlines()
+    }
+    return frozenset(
+        piece["id"]
+        for piece in pieces
+        if piece["kind"] == "web" and piece["id"] in lines
+    )
+
+
+def _before_reply(own: list[record.Entry], request: dict) -> list[record.Entry]:
+    """The entries of `own` recorded before the reply that asked for `request` (the
+    model's, or a step code made): a reply's requests are all written before any of
+    their results is read, so what the turn had read by then is all that can have
+    shaped them. All of `own` when no reply there asked for it."""
+    at = next(
+        (
+            e.id
+            for e in own
+            if e.kind == "assistant"
+            and any(r["id"] == request["id"] for r in e.payload["requests"])
+        ),
+        None,
+    )
+    return own if at is None else [e for e in own if e.id < at]
+
+
+def _web_warning(
+    request: dict, own: list[record.Entry], pieces: Sequence[dict]
+) -> str | None:
+    """`security.web_warning` of `request` in the turn whose entries are `own`, which
+    has read the pieces of evidence `pieces`: judged by what the turn had read before
+    the reply that asked for it (`_before_reply`)."""
+    return security.web_warning(
+        request["name"],
+        request["arguments"],
+        read=_read(_read_by(_before_reply(own, request))),
+        found=_searched(own, pieces),
+        message=_user_text(own),
+    )
 
 
 @dataclass
@@ -3435,9 +3491,10 @@ def _resolve(
     run): one that waited behind a question names the item the model saw, never the
     row that took its number since; with none, the model is told to ask.
 
-    A request asks for approval when its tool asks (`registry.asks`), or when its tool
+    A request asks for approval when its tool asks (`registry.asks`), when its tool
     is sensitive and the turn has read text written by others
-    (`security.taint_warning`)."""
+    (`security.taint_warning`), or when it is a web request that what the turn had
+    read before its reply holds back (`security.web_warning`)."""
     if menu is None:
         menu = {schema["function"]["name"] for schema in turn.schemas()}
     for index, request in enumerate(requests):
@@ -3529,7 +3586,9 @@ def _resolve(
         if blocked is not None:
             yield from _result(turn, request, blocked, is_error=True)
             continue
-        warning = security.taint_warning(tool, read=_read(read))
+        warning = security.taint_warning(tool, read=_read(read)) or _web_warning(
+            request, own, _kept_pieces(own) + turn.sources
+        )
         if registry.asks(name, args) or warning is not None:
             yield from _ask_approval(turn, request)
             if turn.clarification:
@@ -3830,7 +3889,9 @@ def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
         if request["name"] in edits.SOURCE_TOOLS
         else nullcontext(),
     ):
-        decision = _decision(request, turn.own_entries(), turn.entries())
+        decision = _decision(
+            request, turn.own_entries(), turn.entries(), pieces=turn.sources
+        )
     if request["name"] == memory_actions.NAME and "target_version" not in preview:
         turn.clarification = memory_actions.CHANGED
         return
@@ -3909,21 +3970,31 @@ def _kept_decision(request: dict, entries: list[record.Entry]) -> dict:
 
 
 def _decision(
-    request: dict, own: list[record.Entry], entries: list[record.Entry]
+    request: dict,
+    own: list[record.Entry],
+    entries: list[record.Entry],
+    *,
+    pieces: Sequence[dict] = (),
 ) -> dict:
     """The question the user is asked about `request` (web/API.md, Decision): the
     tool's card (`registry.card`), the warning its turn (`own`, its entries so far)
-    carries once it has read a stranger's text, and, for a correction of an earlier
-    question (`_replaced`, from the thread's `entries`), that question's id and, on
-    each value the correction changed, what the earlier question said (`was`). Each
-    `was` is trimmed to the words that differ (`_differing`). Its ``refs`` are the
+    carries once it has read a stranger's text (a web request's, `_web_warning`,
+    reads the pieces of evidence the record keeps for the turn and `pieces`, those of
+    the part asking that the record does not hold yet), and, for a correction of an
+    earlier question (`_replaced`, from the thread's `entries`), that question's id
+    and, on each value the correction changed, what the earlier question said (`was`).
+    Each `was` is trimmed to the words that differ (`_differing`). Its ``refs`` are the
     items a yes acts on (`Card.refs`), as the page names them."""
     card = registry.card(request["name"], request["arguments"])
     tool = registry.get(request["name"])
     # A request read back from an older record may name a tool there is no longer:
     # it carries no warning.
     read = _read(_read_by(own))
-    warning = security.taint_warning(tool, read=read) if tool else None
+    warning = None
+    if tool:
+        warning = security.taint_warning(tool, read=read) or _web_warning(
+            request, own, [*_kept_pieces(own), *pieces]
+        )
     if disclosure := registry.consent(request["name"]):
         warning = " ".join(filter(None, (warning, disclosure)))
     replaced = _replaced([e for e in entries if e.id < own[0].id], request)

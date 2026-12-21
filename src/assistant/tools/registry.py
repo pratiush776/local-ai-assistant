@@ -314,10 +314,12 @@ def card(name: str, args: dict) -> Card:
     else `generic_card`. It is asked after `check`, so the tool's card can read the
     request; if it fails anyway (its `Failure`, or anything else, which is logged), the
     generic card asks, so a request never reaches the user without one. A tool no
-    longer on the menu has the generic card too."""
+    longer on the menu has the generic card too. A web request (it asks in a private
+    chat, and after text written by others, `security.web_warning`) shows its search
+    words or its address under the question of its own."""
     tool = get(name)
     source = tool.source if tool is not None else None
-    if volatile.current.get() and name in ("web_search", "web_fetch"):
+    if name in ("web_search", "web_fetch"):
         search = name == "web_search"
         return Card(
             kind="other",
