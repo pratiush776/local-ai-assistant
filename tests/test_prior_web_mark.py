@@ -100,6 +100,28 @@ def test_the_mark_is_written_once_per_turn(chat, model_server):
     assert notes == [["web_search"]]  # two requests, one note
 
 
+def test_the_requests_of_one_part_quote_the_earlier_web_sentences_alike(
+    chat, model_server
+):
+    message = "Look up when the launch was"
+    chat(
+        message,
+        final(tool_calls=[tool_call("web_search", {"query": "telescope launched"})]),
+        reply(PASSAGE + " [S1]"),
+    )
+
+    first, second = (
+        next(
+            m["content"]
+            for m in sent.json["messages"]
+            if m["role"] == "user" and m["content"].startswith(message)
+        )
+        for sent in model_server.chats[-2:]
+    )
+    assert "<untrusted_content source='web_search'" in first
+    assert first == second  # one fence, one nonce, for the whole part
+
+
 def test_a_turn_given_only_the_bare_hint_has_read_nothing(chat, model_server):
     chat("Tell me more", reply("Sure."))
 

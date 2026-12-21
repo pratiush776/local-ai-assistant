@@ -806,6 +806,9 @@ class _Turn:
     # whether the latest request built quotes, in its reply hint, sentences of web
     # pages an earlier turn read (`source_followup.guidance`)
     earlier_web: bool = False
+    # that hint's cue, made once in this part, so its requests begin the same (the
+    # cue's fence has a new nonce each time it is made)
+    cue: str | None = None
     # the kinds of attachment the model takes (`gateway.takes`), once asked in this part
     taken: list[str] | None = None
     # how the started pictures' results are shown (`picture_tools.result_lines`), read
@@ -884,12 +887,13 @@ class _Turn:
             hint = self.coaching.hint(bool(hint))
         self.earlier_web = False
         if self.prior_web and not self.coaching:
-            cue = source_followup.guidance(
-                _user_text([e for e in entries if e.turn_id == self.turn_id]),
-                self.prior_web,
-            )
-            self.earlier_web = cue != source_followup.HINT
-            hint = " ".join(filter(None, (hint, cue)))
+            if self.cue is None:
+                self.cue = source_followup.guidance(
+                    _user_text([e for e in entries if e.turn_id == self.turn_id]),
+                    self.prior_web,
+                )
+            self.earlier_web = self.cue != source_followup.HINT
+            hint = " ".join(filter(None, (hint, self.cue)))
         return builder.build(
             entries,
             instructions=self.instructions,
