@@ -46,6 +46,7 @@ import {
   useVoice,
   voiceQuery,
 } from '../services'
+import { desktopResetRequest } from '../theme/desktop'
 import { POPUP_MOTION } from '../theme/motion'
 import { ROW_HOVER } from '../theme/panel'
 import { rem } from '../theme/rem'
@@ -161,7 +162,12 @@ function SettingsBody({ first }: { first: SectionId }) {
     if (first !== 'general') document.getElementById(`settings-${first}`)?.scrollIntoView({ block: 'start' })
   }, [first])
   const sections: Record<SectionId, ReactNode> = {
-    general: <><GreetingName /><AppearanceSection /><ModelSection /></>,
+    general: <>
+      <GreetingName />
+      <AppearanceSection />
+      <ModelSection />
+      {status && !demo && <ResetSplash />}
+    </>,
     today: <TodaySection demo={demo} />,
     voice: <VoiceSection />,
     pictures: <PicturesSection />,
@@ -282,6 +288,26 @@ function AppearanceSection() {
       choices={THEMES}
       onChoose={(value) => chooseTheme(value as ThemeChoice)}
     />
+  )
+}
+
+function ResetSplash() {
+  const profile = useDesktopProfile()
+  const request = profile?.onboarded && desktopResetRequest()
+  if (!request) return null
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-3 border-t border-rule pt-5">
+      <div className="min-w-0 flex-1 basis-56">
+        <h4 className="text-row font-semibold">Start over</h4>
+        <p id="settings-reset-details" className="mt-0.5 text-meta text-ink-muted">
+          Erase your Splash data and settings on this Mac. Downloaded models stay installed.
+        </p>
+      </div>
+      <button type="button" id="settings-reset" aria-describedby="settings-reset-details" aria-haspopup="dialog"
+        className={`${button} bg-tint text-danger hover:bg-danger/10`} onClick={request}>
+        Reset Splash…
+      </button>
+    </div>
   )
 }
 

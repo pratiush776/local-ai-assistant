@@ -256,6 +256,44 @@ test('profile and skip errors can be retried without losing the message', async 
   expect(writes).toEqual([{ name: '', prepare: false }])
 })
 
+test('General asks the personal Mac for a reset without changing the profile', async ({ page }) => {
+  const { writes } = await personalMac(page, 'Taylor')
+  const requests: unknown[] = []
+  await page.exposeFunction('requestReset', (value: unknown) => requests.push(value))
+  await page.addInitScript(() => Object.assign(window, {
+    webkit: { messageHandlers: { splashReset: { postMessage: Reflect.get(window, 'requestReset') } } },
+  }))
+  await page.goto('/today')
+  await button(page, 'Settings').click()
+  const reset = button(page, 'Reset Splash…')
+  await expect(reset).toBeVisible()
+  await expect(reset).toHaveAccessibleDescription(/Downloaded models stay installed/)
+  expect(requests).toEqual([])
+  await reset.click()
+  await expect.poll(() => requests).toEqual(['request'])
+  // A cancelled native sheet leaves Settings and the current profile intact.
+  await expect(page.getByLabel('Preferred name')).toHaveValue('Taylor')
+  await expect(reset).toBeEnabled()
+  expect(writes).toEqual([])
+})
+
+for (const mode of ['browser', 'earlier desktop', 'demo'] as const) {
+  test(`General hides the personal reset in the ${mode}`, async ({ page }) => {
+    if (mode !== 'browser') await personalMac(page, 'Taylor')
+    if (mode !== 'earlier desktop') await page.addInitScript(() => Object.assign(window, {
+      webkit: { messageHandlers: { splashReset: { postMessage: () => {} } } },
+    }))
+    if (mode === 'demo') await page.route('**/v0/status', async route => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...await response.json(), demo_at: '2026-12-16T08:48:00' } })
+    })
+    await page.goto('/today')
+    await button(page, 'Settings').click()
+    await expect(page.getByRole('heading', { name: 'General', exact: true })).toBeVisible()
+    await expect(button(page, 'Reset Splash…')).toHaveCount(0)
+  })
+}
+
 test('ordinary pages skip desktop onboarding, note collection and About me', async ({ page }) => {
   const reads: string[] = []
   page.on('request', request => { if (/\/v0\/(profile|meeting|owner)/.test(request.url())) reads.push(request.url()) })

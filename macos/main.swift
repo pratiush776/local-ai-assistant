@@ -1,13 +1,16 @@
 import Cocoa
 import WebKit
 
-// A window owns the service across Cmd-W. Only the demo profile is disposable.
+// Closing a window keeps its service. Personal erasure requires native confirmation.
 final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     let personal: Bool
+    let preferences: UserDefaults
     let settingsItem = NSMenuItem(title:"Settings…",action:#selector(settings),keyEquivalent:",")
 
-    init(personal: Bool = Bundle.main.object(forInfoDictionaryKey:"SplashPersonal") as? Bool == true) {
+    init(personal: Bool = Bundle.main.object(forInfoDictionaryKey:"SplashPersonal") as? Bool == true,
+         preferences: UserDefaults = .standard) {
         self.personal = personal
+        self.preferences = preferences
         super.init()
         settingsItem.target = self
         settingsItem.isHidden = personal
@@ -24,7 +27,11 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     var feed: Pipe?
     var endpoint: URL?
     var stopping = false
-    var restarting = false
+    private enum Restart { case reopen, erase }
+    private var restarting: Restart?
+    private var erasing = false
+    private var resetFailed = false
+    private var launchPaths: (resources: URL, workspace: URL)?
     var failure: String?
     var attempt = 0
     var ready = false
@@ -63,7 +70,7 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         spinner.style = .spinning
         spinner.controlSize = .small
         retry.target = self
-        retry.action = #selector(reset)
+        retry.action = #selector(retryLaunch)
         retry.bezelStyle = .rounded
         let stack = NSStackView(views:[logo,title,status,spinner,retry])
         stack.orientation = .vertical
@@ -166,7 +173,7 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         confirm.addButton(withTitle:"Cancel")
         confirm.addButton(withTitle:"Start Fresh")
         confirm.beginSheetModal(for: window) { [weak self] result in
-            if result == .alertSecondButtonReturn {self?.reset()}
+            if result == .alertSecondButtonReturn {self?.retryLaunch()}
         }
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {
@@ -182,26 +189,65 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         spinner.isHidden = error
         if error { spinner.stopAnimation(nil) } else { spinner.startAnimation(nil) }
     }
-    @objc func reset() {
-        if stopping || restarting { return }
+    // Web content can request a sheet, never supply a path or authorize erasure.
+    private func confirmPersonalReset() {
+        guard personal, !stopping, restarting == nil, !erasing, window.attachedSheet == nil,
+              resetFailed || (ready && !settingsItem.isHidden && child?.isRunning == true) else { return }
+        let token = attempt
+        let confirm = NSAlert()
+        confirm.alertStyle = .warning
+        confirm.messageText = "Reset Splash on this Mac?"
+        confirm.informativeText = """
+        This permanently erases your profile, chats, memories, Spaces, local files and settings. Splash will disconnect your accounts and return to the introduction.
+
+        Downloaded models, files you exported and data in other apps will stay where they are.
+        """
+        confirm.addButton(withTitle:"Cancel")
+        let erase = confirm.addButton(withTitle:"Erase & Restart")
+        erase.hasDestructiveAction = true
+        confirm.beginSheetModal(for:window) { [weak self] result in
+            guard result == .alertSecondButtonReturn, let self, self.attempt == token,
+                  self.resetFailed || (self.ready && !self.settingsItem.isHidden && self.child?.isRunning == true)
+                  else { return }
+            self.restart(.erase)
+        }
+    }
+    @objc func retryLaunch() {
+        if resetFailed { confirmPersonalReset() } else { restart(.reopen) }
+    }
+    private func restart(_ action: Restart) {
+        guard !stopping, restarting == nil, !erasing, let paths = launchPaths else {return}
         if let process = child {
-            restarting = true
-            loading(personal ? "Reopening Splash…" : "Starting fresh…")
+            restarting = action
+            if action == .erase {
+                settingsItem.isHidden = true
+                endVoice()
+                for download in activeDownloads.values {download.cancel(nil)}
+                activeDownloads.removeAll()
+            }
+            loading(action == .erase ? "Closing your workspace…" : personal ? "Reopening Splash…" : "Starting fresh…")
             closeSession(process)
-        } else {launch()}
+        } else {
+            launch(resources:paths.resources,workspace:paths.workspace,erase:action == .erase)
+        }
     }
     func launch(resources: URL = Bundle.main.resourceURL!,
-                workspace: URL = URL.applicationSupportDirectory.appending(path:"Splash/Personal",directoryHint:.isDirectory)) {
+                workspace: URL = URL.applicationSupportDirectory.appending(path:"Splash/Personal",directoryHint:.isDirectory),
+                erase: Bool = false) {
+        launchPaths = (resources,workspace)
+        erasing = personal && erase
+        resetFailed = false
+        retry.title = "Try again"
         attempt += 1
         let token = attempt
         failure = nil
         buffer = ""
         endpoint = nil
-        loading(personal ? "Opening your workspace…" : "Opening your sample day…")
+        loading(erasing ? "Resetting Splash…" : personal ? "Opening your workspace…" : "Opening your sample day…")
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = resources.appendingPathComponent("runtime/bin/python3.13")
         if personal {
-            process.arguments = ["-IBu",resources.appendingPathComponent("launcher/personal.py").path,workspace.path]
+            process.arguments = ["-IBu",resources.appendingPathComponent("launcher/personal.py").path,workspace.path] + (erasing ? ["--reset"] : [])
         } else {
             process.arguments = ["-IBu",resources.appendingPathComponent("experiments/session.py").path]
         }
@@ -235,12 +281,23 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         }
     }
     func read(_ part:String,_ token:Int) {
-        if token != attempt || stopping || restarting || child == nil {return}
+        if token != attempt || stopping || restarting != nil || child == nil {return}
         buffer += part
         while let index=buffer.firstIndex(of:"\n") {
             let line=String(buffer[..<index])
             buffer.removeSubrange(...index)
             switch line {
+            case "reset-done" where erasing:
+                erasing = false
+                for key in choices.keys { preferences.removeObject(forKey:key) }
+                loading("Starting your introduction…")
+            case "reset-incomplete" where personal:
+                resetFailed = true
+                failure = "A reset was interrupted. Finish erasing the old workspace to start over."
+            case "reset-keychain" where erasing:
+                failure = "Splash couldn’t remove your account sign-ins. Unlock your Keychain and try again."
+            case "reset-error" where erasing:
+                failure = "Splash couldn’t reset your workspace. Check your disk space and permissions."
             case "models": loading("Starting the local model…")
             case "opening": loading("Opening your workspace…")
             case "in-use": failure="Your workspace is already open. Close the other copy of Splash and try again."
@@ -251,7 +308,7 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             case "ollama-error": failure="Start Ollama on this Mac, then try again."
             default:
                 let fields=line.split(separator:" ")
-                if fields.count == (personal ? 3 : 2), fields[0]=="ready", let port=UInt16(fields[1]),port>0,endpoint==nil,
+                if !erasing, fields.count == (personal ? 3 : 2), fields[0]=="ready", let port=UInt16(fields[1]),port>0,endpoint==nil,
                    let url=URL(string:"http://127.0.0.1:\(port)/today") {
                     openPage(url,token:personal ? String(fields[2]) : nil)
                 }
@@ -277,11 +334,22 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         life=nil
         page?.removeFromSuperview()
         page=nil
+        if erasing {
+            erasing = false
+            resetFailed = true
+            if failure == nil { failure = "Splash couldn’t finish resetting this workspace." }
+        }
         if stopping {NSApp.reply(toApplicationShouldTerminate:true)}
-        else if restarting {restarting=false;launch()}
-        else {loading(failure ?? "Splash couldn’t open the workspace. Check Ollama and try again.",error:true)}
+        else if let action = restarting {
+            restarting = nil
+            restart(action)
+        } else {
+            if resetFailed {retry.title = "Retry Reset…"}
+            loading(failure ?? "Splash couldn’t open the workspace. Check Ollama and try again.",error:true)
+        }
     }
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
+        if restarting == .erase || erasing { return .terminateCancel }
         guard let process=child else {return .terminateNow}
         stopping=true
         loading(personal ? "Closing Splash…" : "Closing this session…")
@@ -302,7 +370,7 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     func prepareDesktop(_ config:WKWebViewConfiguration, _ url:URL) {
         var settings = [String:String]()
         for (key, options) in choices {
-            if let value = UserDefaults.standard.string(forKey:key), options.contains(value) {
+            if let value = preferences.string(forKey:key), options.contains(value) {
                 settings[key] = value
             }
         }
@@ -328,17 +396,22 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         controller.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         controller.add(self,name:"splashPreference")
         controller.add(self,name:"splashWorkspace")
+        controller.add(self,name:"splashReset")
     }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard personal, message.webView === page, message.frameInfo.isMainFrame,
               sameOrigin(message.frameInfo.request.url) else {return}
+        if message.name == "splashReset", message.body as? String == "request" {
+            confirmPersonalReset()
+            return
+        }
         if message.name == "splashWorkspace", message.body as? String == "ready" {
             settingsItem.isHidden = false
             return
         }
         guard message.name == "splashPreference", let body=message.body as? [String:String],
               let key=body["key"], let value=body["value"], choices[key]?.contains(value)==true else {return}
-        UserDefaults.standard.set(value,forKey:key)
+        preferences.set(value,forKey:key)
     }
 
     func openPage(_ url: URL, token:String?) {
