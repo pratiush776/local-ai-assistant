@@ -84,6 +84,37 @@ _STYLE = re.compile(
 )
 
 
+PASS = re.compile(
+    r"(?:(?:let['’]s |please )?(?:pass|next|skip(?: (?:it|this|that|this one))?)|(?:i(?:['’]d)? )?(?:rather not|prefer not to)(?: say| share)?|no thanks|not sure|nothing much|no preference|anytime|i don['’]t know)",
+    re.IGNORECASE,
+)
+GREETING = re.compile(
+    r"(?:(?:hey|hi|hello|good morning|good afternoon|good evening|nice to meet you)(?: there)?(?: splash)?|(?:let['’]s |please )?(?:get to know me|start (?:my |an )?introduction)|ok(?:ay)?|yeah|yes|no|sure|right|thanks|thank you|fine|great|go ahead|all right|nothing|sounds good|you|me|splash|good|cool|well|actually|[uhm]+)",
+    re.IGNORECASE,
+)
+
+_HESITATION = re.compile(
+    r"(?:i (?:really |honestly )?(?:don['’]?t|do not) (?:know|care|remember)(?: really| yet| what to say)?"
+    r"|(?:i'm |i’m |i am )?(?:not (?:really )?sure|unsure)|i guess|i dunno|dunno|no idea|no preference|nothing(?: much)?"
+    r"|i have no idea|anything|whatever|who knows|maybe|fine|probably|depends|it depends|i suppose"
+    r"|skip(?: it| this)?|pass|yep|yeah|yes|no|nah|okay|ok|sure|thanks|thank you|all right"
+    r"|[uhm]+|you know|like|well|so|actually|really|honestly|i mean|right|just|kind of|a bit)(?=\W|$)|[.?!,…—\s-]",
+    re.IGNORECASE,
+)
+
+
+def empty_thought(text: str) -> bool:
+    """Test individual fragments too. Uncertainty with a subject can still matter."""
+    # Bound the input and consume a word at a time, including filler around a hesitation.
+    rest = text.strip()
+    while rest:
+        match = _HESITATION.match(rest)
+        if not match:
+            return False
+        rest = rest[match.end() :]
+    return True
+
+
 def declines(text: str) -> bool:
     """Stop suggesting notes for this introduction on a retention opt-out."""
     return bool(_DECLINE.search(text))
@@ -193,7 +224,12 @@ def passages(text: str) -> tuple[list[Proposal], list[str]]:
             part.strip().rstrip(".!?;"),
             flags=re.IGNORECASE,
         )
-        if not sentence or len(sentence) > 240 or not sentence.isprintable():
+        if (
+            not sentence
+            or len(sentence) > 240
+            or not sentence.isprintable()
+            or empty_thought(sentence)
+        ):
             continue
         if _TEMPORARY.search(sentence) or _THIRD.search(sentence):
             continue
@@ -255,7 +291,8 @@ def classify(candidates: list[str]) -> list[Proposal]:
                 r"i(?:['’]m| am) an? \w+$", passage, re.IGNORECASE
             ):
                 kind = "fact"
-            selected.append(Proposal(kind, passage, passage))
+            if not empty_thought(passage):
+                selected.append(Proposal(kind, passage, passage))
     return selected
 
 

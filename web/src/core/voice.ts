@@ -1,7 +1,7 @@
 import { isVoiceOff, type Api } from './api'
 import type { VoiceLane } from './beat'
 import { Capture, ListenStream, type MicError, type VoiceFinal } from './capture'
-import { Player } from './player'
+import { LATE_MS, Player } from './player'
 import { readSpeech, samplesOf, type SpeechAudio } from './speech'
 import { timingsOf, type Marks, type VoiceTimings } from './stopwatch'
 import type { TurnEvent } from './types'
@@ -9,9 +9,6 @@ import { encodeWav, joinSamples } from './wav'
 
 /** The shortest hold that is a message. */
 const SHORTEST_HOLD_MS = 300
-
-/** A piece that starts later than this after the one before it ended is late. */
-const LATE_MS = 10
 
 /**
  * How a press of the microphone began: capturing; the person was asked for the microphone
@@ -583,14 +580,18 @@ export class Voice {
     const context = this.context
     if (!context || !this.player) return
     const ended = this.player.endsAt
-    const at = this.player.play(samplesOf(audio.pcm), audio.sample_rate, audio.synth_ms)
+    const at = this.player.play(samplesOf(audio.pcm), audio.sample_rate, audio.synth_ms, !!audio.text)
     if (audio.text) {
       this.recentWords.push({ at, text: audio.text })
       if (this.recentWords.length > 64) this.recentWords.shift()
     }
     if (audio.event_id !== undefined) this.lane?.sound(audio.event_id, Math.max(0, (at - context.currentTime) * 1000))
     if (watch) this.time(audio, watch, context, ended, at)
-    if (this.onset === undefined) {
+    // A late source can arrive before the previous onended is dispatched.
+    // Don't show speech or resume during the new reserve.
+    if (this.onset === undefined || (at > ended && at > context.currentTime)) {
+      clearTimeout(this.onsetTimer)
+      this.update({ audible: false })
       this.onset = at
       this.markAudible()
     }

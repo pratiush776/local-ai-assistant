@@ -7,6 +7,7 @@ passages, so they survive re-ingestion/versioning.
 """
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -312,6 +313,20 @@ def add_entry(
     )
 
 
+def meaningful(text: str) -> bool:
+    """Reject bare hesitations in a quote or a model's third-person restatement."""
+    # Imported lazily because the profile store itself uses memory storage.
+    from assistant.owner.extract import empty_thought
+
+    phrase = " ".join(
+        re.findall(r"\w+", text.casefold().replace("’", "").replace("'", ""))
+    )
+    phrase = re.sub(r"^(?:the )?user (?:says |said |reports )?", "", phrase)
+    phrase = re.sub(r"^(?:doesnt|does not) ", "i do not ", phrase)
+    phrase = re.sub(r"^(?:is|im) ", "i am ", phrase)
+    return len(phrase.split()) > 1 and not empty_thought(phrase)
+
+
 def consolidate(
     essence: str,
     *,
@@ -330,7 +345,7 @@ def consolidate(
     call. `lane` labels the model calls: the distiller, which nobody waits on, passes
     "background"."""
     essence = essence.strip()
-    if not essence:
+    if not meaningful(essence) or (evidence is not None and not meaningful(evidence)):
         return "NOOP"
     vector = sqlite_vec.serialize_float32(
         embed([essence], "search_document", lane=lane)[0]
@@ -481,10 +496,16 @@ def _delete(
     empty (`storage.empty_write_ahead_log`)."""
     where, params = "id = ?", [memory_id]
     if expected is not None:
-        where += " AND observed_at = ?"
-        params.append(
-            expected.observed_at.astimezone(UTC).isoformat(timespec="microseconds")
+        where += " AND observed_at = ? AND essence = ?"
+        params.extend(
+            (
+                expected.observed_at.astimezone(UTC).isoformat(timespec="microseconds"),
+                expected.essence,
+            )
         )
+        if isinstance(expected, MemoryRecord):
+            where += " AND source_trace_id = ?"
+            params.append(expected.source_trace_id)
     with _connect(path) as db:
         row = db.execute(
             f"DELETE FROM memories WHERE {where} RETURNING source_trace_id, embedding",

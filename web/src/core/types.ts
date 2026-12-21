@@ -213,6 +213,7 @@ export type StopCode =
 
 /** What a question is about; it picks the card's icon. `other` is a tool of an outside service. */
 export type DecisionKind =
+  | 'memory'
   | 'reminder'
   | 'event'
   | 'person'

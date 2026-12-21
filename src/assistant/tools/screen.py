@@ -191,6 +191,21 @@ def show_list(app: str, tab: str | None, answer: str) -> ToolResult:
     rows = [(item.ref, listed.first + n) for n, item in enumerate(listed.items)]
     label = provider.labels[tab] if tab is not None else listed.what
     shown = {"app": app, "what": What(tab, None, label), "rows": rows, "open": None}
+    if app == "knowledge" and tab in ("memories", "spaces"):
+        noun = "saved memories" if tab == "memories" else "Spaces"
+        if not rows:
+            line = f"You don’t have any {noun} yet."
+        elif listed.next is not None:
+            line = f"Here are the first {len(rows)} {noun}."
+        elif len(rows) == 1:
+            line = (
+                "You have one saved memory."
+                if tab == "memories"
+                else "You have one Space."
+            )
+        else:
+            line = f"You have {len(rows)} {noun}."
+        return ToolResult(line, data={"shown": shown, "answer": line, "reply": line})
     return ToolResult(
         words.shown(len(rows), label), data={"shown": shown, "answer": answer}
     )
@@ -298,6 +313,8 @@ def move(
         raise Failure(f"action is one of {', '.join(ACTIONS)}.")
     if chosen == "open" and number is not None:
         return _numbered(snapshot.seen(), _number(number))
+    if chosen == "open" and app == "knowledge" and tab in ("memories", "spaces"):
+        return show_list(app, tab, "")
     if chosen == "open":
         return _open(app)
     seen = snapshot.seen()

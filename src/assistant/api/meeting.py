@@ -15,6 +15,7 @@ from assistant import clock
 from assistant.agent import getting_started, introductions
 from assistant.conversations import store
 from assistant.owner import reflection
+from assistant.owner.proposals import Reviews
 
 log = logging.getLogger(__name__)
 
@@ -32,10 +33,35 @@ class Start(BaseModel):
     guided: bool = False
 
 
+class Preview(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: int
+
+
+class Idea(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str
+    text: str = Field(min_length=1, max_length=240)
+
+
+class Area(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str
+    name: str = Field(min_length=1, max_length=60)
+
+
+class Selection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    token: str
+    ideas: list[Idea] = Field(max_length=64)
+    spaces: list[Area] = Field(max_length=2)
+
+
 class Finish(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: int
     selected: list[Literal["name", "project", "routine", "preference"]]
+    portrait: Selection | None = None
     mode: Literal["now", "overnight", "skip"]
 
 
@@ -173,6 +199,35 @@ def install(
     onboarding=None,
 ):
     path = service.path
+    reviews = Reviews(path)
+
+    @app.post(f"{prefix}/meeting/{{thread_id}}/portrait")
+    def preview(thread_id: str, body: Preview):
+        if live.running(thread_id):
+            raise HTTPException(409, "Wait for this reply to finish.")
+        try:
+            return _result(reviews.preview(thread_id, body.revision))
+        except LookupError as exc:
+            raise HTTPException(409, "Check your latest answers.") from exc
+
+    @app.post(f"{prefix}/owner/rebuild")
+    def rebuild():
+        try:
+            return _result(reviews.preview())
+        except LookupError as exc:
+            raise HTTPException(409, "This introduction is unavailable.") from exc
+
+    @app.post(f"{prefix}/owner/rebuild/apply")
+    def apply_rebuild(body: Selection):
+        try:
+            reviews.apply(body)
+        except LookupError as exc:
+            raise HTTPException(409, "Your details changed. Review again.") from exc
+        except ValueError as exc:
+            raise HTTPException(
+                422, "Check the selected ideas and Space names."
+            ) from exc
+        return _result({})
 
     @app.post(f"{prefix}/meeting", status_code=201)
     def start(body: Start | None = None):
@@ -201,6 +256,8 @@ def install(
                 and guide["state"] == "active"
             ):
                 guide["prompt"] = getting_started.prompt(path, thread_id, guide)
+            if onboarding and guide["state"] == "active":
+                guide["synthesis"] = True
             result.update(guide=guide, reflection=reflection.status(path, thread_id))
         return _result(result)
 
@@ -214,7 +271,7 @@ def install(
             guide = getting_started.snapshot(path, thread_id)
             required = bool(onboarding and onboarding.thread_id == thread_id)
             if required and guide and guide["state"] == "declined":
-                if body.selected or body.mode != "skip":
+                if body.selected or body.mode != "skip" or body.portrait:
                     raise HTTPException(409, "Note taking is off.")
                 getting_started.finish(path, thread_id, "declined", complete=True)
                 onboarding.thread_id = None
@@ -229,10 +286,18 @@ def install(
             chosen = set(body.selected)
             if not chosen.issubset({n["kind"] for n in guide["notes"]}):
                 raise HTTPException(422, "Check the selected notes.")
-            owner.save_intro(
-                path, thread_id, [n for n in guide["notes"] if n["kind"] in chosen]
-            )
-            excluded = {n["turn_id"] for n in guide["notes"] if n["kind"] not in chosen}
+            if body.portrait:
+                if chosen:
+                    raise HTTPException(422, "Review only one set of details.")
+                reviews.apply(body.portrait, thread_id, body.revision)
+                excluded = set()
+            else:
+                owner.save_intro(
+                    path, thread_id, [n for n in guide["notes"] if n["kind"] in chosen]
+                )
+                excluded = {
+                    n["turn_id"] for n in guide["notes"] if n["kind"] not in chosen
+                }
             result = worker.choose(thread_id, body.mode, excluded_turns=excluded)
             getting_started.finish(path, thread_id, complete=required)
             if required:
@@ -262,6 +327,8 @@ def install(
         from assistant import owner
 
         result = {"notes": owner.saved(path)}
+        if onboarding and not onboarding.thread_id:
+            result["rebuild"] = True
         if suggestions := reflection.suggestions(path):
             result["suggestions"] = suggestions
         return _result(result)

@@ -10,6 +10,8 @@ export interface OwnerNote {
   kind: 'name' | 'interest' | 'project' | 'routine' | 'preference' | 'fact' | 'tomorrow'
   text: string
   source: string
+  evidence?: string[]
+  previous?: string | null
   state: 'pending' | 'saved'
   revision: number
   turn_id?: string | null
@@ -32,12 +34,42 @@ export type IntroField = 'name' | 'project' | 'routine' | 'preference'
 export type ReviewTime = 'now' | 'overnight' | 'skip'
 export interface Draft {
   prompt?: string
+  synthesis?: boolean
   state: 'active'
   notes: { kind: IntroField; text: string; turn_id: string }[]
   revision: number
   next: IntroField | null
   waiting: boolean
 }
+export interface PortraitIdea {
+  id: string
+  kind: Exclude<OwnerNote['kind'], 'tomorrow'>
+  text: string
+  evidence: string[]
+  previous?: string
+}
+
+export interface PortraitSpace {
+  id: string
+  name: string
+  description: string
+  ideas: string[]
+  existing: boolean
+}
+
+export interface Portrait {
+  token: string
+  ideas: PortraitIdea[]
+  spaces: PortraitSpace[]
+  limited: boolean
+}
+
+export interface PortraitChoice {
+  token: string
+  ideas: Pick<PortraitIdea, 'id' | 'text'>[]
+  spaces: Pick<PortraitSpace, 'id' | 'name'>[]
+}
+
 export interface Reflection {
   mode: ReviewTime | null
   state: 'none' | 'queued' | 'running' | 'ready' | 'skipped' | 'failed'

@@ -174,6 +174,9 @@ def get(name: str) -> Tool | None:
     """The tool called `name`, or None."""
     privacy = volatile.current.get()
     tool = _BY_NAME.get(name)
+    # The fictional drive index is not a personal file store.
+    if name == "delete_file" and "erase_memory" in _BY_NAME:
+        return None
     if privacy is None or tool is None:
         return tool
     if tool.source in {"pictures", "videos"}:
@@ -181,6 +184,7 @@ def get(name: str) -> Tool | None:
         return privacy.media.get(name)
     if name in {
         "screen",
+        "erase_memory",
         "delete_file",
         "add_person",
         "update_person",

@@ -26,6 +26,7 @@ _PROTECTED = {
     "make_and_animate_picture": "I couldn’t verify both steps. Please ask for the picture and video again.",
     "animate_picture": "I couldn’t verify the first frame. Please select the picture again.",
     "edit_picture": "I couldn’t verify this edit. Please select the picture again.",
+    "erase_memory": "I couldn’t verify the selected memory. Please open it again in Knowledge.",
     "draft_email": _DRAFT,
     "update_draft": _DRAFT,
     "delete_draft": _DRAFT,
@@ -50,6 +51,11 @@ def fingerprint(name: str, row: sqlite3.Row | None, *values: object) -> str:
     target = (row["id"], row["approval_version"]) if row is not None else None
     payload = json.dumps((name, target, values), sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def approved() -> bool:
+    """A recorded approval is currently being checked by run()."""
+    return _expected.get() is not None
 
 
 def bind(name: str, row: sqlite3.Row | None, *values: object) -> None:

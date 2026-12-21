@@ -465,6 +465,9 @@ def _source(record: memory_store.MemoryRecord) -> tuple[str, str] | None:
 
 def _memory_line(read: _Read, record: memory_store.MemoryRecord) -> tuple[str, bool]:
     """The source label and whether it includes an outside file name."""
+    if record.source_trace_id.startswith("owner:"):
+        day = _day(_utc(record.observed_at.isoformat()))
+        return f"From your introduction · {day}", False
     source = _source(record)
     if source is None:
         return SAVED.format(day=_day(_utc(record.observed_at.isoformat()))), False
@@ -727,6 +730,9 @@ def _opened_memory(read: _Read, key: str) -> tuple[dict, str, bool]:
         for doc_id in record.points_to
         if doc_id in read.files and doc_id != shown
     ]
+    if record.source_trace_id.startswith("owner:"):
+        came_from.append(_text(_memory_line(read, record)[0]))
+        dated = True
     saved = SAVED.format(day=_day(_utc(record.observed_at.isoformat())))
     page = _page(
         _ref(MEMORY, record.id),
@@ -1359,14 +1365,20 @@ class Knowledge:
             raise NotFound(str(memory_id))
         return record, found
 
-    def _erase(self, memory_id: int) -> Sequence[Ref]:
+    def erase_confirmed(self, record: memory_store.MemoryRecord) -> Sequence[Ref]:
+        """Serialize with panel edits and compare the exact approved revision."""
+        return background.after_pending_writes(self._erase, record.id, record)
+
+    def _erase(
+        self, memory_id: int, expected: memory_store.MemoryRecord | None = None
+    ) -> Sequence[Ref]:
         """The memory erased (`memory_store.erase_memory`: its words overwritten, the
         chat it came from marked so it does not teach it again); then, when it came
         from a chat, that chat's write-up erased whole (`ingest.erase`), also when the
         chat itself is deleted, since the write-up outlives it; then the database's
         write-ahead log emptied. The erase stands when a step after it fails: that is
         logged as an error."""
-        record, _ = self._record(memory_id)
+        record = expected or self._record(memory_id)[0]
         if not memory_store.erase_memory(memory_id, expected=record, path=self.db_path):
             raise Conflict("changed")
         source = _source(record)

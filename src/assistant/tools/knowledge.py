@@ -11,6 +11,17 @@ def _passages(found: list[Evidence]) -> str:
     return "\n\n".join(f"{tag(e.id) or f'[{e.id}]'} {e.text}" for e in found)
 
 
+def _miss() -> ToolResult | None:
+    from assistant.tools import registry
+
+    if registry.get("erase_memory") is None:
+        return None
+    return ToolResult(
+        "No matching passages for this query. This result says nothing about how "
+        "many memories, files or Spaces exist. Use the Knowledge tabs to list them."
+    )
+
+
 def _search_knowledge(query: str) -> ToolResult:
     """The default knowledge lookup, through the knowledge-layer router (Step 4). L2 is
     the front door: self-contained cards answer from their essence, pointer cards are
@@ -29,7 +40,7 @@ def _search_knowledge(query: str) -> ToolResult:
             if con.lean
             else ""
         )
-        return ToolResult(f"Nothing relevant found.{hint}")
+        return _miss() or ToolResult(f"Nothing relevant found.{hint}")
     return ToolResult(_passages(con.evidence), data={"evidence": con.evidence})
 
 
@@ -40,7 +51,9 @@ def _deep_search(query: str) -> ToolResult:
     design and never on the default path."""
     ev = evidence.deep_search(query)
     if not ev:
-        return ToolResult("Even a full search of every file and memory found nothing.")
+        return _miss() or ToolResult(
+            "Even a full search of every file and memory found nothing."
+        )
     return ToolResult(_passages(ev), data={"evidence": ev})
 
 

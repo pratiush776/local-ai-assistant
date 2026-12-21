@@ -495,3 +495,53 @@ def test_a_thread_too_long_for_the_window_is_a_failed_harvest_not_a_trimmed_one(
     with pytest.raises(distiller.DistillationError, match="30000 tokens"):
         distiller.distill_thread(_thread(), _messages())
     assert len(model_server.chats) == 1  # an oversized prompt is not retried
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I don’t know…",
+        "Um, I don't know!",
+        "“I do not know.”",
+        "I'm not sure.",
+        "The user doesn't know.",
+        "Yeah, okay.",
+    ],
+)
+def test_empty_candidates_are_refused_before_embedding(tmp_path, text):
+    path = tmp_path / "memory.db"
+    assert (
+        memory.consolidate(
+            text, observed_at=OBSERVED, source_trace_id="thread:t", path=path
+        )
+        == "NOOP"
+    )
+    assert not path.exists()
+
+
+def test_ordinary_chat_accepts_specific_uncertainty_but_not_filler_or_assistant_quotes(
+    db, monkeypatch
+):
+    user = "I don’t know yet whether to take the pottery course."
+    filler = "Um, I don’t know."
+    assistant = "You enjoy swimming."
+    messages = [
+        Message(1, "th1", "user", filler, "t"),
+        Message(2, "th1", "assistant", assistant, "t"),
+        Message(3, "th1", "user", user, "t"),
+    ]
+    report = distiller.Distillation.model_validate(
+        {
+            "takeaways": [
+                {"essence": "The user enjoys swimming", "evidence": assistant},
+                {"essence": "The user is unsure about swimming", "evidence": filler},
+                {"essence": "I don't know", "evidence": user},
+                {"essence": "The user is weighing a pottery course", "evidence": user},
+            ]
+        }
+    )
+    monkeypatch.setattr(distiller, "structured_output", lambda *a, **k: report)
+    assert distiller.distill_thread(_thread(), messages, path=db)["takeaways"] == 1
+    assert [r.essence for r in memory.list_memories(path=db)] == [
+        "The user is weighing a pottery course"
+    ]

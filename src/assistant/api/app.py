@@ -149,8 +149,8 @@ from assistant.models import gateway
 from assistant.storage import APP_DB_PATH
 from assistant.today import calendar_watch, chat_context, daily
 from assistant.today import routes as day_routes
+from assistant.tools import memory_actions, registry
 from assistant.tools import pictures as picture_tools
-from assistant.tools import registry
 from assistant.tools import videos as video_tools
 
 log = logging.getLogger(__name__)
@@ -1557,9 +1557,16 @@ def create_app(
         # configured mailbox should offer local drafts only.
         _open_door(demo_mail=not desktop)
         media_jobs.fail_unfinished(db_path=db_path)  # nothing finishes them any more
+        previous_memory = None
+        installed_memory = False
         previous_reader = None
         installed_reader = False
         try:
+            if desktop:
+                previous_memory = registry.swap(
+                    memory_actions.SOURCE, [memory_actions.tool(db_path)]
+                )
+                installed_memory = True
             if today_reader:
                 previous_reader = registry.swap(
                     today_reader.source, [today_reader], before="list_events"
@@ -1619,6 +1626,11 @@ def create_app(
             if introductions is not None:
                 introductions.close()
             await asyncio.to_thread(sessions.shutdown)
+            if installed_memory:
+                if previous_memory:
+                    registry.swap(memory_actions.SOURCE, *previous_memory)
+                else:
+                    registry.remove(memory_actions.SOURCE)
             if today_reader and installed_reader:
                 if previous_reader:
                     registry.swap(today_reader.source, *previous_reader)

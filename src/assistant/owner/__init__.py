@@ -42,12 +42,16 @@ def _key(text: str) -> bytes:
 def _items(path: Path, thread_id=None) -> list[dict]:
     if not _personal(path):
         return []
+    from .proposals import evidence
+
     with _lock, daily.connect(path) as db:
         state = _sessions.get(path, _Session())
         notes = []
         for row in store.approved(db):
             if thread_id is not None and row["thread_id"] != thread_id:
                 continue
+            if passages := evidence(db, row["id"]):
+                row["evidence"] = passages
             previous = state.undo.get(row["id"])
             row["undoable"] = bool(previous and previous[0] == row["revision"])
             notes.append(row)
@@ -159,6 +163,7 @@ def collect(path: Path, thread_id: str, turn_id: str, text: str) -> None:
                     key = _key(choice.text)
                     if (
                         key in known
+                        or extract.empty_thought(choice.text)
                         or choice.source not in text
                         or choice.text not in choice.source
                         or (not choice.direct and key in state.dismissed)
@@ -201,6 +206,7 @@ def _wording(note: dict, body: dict):
     if (
         not isinstance(text, str)
         or not text.strip()
+        or extract.empty_thought(text)
         or not text.isprintable()
         or any(c in text for c in "<>")
     ):
@@ -329,6 +335,8 @@ def dropped(path: Path, thread_id: str) -> None:
                 k: v for k, v in state.pending.items() if v["thread_id"] != thread_id
             }
         reflection.erase(db, thread_id)
+        if store.exists(db, "portrait_sources"):
+            db.execute("DELETE FROM portrait_sources WHERE thread_id=?", (thread_id,))
         if store.exists(db, "owner_processed"):
             db.execute("DELETE FROM owner_processed WHERE thread_id=?", (thread_id,))
         if store.exists(db, "owner_declined"):

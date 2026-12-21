@@ -2,8 +2,7 @@
 
 The ordinary distiller also writes facts, references and People. Introductions
 must never enter that pipeline. Instead the local model classifies eligible
-passages across turns. Only references into the append-only chat survive
-a restart. A person must separately approve each note in Knowledge.
+passages across turns. Reviewed drafts keep source references into the chat. A person must separately approve each note in Knowledge.
 """
 
 import logging
@@ -18,7 +17,7 @@ from assistant.jobs import control
 from assistant.today import daily
 from assistant.today.live import desktop_name
 
-from . import extract, store
+from . import extract, portrait, reconcile, store
 
 log = logging.getLogger(__name__)
 KINDS = {"name", "project", "interest", "preference", "routine", "fact"}
@@ -43,13 +42,20 @@ def _ensure(db):
 
 
 def erase(db, thread_id):
-    for table in ("intro_passages", "intro_review"):
+    reconcile.clear(db, thread_id)
+    for table in (
+        "intro_passages",
+        "intro_review",
+        "portrait_reviews",
+        "portrait_sources",
+    ):
         if store.exists(db, table):
             db.execute(f"DELETE FROM {table} WHERE thread_id=?", (thread_id,))
 
 
 def exclude(db, thread_id, entry_id, start, stop):
     _ensure(db)
+    reconcile.clear(db, thread_id, entry_id, start, stop)
     db.execute(
         """DELETE FROM intro_passages WHERE thread_id=? AND entry_id=?
         AND kind IS NOT NULL AND start<? AND stop>?""",
@@ -72,7 +78,7 @@ def _job(db, thread_id):
 def _notes(db, thread_id=None, ident=None):
     if not store.exists(db, "intro_passages"):
         return []
-    result = []
+    result = list(reconcile.notes(db, thread_id, ident))
     for row in db.execute(
         """SELECT p.*,e.turn_id,e.created_at,
         substr(json_extract(e.payload,'$.text'),p.start+1,p.stop-p.start) AS excerpt
@@ -127,6 +133,8 @@ def act(path, ident, body):
         rows = _notes(db, ident=ident)
         if not rows or body["revision"] != rows[0]["revision"]:
             raise LookupError("Note changed.")
+        if reconcile.act(db, ident, body):
+            return
         if action != "dismiss":
             note = rows[0]
             note["id"] = "owner-" + uuid4().hex
@@ -265,6 +273,7 @@ class Worker:
                 exclude(db, thread_id, passage["id"], 0, len(passage["text"]))
             changed = not old or old["mode"] != mode or old["state"] == "failed"
             if changed:
+                reconcile.clear(db, thread_id)
                 db.execute(
                     "DELETE FROM intro_passages WHERE thread_id=? AND kind IS NOT NULL",
                     (thread_id,),
@@ -336,7 +345,16 @@ class Worker:
             with daily.connect(self.path) as db:
                 if not self._active(db, job):
                     return
-                sources, selected = _candidates(db, job)
+                if reconcile.enabled(db, job["thread_id"]):
+                    ctx = portrait.context(
+                        db, job["thread_id"], job["through_id"], rebuild=True
+                    )
+                else:
+                    ctx = None
+                    sources, selected = _candidates(db, job)
+            if ctx:
+                reconcile.process(self, job, ctx)
+                return
             explicit = {c.source for c in selected}
             texts = [text for text in sources if text not in explicit]
             for i in range(0, len(texts), _BATCH):

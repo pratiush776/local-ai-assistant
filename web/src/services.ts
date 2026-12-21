@@ -667,6 +667,7 @@ export function assistantChanged(
   refs: Ref[],
 ): Promise<unknown> {
   looks.dropRows(refs)
+  if (refs.some(ref => ref.kind === 'memory')) return knowledgeChanged(queryClient, apps, refs, false)
   return invalidateRefs(queryClient, apps, refs)
 }
 

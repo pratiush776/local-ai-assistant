@@ -165,6 +165,8 @@ export function KindIcon({ kind }: { kind: DecisionKind }) {
           <rect x="2.5" y="4" width="13" height="10" rx="2" />
           <path d="M3 5l6 4.5L15 5" />
         </>
+      ) : kind === 'memory' ? (
+        <path d="M5 2.5h8v13l-4-3-4 3z" />
       ) : kind === 'file' ? (
         // A page with a folded corner.
         <>
@@ -362,12 +364,10 @@ export function AlertIcon() {
  * page does not know, a dot in a circle.
  */
 export function ItemIcon({ kind }: { kind: string }) {
-  if (kind === 'person' || kind === 'file') return <KindIcon kind={kind} />
+  if (kind === 'person' || kind === 'file' || kind === 'memory') return <KindIcon kind={kind} />
   return (
     <svg aria-hidden="true" className="size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-      {kind === 'memory' ? (
-        <path d="M5 2.5h8v13l-4-3-4 3z" />
-      ) : kind === 'chat' ? (
+      {kind === 'chat' ? (
         <path d="M3 4.5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-3.5 3v-3H5a2 2 0 0 1-2-2z" />
       ) : kind === 'space' ? (
         // A space: layers, what is filed in it held together.

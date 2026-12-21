@@ -124,6 +124,9 @@ WORDS = {
     ),
     "search_knowledge": _FILES,
     "deep_search": _FILES,
+    "erase_memory": Words(
+        "Removing the memory…", "Removed the memory", "Could not remove the memory"
+    ),
     "delete_file": Words(
         "Deleting the file…", "Deleted the file", "Could not delete the file"
     ),

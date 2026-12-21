@@ -4,7 +4,8 @@ import type { Decision, Outcome } from '../core/types'
 import { curve, motionMs } from '../theme/motion'
 import { AlertIcon, DoneIcon, KindIcon, ShieldIcon } from './Icons'
 import { WorkingLine } from './WorkingLine'
-import { useAttachmentUrl } from '../services'
+import { useQuery } from '@tanstack/react-query'
+import { itemQuery, useAttachmentUrl, useServices } from '../services'
 import { Selection } from './RegionPicker'
 
 /** How long a new card's live region stays empty before the question is put in it. */
@@ -262,27 +263,59 @@ function Card({
             <WorkingLine sentence={working} />
           )
         ) : (
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={answering}
-              onClick={() => onAnswer?.('yes')}
-              className="min-h-11 cursor-pointer rounded-full bg-ink px-5 text-row font-semibold text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
-            >
-              {decision.action}
-            </button>
-            <button
-              type="button"
-              disabled={answering}
-              onClick={() => onAnswer?.('no')}
-              className="min-h-11 cursor-pointer rounded-full bg-tint px-5 text-row font-semibold text-ink disabled:cursor-default disabled:text-ink-muted"
-            >
-              No
-            </button>
-          </div>
+          decision.kind === 'memory' && !leaving ?
+            <MemoryApproval decision={decision} answering={answering} onAnswer={onAnswer} />
+            : <Answers decision={decision} answering={answering} onAnswer={onAnswer} />
         )}
       </div>
     </section>
+  )
+}
+
+type AnswersProps = Pick<Props, 'decision' | 'answering' | 'onAnswer'>
+
+/** The question stores only a ref. Read the current words for this approval and
+ * never put them into the chat or its receipt. A missing record can only be declined. */
+function MemoryApproval(props: AnswersProps) {
+  const { api } = useServices()
+  const id = props.decision.refs.find(ref => ref.kind === 'memory')?.id
+  const memory = useQuery({
+    ...itemQuery(api, 'knowledge', id ?? ''),
+    enabled: !!id && !props.answering,
+    gcTime: 0,
+    refetchOnMount: 'always',
+  })
+  const text = memory.isSuccess && memory.data.kind === 'memory' && memory.data.ref.id === id
+    ? memory.data.title : ''
+  return <>
+    <div role="status" className="mb-4 rounded-row bg-tint px-3.5 py-3 text-row wrap-anywhere">
+      {text || (memory.isFetching ? 'Checking this memory…' : <>This memory isn’t available. {id &&
+        <button type="button" className="cursor-pointer underline" onClick={() => void memory.refetch()}>Try again</button>}</>)}
+    </div>
+    <Answers {...props} blockApproval={!text || memory.isFetching} />
+  </>
+}
+
+function Answers({ decision, answering, onAnswer, blockApproval }: AnswersProps & { blockApproval?: boolean }) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      <button
+        type="button"
+        disabled={answering || blockApproval}
+        onClick={() => onAnswer?.('yes')}
+        className="min-h-11 cursor-pointer rounded-full bg-ink px-5 text-row font-semibold text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
+      >
+        {decision.action}
+      </button>
+      <button
+        type="button"
+        disabled={answering}
+        onClick={() => onAnswer?.('no')}
+        className="min-h-11 cursor-pointer rounded-full bg-tint px-5 text-row font-semibold text-ink disabled:cursor-default disabled:text-ink-muted"
+      >
+        No
+      </button>
+    </div>
   )
 }
 

@@ -7,6 +7,7 @@ import { SPACES_TAB } from '../core/spaces'
 import type { KnowledgeRow } from '../core/types'
 import { itemsQuery, rowsOf, useServices } from '../services'
 import { GreetingName } from './DesktopWelcome'
+import { Evidence, PortraitReview } from './PortraitReview'
 import { FIELD } from './RowEdit'
 import { useMeeting, useNoteChange } from './useNotes'
 
@@ -116,12 +117,14 @@ function NoteRow({ note, review = false }: { note: OwnerNote; review?: boolean }
         <p className="text-meta text-ink-muted">Linked to {note.spaces.length} {note.spaces.length === 1 ? 'Space' : 'Spaces'}</p>
       )}
       {note.detail && <p className="text-row whitespace-pre-line">{note.detail}</p>}
-      {review && note.source && note.source !== note.text &&
+      {review && note.previous && <p className="text-row wrap-anywhere text-ink-muted">Currently saved · {note.previous}</p>}
+      {review && !note.evidence?.length && note.source && note.source !== note.text &&
         <blockquote className="text-row wrap-anywhere text-ink-muted">“{note.source}”</blockquote>}
       {mode === 'link' && <SpacePicker note={note} busy={busy}
         onLink={space_id => change.mutate({ action: 'link', space_id }, { onSuccess: cancel })} />}
       {mode !== 'edit' && <div className="flex flex-wrap items-center gap-1">
         {mode === 'view' ? <>
+          {!!note.evidence?.length && <Evidence passages={note.evidence} previous={note.previous ?? undefined} />}
           {pending && <button className={FILLED} disabled={busy} onClick={() => change.mutate({ action: 'save' })}>Save</button>}
           <button className={action} disabled={busy} onClick={() => setMode('edit')}>Edit</button>
           {pending
@@ -167,6 +170,9 @@ export function AboutMe({ threadId, review, start, done }: {
       </div>}
       {!review && <>
         <GreetingName />
+        {owner.data?.rebuild && <div className="flex flex-wrap items-center gap-2">
+          <PortraitReview className={QUIET} />
+        </div>}
         {!!owner.data?.suggestions?.length && <div>
           <h3 className="font-display text-panel-title">From your introduction</h3>
           <p className="mb-2 text-row text-ink-muted">Choose what to remember. These suggestions haven’t been saved to your profile.</p>

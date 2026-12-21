@@ -189,6 +189,32 @@ reading `GET /v0/profile` before rendering a workspace.
   in the screen context sent with a message.
 
 
+### Reviewing a profile before saving
+
+- When the active guide includes `synthesis: true`, **Review and finish**
+  requests `POST /v0/meeting/{thread_id}/portrait` with `{revision}`. Without
+  this capability use the original field selection flow.
+- When `GET /v0/owner` includes `rebuild: true`, **Rebuild my understanding**
+  in About me requests `POST /v0/owner/rebuild` with `{}`. The preview uses
+  approved details and eligible parts of the latest completed introduction.
+  Opening About me alone never starts a rebuild.
+- Both previews return `{token, ideas, spaces, limited}`. Each idea has
+  `{id, kind, text, evidence, previous?}`. `previous` is the existing wording
+  for a proposed change. Evidence contains supporting passages. Saved owner
+  notes can include `evidence` while their original chat remains available.
+  A limited review can be retried. An empty rebuild offers no save action.
+- A Space has `{id, name, description, ideas, existing}`, where `ideas`
+  contains proposed idea IDs. Require separate approval for each Space
+  and show only selected details as links. New names allow 60 characters.
+  Existing Spaces keep their names. Details allow 240 characters and
+  preferred names allow 40.
+- Send only approved choices as `{token, ideas: [{id, text}], spaces: [{id, name}]}`.
+  For setup, send this object as `portrait` alongside `revision`, `mode` and
+  `selected: []` to the finish route. For a rebuild, post the choices directly
+  to `/v0/owner/rebuild/apply`. Refresh the profile, notes, Knowledge and
+  Today after success. A stale review returns 409 and needs a fresh preview.
+  Invalid edits return 422. Cancel drops the local draft without applying it.
+
 ## Daily preparation
 
 Both profiles use the same worker and routes. Private sessions cannot
@@ -1934,6 +1960,13 @@ the sound start together; it waits at most 1.2 s for that piece, and not at all 
 speech stream has ended or could not be opened. A typed turn draws a `show` and the `early`
 after it together. A step's working line, its trail, a question and a `show` no `early`
 follows are drawn as they come.
+
+Playback uses the audio clock. Fast packets start immediately. When synthesis
+approaches real time, the player can hold up to 160 ms before the first sound
+to cover the growing packet sizes. Contiguous packets retain their exact
+offsets. After running dry, the player may rebuild a reserve within a 120 ms
+budget including elapsed silence. A longer stall resumes immediately. The
+stopwatch counts the full audible gap, including any recovery delay.
 
 ### The stopwatch
 

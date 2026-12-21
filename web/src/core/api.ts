@@ -41,7 +41,7 @@ import { PrivateSession } from './private'
 import type { Preparation, PreparationChoices } from './preparation'
 import { storageApi } from './storage'
 
-import type { IntroField, Meeting, NoteChange, OwnerNote, Reflection, ReviewTime } from './meeting'
+import type { IntroField, Meeting, NoteChange, OwnerNote, Portrait, PortraitChoice, Reflection, ReviewTime } from './meeting'
 
 export interface DesktopProfile {
   setup?: string
@@ -442,7 +442,7 @@ export function createApi(base: string, session?: PrivateSession) {
       })).thread_id,
     meeting: (id: string) =>
       json<Meeting>(`/v0/meeting/${encodeURIComponent(id)}`, { cache: 'no-store' }),
-    finishMeeting: (id: string, choice: { revision: number; selected: IntroField[]; mode: ReviewTime }) =>
+    finishMeeting: (id: string, choice: { revision: number; selected: IntroField[]; mode: ReviewTime; portrait?: PortraitChoice }) =>
       json<Reflection>(`/v0/meeting/${encodeURIComponent(id)}/finish`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(choice),
       }),
@@ -450,7 +450,16 @@ export function createApi(base: string, session?: PrivateSession) {
       json<Reflection>(`/v0/meeting/${encodeURIComponent(id)}/review`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }),
       }),
-    owner: () => json<{ notes: OwnerNote[]; suggestions?: OwnerNote[] }>('/v0/owner', { cache: 'no-store' }),
+    previewPortrait: (intro: { threadId: string; revision: number } | undefined, signal: AbortSignal) =>
+      json<Portrait>(intro ? `/v0/meeting/${encodeURIComponent(intro.threadId)}/portrait` : '/v0/owner/rebuild', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+        body: JSON.stringify(intro ? { revision: intro.revision } : {}),
+      }),
+    applyPortrait: (portrait: PortraitChoice) =>
+      json<unknown>('/v0/owner/rebuild/apply', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(portrait),
+      }),
+    owner: () => json<{ notes: OwnerNote[]; suggestions?: OwnerNote[]; rebuild?: boolean }>('/v0/owner', { cache: 'no-store' }),
     changeNote: (id: string, change: NoteChange) =>
       json<unknown>(`/v0/owner/${encodeURIComponent(id)}`, {
         method: 'POST',

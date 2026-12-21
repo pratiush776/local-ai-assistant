@@ -91,6 +91,7 @@ from assistant.agent import (
     chat_intent,
     day_coach,
     day_proposal,
+    dialogue,
     draft_evidence,
     file_citation,
     getting_started,
@@ -106,6 +107,7 @@ from assistant.agent import (
     reply_target,
     security,
     snapshot,
+    source_followup,
     time_check,
     today_timing,
     voice_list,
@@ -124,7 +126,7 @@ from assistant.models.local import sampling_for
 from assistant.storage import APP_DB_PATH
 from assistant.today import chat as today_chat
 from assistant.today import chat_context
-from assistant.tools import approval_guard, edits, registry, spaces
+from assistant.tools import approval_guard, edits, memory_actions, registry, spaces
 from assistant.tools import pictures as picture_tools
 from assistant.tools import screen as screen_tool
 from assistant.tools import videos as video_tools
@@ -238,6 +240,7 @@ def instructions_for(model: str, *, core: str | None = None) -> str:
 NOT_AVAILABLE = "Tool '{name}' is not available in this run."
 DECLINED = "The user declined to run '{name}'."
 DECLINED_CHANGE = {
+    memory_actions.NAME: memory_actions.KEPT,
     picture_tools.SEQUENCE: "I didn’t start the picture or the video.",
     edits.ANIMATE: "I didn’t start a video.",
     edits.NAME: "I left the picture unchanged.",
@@ -725,9 +728,9 @@ class _Held:
 def _model_menu(scope: tuple[str, ...] | list[str] | None) -> list[dict]:
     """Only a direct picture-to-video request can offer a first frame.
     Keep ordinary text-to-video generation on its original tool."""
-    if scope is None and registry.get(edits.ANIMATE) is not None:
-        return registry.menu(registry.names() - {edits.ANIMATE})
-    return registry.menu(scope)
+    # A memory erasure is only issued by the explicit selection route.
+    available = registry.names() - {edits.ANIMATE} if scope is None else set(scope)
+    return registry.menu(available - {memory_actions.NAME})
 
 
 @dataclass
@@ -785,6 +788,8 @@ class _Turn:
     profile: str = ""
     introduction: bool = False
     explaining: bool = False
+    coaching: dialogue.Plan | None = None
+    prior_web: list[dict] = field(default_factory=list)
     follow_up: bool = False
     needs_step: bool = False
     mail_question: bool = False
@@ -870,6 +875,14 @@ class _Turn:
             hint = introductions.SPOKEN
         elif hint and self.explaining:
             hint = "[Explain in everyday spoken language. Give a different concrete example now, with no introduction, technical jargon or formatting.]"
+        if self.coaching:
+            hint = self.coaching.hint(bool(hint))
+        if self.prior_web and not self.coaching:
+            cue = source_followup.guidance(
+                _user_text([e for e in entries if e.turn_id == self.turn_id]),
+                self.prior_web,
+            )
+            hint = " ".join(filter(None, (hint, cue)))
         return builder.build(
             entries,
             instructions=self.instructions,
@@ -1164,9 +1177,30 @@ def run_turn(
             )
         if shown is not None:
             snapshot.record(thread_id, turn.turn_id, shown, db_path=db_path)
+        scope = settings.tools
+        if (
+            settings.personal
+            and surface == "web"
+            and scope is None
+            and not (first_step or attachments or selection)
+            and volatile.current.get() is None
+            and not chat_intent.chat_only(text)
+        ):
+            request = memory_actions.plan(text, shown, turn.entries)
+            if isinstance(request, str):
+                return turn, _coded_answer(turn, request)
+            if request:
+                if registry.get(request["name"]) is None:
+                    return turn, _coded_answer(turn, memory_actions.SELECT)
+                turn.note("scope", {"tools": []})
+                turn.note("trust_eligible", {"addresses": []})
+                return turn, _first_step(
+                    turn,
+                    _checked_first_step([request], None),
+                    navigation=request["name"] == screen_tool.NAME,
+                )
         # Only the person's message can take this route. Allow an explicit edit
         # even with another item open, but never infer a follow-up across it.
-        scope = settings.tools
         if not first_step and not chat_intent.chat_only(text):
             action = picture_request.plan(
                 message,
@@ -1275,8 +1309,10 @@ def run_turn(
                 )
                 return turn, _coded_answer(turn, answer)
             if reliability.asking_source(text):
+                entries = turn.entries()
+                prior = source_followup.attribution(entries, turn.turn_id)
                 return turn, _coded_answer(
-                    turn, reliability.source_answer(turn.entries(), turn.turn_id)
+                    turn, prior or reliability.source_answer(entries, turn.turn_id)
                 )
             news = reliability.headlines(text)
             if isinstance(news, str):
@@ -1291,6 +1327,19 @@ def run_turn(
                 )
             if not news:
                 turn.explaining = introductions.explain(text, previous)
+                if not meeting and not chat_intent.chat_only(text):
+                    history = dialogue.recent(turn.entries(), turn.turn_id)
+                    turn.prior_web = source_followup.candidates(history)
+                    turn.coaching = dialogue.plan(text, turn.turn_id, history)
+                    if plan := turn.coaching:
+                        if plan.mode:
+                            turn.note(
+                                dialogue.NOTE, {"mode": plan.mode, "topic": plan.topic}
+                            )
+                        if plan.replay:
+                            turn.note("scope", {"tools": []})
+                            turn.sources.extend(plan.sources)
+                            return turn, _coded_answer(turn, plan.replay)
         if (
             not first_step
             and not attachments
@@ -1314,6 +1363,7 @@ def run_turn(
             and not first_step
             and (
                 turn.explaining
+                or turn.coaching is not None
                 or (recall and bool(turn.profile))
                 or (
                     legacy
@@ -1354,6 +1404,8 @@ def run_turn(
                 core = introductions.RECALL
             if turn.explaining:
                 core = introductions.EXPLANATION
+            if turn.coaching:
+                core = dialogue.CORE
             turn.instructions = instructions_for(turn.model, core=core)
         elif news:
             scope = ("web_search",)
@@ -2187,7 +2239,9 @@ def _dropped(turn: _Turn) -> None:
 # ---------- the loop ----------
 
 
-def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, bool]:
+def _first_step(
+    turn: _Turn, requests: list[dict], *, navigation: bool = False
+) -> Generator[Event, None, bool]:
     """The caller's first step (`run_turn`'s `requests`): recorded as a reply with no
     text, resolved against the whole menu, then the turn goes on as after any tool
     step, as in `_advance`: a step that carries the turn's last sentence for code to
@@ -2220,6 +2274,15 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
     if (answer := _search_reply(turn, entry.payload["requests"])) is not None:
         return (yield from _coded_answer(turn, answer))
     failed = _failed(turn, entry.payload["requests"])
+    if navigation:
+        # A direct panel command ends on the screen result. Never ask the model
+        # to infer whether opening it succeeded or to search the contents.
+        line = None if failed else turn.coded or turn.screen_line
+        return (
+            yield from _coded_answer(
+                turn, line or "I couldn’t switch the Knowledge panel."
+            )
+        )
     if turn.spoken_list:
         turn.spoken_list = None
         if stop := turn.running.interruption():
@@ -2934,14 +2997,22 @@ def _stream(
     # Some models put a question or a success claim before the tool call in
     # the same reply. A direct reminder request needs one verified answer.
     user = _user_text(own)
+    check_memory = settings.personal and memory_actions.check_report(
+        user, snapshot.latest_in(own, turn.turn_id)
+    )
     check_reminder = turn.with_tools and reminder_action.direct_request(user)
     pieces = _kept_pieces(own) + turn.sources
     check_draft = draft_evidence.should_check(user, pieces)
     check_search = reliability.search_only(user)
     check_space = turn.with_tools and spaces.direct_name(user) is not None
     check_calendar = turn.with_tools and chat_intent.calendar_list(user)
+    check_tags = settings.personal and (
+        bool(turn.prior_web) or any(p["kind"] == "web" for p in pieces)
+    )
     buffered = (
         hold
+        or turn.coaching is not None
+        or check_tags
         or turn.introduction
         or turn.explaining
         or check_reminder
@@ -2949,6 +3020,7 @@ def _stream(
         or check_search
         or check_space
         or check_calendar
+        or check_memory
     )
     started = time.perf_counter()
     stream = gateway.stream_chat(
@@ -3060,26 +3132,17 @@ def _stream(
     if turn.introduction and text:
         text = "" if cut_by else introductions.reviewed(text, turn.follow_up)
     calls = result.message.get("tool_calls", [])
-    if (
-        (turn.needs_step or turn.explaining)
-        and text
-        and not revised
-        and not calls
-        and not cut_by
-        and not request.tools
-        and (
-            introductions.stall(text)
-            if turn.explaining
-            else introductions.incomplete(text)
-        )
-    ):
-        # One revision of an unshown acknowledgement. It is counted as a
-        # model call, but only the delivered answer belongs in the chat.
-        turn.instructions += (
-            "\nStart with a concrete example and explain how it works now. Do not offer or announce an explanation."
-            if turn.explaining
-            else "\nGive a usable first step now. Use this structure in your own words: Start with ... Then ..."
-        )
+    revision = ""
+    if text and not revised and not calls and not cut_by and not request.tools:
+        revision = dialogue.revision(turn.coaching, text)
+        if not revision and turn.explaining and introductions.stall(text):
+            revision = "Start with a concrete example and explain how it works now. Do not offer or announce an explanation."
+        elif not revision and turn.needs_step and introductions.incomplete(text):
+            revision = "Give a usable first step now. Use this structure in your own words: Start with ... Then ..."
+    if revision:
+        # One revision of an unshown answer. Both calls count, but only the
+        # delivered answer belongs in the chat.
+        turn.instructions += "\n" + revision
         revised_request = turn.build(menu=False)
         if isinstance(revised_request, builder.Request):
             turn.unrecorded.append(
@@ -3155,6 +3218,8 @@ def _stream(
         additions = [r for r in asked_for if r["name"] == "add_reminder"]
         if additions:
             turn.clarification = _settle_reminder_date(own, additions)
+    if check_memory:
+        text = memory_actions.verified(text, turn.entries)
     if check_reminder:
         writes = [
             r["name"]
@@ -3172,6 +3237,12 @@ def _stream(
             )
         ):
             text = ""
+    if not asked_for and text and not cut_by:
+        if turn.coaching:
+            text = dialogue.deliver(turn.coaching, text)
+        if check_tags:
+            text, carried = source_followup.checked(text, pieces, turn.prior_web, user)
+            turn.sources.extend(carried)
     prompt_line = _prompt_line(turn, text, cut_by, asked_for)
     if prompt_line:
         text = prompt_line
@@ -3379,6 +3450,12 @@ def _resolve(
             if name in edits.SOURCE_TOOLS
             else nullcontext(),
         ):
+            turn.clarification = memory_actions.blocked(
+                name,
+                registry.get(name),
+                _user_text(own),
+                snapshot.latest_in(own, turn.turn_id),
+            )
             refused = registry.check(name, args)
             if name in edits.SOURCE_TOOLS and refused:
                 # A missing source or editing model is not permission to
@@ -3740,6 +3817,9 @@ def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
         else nullcontext(),
     ):
         decision = _decision(request, turn.own_entries(), turn.entries())
+    if request["name"] == memory_actions.NAME and "target_version" not in preview:
+        turn.clarification = memory_actions.CHANGED
+        return
     if request["name"] in edits.SOURCE_TOOLS and "target_version" not in preview:
         turn.clarification = (
             "I couldn’t read the first frame. Please attach the picture again."
@@ -3999,6 +4079,30 @@ def _resume(
     reply = None  # the sentence the change said yes to ends the turn with, if any
     result = None
     if approved:
+        # A pending card from an earlier build must also pass the type check.
+        with snapshot.request(turn.thread_id, waiting.id, turn.db_path):
+            blocked = memory_actions.blocked(
+                waiting.name,
+                registry.get(waiting.name),
+                _user_text(turn.own_entries()),
+                snapshot.seen(),
+            )
+        if blocked or (
+            waiting.name == "delete_file" and not registry.get(waiting.name)
+        ):
+            line = (
+                blocked
+                or "File deletion isn’t available here. I didn’t remove anything."
+            )
+            pending = [
+                {"id": r.id, "name": r.name, "arguments": r.arguments}
+                for r in record.unanswered_requests(
+                    turn.thread_id, db_path=turn.db_path
+                )
+                if r.still_open and r.entry_id == waiting.entry_id
+            ]
+            yield from _not_run(turn, pending, line)
+            return (yield from _coded_answer(turn, line))
         result = yield from _run_tool(turn, request, approved=True)
         if result is not None and not result.failed:
             reply = (result.data or {}).get("reply")

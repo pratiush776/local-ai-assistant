@@ -205,6 +205,47 @@ describe('the player', () => {
     expect(Array.from(buffer.data)).toEqual([0.5, -0.5])
   })
 
+  it('keeps fast starts immediate and covers growing packets near real time', () => {
+    // Libra's 6, 6, 8, 10, 12 frame schedule, rounded to milliseconds.
+    const replay = (cost: number) => {
+      const { context } = fakeContext()
+      const player = new Player(context, () => {})
+      const starts: number[] = []
+      const breaks: number[] = []
+      for (const ms of [480, 480, 640, 800, 960, 960]) {
+        const synth = Math.round(ms * cost)
+        if (starts.length) context.currentTime += synth / 1000
+        const previous = player.endsAt
+        const at = player.play(new Float32Array(ms * 24), 24000, synth)
+        starts.push(at)
+        if (previous && at - previous > 0.01) breaks.push(at - previous)
+      }
+      return { starts, breaks }
+    }
+    const fast = replay(0.6)
+    expect(fast.starts[0]).toBe(0)
+    expect(fast.breaks).toEqual([])
+    const slow = replay(0.88)
+    expect(slow.starts[0]).toBeCloseTo(0.132)
+    expect(slow.breaks).toEqual([])
+    expect(replay(1.4).starts[0]).toBeCloseTo(0.16)
+  })
+
+  it('combines small repeated shortages into one bounded recovery, then clears on stop', () => {
+    const { context } = fakeContext()
+    const player = new Player(context, () => {})
+    const piece = new Float32Array(4800)
+    player.play(piece, 24000, 220)
+    context.currentTime = 0.32 // 40 ms late
+    expect(player.play(piece, 24000, 240)).toBeCloseTo(0.4)
+    context.currentTime = 0.56 // 40 ms late without the reserve
+    expect(player.play(piece, 24000, 240)).toBeCloseTo(0.6)
+    player.stop()
+    expect(player.play(piece, 24000, 60)).toBe(0.56)
+    context.currentTime = 0.79 // an isolated delay after a fast packet
+    expect(player.play(piece, 24000, 230)).toBe(0.79)
+  })
+
   it('buffers only a slow startup, leaving a normal continuation sample exact', () => {
     const { context } = fakeContext()
     const made = vi.spyOn(context, 'createBuffer')
@@ -413,6 +454,26 @@ describe('the spoken answer', () => {
     expect(records[0]).toMatchObject({ release_to_words_ms: 780, endpoint_ms: 640 })
     const t = records[0] as { release_to_first_audio_ms: number; release_to_first_sound_ms: number }
     expect(t.release_to_first_sound_ms - t.release_to_first_audio_ms).toBeCloseTo(80, -1)
+  })
+
+  it('counts the actual recovery silence and holds the same queued position through a pause', async () => {
+    const { voice, context, sources, send, records } = await speaking()
+    Object.assign(context, { suspend: async () => {} })
+    await send({ ...piece(1, 'Go ahead.', 200), synth_ms: 220 })
+    await vi.waitFor(() => expect(voice.current().audible).toBe(true))
+    // The old onended has not run yet. A late packet starts after a new reserve.
+    context.currentTime = 0.32
+    await send({ ...piece(2, '', 200), synth_ms: 240 })
+    voice.pauseOutput(true)
+    await send({ ...piece(3, '', 200), synth_ms: 240 })
+    expect(voice.current().audible).toBe(false)
+    expect(sources[1].startedAt).toBeCloseTo(0.4)
+    expect(sources[2].startedAt).toBeCloseTo(0.6)
+    voice.pauseOutput(false)
+    expect(voice.current().audible).toBe(false)
+    voice.stopSpeaking()
+    expect(records[0]).toMatchObject({ gaps: 1, first_gap_piece: 2, longest_gap_ms: 120 })
+    expect(sources.every(source => source.stopped)).toBe(true)
   })
 
   it('never plays a cancelled paused reply after a new turn or a late resume', async () => {

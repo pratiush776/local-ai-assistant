@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from test_delete_leaves_nothing import chat_saying
-from test_erase_leaves_nothing import erase, memory, thread_of, token, unit
+from test_erase_leaves_nothing import erase, memory, token, unit
 
 from assistant import ingest, knowledge_view
 from assistant.api import app as api
@@ -180,12 +180,13 @@ def test_late_distillation_cannot_restore_a_fact_or_its_write_up(
     files, tmp_path, monkeypatch
 ):
     db = tmp_path / "chats.db"
-    thread = thread_of(db)
-    fact = token("fact")
+    # Real, user-authored evidence must reach the in-flight write boundary.
+    fact = "I enjoy pottery"
+    thread = chats.get_thread(chat_saying(db, fact), db_path=db)
     mid = memory(db, fact, f"thread:{thread.thread_id}")
     report = distiller.Distillation.model_validate(
         {
-            "takeaways": [{"essence": fact, "evidence": "hi", "subject": "user"}],
+            "takeaways": [{"essence": fact, "evidence": fact, "subject": "user"}],
             "reference": {"markdown": fact},
         }
     )
@@ -346,11 +347,12 @@ def test_erased_fact_cannot_become_a_person_note_while_embedding(
     files, tmp_path, monkeypatch
 ):
     db = tmp_path / "chats.db"
-    thread = thread_of(db)
-    fact = token("fact")
+    # Real, user-authored evidence must reach the in-flight write boundary.
+    fact = "Sam enjoys pottery"
+    thread = chats.get_thread(chat_saying(db, fact), db_path=db)
     mid = memory(db, fact, f"thread:{thread.thread_id}")
     report = distiller.Distillation.model_validate(
-        {"takeaways": [{"essence": fact, "evidence": "hi", "subject": "Sam"}]}
+        {"takeaways": [{"essence": fact, "evidence": fact, "subject": "Sam"}]}
     )
     monkeypatch.setattr(distiller, "structured_output", lambda *a, **k: report)
     floor = distiller.people_harvest
@@ -367,5 +369,5 @@ def test_erased_fact_cannot_become_a_person_note_while_embedding(
                 thread, record.messages(thread.thread_id, db_path=db), path=db
             )
         assert floor.people.note_count(pid) == 0
-        key = floor.people.proposal_key(f"thread:{thread.thread_id}", "hi", "Sam")
+        key = floor.people.proposal_key(f"thread:{thread.thread_id}", fact, "Sam")
         assert floor.people.proposal_state(key) is None

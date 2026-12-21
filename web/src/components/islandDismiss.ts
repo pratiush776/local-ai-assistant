@@ -45,7 +45,7 @@ export function useIslandDismiss(
         target instanceof Node &&
         !island.current?.contains(target) &&
         !box?.contains(target) &&
-        !(target instanceof Element && target.closest(`[${APPS_MENU}], [${TRANSCRIPT}]`))
+        !(target instanceof Element && target.closest(`[${APPS_MENU}], [${TRANSCRIPT}], [data-island-dialog]`))
       )
     }
     let tapping = false

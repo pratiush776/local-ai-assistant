@@ -13,14 +13,8 @@ from assistant.today.live import desktop_name
 FIELDS = ("name", "project", "routine", "preference")
 ASK_NAME = "What should I call you?"
 READY = "That gives me a starting point. Review what you’d like me to keep, or just keep chatting."
-_SKIP = re.compile(
-    r"(?:(?:let['’]s |please )?(?:pass|next|skip(?: (?:it|this|that|this one))?)|(?:i(?:['’]d)? )?(?:rather not|prefer not to)(?: say| share)?|no thanks|not sure|nothing much|no preference|anytime|i don['’]t know)",
-    re.IGNORECASE,
-)
-_HELLO = re.compile(
-    r"(?:(?:hey|hi|hello|good morning|good afternoon|good evening|nice to meet you)(?: there)?(?: splash)?|(?:let['’]s |please )?(?:get to know me|start (?:my |an )?introduction)|ok(?:ay)?|yeah|yes|no|sure|right|thanks|thank you|fine|great|go ahead|all right|nothing|sounds good|you|me|splash|good|cool|well|actually|[uhm]+)",
-    re.IGNORECASE,
-)
+_SKIP = extract.PASS
+_HELLO = extract.GREETING
 _PREFIX = re.compile(
     r"^(?:(?:uh+|um+|hmm+|erm|hey|hi|hello|well|so|yeah|okay|actually)(?: splash)?[\s,.!]+)+",
     re.IGNORECASE,
@@ -71,7 +65,7 @@ _STYLE = re.compile(
     re.IGNORECASE,
 )
 _PROJECT = re.compile(
-    r"^(?:i (?:work|build|run|study|teach|design|write|make|play|love|like|enjoy|spend|do)|i(?:['’]m| am) (?:a |an |studying|working|trying|building|learning|making|preparing|designing)|my (?:work|job|project|focus|goal|hobby))\b",
+    r"^(?:i (?:work|build|run|study|teach|design|write|make|play|love|like|enjoy|spend|do)|i(?:['’]m| am) (?:a |an |studying|working|trying|looking|applying|seeking|building|learning|making|preparing|designing)|my (?:work|job|project|focus|goal|hobby))\b",
     re.IGNORECASE,
 )
 
@@ -297,9 +291,18 @@ def _capture(text, current, waiting):
             or not line.isprintable()
             or len(line) > 240
             or _HELLO.fullmatch(line)
+            or extract.empty_thought(line)
+            or _SKIP.fullmatch(line)
         ):
             continue
-        if _STYLE.search(line):
+        if _STYLE.search(line) or (
+            current == "preference"
+            and re.match(
+                r"^(?:I(?:[’']d| would)? (?:like|prefer|want)|please |help me |ask me |give me )",
+                line,
+                re.IGNORECASE,
+            )
+        ):
             notes["preference"] = line
         elif _REQUEST.match(line) or re.match(
             r"^(?:he|she|they|we|his|her|my (?:wife|husband|friend|partner|sister|brother|mother|father))\b",
@@ -419,6 +422,11 @@ def respond(
                 _capture(text, kind, waiting)
                 if not _REQUEST.match(clean)
                 or _STYLE.search(clean)
+                or kind == "preference"
+                and not clean.endswith("?")
+                and re.match(
+                    r"^(?:please|help me|ask me|give me)\b", clean, re.IGNORECASE
+                )
                 or _NAME.match(clean)
                 else {}
             )
@@ -436,7 +444,12 @@ def respond(
                 else:
                     waiting = False
             for key, value in fields.items():
-                _forget(db, thread_id, sources, key)
+                if key != "project" or re.search(
+                    r"\b(?:actually|instead|correction|I meant|no longer|rather than|not)\b",
+                    text,
+                    re.IGNORECASE,
+                ):
+                    _forget(db, thread_id, sources, key)
                 sources[key] = (turn_id, _offset(text, key, value), len(value))
             if "project" in fields and _ROUTINE.search(fields["project"]):
                 skipped.add("routine")

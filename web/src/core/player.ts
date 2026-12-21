@@ -1,3 +1,17 @@
+/** Allow for a Web Audio render quantum and main-thread scheduling jitter. */
+export const LATE_MS = 10
+
+/** The local synthesizer grows from 6 frames to 6, 8, 10 and 12. It has to
+ * make those 36 frames while the first 30 play. Project that deficit at the
+ * observed rate, capped at 160 ms, less for short packets. A quick opening
+ * needs no reserve. Keep a small margin for other packet sizes and voices. */
+function headroomMs(duration: number, synth: number) {
+  if (synth <= 0) return 0
+  const cap = Math.min(160, Math.max(80, duration / 3))
+  const deficit = 6 * synth - 5 * duration
+  return Math.min(cap, Math.max(0, deficit, synth + 80 - duration))
+}
+
 /** What the player needs of an `AudioContext`. */
 export type PlayerContext = Pick<
   BaseAudioContext,
@@ -6,7 +20,7 @@ export type PlayerContext = Pick<
 
 /**
  * Plays the pieces of a spoken answer back to back, as they come: each is scheduled to
- * start where the one before it ends, or at once when nothing is playing. `stop` silences
+ * start where the one before it ends, with a short reserve on slow starts. `stop` silences
  * all of them at once. `drained` is told when the last one scheduled has finished.
  */
 export class Player {
@@ -14,6 +28,7 @@ export class Player {
   private readonly drained: () => void
   private readonly sources = new Set<AudioBufferSourceNode>()
   private queuedUntil = 0
+  private slow = false
   private readonly gain?: GainNode
   private ducked = false
   private reference: { at: number; samples: Float32Array; rate: number }[] = []
@@ -35,13 +50,19 @@ export class Player {
     return this.sources.size > 0
   }
 
-  /** A slow first packet can leave little headroom for the next one. Give
-   * it up to 80 ms once, then schedule every sample contiguously. */
-  play(samples: Float32Array, sampleRate: number, synthMs = 0): number {
+  /** Never separate packets that can be scheduled back to back. After an
+   * underrun rebuild a little reserve only if synthesis is still struggling.
+   * Count the silence already heard against the recovery budget. */
+  play(samples: Float32Array, sampleRate: number, synthMs = 0, sentenceStart = false): number {
     const buffer = this.context.createBuffer(1, samples.length, sampleRate)
     const output = buffer.getChannelData(0)
     output.set(samples)
-    if (this.queuedUntil && this.context.currentTime - this.queuedUntil > 0.01) {
+    const durationMs = buffer.duration * 1000
+    const late = (this.context.currentTime - this.queuedUntil) * 1000
+    const reserve = headroomMs(durationMs, synthMs)
+    let lead = this.queuedUntil ? 0 : reserve
+    if (this.queuedUntil && late > LATE_MS) {
+      if (sentenceStart || this.slow) lead = Math.min(reserve, Math.max(0, 120 - Math.round(late)))
       // A late continuation can start at full amplitude after silence. Ease
       // that edge only; fading every packet makes uninterrupted speech pulse.
       const ramp = Math.min(samples.length, Math.ceil(sampleRate * 0.003))
@@ -50,9 +71,8 @@ export class Player {
     const source = this.context.createBufferSource()
     source.buffer = buffer
     source.connect(this.gain ?? this.context.destination)
-    const lead = !this.queuedUntil && synthMs > 0
-      ? Math.max(0, Math.min(0.08, synthMs / 1000 + 0.08 - buffer.duration)) : 0
-    const at = Math.max(this.context.currentTime + lead, this.queuedUntil)
+    this.slow = synthMs >= durationMs * 0.8
+    const at = Math.max(this.context.currentTime + lead / 1000, this.queuedUntil)
     source.start(at)
     this.reference.push({ at, samples, rate: sampleRate })
     this.queuedUntil = at + buffer.duration
@@ -113,6 +133,7 @@ export class Player {
     }
     this.sources.clear()
     this.queuedUntil = 0
+    this.slow = false
     this.reference = []
     this.duck(false)
   }

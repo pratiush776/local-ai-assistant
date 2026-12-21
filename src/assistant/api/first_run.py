@@ -123,6 +123,7 @@ class DuringSetup:
                         thread + "/stop",
                         thread + "/speech/played",
                         meeting + "/finish",
+                        meeting + "/portrait",
                         "/voice/transcribe",
                         "/voice/timings",
                     }
