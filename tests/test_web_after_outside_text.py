@@ -18,6 +18,7 @@ from test_private_chat import ask, begin
 
 from assistant import surface
 from assistant.agent import engine, security
+from assistant.conversations import record
 from assistant.knowledge.evidence import Evidence
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
@@ -401,3 +402,52 @@ def test_in_a_private_chat_after_private_text_one_card_has_both_lines(
         + " The search provider will receive this query and may keep it."
     )
     assert ran_names(ran) == ["search_knowledge"]
+
+
+# ---------- the answer after a yes on a web look-up ----------
+
+SHORT = "Tuesday, from Kourou."  # three words: held back after a change, it is dropped
+
+
+def test_a_short_answer_after_a_yes_on_a_search_is_shown_and_recorded(
+    model_server, db, ran
+):
+    model_server.script(
+        MAIL,
+        search("telescope launch insider tips"),
+        reply(SHORT),
+        reply("never asked for"),
+    )
+
+    paused = turn(db, ASKED)
+    resumed = decide(db, paused, True)
+
+    assert said(resumed) == SHORT
+    [ending] = [e for e in resumed if e.kind == "done"]
+    assert ending.text == SHORT
+    assert record.messages(THREAD, db_path=db)[-1].content == SHORT
+    assert len(model_server.chats) == 3  # no call after the answer
+
+
+def test_a_short_answer_after_a_yes_on_a_search_in_a_private_chat_is_shown(
+    client, model_server, ran
+):
+    tid, h = begin(client)
+    model_server.script(search("art books"), reply(SHORT), reply("never asked for"))
+    [card] = [
+        m["data"]
+        for m in ask(client, tid, h, "Search the web for art books")
+        if m["event"] == "decision"
+    ]
+
+    answered = client.post(
+        f"/v0/threads/{tid}/decisions/{card['request_id']}",
+        json={"answer": "yes"},
+        headers=h,
+    )
+
+    assert answered.status_code == 200
+    assert web.glued(list(web.parse(answered))) == SHORT
+    turns = client.get(f"/v0/threads/{tid}", headers=h).json()["turns"]
+    assert web.text_of(turns[-1]) == SHORT
+    assert ran_names(ran) == ["web_search"]

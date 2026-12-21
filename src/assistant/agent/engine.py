@@ -2667,12 +2667,12 @@ def _advance(
     `_confirmed`); and the next after any step of this loop or the caller's that only
     changed the screen (code's line, `_Turn.screen_line`). One that was not cut and
     asks for a tool the repeat guard would let run (`_repeated`), or says more than a
-    short sentence or asks a question in words alone (`_says_more`), is shown
-    (`_shown_after_step`), and the turn goes on as after any reply: the one in words
-    is its answer. Each change's fact line is then kept for the short form of its
-    result (`builder.FACT_LINE`), and code's line is neither shown nor kept: the
-    step's result told the model what it did, and the screen shows it (`_release`, as
-    soon as that reply is recorded).
+    short sentence or asks a question in words alone (`_says_more`), or says anything
+    after a web look-up the person said yes to, is shown (`_shown_after_step`), and
+    the turn goes on as after any reply: the one in words is its answer. Each change's
+    fact line is then kept for the short form of its result (`builder.FACT_LINE`), and
+    code's line is neither shown nor kept: the step's result told the model what it
+    did, and the screen shows it (`_release`, as soon as that reply is recorded).
     Any other is dropped unseen, and the turn ends on what was held (`_end`,
     `_fall_back`), as it would have with no further look: normally, also when that
     call failed or ran out of time (the failed call stays counted in the turn's calls
@@ -3397,11 +3397,29 @@ def _shown_after_step(
     the deadline, is shown: one that asks for a request the repeat guard would let run
     (`_repeated`; one that asks for nothing but steps already made would only end the
     turn on the guard), or, in words alone, one the model ended itself that says more
-    than a short sentence or asks a question (`_says_more`). Any other would only say
-    again what the step's own line or receipt says."""
+    than a short sentence or asks a question (`_says_more`), or says anything after a
+    web look-up the person said yes to (`_after_web_yes`): its answer is the point,
+    however short. Any other would only say again what the step's own line or receipt
+    says."""
     if asked_for:
         return not all(_repeated(turn, made) for made in asked_for)
-    return stop_reason == "stop" and _says_more(text)
+    if stop_reason != "stop":
+        return False
+    return _says_more(text) or (bool(text.strip()) and _after_web_yes(turn))
+
+
+def _after_web_yes(turn: _Turn) -> bool:
+    """Whether the reply held back after a yes (`_Held.confirmed`) follows a web
+    look-up (`security.WEB`) among the requests the person said yes to."""
+    if turn.held is None or not turn.held.confirmed:
+        return False
+    names = {
+        request["id"]: request["name"]
+        for e in turn.own_entries()
+        if e.kind == "assistant"
+        for request in e.payload["requests"]
+    }
+    return any(names.get(i) in security.WEB for i in turn.held.confirmed)
 
 
 def _says_more(text: str) -> bool:
