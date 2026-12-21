@@ -65,8 +65,9 @@ MOST_ROWS = 20  # rows a message's screen may name at most
 NOTE = "snapshot"  # the note that keeps a snapshot with its turn
 HAND = "hand_change"  # the note that keeps the quiet line of a change by hand
 # The note that keeps, for a turn, the tools whose text written by others its requests
-# carried (the rows and open item of a snapshot of outside text, a picture): read as
-# part of what the turn has read, across a pause at a question.
+# carried (the rows and open item of a snapshot of outside text, a picture, earlier web
+# sentences in a reply hint): read as part of what the turn has read, across a pause at
+# a question.
 READ = "outside_text"
 PICTURE = "picture"  # what a picture sent to the model is called among them
 

@@ -637,7 +637,8 @@ def _tainted(own: list[record.Entry]) -> list[str]:
     untrusted) and actually ran in the turn whose entries are `own`, in order: the turn
     is tainted once there is one. Read from the record, so it holds across an approval
     pause and a restart, and ends with the turn: earlier turns' results are shown
-    without any of that text (see `builder._stub`)."""
+    without any of that text (see `builder._stub`); earlier web sentences quoted back
+    in a reply hint are counted by `_read_by`."""
     return [
         e.payload["tool_name"]
         for e in own
@@ -650,7 +651,8 @@ def _read_by(own: list[record.Entry]) -> list[str]:
     tools that read it and ran (`_tainted`), then what its requests carried
     (`snapshot.READ` notes, `_Turn.mark_read`): the list and open tools of a snapshot
     of outside text rendered in full (Mail's `find_emails`, `read_email`; Calendar's
-    `list_events` when an invitation was among its rows), and
+    `list_events` when an invitation was among its rows), ``web_search`` for
+    sentences of web pages an earlier turn read quoted in its reply hint, and
     `snapshot.PICTURE` for a picture sent to the model. Read from the record, so it
     holds across a pause at a question."""
     read = _tainted(own)
@@ -801,6 +803,9 @@ class _Turn:
     # written by others (`snapshot.texts`)
     rendered: dict[str, snapshot.Rendered] = field(default_factory=dict)
     carried: list[str] = field(default_factory=list)
+    # whether the latest request built quotes, in its reply hint, sentences of web
+    # pages an earlier turn read (`source_followup.guidance`)
+    earlier_web: bool = False
     # the kinds of attachment the model takes (`gateway.takes`), once asked in this part
     taken: list[str] | None = None
     # how the started pictures' results are shown (`picture_tools.result_lines`), read
@@ -877,11 +882,13 @@ class _Turn:
             hint = "[Explain in everyday spoken language. Give a different concrete example now, with no introduction, technical jargon or formatting.]"
         if self.coaching:
             hint = self.coaching.hint(bool(hint))
+        self.earlier_web = False
         if self.prior_web and not self.coaching:
             cue = source_followup.guidance(
                 _user_text([e for e in entries if e.turn_id == self.turn_id]),
                 self.prior_web,
             )
+            self.earlier_web = cue != source_followup.HINT
             hint = " ".join(filter(None, (hint, cue)))
         return builder.build(
             entries,
@@ -916,10 +923,13 @@ class _Turn:
 
     def mark_read(self, request: builder.Request) -> None:
         """Before `request` is sent: what it carries of text written by others
-        (`carried`, and `snapshot.PICTURE` when a message holds a picture) and the
-        turn has not yet read, kept as a `snapshot.READ` note: from then on the turn
-        has read it (`_read_by`)."""
+        (`carried`; ``web_search`` when its reply hint quotes sentences of web pages an
+        earlier turn read, `earlier_web`; and `snapshot.PICTURE` when a message holds a
+        picture) and the turn has not yet read, kept as a `snapshot.READ` note: from
+        then on the turn has read it (`_read_by`)."""
         names = list(self.carried)
+        if self.earlier_web:
+            names.append("web_search")
         if any("images" in message for message in request.messages):
             names.append(snapshot.PICTURE)
         new = [name for name in names if name not in _read_by(self.own_entries())]
