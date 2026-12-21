@@ -6,6 +6,8 @@
 
 Every capability ships with a measured number and the command that reproduces it.
 
+[Working on Splash](CONTRIBUTING.md) covers local setup, tests and how to hand off work.
+
 ## What it does
 
 - **Answers from your own data.** Hybrid search (BM25 + vectors, reciprocal rank fusion) over your files and memory, plus look-ups in your mail, calendar, reminders and people, with citations. It answers "not found" when the answer isn't there.
