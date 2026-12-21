@@ -75,11 +75,20 @@ ollama pull maternion/spark-x2.6:4b
 ollama pull nomic-embed-text
 uv sync --locked --extra voice
 (cd web && npm ci && npm run build)
-.venv/bin/python -m assistant.api     # Splash at http://127.0.0.1:8000
+.venv/bin/python -m assistant.api     # prints "Open Splash: …" and opens it
 ```
 
+Each start makes a secret for that launch. Once the app is listening, it prints
+`Open Splash: http://127.0.0.1:8000/open?k=…` and opens that address in your
+browser, which gives the browser the secret; without it every request is refused.
+With `--no-open` no browser is opened: open the printed address yourself.
+`ASSISTANT_API_OPEN=1` serves the app without the secret, for scripted runs on
+scratch data only. With the web dev server (`cd web && npm run dev`), open the
+printed address on the dev server's own host and port instead: it passes `/open`
+on to the app.
+
 Once set up, double-click **Start Splash.command** in this checkout. It opens
-[Today](http://127.0.0.1:8000/today) and uses this checkout’s local profile
+Today in your browser and uses this checkout’s local profile
 (`data/assistant.db` by default). Keep Terminal open. Control-C stops the app
 and keeps your data. Use the same checkout for subsequent launches.
 

@@ -52,7 +52,12 @@ export default defineConfig({
   ],
   server: {
     // In development the page and the calls share the dev server's origin; the calls are
-    // passed on to the backend (`npm run dev:mock` points this at the stand-in).
-    proxy: { '/v0': { target: process.env.SPLASH_BACKEND ?? 'http://127.0.0.1:8000' } },
+    // passed on to the backend (`npm run dev:mock` points this at the stand-in). So is
+    // `/open`, the backend's way in: opening `/open?k=<secret>` on the dev server gives
+    // its origin the backend's window cookie, which the calls then carry.
+    proxy: {
+      '/v0': { target: process.env.SPLASH_BACKEND ?? 'http://127.0.0.1:8000' },
+      '/open': { target: process.env.SPLASH_BACKEND ?? 'http://127.0.0.1:8000' },
+    },
   },
 })

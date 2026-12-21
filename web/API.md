@@ -7,6 +7,10 @@ its own calls when its screen is designed.
 Served by the backend at `http://127.0.0.1:8000` on the loopback address only, with no
 sign-in (one person, one machine). Every body is JSON except the event streams.
 
+**Every request carries the window cookie** (`splash_window`, this launch's secret), or
+it is refused (`403`). The Mac app's window is given it by its shell; a browser gets it
+by opening, once, the address the backend prints when it starts (`/open?k=…`).
+
 **Only this backend's own page may call it.** A browser on this Mac will carry any
 website's requests to the loopback address, so the backend refuses (`403`
 `{"error": "forbidden"}`) a request whose `Host` is not `127.0.0.1` or `localhost`, and
