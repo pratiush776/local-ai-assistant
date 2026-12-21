@@ -25,25 +25,6 @@ MARKER = DATA / ".connections-profile"
 RESET = {"--reset", "--reset-only"}
 
 
-class WindowOnly:
-    """The private startup pipe gives just this WebKit session the cookie."""
-
-    def __init__(self, app, token):
-        self.app = app
-        self.token = token
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
-            from starlette.requests import Request
-            from starlette.responses import Response
-
-            value = Request(scope).cookies.get("splash_window", "")
-            if not secrets.compare_digest(value.encode(), self.token.encode()):
-                await Response(status_code=403)(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
-
-
 def _owned(path, *, directory=False):
     info = path.lstat()
     matches = (
@@ -162,6 +143,7 @@ def serve():
     from assistant import machine
     from assistant.api.__main__ import GRACE_SECONDS
     from assistant.api.app import create_app
+    from assistant.api.window import WindowOnly
 
     class WindowServer(uvicorn.Server):
         async def startup(self, sockets=None):
