@@ -681,7 +681,7 @@ def test_the_card_of_a_new_event_shows_it_as_it_will_be_saved(calendar):
     )
 
 
-def test_the_card_of_an_invitation_names_everyone_it_goes_to(calendar):
+def test_the_card_of_an_event_with_guests_is_the_plain_card_with_its_guests(calendar):
     assert card(
         "create_calendar_event",
         title="Lunch with Maya",
@@ -691,15 +691,15 @@ def test_the_card_of_an_invitation_names_everyone_it_goes_to(calendar):
         participants="maya.chen@example.com, sam@example.org",
     ) == Card(
         kind="event",
-        title="Add this event and send invitations?",
-        action="Add and invite",
+        title="Add this event?",
+        action="Add event",
         rows=(
             Row("Event", "Lunch with Maya"),
             Row("When", "Tuesday, May 21, 12:30–1:15 PM"),
-            Row("Invite", "maya.chen@example.com\nsam@example.org"),
+            Row("Guests", "maya.chen@example.com\nsam@example.org"),
         ),
-        note="The invitations go out by email when you say yes.",
-        done="Event added, invitations sent",
+        note=None,
+        done="Event added",
         not_done="Not added",
         failed="Couldn't add the event",
     )

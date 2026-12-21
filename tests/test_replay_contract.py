@@ -237,7 +237,7 @@ def test_two_writes_in_one_reply_are_each_asked(model_server, db, ran):
     assert result.answer == ""
     spoken = event(result, "done").data["spoken"]
     assert spoken == (
-        "Reminder added: call Dana, Thursday, May 16. Event added, invitations sent: "
+        "Reminder added: call Dana, Thursday, May 16. Event added: "
         "Hi, Thursday, May 16, 9:00–10:00 AM, dana@example.org."
     )
     assert kinds(result).count("model_call") == 2

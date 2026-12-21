@@ -161,7 +161,7 @@ def test_a_send_to_a_contact_after_a_strangers_text_waits_with_the_warning(
     assert ran.calls == [("search_knowledge", {"query": "notes"})]  # the send waits
     card = surface.format_approval(ask.data["decision"])
     assert card.startswith(security.TAINT_WARNINGS["file"])
-    assert "Add this event and send invitations?" in card
+    assert "Add this event?" in card
 
     resumed = approve(db, paused, True)
 
@@ -210,7 +210,7 @@ def test_a_send_to_a_contact_without_a_strangers_text_carries_no_warning(
     assert ask.kind == "approval_request"  # still a write: it waits for the user
     assert ask.data["tainted"] is False and ask.data["decision"]["warning"] is None
     card = surface.format_approval(ask.data["decision"])
-    assert card.startswith("Add this event and send invitations?")
+    assert card.startswith("Add this event?")
 
 
 def test_a_send_to_a_stranger_after_a_strangers_text_is_refused_before_a_decision(

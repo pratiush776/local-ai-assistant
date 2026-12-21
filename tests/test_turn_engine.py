@@ -3907,7 +3907,7 @@ def test_e3_pending_approval_equals_the_event_after_a_pause(
         "decision",
     }
     assert pending["decision"]["replaces"] is None  # nothing was asked before it
-    assert pending["decision"]["title"] == "Add this event and send invitations?"
+    assert pending["decision"]["title"] == "Add this event?"
     # another process's view: nothing but the record (a copy of the database file)
     elsewhere = tmp_path / "elsewhere.db"
     elsewhere.write_bytes(db.read_bytes())

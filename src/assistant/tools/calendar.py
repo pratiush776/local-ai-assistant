@@ -24,6 +24,7 @@ result of the user's own events alone is neither.
 
 import datetime as dt
 import re
+from dataclasses import replace
 
 from assistant import app_view, calendar_view
 from assistant.agent import snapshot
@@ -558,26 +559,16 @@ def _card_add(args: dict) -> Card:
 
 
 def _card_invite(args: dict) -> Card:
-    """The question before an event is added and its invitations sent: the event as it
-    will be saved and each address invited, one to a line."""
-    title, start, end = _new_event(args)
+    """The question before an event with guests is added: the card of a plain event
+    (`_card_add`), and each guest's address, one to a line."""
+    card = _card_add(args)
     participants = args.get("participants", "")
     if isinstance(participants, list):
         participants = ", ".join(participants)
-    invited = [p.strip() for p in str(participants).split(",") if p.strip()]
-    rows = [Row("Event", title), Row("When", when.span_in_words(start, end))]
-    if invited:
-        rows.append(Row("Invite", "\n".join(invited)))
-    return Card(
-        kind="event",
-        title="Add this event and send invitations?",
-        action="Add and invite",
-        rows=tuple(rows),
-        note="The invitations go out by email when you say yes.",
-        done="Event added, invitations sent",
-        not_done="Not added",
-        failed="Couldn't add the event",
-    )
+    guests = [p.strip() for p in str(participants).split(",") if p.strip()]
+    if not guests:
+        return card
+    return replace(card, rows=(*card.rows, Row("Guests", "\n".join(guests))))
 
 
 def _card_update(args: dict) -> Card:
