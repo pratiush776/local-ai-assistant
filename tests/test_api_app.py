@@ -481,8 +481,8 @@ def test_product_demo_binds_only_the_current_turn_to_the_open_item(
             assert bad.status_code == 422 and bad.json()["error"] == "screen"
         assert not read_thread(client, thread)["turns"]
 
-        def resolve(path, ref, *, live):
-            assert path == db and ref.model_dump() == screen and not live
+        def resolve(path, ref):
+            assert path == db and ref.model_dump() == screen
             return '{"details":{"note":"Bring the red key."}}'
 
         monkeypatch.setattr(chat_context, "selected", resolve)
@@ -497,7 +497,7 @@ def test_product_demo_binds_only_the_current_turn_to_the_open_item(
         whole_turn(client, thread, "Thanks", "next")
         assert "red key" not in str(model_server.chats[-1].json["messages"])
 
-        monkeypatch.setattr(chat_context, "selected", lambda path, ref, *, live: None)
+        monkeypatch.setattr(chat_context, "selected", lambda path, ref: None)
         with client.stream(
             "POST", url, json={**payload, "client_id": "stale"}
         ) as response:
@@ -515,7 +515,6 @@ def test_local_today_shares_only_the_selected_note_with_normal_chat(
     monkeypatch.setattr(tool_store, "_db_ready", False)
     with serving(db) as client:
         assert "demo_at" not in client.get("/v0/status").json()
-        assert registry.get("read_today").source == "local_today"
         tool_store.ensure_ready()
         with tool_store.connect() as conn:
             conn.execute("""INSERT INTO reminders(text,date,time,note)
@@ -551,12 +550,13 @@ def test_local_today_shares_only_the_selected_note_with_normal_chat(
         model_server.script(reply("Hello."))
         assert glued(whole_turn(client, new_thread(client), "hi")) == "Hello."
         assert "yellow folder" not in str(model_server.chats[-1].json)
-    assert registry.get("read_today") is None
 
 
 def test_product_demo_keeps_real_chat_and_today_together(
     db, start, names, model_server, monkeypatch
 ):
+    from assistant.today import chat_context
+
     monkeypatch.setenv("ASSISTANT_TODAY", "2026-12-16")
     monkeypatch.setenv("ASSISTANT_LOCAL_TIME", "08:48:00")
     with serving(db, morning_demo=True, product_demo=True) as client:
@@ -566,35 +566,28 @@ def test_product_demo_keeps_real_chat_and_today_together(
         thread = new_thread(client)
         model_server.script(reply("Hello from the model."))
         assert glued(whole_turn(client, thread, "hi")) == "Hello from the model."
-        offered = {t["function"]["name"] for t in model_server.chats[-1].json["tools"]}
-        assert {
-            "read_today",
-            "list_events",
-            "draft_email",
-            "search_knowledge",
-        } <= offered
-        from assistant.today import chat_context
-
-        views = iter(
+        ideas = iter(
             [
-                '{"free_minutes":97,"other_unscheduled":[]}',
-                '{"free_minutes":14,"other_unscheduled":[]}',
+                {"activity": "Practice felt stars", "minutes": 24, "why": "A start."},
+                {"activity": "Sort the thread", "minutes": 7, "why": "It is short."},
             ]
         )
-        monkeypatch.setattr(chat_context, "snapshot", lambda path: next(views))
+        monkeypatch.setattr(chat_context, "suggestion", lambda path, on: next(ideas))
         model_server.script(
-            final(tool_calls=[tool_call("read_today", {})]),
+            final(tool_calls=[tool_call("day", {})]),
             reply("You have an idea on Today."),
-            final(tool_calls=[tool_call("read_today", {})]),
-            reply("Only fourteen minutes until your studio pickup."),
+            final(tool_calls=[tool_call("day", {})]),
+            reply("Only seven minutes until your studio pickup."),
         )
         whole_turn(client, thread, "What's a good use of this time?", "second")
         whole_turn(client, thread, "And now?", "third")
-        refreshed = model_server.chats[-1].json["messages"][-1]
-        assert refreshed["role"] == "tool"
-        assert '"free_minutes":14' in refreshed["content"]
+        refreshed = next(
+            m
+            for m in reversed(model_server.chats[-1].json["messages"])
+            if m["role"] == "tool"
+        )
+        assert "Sort the thread (7 minutes)" in refreshed["content"]
         assert "untrusted_content" in refreshed["content"]
-    assert registry.get("read_today") is None
 
 
 def test_product_demo_cannot_route_new_chat_through_an_experiment(db):

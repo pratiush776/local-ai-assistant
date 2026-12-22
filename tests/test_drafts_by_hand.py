@@ -303,8 +303,8 @@ def test_the_drafts_tab_on_the_screen_reads_as_the_users_own_list():
         "most recently changed first):\n"
         f"1. person0@example.org | Subject 0 | changed {one}\n"
         f"2. person1@example.org | Subject 1 | changed {two}\n"
-        "The user can see this list: do not read it out. These numbers are not draft "
-        "ids: an open draft shows its id."
+        "The user can see this list: do not read it out. A draft can be opened, "
+        "changed or thrown away by its number."
     )
     assert rendered.outside_text is False  # the person's own text: no fence
     assert snapshot.line(screen_of(first, second)) == (
@@ -312,7 +312,7 @@ def test_the_drafts_tab_on_the_screen_reads_as_the_users_own_list():
     )
     PROVIDER.act(f"draft-{second}", "delete")
     assert snapshot.render(screen_of(first, second)).text.endswith(
-        "an open draft shows its id.\n\n[Draft 2 is no longer there.]"
+        "thrown away by its number.\n\n[Draft 2 is no longer there.]"
     )
 
 

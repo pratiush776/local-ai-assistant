@@ -1331,9 +1331,9 @@ def test_asked_what_is_in_a_space_the_model_reads_it_and_the_page_shows_it(
     assert "The user's knee hurts after 3 km" in read
 
 
-def test_open_space_never_asks_and_is_on_the_menu_beside_the_searches():
+def test_open_space_never_asks_and_is_beside_the_searches():
     tool = registry.get("open_space")
     assert tool is space_tool.open_space
     assert tool.asks is False and tool.outside_text is False
-    names = [entry["function"]["name"] for entry in registry.menu()]
+    names = [tool.name for tool in registry.TOOLS]
     assert names[:3] == ["search_knowledge", "deep_search", "open_space"]

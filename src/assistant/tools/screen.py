@@ -10,9 +10,8 @@ line for the person (``data["answer"]``), which ends the turn when the person's 
 words opened a tab of Knowledge (`memory_actions.plan`); after a move the model asked
 for, the model answers.
 
-It is on every menu, also while nothing is open, so the menu the model server read at
-the start of a chat stays the same: with nothing on the screen it opens an app, and to
-anything else says so (`NOTHING_ON_SCREEN`). A tab or an app is named as a person names
+With nothing on the screen it opens an app, and to anything else says so
+(`NOTHING_ON_SCREEN`). An item of an app that opens none is read whole instead. A tab or an app is named as a person names
 it (`_named`).
 """
 
@@ -21,9 +20,11 @@ import logging
 from assistant import apps
 from assistant.agent import snapshot
 from assistant.app_view import (
+    App,
     BadRequest,
     NotConnected,
     NotFound,
+    Provider,
     Ref,
     Unreachable,
     What,
@@ -83,7 +84,8 @@ OPENED = "Opened {title}."
 # it, as the screen shows it, `snapshot.render`) and code's answer.
 OPENED_ITEM = ("{Noun} {n} is open on the screen.", "Opened {noun} {n}.")
 GONE = "{Noun} {n} is no longer there: it could not be opened."
-DOES_NOT_OPEN = "{title} does not open its {nouns}: they are shown on its list."
+# What a number names in an app that opens no item: the row with its whole note.
+WHOLE_ITEM = "{Noun} {n}:\n{line}{more}"
 NOT_A_NUMBER = "number is a whole number from 1, such as 2."
 NOTHING_OPEN = "No {noun} is open. The list is already showing."
 NOTHING_ON_SCREEN = "Nothing is open on the screen."
@@ -94,7 +96,10 @@ NO_TABS = "{title} has no tabs."
 NO_APP = "Say which app in app: {apps}."
 UNKNOWN_APP = 'There is no app called "{app}". The apps: {apps}.'
 NOT_READ = "{title} could not be read now."
-NOT_CONNECTED = "{title} is not connected."
+NOT_CONNECTED = (
+    "Not done: their mail is not connected. They can connect Gmail in Settings, under "
+    "Connections."
+)  # mail is the one app that needs a sign-in
 
 # The words a person puts around the name of a tab or an app: "the" anywhere, "my"
 # first, and last the kind of thing named ("the unread tab", "unread emails", "my
@@ -142,8 +147,23 @@ def _told() -> list[str]:
     return [app for app in apps.PROVIDERS if app in apps.APPS]
 
 
-def _apps() -> str:
+def app_titles() -> str:
+    """The apps the model may open, by title."""
     return ", ".join(apps.APPS[app].title for app in _told())
+
+
+def app_named(said: str) -> str | None:
+    """The one app `said` names, among those the model may open."""
+    names = {name: (name, apps.APPS[name].title) for name in _told()}
+    chosen = _named(said, names)
+    return next(iter(chosen)) if len(chosen) == 1 else None
+
+
+def tab_named(app: str, said: str) -> set[str]:
+    """The tabs of `app` that `said` names."""
+    labels = apps.PROVIDERS[app].labels
+    moves = _moves(app)
+    return _named(said, {tab: (tab, name, labels[tab]) for tab, name in moves.items()})
 
 
 def _first_batch(app: str, tab: str) -> tuple[tuple[Ref, int], ...]:
@@ -185,7 +205,7 @@ def show_list(app: str, tab: str | None, answer: str) -> ToolResult:
     try:
         listed = provider.list(tab, None, None)
     except NotConnected:
-        return ToolResult(NOT_CONNECTED.format(title=words.title), failed=True)
+        return ToolResult(NOT_CONNECTED, failed=True)
     except (BadRequest, Unreachable) as exc:
         log.warning("the tab %s of %s could not be read: %r", tab, app, exc)
         return ToolResult(NOT_READ.format(title=words.title), failed=True)
@@ -215,15 +235,13 @@ def show_list(app: str, tab: str | None, answer: str) -> ToolResult:
 def _switch(seen: snapshot.Snapshot, tab: object) -> ToolResult:
     """The first batch of the list of the one tab `tab` names, nothing open."""
     words = apps.APPS[seen.app]
-    provider = apps.PROVIDERS[seen.app]
     moves = _moves(seen.app)
     if not moves:
         return ToolResult(NO_TABS.format(title=words.title), failed=True)
     said = " ".join(tab.split()) if isinstance(tab, str) else ""
     if not said:
         raise Failure(NO_TAB.format(tabs=_tabs(seen.app)))
-    names = {key: (key, name, provider.labels[key]) for key, name in moves.items()}
-    chosen = _named(said, names)
+    chosen = tab_named(seen.app, said)
     if len(chosen) != 1:
         refused = TWO_TABS if chosen else UNKNOWN_TAB
         return ToolResult(
@@ -239,12 +257,10 @@ def _open(app: object) -> ToolResult:
     nothing open."""
     said = " ".join(app.split()) if isinstance(app, str) else ""
     if not said:
-        raise Failure(NO_APP.format(apps=_apps()))
-    names = {name: (name, apps.APPS[name].title) for name in _told()}
-    chosen = _named(said, names)
-    if len(chosen) != 1:
-        return ToolResult(UNKNOWN_APP.format(app=said, apps=_apps()), failed=True)
-    [named] = chosen
+        raise Failure(NO_APP.format(apps=app_titles()))
+    named = app_named(said)
+    if named is None:
+        return ToolResult(UNKNOWN_APP.format(app=said, apps=app_titles()), failed=True)
     first = next(iter(_moves(named)), None)
     return show_list(named, first, OPENED.format(title=apps.APPS[named].title))
 
@@ -265,6 +281,23 @@ def _number(number: object) -> int | None:
     return n
 
 
+def _whole(provider: Provider, ref: Ref, words: App, n: int) -> ToolResult:
+    """The item at position `n` of an app that opens none, with its whole note. The
+    screen stays as it is."""
+    try:
+        item = provider.whole(ref.id)
+    except Unreachable as exc:
+        log.warning("item %s of %s could not be read: %r", n, words.name, exc)
+        return ToolResult(NOT_READ.format(title=words.title), failed=True)
+    if item is None:
+        gone = GONE.format(Noun=words.noun.capitalize(), n=n)
+        return ToolResult(gone, failed=True)
+    told = WHOLE_ITEM.format(
+        Noun=words.noun.capitalize(), n=n, line=item.line, more=item.more
+    )
+    return ToolResult(told, outside_text=item.outside_text)
+
+
 def _numbered(seen: snapshot.Snapshot | None, n: int) -> ToolResult:
     """The item at position `n` of the list on the screen (`seen`) opened, beside that
     list, as the person's click on its row opens it. A number that names no row is a
@@ -280,14 +313,13 @@ def _numbered(seen: snapshot.Snapshot | None, n: int) -> ToolResult:
         raise Failure(snapshot.NOTHING_AT_ALL.format(nouns=words.nouns, n=n))
     provider = apps.PROVIDERS[seen.app]
     if not provider.opens:
-        said = DOES_NOT_OPEN.format(title=words.title, nouns=words.nouns)
-        return ToolResult(said, failed=True)
+        return _whole(provider, ref, words, n)
     try:
         opened = provider.open(ref.id)
     except NotFound:
         opened = None
     except NotConnected:
-        return ToolResult(NOT_CONNECTED.format(title=words.title), failed=True)
+        return ToolResult(NOT_CONNECTED, failed=True)
     except Unreachable as exc:
         log.warning("item %s of %s could not be opened: %r", n, seen.app, exc)
         return ToolResult(NOT_READ.format(title=words.title), failed=True)

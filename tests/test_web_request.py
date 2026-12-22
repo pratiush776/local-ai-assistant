@@ -149,7 +149,7 @@ READ = [
     ([("search_knowledge", None)], security.TAINT_WARNINGS["file"]),
     ([("knowledge", None)], security.TAINT_WARNINGS["file name"]),
     ([("list_events", None)], security.TAINT_WARNINGS["calendar event"]),
-    ([("read_today", None)], security.SOMEONE_ELSES_TEXT),
+    ([("today", None)], security.SOMEONE_ELSES_TEXT),
     ([("picture", None)], security.SOMEONE_ELSES_TEXT),
 ]
 

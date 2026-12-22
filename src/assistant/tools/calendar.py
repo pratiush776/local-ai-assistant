@@ -26,11 +26,11 @@ import datetime as dt
 import re
 from dataclasses import replace
 
-from assistant import app_view, calendar_view
+from assistant import calendar_view
 from assistant.agent import snapshot
 from assistant.app_view import Ref
 from assistant.calendar_view import written_by_others
-from assistant.tools import store, when
+from assistant.tools import store, when, which
 from assistant.tools.tool import (
     Card,
     Failure,
@@ -44,10 +44,9 @@ from assistant.tools.tool import (
 
 SHOWN = 20  # events in one listing; the ones after it are counted on its last line
 LONGEST_RANGE = 31  # days one list_events request may cover
-NOT_A_NUMBER = "number is a whole number, such as 2."
+NOT_A_NUMBER = "An event's number is a whole number, such as 2."
 NOT_NAMED = (
-    "Say which event: its number in the list on the screen (number), or its id "
-    "(event_id)."
+    "Say which event: words of its title, or its number in the list on the screen."
 )
 GONE = "Event {n} is no longer there."
 
@@ -101,6 +100,19 @@ def _new_span(
     """(start, end) of an event a request adds."""
     start = _at(date, time)
     return start, start + _length(duration_min)
+
+
+def days(date: object, until: object) -> tuple[dt.date, dt.date]:
+    """The first and the last day of a range a request asks for, `LONGEST_RANGE` days
+    at most."""
+    first, last = when.day(date), when.day(until)
+    if last < first:
+        raise Failure("Give date and until as the first and the last day of a range.")
+    if (last - first).days + 1 > LONGEST_RANGE:
+        raise Failure(
+            f"A range can be {LONGEST_RANGE} days at most. Ask for a shorter one."
+        )
+    return first, last
 
 
 def _minutes(length: dt.timedelta) -> int:
@@ -186,34 +198,26 @@ def _insert(
 # ---------- the listing ----------
 
 
-def _lines(row) -> str:
-    """An event's lines in a listing: an invitation's also say who invited, and a note
-    that is others' text (`written_by_others`) is marked line by line as their words
-    (`app_view.quoted`)."""
+def _lines(row, *, whole: bool) -> str:
+    """An event's lines in a listing: an invitation's also say who invited; who is
+    invited and the note follow (`calendar_view.under`, `whole`)."""
     start, end = _span_of(row)
     text = f"#{row['id']} · {start:%H:%M}–{end:%H:%M} · {row['title']}"
     if row["location"]:
         text += f" @ {row['location']}"
     if row["organizer"]:
-        text += f"\n    {calendar_view.INVITED_BY.format(organizer=row['organizer'])}"
-    if row["participants"]:
-        text += f"\n    with: {row['participants']}"
-    if row["description"] and written_by_others(row):
-        quoted = app_view.quoted(row["description"])
-        text += "\n    note:" + "".join(f"\n    {line}" for line in quoted.split("\n"))
-    elif row["description"]:
-        text += f"\n    note: {row['description']}"
-    return text
+        text += f"\n   {calendar_view.INVITED_BY.format(organizer=row['organizer'])}"
+    return text + calendar_view.under(row, whole=whole)
 
 
-def _listing(rows: list, more: str) -> ToolResult:
+def _listing(rows: list, more: str, *, whole: bool = True) -> ToolResult:
     """The first `SHOWN` of `rows` (already in order), grouped by the day they start: a
     header line per day, then its events; one empty line between days. When rows are
     left out, `not_shown` is the last line. It holds text written by others when one of
     the events it shows is (`written_by_others`)."""
     days: dict[dt.date, list[str]] = {}
     for row in rows[:SHOWN]:
-        days.setdefault(_span_of(row)[0].date(), []).append(_lines(row))
+        days.setdefault(_span_of(row)[0].date(), []).append(_lines(row, whole=whole))
     text = "\n\n".join(
         "\n".join([when.label(day), *events]) for day, events in days.items()
     )
@@ -237,14 +241,7 @@ def _list_events(date: str, until: str | None = None) -> str | ToolResult:
     lines for the model (`_listing`). Either holds text written by others when an
     invitation is among them. None found, the model is told so, and in a chat turn the
     list is shown empty."""
-    first = when.day(date)
-    last = first if until is None else when.day(until)
-    if last < first:
-        raise Failure("Give date and until as the first and the last day of a range.")
-    if (last - first).days + 1 > LONGEST_RANGE:
-        raise Failure(
-            f"A range can be {LONGEST_RANGE} days at most. Ask for a shorter one."
-        )
+    first, last = days(date, date if until is None else until)
     if last == first:
         none = f"No events on {when.label(first)}."
     else:
@@ -264,8 +261,8 @@ def _list_events(date: str, until: str | None = None) -> str | ToolResult:
 
 def _find_event(title: str) -> str | ToolResult:
     """Events whose title holds `title`, on any date, with the same lines as
-    `list_events` (who is invited and the note too), so a question about a named event
-    is answered here; holding text written by others when one of them is (`_listing`).
+    `list_events` (who is invited and the note, cut short), so a question about a named
+    event is answered here; holding text written by others when one of them is (`_listing`).
     An address query also finds the meetings that person is a participant of (which a
     title search never sees), so once People resolves someone to an address, searching
     for it finds their events."""
@@ -287,7 +284,7 @@ def _find_event(title: str) -> str | ToolResult:
         )
     if not rows:
         return f"No event matching '{title}'."
-    listed = _listing(rows, "use a more exact word")
+    listed = _listing(rows, "use a more exact word", whole=False)
     if len(rows) == 1:
         return listed
     return ToolResult(
@@ -393,9 +390,7 @@ def _planned_change(
     keeps the day and length."""
     row = _named(event_id, number)
     if title is None and date is None and time is None and duration_min is None:
-        raise Failure(
-            "Nothing to change: give a new date, time, duration_min or title."
-        )
+        raise Failure("Nothing to change: give a new day, time, length or title.")
     old_start, old_end = _span_of(row)
     old_length = old_end - old_start
     day = old_start.date() if date is None else when.day(date)
@@ -705,6 +700,7 @@ update_event = Tool(
     destroys=True,
     card=_card_update,
     check=_check_change,
+    settle=which.EVENT_CHANGE.settle,
 )
 
 delete_event = Tool(

@@ -339,7 +339,7 @@ def test_every_request_gets_at_most_one_result(db):
 
 def test_a_result_is_refused_once_the_conversation_has_moved_on(db):
     turn = _ask(db, text="delete the old draft")
-    asked = _reply(db, turn, requests=[_call("delete_file", name="draft.txt")])
+    asked = _reply(db, turn, requests=[_call("delete_draft", name="draft.txt")])
     request_id = asked.payload["requests"][0]["id"]
     record.append_note(
         "t-1", turn, "approval_requested", {"request_id": request_id}, db_path=db
@@ -354,8 +354,8 @@ def test_a_result_is_refused_once_the_conversation_has_moved_on(db):
             "t-1", request_id, "deleted", trusted=True, db_path=db
         )
     [left] = record.unanswered_requests("t-1", db_path=db)
-    assert (left.id, left.name, left.still_open) == (request_id, "delete_file", False)
-    assert left.arguments == {"name": "draft.txt"} and left.turn_id == turn
+    assert (left.id, left.name, left.still_open) == (request_id, "delete_draft", False)
+    assert left.request["arguments"] == {"name": "draft.txt"} and left.turn_id == turn
 
 
 def test_unanswered_requests_are_listed_in_the_order_they_were_made(db):

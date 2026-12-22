@@ -1,7 +1,7 @@
 """Same planner, schedule changes and chat context on a stepped sample day."""
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 import test_conversation_plan as ren
@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from assistant import clock
 from assistant.api import app
 from assistant.today import chat_context
-from assistant.tools import store
+from assistant.tools import registry, store
 
 owner = ren.owner
 INTENT = {
@@ -35,6 +35,16 @@ def web(owner, monkeypatch):
         app.create_app(db_path=owner, morning_demo=True, product_demo=True),
         base_url=planner.HOST,
     )
+
+
+def day_told(monkeypatch, *at):
+    """What the chat reads of the sample's day (`tools.day`) when the clock agrees with
+    it."""
+    now = datetime(*at)
+    with monkeypatch.context() as agreed:
+        agreed.setenv("ASSISTANT_TODAY", now.date().isoformat())
+        agreed.setattr(clock, "local_now", lambda: now)
+        return registry.run("day", {})
 
 
 def schedule(web, view, action, **fields):
@@ -61,7 +71,9 @@ def selection(view, kind, index):
     )
 
 
-def test_planning_rechecks_real_sample_calendar_and_updates_chat(web, owner):
+def test_planning_rechecks_real_sample_calendar_and_updates_chat(
+    web, owner, monkeypatch
+):
     initial = planner.read(web)
     morning = initial["morning"]
     assert morning == planner.overview(web)
@@ -86,11 +98,12 @@ def test_planning_rechecks_real_sample_calendar_and_updates_chat(web, owner):
         json.loads(chat_context.selected(owner, ref))["details"]["first_step"]
         == INTENT["first_step"]
     )
-    context = json.loads(chat_context.tool(owner).run())
-    assert context["free_minutes"] == 12
-    assert context["schedule"][0]["title"] == item["title"]
-    assert context["schedule"][0]["first_step"] == INTENT["first_step"]
-    assert context["suggested_now"] is None or context["suggested_now"]["minutes"] <= 12
+    told = day_told(monkeypatch, 2026, 12, 16, 8, 48)
+    assert f"{INTENT['outcome']} (their plan)" in told
+    assert f"first step: {INTENT['first_step']}" in told
+    assert told.outside_text
+    idea = chat_context.suggestion(owner, date(2026, 12, 16))
+    assert idea is None or idea["minutes"] <= 12
     with store.connect() as db:
         assert not db.execute(
             "SELECT 1 FROM events WHERE title=?", (item["title"],)
@@ -104,11 +117,11 @@ def test_planning_rechecks_real_sample_calendar_and_updates_chat(web, owner):
     assert moved["morning"] == planner.overview(web)
     assert "09:32" in moved["morning"]["items"][0]["start"]
     assert not chat_context.selected(owner, ref)
-    assert INTENT["outcome"] not in chat_context.snapshot(owner)
+    assert INTENT["outcome"] not in day_told(monkeypatch, 2026, 12, 16, 9, 18)
     assert web.get("/v0/day?overview=false").json()["now"] == "09:18"
 
 
-def test_tomorrow_stays_separate_and_chat_honors_sample_date(web, owner):
+def test_tomorrow_stays_separate_and_chat_honors_sample_date(web, monkeypatch):
     tomorrow = planner.read(web, 1)
     assert "morning" not in tomorrow and tomorrow["date"] == "2026-12-17"
     preview = planner.change(
@@ -117,7 +130,7 @@ def test_tomorrow_stays_separate_and_chat_honors_sample_date(web, owner):
     accepted = planner.change(web, preview, "accept")
     assert planner.read(web, 1)["accepted"] == accepted["accepted"]
     assert not planner.read(web)["accepted"]
-    assert INTENT["outcome"] not in chat_context.snapshot(owner)
+    assert INTENT["outcome"] not in day_told(monkeypatch, 2026, 12, 16, 8, 48)
 
     opened = step(web, planner.overview(web), "next_day")
     assert opened["today"] == tomorrow["date"]
@@ -129,9 +142,10 @@ def test_tomorrow_stays_separate_and_chat_honors_sample_date(web, owner):
         "Moonrise backdrop rehearsal",
         "Harbour puppet show",
     ]
-    assert INTENT["outcome"] in chat_context.snapshot(owner)
+    morning = (2026, 12, 17, 8, 48)
+    assert INTENT["outcome"] in day_told(monkeypatch, *morning)
     planner.change(web, opened, "review", review={"status": "done"})
-    assert INTENT["outcome"] not in chat_context.snapshot(owner)
+    assert INTENT["outcome"] not in day_told(monkeypatch, *morning)
     assert planner.overview(web)["minutes_free"] == 147
 
 
@@ -144,8 +158,6 @@ def test_untimed_reminder_starter_never_changes_the_reminder(web, owner):
     index = next(i for i, f in enumerate(view["findings"]) if f["kind"] == "reminder")
     ref = selection(view, "finding", index)
     assert "Use the blue bag" in chat_context.selected(owner, ref)
-    context = chat_context.snapshot(owner)
-    assert "Return parcel" in context and "Use the blue bag" not in context
     key = next(i["id"] for i in view["ideas"] if i["title"] == "Return parcel")
     conflict = schedule(web, view, "place", idea_id=key, time="10:25")
     assert conflict.status_code == 409 and "overlap" in conflict.text
@@ -173,4 +185,3 @@ def test_untimed_reminder_starter_never_changes_the_reminder(web, owner):
         ) == (None, 0, "Use the blue bag")
         db.execute("UPDATE reminders SET done=1 WHERE text='Return parcel'")
     assert not chat_context.selected(owner, selection(done, "finding", index))
-    assert "Return parcel" not in chat_context.snapshot(owner)

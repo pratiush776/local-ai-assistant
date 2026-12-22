@@ -45,7 +45,7 @@ TODAY_ROWS = (
 TODAY_SHOWN = (
     "Reminders is open on the screen. The user is looking at this list (3 "
     f"reminders):\n{TODAY_ROWS}\nThe user can see this list: do not read it "
-    "out. To change a reminder, give its number."
+    "out. A reminder can be changed, or opened for its whole note, by its number."
 )
 # What the model reads of the list once the turn that showed it has ended.
 TODAY_LINE = (
@@ -363,8 +363,8 @@ def test_a_list_the_user_switched_to_is_read_beside_the_message(
         "1. Pay rent | Friday, December 4 at 9:00 AM\n"
         "2. Pick up the parcel | Friday, December 4 at 5:00 PM\n"
         "3. Dentist | Tuesday, December 8\n"
-        "The user can see this list: do not read it out. To "
-        "change a reminder, give its number.\n\nand the dentist?"
+        "The user can see this list: do not read it out. A "
+        "reminder can be changed, or opened for its whole note, by its number.\n\nand the dentist?"
     )
 
 
@@ -721,8 +721,8 @@ def test_naming_by_id_still_works(seeded, model_server, thread, db):
             "delete_reminder",
             {},
             (
-                "Say which reminder: its number in the list on the screen (number), "
-                "or its id (reminder_id)."
+                "Say which reminder: words of its text, or its number in the list "
+                "on the screen."
             ),
         ),
     ],

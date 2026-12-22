@@ -1,12 +1,15 @@
-"""Every tool the model may ask for, in the order of its menu, and the one way to run
-one (`run`).
+"""Every operation the app can carry out for the model (a `Tool`), and the one way to
+run one (`run`).
 
-The menu is the built-in tools (`BUILT_IN`) with the groups of outside tools that
-`install` puts among them, each group from one outside server (its `source`).
+They are the built-in tools (`BUILT_IN`) with the groups of outside tools that
+`install` puts among them, each group from one outside server (its `source`). In a chat
+the model reads a menu of its own, the thirteen entries of `tools.menu` (`menu`): what
+it asks for there becomes one of these operations. A job with a scope of its own reads
+the operations of that scope.
 
-A request is settled once, when it is received (`settle`): what it names relative to
-that moment, and the question waiting in the chat it corrects, is fixed before it is
-recorded, perhaps as another tool's request. It is checked before anything runs, and
+A request is settled once, when it is received (`settle`): the operation an entry
+means, what it names relative to that moment, and the question waiting in the chat it
+corrects, are fixed before it is recorded. It is checked before anything runs, and
 before anybody is asked to approve it (`check`): a name that is no tool, a required
 argument left out, or an argument the tool does not take is refused in plain words, so
 the model can correct the request. Then the tool's own `check`, when it has one, says
@@ -21,7 +24,7 @@ from assistant import volatile
 from assistant.tools import (
     calendar,
     compute,
-    files,
+    day,
     knowledge,
     mail,
     people,
@@ -31,26 +34,28 @@ from assistant.tools import (
     store,
     web,
 )
+from assistant.tools import menu as entries
 from assistant.tools.tool import Card, Failure, Tool, ToolResult, generic_card
 
 log = logging.getLogger(__name__)
 log.addFilter(volatile.public_record)
 
+NOT_READ = "Nothing was done: this request could not be read. Say it another way."
+
 BUILT_IN: tuple[Tool, ...] = (
     knowledge.search_knowledge,
     knowledge.deep_search,
     spaces.open_space,  # beside the searches: a space is asked for by its name
+    day.day,
     calendar.list_events,
     calendar.find_event,
     calendar.add_event,
     calendar.update_event,
     calendar.delete_event,
     calendar.create_calendar_event,
-    files.delete_file,
     compute.calculate,
     compute.shift_date,
     compute.days_between,
-    compute.current_time,
     web.web_search,
     web.web_fetch,
     reminders.list_reminders,
@@ -81,7 +86,7 @@ def _index(tools: tuple[Tool, ...]) -> dict[str, Tool]:
     return by_name
 
 
-TOOLS: tuple[Tool, ...] = BUILT_IN  # the whole menu, in order
+TOOLS: tuple[Tool, ...] = BUILT_IN  # every operation, in order
 _BY_NAME = _index(TOOLS)
 
 # The installed groups of outside tools, in the order they were installed: the source,
@@ -130,20 +135,20 @@ def _sourced(source: str, tools: Iterable[Tool]) -> tuple[Tool, ...]:
 
 
 def install(source: str, tools: Iterable[Tool], before: str | None = None) -> None:
-    """Put the tools of the outside server `source` on the menu, as one group directly
+    """Put the tools of the outside server `source` among the operations, one group directly
     before the built-in tool named `before`, or at the end when `before` is None or
-    names no built-in tool. Every tool must carry `source`, and a name already on the
-    menu raises `ValueError`.
+    names no built-in tool. Every tool must carry `source`, and a name already
+    taken raises `ValueError`.
 
     None of `install`, `remove` and `swap` is called while a turn is running: a turn
-    reads the menu and its index as one."""
+    reads the operations and their index as one."""
     tools = _sourced(source, tools)
     with _lock:
         _replace([*_groups, (source, tools, before)])
 
 
 def remove(source: str) -> None:
-    """Take the group of the outside server `source` off the menu (nothing when it has
+    """Take away the group of the outside server `source` (nothing when it has
     none)."""
     with _lock:
         _replace([group for group in _groups if group[0] != source])
@@ -152,10 +157,10 @@ def remove(source: str) -> None:
 def swap(
     source: str, tools: Iterable[Tool], before: str | None = None
 ) -> tuple[tuple[Tool, ...], str | None] | None:
-    """Put the tools of `source` on the menu in place of the group `source` has, in that
+    """Put the tools of `source` in place of the group `source` has, in that
     group's place, and give back the group taken off (its tools and its `before`); when
     `source` has no group, put them on as `install` does and give back None. The same
-    checks as `install`: every tool carries `source`, and a name already on the menu
+    checks as `install`: every tool carries `source`, and a name already taken
     (outside the group taken off) raises `ValueError` and changes nothing."""
     tools = _sourced(source, tools)
     with _lock:
@@ -174,9 +179,6 @@ def get(name: str) -> Tool | None:
     """The tool called `name`, or None."""
     privacy = volatile.current.get()
     tool = _BY_NAME.get(name)
-    # The fictional drive index is not a personal file store.
-    if name == "delete_file" and "erase_memory" in _BY_NAME:
-        return None
     if privacy is None or tool is None:
         return tool
     if tool.source in {"pictures", "videos"}:
@@ -185,7 +187,6 @@ def get(name: str) -> Tool | None:
     if name in {
         "screen",
         "erase_memory",
-        "delete_file",
         "add_person",
         "update_person",
         "delete_person",
@@ -209,7 +210,7 @@ def consent(name: str) -> str | None:
     tool = get(name)
     if not tool or tool.source in {"pictures", "videos"}:
         return None
-    if name == "read_today":
+    if name == day.NAME:
         return "This brings Today into this private chat for the rest of this session."
     if name == "web_search":
         return "The search provider will receive this query and may keep it."
@@ -225,7 +226,7 @@ def consent(name: str) -> str | None:
 
 
 def names() -> frozenset[str]:
-    """The name of every tool."""
+    """The name of every operation there is now."""
     return frozenset(name for name in _BY_NAME if get(name) is not None)
 
 
@@ -246,12 +247,14 @@ def asks(name: str, args: dict) -> bool:
 
 
 def menu(names: Collection[str] | None = None) -> list[dict]:
-    """The menu the model reads: every tool's entry, or, when `names` is given, the
-    entries of those tools, in menu order."""
+    """The menu the model reads: the thirteen entries (`tools.menu`), always all of
+    them, or, when `names` is given (a job's scope), the entries of those operations."""
+    if names is None:
+        return [ask.entry() for ask in entries.ASKS]
     return [
         selected.entry()
         for t in TOOLS
-        if (names is None or t.name in names) and (selected := get(t.name)) is not None
+        if t.name in names and (selected := get(t.name)) is not None
     ]
 
 
@@ -259,8 +262,42 @@ def _quoted(names: list[str]) -> str:
     return ", ".join(f"'{n}'" for n in names)
 
 
-def settle(name: str, args: dict, *, waiting: dict | None) -> tuple[str, dict]:
-    """The request's name and arguments as they are recorded: the tool's own `settle`
+def settle(name: str, args: dict, *, waiting: dict | None) -> dict:
+    """The request of the model as it is recorded, by its keys: the operation it means
+    and that one's arguments (``name``, ``arguments``) and, where they are not what the
+    model wrote, its own words (``said``: a name and arguments). One that means no
+    operation keeps the model's words as its name and arguments, with the reason it is
+    refused for (``refused``), and ``outside_text`` when that quotes others' text."""
+    asked = entries.BY_NAME.get(name)
+    if asked is not None and _shape(name, asked.parameters, args) is not None:
+        # an operation may share its name with an entry: it is taken as it is
+        operation = get(name)
+        if operation and _shape(name, operation.parameters, args) is None:
+            asked = None
+    if asked is None:
+        operation, settled = settled_operation(name, args, waiting=waiting)
+        return {"name": operation, "arguments": settled}
+    try:
+        misshapen = _shape(name, asked.parameters, args)
+        if misshapen is not None:
+            raise Failure(misshapen)
+        operation, given = asked.into(args, waiting)
+    except Failure as failure:
+        quotes = {"outside_text": True} if failure.outside_text else {}
+        return {"name": name, "arguments": args, "refused": str(failure), **quotes}
+    except Exception:
+        log.exception("the request %s could not be made an operation", name)
+        return {"name": name, "arguments": args, "refused": NOT_READ}
+    operation, settled = settled_operation(operation, given, waiting=waiting)
+    said = {"name": name, "arguments": args}  # its keys in the order it wrote them
+    request = {"name": operation, "arguments": settled}
+    return said if request == said else {**request, "said": said}
+
+
+def settled_operation(
+    name: str, args: dict, *, waiting: dict | None
+) -> tuple[str, dict]:
+    """An operation's name and arguments as they are recorded: the tool's own `settle`
     of them and of the question `waiting` in the chat that the request may correct
     (``{"id", "name", "arguments"}``, or None), else the request as it is. A name that
     is no tool, or a `settle` that raises (logged), gives the request as it is, for
@@ -275,16 +312,11 @@ def settle(name: str, args: dict, *, waiting: dict | None) -> tuple[str, dict]:
         return name, args
 
 
-def check(name: str, args: dict) -> str | None:
-    """Why this request can not run as asked, or None. First its shape against the
-    tool's schema: missing arguments before unknown ones, each list in the schema's
-    order. Then the tool's own `check` of the values, when it has one: its `Failure` is
-    the reason; anything else it raises is logged and given as an error."""
-    tool = get(name)
-    if tool is None:
-        return f"Error: No such tool: {name}"
-    taken = list(tool.parameters.get("properties", {}))
-    required = [p for p in taken if p in tool.parameters.get("required", ())]
+def _shape(name: str, parameters: dict, args: dict) -> str | None:
+    """Why `args` do not fit the schema `parameters` of `name`, or None: missing
+    arguments before unknown ones, each list in the schema's order."""
+    taken = list(parameters.get("properties", {}))
+    required = [p for p in taken if p in parameters.get("required", ())]
     missing = [p for p in required if p not in args]
     if missing:
         return (
@@ -297,6 +329,19 @@ def check(name: str, args: dict) -> str | None:
             f"Its arguments: {', '.join(taken)}." if taken else "It takes no arguments."
         )
         return f"Error: {name} has no argument {_quoted(unknown)}. {offered}"
+    return None
+
+
+def check(name: str, args: dict) -> str | None:
+    """Why this request can not run as asked, or None. First its shape against the
+    tool's schema (`_shape`). Then the tool's own `check` of the values, when it has one: its `Failure` is
+    the reason; anything else it raises is logged and given as an error."""
+    tool = get(name)
+    if tool is None:
+        return f"Error: No such tool: {name}"
+    misshapen = _shape(name, tool.parameters, args)
+    if misshapen is not None:
+        return misshapen
     if tool.check is not None:
         try:
             store.ensure_ready()

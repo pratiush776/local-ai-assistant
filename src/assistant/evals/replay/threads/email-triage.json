@@ -94,7 +94,7 @@
     {
       "user": "is the hike going to clash with anything on my calendar saturday morning?",
       "needs_tool": true,
-      "tools": ["list_events", "find_event"],
+      "tools": ["list_events", "day", "find_event"],
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-18", "answer": ["Dentist Appointment"]}
       ],

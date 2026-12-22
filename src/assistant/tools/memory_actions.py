@@ -101,8 +101,6 @@ def _receipt(entries: Sequence[record.Entry]) -> str | None:
                     if request["id"] in confirmed:
                         return "I removed that memory after you approved it."
                     return "I don’t have a confirmed memory deletion for that request."
-                if request["name"] == "delete_file":
-                    return "That was a file request. It didn’t remove a memory."
     return None
 
 
@@ -169,9 +167,10 @@ def blocked(
             return SELECT
     elif _memory_context(shown, words) and tool and tool.asks and _EDIT.search(words):
         return CORRECT
-    elif _memory_context(shown, words) and (
-        name == "delete_file"
-        or (tool and (tool.destroys or (tool.asks and _DELETE.search(words))))
+    elif (
+        _memory_context(shown, words)
+        and tool
+        and (tool.destroys or (tool.asks and _DELETE.search(words)))
     ):
         return SELECT
     return None

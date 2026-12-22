@@ -45,7 +45,6 @@ from assistant.conversations import record, titles
 from assistant.conversations import store as conversations
 from assistant.media import jobs
 from assistant.models import gateway
-from assistant.today import chat_context
 from assistant.tools import pictures, registry, videos
 from assistant.tools.tool import Tool
 from assistant.trace import recorder
@@ -398,12 +397,10 @@ def job_in(messages) -> dict:
 # ---------- the menu ----------
 
 
-def app_menu(before, db):
-    """The API adds its profile-bound day reader whether or not media is enabled."""
-    index = next(
-        i for i, tool in enumerate(before) if tool["function"]["name"] == "list_events"
-    )
-    return [*before[:index], chat_context.tool(db, live=True).entry(), *before[index:]]
+def operations():
+    """The entry of every operation, in order. The menu of a chat stays the thirteen
+    whatever is installed (`test_menu`)."""
+    return [tool.entry() for tool in registry.TOOLS]
 
 
 def test_without_an_engine_the_tool_is_not_on_the_menu(
@@ -415,7 +412,7 @@ def test_without_an_engine_the_tool_is_not_on_the_menu(
     no_addon = tmp_path / "no-addon"  # only one of the two add-ons
     no_addon.mkdir()
     (no_addon / QUALITIES["normal"].addon).write_bytes(b"add-on")
-    before = registry.menu()
+    before = operations()
     for engine_ in (
         None,
         engine_at(tmp_path / "missing", model),
@@ -426,17 +423,17 @@ def test_without_an_engine_the_tool_is_not_on_the_menu(
     ):
         with serving(db, engine_):
             assert "make_picture" not in registry.names()
-            assert registry.menu() == app_menu(before, db)
-        assert registry.menu() == before
+            assert operations() == before
+        assert operations() == before
         assert not worker_threads()
 
 
 def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
     db, start, picture_engine
 ):
-    before = registry.menu()
+    before = operations()
     with serving(db, picture_engine.engine, pictures_on=True):
-        menu = registry.menu()
+        menu = operations()
         assert menu[-1] == {
             "type": "function",
             "function": {
@@ -492,11 +489,11 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
             },
         }
         assert menu[-2]["function"]["name"] == "edit_picture"
-        assert menu[:-2] == app_menu(before, db)
+        assert menu[:-2] == before
         assert len(worker_threads()) == 1
     assert "make_picture" not in registry.names()
     assert "edit_picture" not in registry.names()
-    assert registry.menu() == before
+    assert operations() == before
     assert not worker_threads()  # the worker stops with the app
 
 
@@ -628,8 +625,8 @@ def test_check_refuses_what_can_not_be_drawn_in_words_the_model_can_act_on(insta
 
     assert check(description=FOX) is None
     assert check(description="x" * 1000, size="large") is None
-    assert "needs a description" in check(description="   ")
-    assert "needs a description" in check(description=7)
+    assert "say what the picture shows" in check(description="   ")
+    assert "say what the picture shows" in check(description=7)
     assert check(description="x" * 4000) is None  # a long, detailed prompt is taken
     too_long = check(description="x" * 4001)
     assert "4,001 characters" in too_long and "at most 4,000" in too_long
@@ -1626,11 +1623,11 @@ def switched_off(db, start, model_server, names, picture_engine):
 def test_installed_pictures_with_no_saved_switch_offer_the_stand_in(
     db, start, model_server, names, picture_engine
 ):
-    before = registry.menu()
+    before = operations()
     with serving(db, picture_engine.engine) as client:
-        menu = registry.menu()
+        menu = operations()
         assert menu[-1] == STAND_IN
-        assert menu[:-1] == app_menu(before, db)
+        assert menu[:-1] == before
         assert client.get("/v0/features").json()["pictures"] == {
             "installed": True,
             "on": False,
@@ -1639,7 +1636,7 @@ def test_installed_pictures_with_no_saved_switch_offer_the_stand_in(
         }
         assert len(worker_threads()) == 1  # the worker runs whatever the switch
     assert "make_picture" not in registry.names()
-    assert registry.menu() == before
+    assert operations() == before
     assert not worker_threads()
 
 
@@ -1694,7 +1691,7 @@ def test_the_switch_swaps_the_tool_and_its_stand_in_in_their_place(
 ):
     registry.remove("notes")  # put back after the stand-in: a group installed later
     registry.install("notes", [reader])
-    menu = registry.menu()
+    menu = operations()
     assert menu[-2] == STAND_IN
     read_ahead.clear()
 
@@ -1707,7 +1704,7 @@ def test_the_switch_swaps_the_tool_and_its_stand_in_in_their_place(
         "generation": True,
         "editing": False,
     }
-    turned_on = registry.menu()
+    turned_on = operations()
     assert turned_on[-2]["function"]["name"] == "make_picture"
     assert turned_on[-2]["function"]["description"] == pictures.DESCRIPTION
     assert turned_on[-3]["function"]["name"] == "edit_picture"
@@ -1718,7 +1715,7 @@ def test_the_switch_swaps_the_tool_and_its_stand_in_in_their_place(
 
     assert switch(switched_off, False).json()["pictures"]["on"] is False
 
-    assert registry.menu() == menu
+    assert operations() == menu
     until(lambda: read_ahead == [None, None], "the read-ahead after the switch")
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
     assert saved["pictures_on"] is False
@@ -1735,7 +1732,7 @@ def test_a_picture_asked_for_before_the_switch_is_off_is_still_drawn(
     assert switch(client, False).status_code == 200
 
     assert job_of(client, job["id"])["state"] in ("waiting", "working")  # unfinished
-    assert registry.menu()[-1] == STAND_IN
+    assert operations()[-1] == STAND_IN
     assert ended(client, job["id"])["state"] == "done"
 
 
@@ -1768,7 +1765,7 @@ def test_no_picture_switch_while_a_turn_runs(switched_off, db, model_server):
         stalled.finish()
         list(stream)
     assert refused.status_code == 409 and refused.json() == {"error": "busy"}
-    assert registry.menu()[-1] == STAND_IN
+    assert operations()[-1] == STAND_IN
     assert not (db.parent / api.SETTINGS_FILE).exists()
 
 

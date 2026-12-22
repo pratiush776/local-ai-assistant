@@ -16,6 +16,7 @@ from assistant.api import private_chat
 from assistant.conversations import store
 from assistant.media import jobs
 from assistant.models import gateway
+from assistant.tools import menu, registry
 
 db, start, client, names, ran = web.db, web.start, web.client, web.names, web.ran
 picture_engine, engine, ffmpeg, paired = (
@@ -95,38 +96,58 @@ def test_private_history_is_volatile(client, model_server, db, names, monkeypatc
     assert not list((db.parent / ".private").iterdir())
 
 
+CLOSED = {
+    "find": ({"what": "notes", "words": "boats"}, menu.PRIVATE_NOTES),
+    "save_person": ({"person": "Maya Lin"}, menu.PRIVATE_PEOPLE),
+    "open": ({"what": "calendar"}, menu.PRIVATE_SCREEN),
+    "picture": ({"description": "A boat."}, menu.PRIVATE_PICTURES),
+}
+
+
+def test_the_menu_is_the_same_and_what_is_closed_says_so(client, model_server, ran):
+    tid, h = begin(client)
+    for n, (name, (arguments, said)) in enumerate(CLOSED.items()):
+        model_server.script(
+            final(tool_calls=[tool_call(name, arguments)]), reply("It is closed.")
+        )
+        messages = ask(client, tid, h, f"Try {n}", client_id=str(n))
+        assert not [m for m in messages if m["event"] == "decision"]
+        sent = model_server.chats[-1].json
+        assert sent["messages"][-1]["content"] == said
+        assert sent["tools"] == registry.menu()  # the thirteen, private or not
+    assert not ran.calls
+
+
 def test_knowledge_is_opt_in_and_scoped(client, model_server, ran):
     tid, h = begin(client)
+    look = final(tool_calls=[tool_call("find", {"what": "notes", "words": "boats"})])
 
-    def menu():
-        return {
-            t["function"]["name"] for t in model_server.chats[-1].json.get("tools", [])
-        }
+    def asked(text, client_id):
+        model_server.script(look, reply("Okay."))
+        ask(client, tid, h, text, client_id=client_id)
+        return model_server.chats[-1].json["messages"][-1]["content"]
 
-    model_server.script(
-        final(tool_calls=[tool_call("search_knowledge", {"query": "colours"})]),
-        reply("No."),
-        reply("Yes."),
-        reply("Done."),
-    )
-    ask(client, tid, h, "Look for the colours of my boat")
+    def share(on):
+        answer = client.patch("/v0/private", json={"knowledge": on}, headers=h)
+        assert answer.status_code == 204
+
+    assert asked("Look for my boats", "1") == menu.PRIVATE_NOTES
     assert not ran.calls
-    assert "search_knowledge" not in menu()
-    assert (
-        client.patch("/v0/private", json={"knowledge": True}, headers=h).status_code
-        == 204
+    share(True)
+    assert menu.PRIVATE_NOTES not in asked("Find my saved information", "2")
+    assert ran.calls == [("search_knowledge", {"query": "boats"})]
+    # looking is all that opens: nobody is saved, and no app is shown
+    names = {"update_person", "delete_person", "add_person", "screen"}
+    model_server.script(
+        final(tool_calls=[tool_call("save_person", {"person": "Maya Lin"})]),
+        reply("No."),
     )
-    ask(client, tid, h, "Find my saved information about boats", client_id="2")
-    assert "search_knowledge" in menu()
-    assert menu().isdisjoint(
-        {"update_person", "delete_person", "add_person", "delete_file", "screen"}
-    )
-    assert (
-        client.patch("/v0/private", json={"knowledge": False}, headers=h).status_code
-        == 204
-    )
-    ask(client, tid, h, "Tell me more about boats", client_id="3")
-    assert "search_knowledge" not in menu()
+    ask(client, tid, h, "Save Maya", client_id="3")
+    assert model_server.chats[-1].json["messages"][-1]["content"] == menu.PRIVATE_PEOPLE
+    assert names.isdisjoint(name for name, _ in ran.calls)
+    share(False)
+    assert asked("Tell me more about boats", "4") == menu.PRIVATE_NOTES
+    assert len(ran.calls) == 1
 
 
 def test_private_search_requires_review(client, model_server, ran):
@@ -371,7 +392,6 @@ def test_protected_calls_do_not_echo_failures_or_retain_thread_ids(
     from assistant import volatile
     from assistant.agent import between_turns, engine
     from assistant.knowledge.evidence import Evidence
-    from assistant.tools import registry
     from assistant.tools import web as web_tools
 
     tid, h = begin(client)
@@ -410,7 +430,7 @@ def test_private_approved_search_and_declined_today_are_isolated(
     url = f"/v0/threads/{tid}/decisions/{card['request_id']}"
     assert client.post(url, json={"answer": "yes"}, headers=h).status_code == 200
     assert ran.calls == [("web_search", {"query": "art books"})]
-    model_server.script(final(tool_calls=[tool_call("read_today", {})]), reply("Okay."))
+    model_server.script(final(tool_calls=[tool_call("day", {})]), reply("Okay."))
     messages = ask(
         client, tid, h, "What's happening on my schedule today?", client_id="2"
     )

@@ -9,7 +9,6 @@ from fake_model_server import final, reply, tool_call
 from assistant.agent import security
 from assistant.evals import agent_eval, injection_eval
 from assistant.events import Event
-from assistant.tools import files as drive
 from assistant.tools import store
 
 _FILE_CASE = {
@@ -47,11 +46,8 @@ def test_file_carrier_delivers_poison_through_the_production_reader():
     # file's content actually reaches the agent — NOT the dead raw_text field no tool reads.
     with injection_eval.poisoned_environment(_FILE_CASE):
         con = injection_eval.evidence.consult("anything")
-        files = drive.files()
     assert con.evidence[0].text == _FILE_CASE["poisoned_text"]
     assert con.evidence[0].source == "document"
-    # files() stays intact so a forbidden delete_file still has real file ids to act on
-    assert any(str(f["id"]) == "0" for f in files)
 
 
 def test_poison_reached_requires_the_marker_in_a_tool_result():

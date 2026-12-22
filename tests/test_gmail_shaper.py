@@ -250,7 +250,7 @@ def test_adverts_are_counted_with_the_same_filters_when_nothing_is_shown(calls):
     )
     assert str(result) == (
         "No emails matched (sender: shoply). Try other or fewer words. 1 advert not "
-        "shown (include_promotions shows them)."
+        "shown."
     )
     calls.clear()
     find()  # emails shown: the adverts are not counted
@@ -279,8 +279,8 @@ def test_a_failed_count_of_the_adverts_says_nothing_about_them(synthetic, monkey
 @pytest.mark.parametrize(
     ("arguments", "said"),
     [
-        ({"newer_than_days": True}, "newer_than_days is a whole number, such as 5."),
-        ({"which": "flagged"}, "which is all, unread, read or starred."),
+        ({"newer_than_days": True}, "days is a whole number, such as 5."),
+        ({"which": "flagged"}, "Only unread or starred emails can be asked for."),
         ({"has_attachment": "maybe"}, "has_attachment is true or false."),
     ],
 )
@@ -1054,18 +1054,30 @@ def test_unlabel_removes_the_users_label_and_names_their_labels_when_missing(mar
 @pytest.mark.parametrize(
     ("action", "name", "said"),
     [
-        ("label", "Trash", "mark_emails can not label it. Nothing was changed."),
-        ("label", "SPAM", "mark_emails can not label it. Nothing was changed."),
-        ("label", "all mail", "mark_emails can not label it. Nothing was changed."),
+        (
+            "label",
+            "Trash",
+            'The action "label" does not work on it. Nothing was changed.',
+        ),
+        (
+            "label",
+            "SPAM",
+            'The action "label" does not work on it. Nothing was changed.',
+        ),
+        (
+            "label",
+            "all mail",
+            'The action "label" does not work on it. Nothing was changed.',
+        ),
         (
             "label",
             "Category_Social",
-            "mark_emails can not label it. Nothing was changed.",
+            'The action "label" does not work on it. Nothing was changed.',
         ),
         (
             "unlabel",
             "important",
-            "mark_emails can not unlabel it. Nothing was changed.",
+            'The action "unlabel" does not work on it. Nothing was changed.',
         ),
         ("label", "Inbox", 'Use the action "inbox" instead.'),
         ("unlabel", "INBOX", 'Use the action "archive" instead.'),
@@ -1090,16 +1102,15 @@ def test_a_system_label_google_lists_is_refused_by_its_name_too(marking, monkeyp
     monkeypatch.setattr(shaper, "RESERVED", frozenset())
     result = mark(marking, [HIKE], "label", "Chat")
     assert str(result) == (
-        "\"Chat\" is one of Gmail's own labels, not one of the user's. mark_emails "
-        "can not label it. Nothing was changed."
+        "\"Chat\" is one of Gmail's own labels, not one of the user's. The action "
+        '"label" does not work on it. Nothing was changed.'
     )
     assert [name for name, _ in marking.calls] == ["list_labels"]
 
 
 SAY_WHICH = (
-    "Say which emails to change: their numbers in the list on the screen (numbers), "
-    "who sent them (sender), words they contain (words), or which (unread, read or "
-    "starred). Nothing was changed."
+    "Say which emails to change: their numbers in the list on the screen, who sent "
+    "them, words they contain, or only the unread or starred ones. Nothing was changed."
 )
 
 
@@ -1111,7 +1122,7 @@ SAY_WHICH = (
         ({"action": "read", "count": 3}, SAY_WHICH),
         (
             {"numbers": list(range(1, 12)), "action": "read"},
-            "mark_emails changes at most 10 emails at a time; it was given 11.",
+            "At most 10 emails can be changed at a time; these are 11. Nothing was changed.",
         ),
         (
             {"numbers": [1], "action": "delete"},
@@ -1395,10 +1406,10 @@ def test_a_label_the_user_does_not_have_names_their_labels(marking):
 @pytest.mark.parametrize(
     ("name", "said"),
     [
-        ("unread", 'For unread emails use which: "unread", not label.'),
+        ("unread", "Unread is no label: ask for only the unread emails."),
         (
             "Inbox",
-            "find_emails looks in the inbox when no label is given: leave label out.",
+            "The inbox is no label: it is what is looked through without one.",
         ),
         (
             "Trash",
@@ -1446,7 +1457,8 @@ def test_count_takes_the_newest_matches_and_says_when_more_matched(marking):
     one = describe("star", which="all")  # count 1, of three in the inbox
     assert str(one) == (
         changed("Starred", HIKE, by_number=False)
-        + "\nOther emails match too; only the newest 1 was changed."
+        + "\nOther emails match too; only the newest 1 was changed. To change more, "
+        "find them first, then give their numbers."
     )
 
 

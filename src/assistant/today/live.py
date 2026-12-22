@@ -60,6 +60,9 @@ def _entries(db: sqlite3.Connection, at: datetime) -> list[_Item]:
     return items
 
 
+PLAN = "Plan · "  # before the label of a plan's block, among the day's items
+
+
 def planned_entries(
     day: Day, events: Iterable[tuple[str, str | None]]
 ) -> Iterator[_Item]:
@@ -81,7 +84,7 @@ def planned_entries(
         yield _Item(
             kind="event",
             plan_work=block.kind == "work",
-            title="Plan · " + block.label,
+            title=PLAN + block.label,
             start=start,
             end=end,
             location=None,

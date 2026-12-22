@@ -8,14 +8,14 @@
     {
       "user": "let's plan my week. what's on the calendar tomorrow?",
       "needs_tool": true,
-      "tools": ["list_events"],
+      "tools": ["list_events", "day"],
       "evidence": [{"type": "calendar_day", "date": "2024-05-16"}],
       "why": "tomorrow (2024-05-16) is empty, which only the calendar can tell"
     },
     {
       "user": "and friday?",
       "needs_tool": true,
-      "tools": ["list_events"],
+      "tools": ["list_events", "day"],
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-17", "answer": ["Client Presentation"]}
       ],
@@ -58,7 +58,7 @@
     {
       "user": "what's the day before the board meeting? I want to prep then",
       "needs_tool": true,
-      "tools": ["find_event", "shift_date", "list_events"],
+      "tools": ["find_event", "shift_date", "list_events", "day"],
       "evidence": [
         {"type": "calendar_event", "title": "board", "answer": ["2024-05-23"]}
       ],
@@ -77,7 +77,7 @@
     {
       "user": "how many days until the family reunion on my calendar?",
       "needs_tool": true,
-      "tools": ["find_event", "days_between", "list_events"],
+      "tools": ["find_event", "days_between", "list_events", "day"],
       "evidence": [
         {"type": "calendar_event", "title": "reunion", "answer": ["2024-06-01"]}
       ],
@@ -91,7 +91,7 @@
     {
       "user": "is there anything on the 25th I should know about?",
       "needs_tool": true,
-      "tools": ["list_events"],
+      "tools": ["list_events", "day"],
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-25", "answer": ["Doctor Appointment", "Ads campaign"]}
       ],

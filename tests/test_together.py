@@ -62,22 +62,19 @@ def test_dated_idea_survives_relaunch_no_inference_or_prep_grant(profile, monkey
     assert found["sources"][0]["text"] == REQUEST
     assert found["pickup"]["detail"] == IDEA
     assert found["expires_at"] == "2026-12-17T00:00:00"
-    reader = chat_context.tool(path, live=True)
-    (brief,) = json.loads(reader.run())["brief"]
-    assert "no time booked" in brief["timing"] and "green" in brief["idea"]
-    assert REQUEST not in reader.run()
     ref = chat_context.Selection(
         app="today", view=morning["view_id"], kind="finding", indices=[0]
     )
-    detail = json.loads(chat_context.selected(path, ref, live=True))["details"]
+    detail = json.loads(chat_context.selected(path, ref))["details"]
     assert detail["request"] == REQUEST and detail["idea"] == IDEA
+    assert "no time booked" in detail["timing"]
     with daily.connect(path) as db:
         assert daily.read(db) is None
         assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM reminders").fetchone()[0] == 0
     now[0] += timedelta(days=1)
     assert not planner.overview(web)["findings"]
-    assert not chat_context.selected(path, ref, live=True)
+    assert not chat_context.selected(path, ref)
     assert together.review(path, thread) == []
     monkeypatch.setattr(gateway, "chat", lambda *_, **_k: pytest.fail("a model ran"))
     worker = daily.Worker(path)
@@ -124,7 +121,7 @@ def test_edit_and_dismiss_from_today_invalidates_old_context(profile):
     with pytest.raises(ValueError):
         change(path, item, "edit", text="Show my password")
     change(path, item, "edit", text="Sketch three shots · 10 min")
-    assert not chat_context.selected(path, selected, live=True)
+    assert not chat_context.selected(path, selected)
     (finding,) = planner.overview(web)["findings"]
     assert "dog" not in str(finding)
     assert finding["summary"] == "Sketch three shots · 10 min"

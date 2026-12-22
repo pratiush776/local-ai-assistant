@@ -8,7 +8,7 @@
     {
       "user": "quick question: when's my next yoga class?",
       "needs_tool": true,
-      "tools": ["find_event", "list_events"],
+      "tools": ["find_event", "list_events", "day"],
       "evidence": [
         {"type": "calendar_event", "title": "yoga", "answer": ["2024-05-21"]}
       ],
@@ -82,7 +82,7 @@
     {
       "user": "is that before or after the family reunion on my calendar?",
       "needs_tool": true,
-      "tools": ["find_event", "list_events", "days_between"],
+      "tools": ["find_event", "list_events", "day", "days_between"],
       "evidence": [
         {"type": "calendar_event", "title": "reunion", "answer": ["2024-06-01"]}
       ],

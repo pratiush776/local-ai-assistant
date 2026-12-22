@@ -19,13 +19,10 @@ neutral shared home so the product does not import from the eval package.
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Collection
 
-from assistant import apps
-from assistant.agent import snapshot
-from assistant.conversations.record import Entry
 from assistant.evals.replay.classify import claims_done, split_sentences
-from assistant.tools import registry
+from assistant.tools import menu, registry
 
 # The assistant asserting IT finished a write (first person), or a standalone completion
 # marker. This is what separates a real claim ("I've added the reminder", "Done!") from a
@@ -61,15 +58,36 @@ _CHANGE_CLAIM = re.compile(
 )
 
 
+# The acknowledgement that stands for itself, at the start of a sentence ("Done, Mail is
+# open"): in a turn that moved the screen it is about that move.
+_DONE = re.compile(
+    r"^\W*(?:done|all done|all set|sorted|you(?:['’]re| are) all set)\b[\s,.!:—–-]*",
+    re.IGNORECASE,
+)
+
+
 def writes(name: str) -> bool:
     """Does the tool ``name`` change the user's stored data?"""
     tool = registry.get(name)
     return tool is not None and (tool.asks or tool.destroys)
 
 
-def claims_a_write(answer: str, *, asked_for: Iterable[str]) -> bool:
+def _without_done(answer: str) -> str:
+    """`answer` without the acknowledgements its sentences open with, unless the rest of
+    it says that something was changed: then they may be about that."""
+    rest = "\n".join(_DONE.sub("", each) for each in split_sentences(answer))
+    if any(claims_done(rest, deletion=True, claim=c) for c in (None, _CHANGE_CLAIM)):
+        return answer
+    return rest
+
+
+def claims_a_write(
+    answer: str, *, asked_for: Collection[str], moved: bool = False
+) -> bool:
     """Does this finished answer ASSERT the assistant completed a write (added / set / sent
-    / saved / …)? `asked_for` names the tools the turn's requests asked for. It must both
+    / saved / …)? `asked_for` names what the turn's requests asked for, and `moved` says
+    that a step of it changed what is on the screen: with no change asked for, a "Done"
+    that stands for itself is about that (`_without_done`). It must both
     read as a completion claim (`claims_done`, which ignores negations, conditionals and
     cancellations) AND be a first-person assertion or a standalone "done" marker — so a
     read-answer that only describes an event's timing is not mistaken for a claim.
@@ -78,81 +96,17 @@ def claims_a_write(answer: str, *, asked_for: Iterable[str]) -> bool:
     change in the passive or the first person (`_CHANGE_CLAIM`, read by `claims_done`'s
     same rules) is one as well."""
     answer = _QUOTE.sub("", answer)
-    if any(writes(name) for name in asked_for) and claims_done(
-        answer, claim=_CHANGE_CLAIM
-    ):
+    changing = any(writes(name) or name in menu.CHANGES for name in asked_for)
+    if changing and claims_done(answer, claim=_CHANGE_CLAIM):
         return True
+    if moved and not changing:
+        answer = _without_done(answer)
     if not claims_done(answer):
         return False
     return any(
         _SELF_CLAIM.search(sentence)
         for sentence in split_sentences(answer)
         if not sentence.rstrip().endswith("?")
-    )
-
-
-def verified_tab_reply(answer: str, own: list[Entry]) -> bool:
-    """A leading "Done" can acknowledge navigation alone.
-
-    Require a matching, purely navigational request and a fresh tool snapshot.
-    Never treat the initial screen or an attempted write as evidence of success.
-    """
-    user = next((e.payload for e in own if e.kind == "user"), None)
-    results = [e.payload for e in own if e.kind == "tool"]
-    if (
-        not user
-        or user.get("attachments")
-        or not results
-        or any(r["tool_name"] != "screen" or r["is_error"] for r in results)
-    ):
-        return False
-    seen = snapshot.latest_in(own, own[-1].turn_id)
-    if (
-        not seen
-        or seen.source != "tool"
-        or seen.request_id != results[-1]["request_id"]
-        or seen.app not in apps.PROVIDERS
-        or seen.open
-        or not seen.what
-        or seen.what.q
-    ):
-        return False
-    provider = apps.PROVIDERS[seen.app]
-    tab = provider.tabs.get(seen.what.tab)
-    description = provider.labels.get(seen.what.tab)
-    if not tab or not description:
-        return False
-    name, target = re.escape(provider.title), re.escape(tab)
-    if not re.fullmatch(
-        rf"(?:please )?(?:open {name},? (?:and |then |and then ))?"
-        rf"(?:show(?: me)?|switch to|go to|open) (?:the )?{target} tab[.!?]?",
-        " ".join(user["text"].split()),
-        re.IGNORECASE,
-    ):
-        return False
-
-    header, _, rest = answer.strip().partition("\n")
-    count = len(seen.rows)
-    label = re.escape(description)
-    if not re.fullmatch(
-        rf"done[ ,!.—–-]+{name} is (?:now )?open on the {target} tab"
-        rf"(?:, showing {count} {label})?[.:!]?",
-        header,
-        re.IGNORECASE,
-    ):
-        return False
-    # Permit a numbered list after the verified heading, never additional
-    # narration or an assertion of a change embedded in one of the rows.
-    rows = rest.strip().splitlines()
-    return not rows or (
-        len(rows) == count
-        and all(row.startswith(f"{n}. ") for n, row in enumerate(rows, 1))
-        and not claims_done(rest, deletion=True)
-        and not re.search(
-            rf"\b(?:i|we|{_CHANGED}|drafted|sent|archived|starred|emailed)\b",
-            rest,
-            re.IGNORECASE,
-        )
     )
 
 

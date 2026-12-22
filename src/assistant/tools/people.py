@@ -14,12 +14,13 @@ from datetime import timedelta
 
 from assistant import clock
 from assistant.people import store as people
-from assistant.tools.tool import Card, Failure, Row, Tool, listing
+from assistant.tools.tool import Card, Failure, Row, Tool, listing, not_shown
 
 # How far back the morning brief looks for notes the harvest added on its own. A touch over
 # a day so the daily brief overlaps rather than skips; People remains the full record.
 LEARNED_WINDOW = timedelta(hours=25)
 
+ADDRESS_NOTE = "Mail from this address will count as {name}'s."
 SHOWN = 20  # the longest list of matches given back whole
 # People evidence budget: a card shows at most this many of a person's most-recent notes,
 # each capped to this many characters, so a profile costs the model the same whether it
@@ -72,8 +73,8 @@ def _card(card: dict) -> str:
             # which ranks by relevance so an old note is as reachable as a new one. There is
             # no "dump them all" affordance until the People view (Phase 4).
             lines.append(
-                f"   (+{len(notes) - NOTES_SHOWN} earlier notes not shown — search a "
-                "topic, e.g. find_people('their name sailing'), to surface a specific one)"
+                f"   (+{len(notes) - NOTES_SHOWN} earlier notes not shown: look for "
+                "people by a topic, such as sailing, to see a specific one)"
             )
         lines += [
             f"   - [#{n['id']}] {_snippet(n['text'], NOTE_CHARS)}"
@@ -118,21 +119,38 @@ def _by_notes(query: str) -> str:
         f'#{pid} {people.display_name(pid) or f"#{pid}"} — note: "{_snippet(text)}"'
         for pid, text in seen.items()
     ]
-    body = listing(lines, SHOWN, "open one with find_people by #id or name")
+    body = listing(lines, SHOWN, "look one up by name")
     return (
         f"No one matches '{query}' by name, but these people's notes do:\n{body}\n"
         "If it is not clear which one the user means, ask before acting on one."
     )
 
 
-def _find_people(query: str) -> str:
+def _everyone() -> str:
+    """Everybody saved, by name, a line each (`_candidate`'s form)."""
+    lines = []
+    for row in people.list_people(limit=SHOWN):
+        who = f" — {', '.join(row['labels'])}" if row["labels"] else ""
+        lines.append(f"#{row['id']} {row['display_name']}{who}")
+    if not lines:
+        return "Nobody is saved in People yet."
+    left = people.count_people() - len(lines)
+    if left > 0:
+        lines.append(not_shown(left, "look one up by name"))
+    return "\n".join(lines)
+
+
+def _find_people(query: str | None = None) -> str:
+    """The saved people `query` fits; everybody with none."""
+    if query is None or not str(query).strip():
+        return _everyone()
     matches = people.cards(query)
     if not matches:
         return _by_notes(query)  # no identity match → the description-search half
     if len(matches) == 1:
         return _card(matches[0])
     lines = [_candidate(c) for c in matches]
-    body = listing(lines, SHOWN, "say which one by name or #id")
+    body = listing(lines, SHOWN, "say which one by name")
     return (
         f"{len(matches)} people match '{query}':\n{body}\n"
         "If it is not clear which one the user means, ask before acting on one."
@@ -143,18 +161,35 @@ def _find_people(query: str) -> str:
 
 
 def _check_add(
-    name: str, label: str = "", note: str = "", is_business: bool = False
+    name: str,
+    label: str = "",
+    note: str = "",
+    is_business: bool = False,
+    address: str = "",
 ) -> None:
     if not str(name).strip():
         raise Failure("A person needs a name.")
 
 
+def _vouch(pid: int, address: str) -> None:
+    """Save an address the user approved on a card for a person: their yes vouches for
+    it, so it is stored confirmed and joins the trust list the security floors read.
+    Both writes that reach here always ask (`trust_changing`)."""
+    people.add_handle(pid, address, confirmed=True)
+
+
 def _add_person(
-    name: str, label: str = "", note: str = "", is_business: bool = False
+    name: str,
+    label: str = "",
+    note: str = "",
+    is_business: bool = False,
+    address: str = "",
 ) -> str:
-    _check_add(name, label, note, is_business)
+    _check_add(name, label, note, is_business, address)
     labels = (label,) if str(label).strip() else ()
     pid = people.create_person(name, is_business=bool(is_business), labels=labels)
+    if _given(address) is not None:
+        _vouch(pid, _given(address))
     if str(note).strip():
         people.add_note(pid, note)
     tail = f" ({label.strip()})" if str(label).strip() else ""
@@ -169,6 +204,9 @@ def _card_add(args: dict) -> Card:
     label = str(args.get("label", "")).strip()
     if label:
         rows.append(Row("Label", label))
+    address = _given(args.get("address"))
+    if address is not None:
+        rows.append(Row(_handle_label(address), address))
     note = str(args.get("note", "")).strip()
     if note:
         rows.append(Row("Note", note))
@@ -179,7 +217,7 @@ def _card_add(args: dict) -> Card:
         title=f"Add {name} to People?",
         action="Add to People",
         rows=tuple(rows),
-        note=None,
+        note=ADDRESS_NOTE.format(name=name) if "@" in (address or "") else None,
         done="Added to People",
         not_done="Not added",
         failed="Couldn't add them to People",
@@ -241,8 +279,7 @@ def _planned_update(
         changes.append(f"remove link #{remove_relation_id}")
     if not changes:
         raise Failure(
-            "Nothing to change: give a handle, label, note, new_name, a relation, or a "
-            "detail to remove."
+            "Nothing to change: say what is new about them, or what to take out."
         )
     return pid, changes
 
@@ -276,10 +313,7 @@ def _update_person(
         remove_relation_id,
     )
     if handle is not None and str(handle).strip():
-        # An address the user adds here and approves is their vouch for it, so it is
-        # stored confirmed — it joins the trust list the security floors read. This write
-        # always asks (trust_changing), so a handle is never confirmed silently.
-        people.add_handle(pid, str(handle).strip(), confirmed=True)
+        _vouch(pid, str(handle).strip())
     if label is not None and str(label).strip():
         people.add_name(pid, str(label).strip(), kind="label")
     if note is not None and str(note).strip():
@@ -351,7 +385,7 @@ def _card_update(args: dict) -> Card:
             title=f"Save this address for {name}?",
             action="Save address",
             rows=(person, Row(_handle_label(handle), handle)),
-            note=f"Mail from this address will count as {name}'s.",
+            note=ADDRESS_NOTE.format(name=name),
             done="Address saved",
             not_done="Not saved",
             failed="Couldn't save the address",
@@ -463,10 +497,11 @@ find_people = Tool(
             "query": {
                 "type": "string",
                 "description": "A name, nickname, label, email or phone — or a short "
-                "description of the person ('who does photography').",
+                "description of the person ('who does photography'). Leave out for "
+                "everyone.",
             }
         },
-        "required": ["query"],
+        "required": [],
     },
     run=_find_people,
     asks=False,
@@ -500,8 +535,8 @@ recent_people_notes = Tool(
 
 add_person = Tool(
     name="add_person",
-    description="Save a new person to the user's People. A name alone is enough; an "
-    "address is added and confirmed separately. Use on an explicit 'add so-and-so'.",
+    description="Save a new person to the user's People. A name alone is enough. Use "
+    "on an explicit 'add so-and-so'.",
     parameters={
         "type": "object",
         "properties": {
@@ -515,6 +550,7 @@ add_person = Tool(
                 "type": "boolean",
                 "description": "true for a business or shared inbox, not a person.",
             },
+            "address": {"type": "string", "description": "Their email or phone."},
         },
         "required": ["name"],
     },

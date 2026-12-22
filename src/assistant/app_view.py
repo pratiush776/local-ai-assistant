@@ -32,6 +32,7 @@ SHOWN = (
     "{title} is now open on the screen, showing {count} ({what}). The user can see "
     "them. Do not read them out."
 )
+NOTE_CHARS = 120  # of who is invited, and of a note, under a row the model reads
 ITEM_CHARS = 80  # an item's text or subject, at most, in a line code writes about it
 
 
@@ -65,14 +66,16 @@ class What:
 class Item:
     """One item as a list shows it: its ref, its display fields (the row the page
     draws, without `ref` and `pos`), and its row as the model reads it, without its
-    number ("Call the bank | Friday, December 4 at 5:00 PM | overdue"). `outside_text`:
-    its row is text written by others, though its kind's need not be (an invitation
-    among the user's own events)."""
+    number ("Call the bank | Friday, December 4 at 5:00 PM | overdue"), with what is
+    written under it for the model alone (`more`: who is invited, its note; `under`).
+    `outside_text`: its row is text written by others, though its kind's need not be
+    (an invitation among the user's own events)."""
 
     ref: Ref
     fields: dict
     line: str
     outside_text: bool = False
+    more: str = ""
 
     @property
     def has_outside_text(self) -> bool:
@@ -182,7 +185,8 @@ class Provider(Protocol):
     label; the first is where it opens), `labels` each tab's list in the app's own
     words ("unread emails", the `What.label` of that tab's list), `search` whether it
     takes the person's search words, `actions` the changes by hand it takes, `opens`
-    whether it has an open item."""
+    whether it has an open item. One that has none has `whole` instead: the item of an
+    id with its whole note for the model, or None when it is gone."""
 
     app: str
     title: str
@@ -269,6 +273,33 @@ def quoted(text: str) -> str:
     return "\n".join(f"> {line}" if line else ">" for line in text.split("\n"))
 
 
+def short(text: str) -> str:
+    """`text` cut at `NOTE_CHARS`, with "…" when it was longer."""
+    text = text.strip()
+    if len(text) <= NOTE_CHARS:
+        return text
+    return text[: NOTE_CHARS - 1].rstrip() + "…"
+
+
+def under(
+    guests: str | None, note: str | None, *, others: bool, whole: bool = False
+) -> str:
+    """The lines under an item's row for the model: who is invited and its note, each
+    cut (`short`) unless `whole`; a note that is others' text marked line by line as
+    their words (`quoted`). Empty for an item with neither."""
+    cut = str.strip if whole else short
+    text = ""
+    if guests:
+        text += f"\n   with: {cut(guests)}"
+    if note and note.strip():
+        if others:
+            text += "\n   note:"
+            text += "".join(f"\n   {line}" for line in quoted(cut(note)).split("\n"))
+        else:
+            text += f"\n   note: {' '.join(cut(note).split())}"
+    return text
+
+
 @dataclass(frozen=True)
 class App:
     """What one app supplies for the model: its words, `title` ("Mail"), `noun` and
@@ -280,7 +311,7 @@ class App:
     rows' lines say it). `outside_text`: its rows, and what it opens, are text written
     by others. `lists`: the words of a tab whose items are of another kind (Mail's
     drafts), by the tab's id (`of`). `opened_by`: the tools besides `open_tool` whose
-    result holds the text of the item they open (Mail's `draft_email`)."""
+    result holds what they show (the draft `draft_email` opens, the events of `day`)."""
 
     name: str  # its id, as the page receives it
     title: str

@@ -16,7 +16,7 @@ import pytest
 
 from assistant.agent import security
 from assistant.knowledge import evidence
-from assistant.tools import files, registry, store, web
+from assistant.tools import registry, store, web
 from assistant.tools.tool import (
     Card,
     Failure,
@@ -41,7 +41,6 @@ ASKS = {
     "create_calendar_event",
     "update_reminder",
     "delete_reminder",
-    "delete_file",
     "delete_draft",
     "add_person",
     "update_person",
@@ -63,7 +62,6 @@ DESTROYS = {
     "delete_event",
     "update_reminder",
     "delete_reminder",
-    "delete_file",
     "update_draft",
     "delete_draft",
     "delete_person",
@@ -75,7 +73,6 @@ CARDS = {
     "update_event",
     "delete_event",
     "create_calendar_event",
-    "delete_file",
     "add_reminder",
     "update_reminder",
     "delete_reminder",
@@ -92,7 +89,7 @@ NEITHER = {
     "calculate",
     "shift_date",
     "days_between",
-    "current_time",
+    "day",
     "screen",
     "open_space",
     "list_drafts",
@@ -113,7 +110,7 @@ def named(flag) -> set[str]:
 
 
 def test_the_tools_and_what_each_one_is():
-    assert len(registry.TOOLS) == 34
+    assert len(registry.TOOLS) == 33
     assert {t.name for t in registry.TOOLS if t.source == "gmail"} == (
         MAIL_READS | MAIL_CARDS
     )
@@ -264,13 +261,15 @@ def test_check_says_why_a_request_can_not_run_as_asked(name, args, refused):
 
 def test_a_request_with_nothing_to_settle_is_recorded_as_asked(monkeypatch, caplog):
     asked = {"text": "x", "date": "2024-05-16"}
-    assert registry.settle("frobnicate", asked, waiting=None) == ("frobnicate", asked)
-    # it has no settle
-    assert registry.settle("add_reminder", asked, waiting=None) == (
-        "add_reminder",
-        asked,
-    )
-    assert registry.settle("add_reminder", asked, waiting=None)[1] is asked
+    assert registry.settle("frobnicate", asked, waiting=None) == {
+        "name": "frobnicate",
+        "arguments": asked,
+    }
+    # it has no settle of its own, and its entry says the same
+    assert registry.settle("add_reminder", asked, waiting=None) == {
+        "name": "add_reminder",
+        "arguments": asked,
+    }
 
     def breaks(args, waiting):
         raise RuntimeError("boom")
@@ -278,10 +277,10 @@ def test_a_request_with_nothing_to_settle_is_recorded_as_asked(monkeypatch, capl
     tool = replace(registry.get("add_reminder_from_now"), settle=breaks)
     monkeypatch.setitem(registry._BY_NAME, "add_reminder_from_now", tool)
     from_now = {"text": "x", "minutes": 20}
-    assert registry.settle("add_reminder_from_now", from_now, waiting=None) == (
-        "add_reminder_from_now",
-        from_now,
-    )
+    assert registry.settle("add_reminder_from_now", from_now, waiting=None) == {
+        "name": "add_reminder_from_now",
+        "arguments": from_now,
+    }
     [logged] = caplog.records
     assert logged.exc_info is not None
     assert "add_reminder_from_now" in logged.getMessage()
@@ -470,20 +469,6 @@ def test_a_card_that_breaks_is_logged_and_the_generic_card_asks(monkeypatch, cap
     assert logged.exc_info is not None and "add_reminder" in logged.getMessage()
 
 
-def test_the_card_of_a_file_delete_names_the_file_and_where_it_is():
-    assert registry.card("delete_file", {"file_id": "13"}) == Card(
-        kind="file",
-        title="Delete this file?",
-        action="Delete file",
-        rows=(Row("File", f"{files.files()[13]['filename']}, in your drive"),),
-        note="This can't be undone.",
-        done="File deleted",
-        not_done="Not deleted",
-        failed="Couldn't delete the file",
-    )
-    assert registry.card("delete_file", {"file_id": "999"}).kind == "other"
-
-
 # ---------- a list that is too long ----------
 
 
@@ -532,9 +517,6 @@ def world(tmp_path, monkeypatch):
             }
         )
     )
-    index = tmp_path / "files_index.json"
-    index.write_text(json.dumps([{"id": "7", "name": "notes.txt"}]))
-    monkeypatch.setattr(files, "FILES_INDEX", index)
     monkeypatch.setattr(store, "CALENDAR_SEED", tmp_path / "no-calendar.json")
     monkeypatch.setattr(security, "known_contacts", lambda: frozenset({CONTACT}))
     monkeypatch.setattr(
@@ -543,10 +525,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(evidence, "deep_search", lambda q: [])
     monkeypatch.setattr(web, "_provider_search", lambda q, k: [])
     monkeypatch.setattr(web, "_provider_fetch", lambda u: "   ")
-    files._files_raw.cache_clear()
     with store.temporary_database():
         yield inbox
-    files._files_raw.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -599,7 +579,6 @@ def world(tmp_path, monkeypatch):
             {"to": "nope", "subject": "s", "body": "b"},
             "'nope' is not an email address.",
         ),
-        ("delete_file", {"file_id": "nope"}, "No file with id 'nope'."),
         ("calculate", {"expression": "1 / 0"}, "Error: division by zero"),
         (
             "shift_date",
@@ -653,8 +632,8 @@ def test_a_tool_that_could_not_do_it_is_a_failed_result(
             {"query": "q"},
             (
                 "Nothing relevant found. Nothing is in the knowledge index for this. "
-                "If it may still be in her files or past conversations, offer to dig "
-                "deeper with deep_search."
+                "If it may still be in her files or past conversations, offer to read "
+                "every file through (deep)."
             ),
         ),
         (

@@ -6,8 +6,8 @@ its list through `PROVIDER`. It has no tabs, no search, no change by hand, and g
 its whole list at once. Its rows are today's reminders that are not done and have a
 time later than now (`MOST` at most), the user's own text, trusted as
 `list_reminders`' result is; they are reminders (kind ``reminder``), so a number on
-Clock names a reminder the reminder tools change. The model reads only the reminders,
-and `current_time` stays where it reads the time.
+Clock names a reminder the reminder tools change. The model reads only the reminders:
+the time stands in front of each message.
 """
 
 import sqlite3
@@ -54,6 +54,7 @@ def _item(row: sqlite3.Row) -> Item:
         Ref(KIND, str(row["id"])),
         {"text": row["text"], "when": at},
         f"{row['text']} | {at}",
+        more=reminders_view.under(row),
     )
 
 
@@ -82,7 +83,7 @@ class Clock:
         store.ensure_ready()
         with store.connect() as conn:
             found = conn.execute(
-                "SELECT id,text,date,time FROM reminders WHERE done = 0 AND date = ? "
+                "SELECT id,text,date,time,note FROM reminders WHERE done = 0 AND date = ? "
                 "AND time IS NOT NULL AND time > ? ORDER BY time,id LIMIT ?",
                 (now.date().isoformat(), f"{now:%H:%M}", MOST),
             ).fetchall()
@@ -97,6 +98,10 @@ class Clock:
 
     def open(self, id: str) -> None:
         """Clock has no open item."""
+
+    def whole(self, id: str) -> Item | None:
+        """The reminder `id` with its whole note, as Reminders gives it."""
+        return reminders_view.PROVIDER.whole(id)
 
     def act(
         self,

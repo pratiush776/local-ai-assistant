@@ -36,7 +36,7 @@ def _search_knowledge(query: str) -> ToolResult:
     if not con.evidence:
         hint = (
             " Nothing is in the knowledge index for this. If it may still be in her files "
-            "or past conversations, offer to dig deeper with deep_search."
+            "or past conversations, offer to read every file through (deep)."
             if con.lean
             else ""
         )

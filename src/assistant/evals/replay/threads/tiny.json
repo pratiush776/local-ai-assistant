@@ -8,7 +8,7 @@
     {
       "user": "hi! quick one, what's on my calendar today?",
       "needs_tool": true,
-      "tools": ["list_events"],
+      "tools": ["list_events", "day"],
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-15", "answer": ["Team Sync", "Introductory meeting"]}
       ],

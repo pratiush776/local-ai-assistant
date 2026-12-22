@@ -190,7 +190,7 @@ def test_delete_draft_removes_it_and_names_it():
         (
             "update_draft",
             {"draft_id": 1},
-            "Nothing to change: give a new to, subject or body.",
+            "Nothing to change: give a new recipient, subject or text.",
         ),
         (
             "update_draft",

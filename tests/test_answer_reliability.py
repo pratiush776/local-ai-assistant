@@ -152,20 +152,14 @@ _TAB_REPLY = (
     "request_text,tab,answer,verified",
     [
         (_TAB_REQUEST, "Starred", _TAB_REPLY, True),
-        (_TAB_REQUEST, "Missing", _TAB_REPLY, False),
-        (_TAB_REQUEST, "Unread", _TAB_REPLY, False),
-        (_TAB_REQUEST, "Starred", _TAB_REPLY.replace("3 starred", "4 starred"), False),
+        (_TAB_REQUEST, "Starred", "All set.", True),
+        (_TAB_REQUEST, "Starred", "Done! I've added the reminder.", False),
+        (_TAB_REQUEST, "Starred", "Done, it's on your calendar.", False),
         (_TAB_REQUEST, "Starred", _TAB_REPLY + "\nI saved the draft.", False),
         (_TAB_REQUEST, "Starred", _TAB_REPLY + " The reminder was deleted.", False),
-        (
-            "Star the first email and show me the Starred tab.",
-            "Starred",
-            _TAB_REPLY,
-            False,
-        ),
     ],
 )
-def test_done_only_acknowledges_a_verified_tab(
+def test_done_acknowledges_a_step_on_the_screen_and_no_change(
     db, model_server, shelves, monkeypatch, request_text, tab, answer, verified
 ):
     mailbox = shelves["mail"]

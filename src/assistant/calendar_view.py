@@ -47,8 +47,8 @@ ROWS_HEAD = (
     "Calendar is open on the screen. The user is looking at this list ({count}):"
 )
 ROWS_TAIL = (
-    "The user can see this list: do not read it out. To change an "
-    "event, give its number."
+    "The user can see this list: do not read it out. An event can be changed, or opened "
+    "for its whole note, by its number."
 )
 # What the model reads once the list on the screen is empty (every event on it was
 # moved away or deleted, or the user's tab has none). Not sampled.
@@ -148,6 +148,33 @@ def _place(row: sqlite3.Row) -> tuple[str, int, str]:
     return (row["start"], int(event_id) if event_id.isdigit() else 0, event_id)
 
 
+def between(start: dt.datetime, end: dt.datetime) -> list[sqlite3.Row]:
+    """The events that take any of the time from `start` to `end`, in calendar order:
+    one that began before it and still runs is among them."""
+    store.ensure_ready()
+    with store.connect() as conn:
+        found = conn.execute(
+            f"SELECT {_COLUMNS} FROM events WHERE start < ? AND (end > ? OR start >= ?)",
+            (
+                end.isoformat(timespec="minutes"),
+                start.isoformat(timespec="minutes"),
+                start.isoformat(timespec="minutes"),
+            ),
+        ).fetchall()
+    return sorted(found, key=_place)
+
+
+def under(row: sqlite3.Row, *, whole: bool = False) -> str:
+    """Who is invited to the event `row` and its note, under its row for the model
+    (`app_view.under`)."""
+    return app_view.under(
+        row["participants"],
+        row["description"],
+        others=written_by_others(row),
+        whole=whole,
+    )
+
+
 def _found(asked: _Asked) -> list[sqlite3.Row]:
     """The events of the list, in calendar order (`_place`)."""
     store.ensure_ready()
@@ -168,13 +195,14 @@ def _when(start: dt.datetime, end: dt.datetime, one_day: bool) -> str:
     return when.span_in_words(start, end)
 
 
-def _item(row: sqlite3.Row, one_day: bool) -> Item:
+def _item(row: sqlite3.Row, one_day: bool, *, whole: bool = False) -> Item:
     """A stored event as a list shows it: its title, when it is (`_when`: `one_day`, a
     list of one day; and as stored, its day and its start and end times, for the form
     that edits it), where (None when it does not say) and who invited it (the
     organizer's address; None for the person's own event); its line for the model is
     `Dentist | 2:00–3:00 PM | Main St`, and an invitation's names who invited
-    (`INVITED_BY`). An event that is others' text says so (`written_by_others`)."""
+    (`INVITED_BY`); who is invited and the note follow it (`under`, `whole`). An event
+    that is others' text says so (`written_by_others`)."""
     start = dt.datetime.fromisoformat(row["start"])
     end = dt.datetime.fromisoformat(row["end"])
     at = _when(start, end, one_day)
@@ -199,6 +227,7 @@ def _item(row: sqlite3.Row, one_day: bool) -> Item:
         },
         " | ".join(parts),
         outside_text=written_by_others(row),
+        more=under(row, whole=whole),
     )
 
 
@@ -269,6 +298,11 @@ class Calendar:
 
     def open(self, id: str) -> None:
         """Calendar has no open item."""
+
+    def whole(self, id: str) -> Item | None:
+        """The event `id` with its whole note; None when it is gone."""
+        row = _stored([id]).get(id)
+        return None if row is None else _item(row, False, whole=True)
 
     def act(
         self,
@@ -460,4 +494,5 @@ APP = app_view.App(
     # the user's own calendar; a row that is an invitation says so (`Item.outside_text`)
     outside_text=False,
     empty=EMPTY,
+    opened_by=("day",),
 )

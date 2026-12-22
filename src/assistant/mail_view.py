@@ -28,7 +28,7 @@ import threading
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -88,8 +88,8 @@ DRAFTS_HEAD = (
     "recently changed first):"
 )
 DRAFTS_TAIL = (
-    "The user can see this list: do not read it out. These numbers are not draft ids: "
-    "an open draft shows its id."
+    "The user can see this list: do not read it out. A draft can be opened, changed or "
+    "thrown away by its number."
 )
 DRAFTS_EMPTY = "Mail is open on the screen. Its list ({what}) is empty."
 # After a draft open on the screen, its text as `list_drafts` gives it (`tools.mail.block`).
@@ -423,6 +423,36 @@ def reply_link(to: str, subject: str, given: str | None) -> str | None:
         if from_them:
             return from_them[0][0]
     return None
+
+
+@dataclass(frozen=True)
+class Answered:
+    """The email a reply answers: its conversation's id, who it goes to, and the
+    reply's subject."""
+
+    id: str
+    sender: str | None
+    subject: str
+
+
+def answered(id: str) -> Answered | None:
+    """The kept email `id` as a reply answers it: to the newest message's sender that
+    is not the user. None when the copy of the mailbox does not hold it."""
+    door = mail_copy.door()
+    if door is None or not door.signed_in():
+        return None
+    summary = mail_copy.summaries(door, [id]).get(id)
+    if summary is None:
+        return None
+    others = [
+        address
+        for message in summary.get("messages") or []
+        if isinstance(message, dict) and "SENT" not in (message.get("labelIds") or [])
+        for address in security.addresses(str(message.get("sender") or ""))
+        if address != security.OWNER.lower()
+    ]
+    subject = f"Re: {reply_subject(_subject_of(summary))}".strip()
+    return Answered(id, others[-1] if others else None, subject)
 
 
 def kept_link(reply_to: str | None, subject: str) -> str | None:

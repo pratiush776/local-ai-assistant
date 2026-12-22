@@ -88,7 +88,8 @@ def test_a_group_goes_before_the_named_built_in_tool_and_comes_off_again():
     assert len(names) == len(before) + 2
     assert registry.get("mail_a") is group[0]
     assert registry.names() == {t.name for t in registry.TOOLS}
-    assert [m["function"]["name"] for m in registry.menu()] == names
+    of_a_job = [m["function"]["name"] for m in registry.menu(["draft_email", "mail_b"])]
+    assert of_a_job == ["mail_b", "draft_email"]
     registry.remove("remote")
     assert registry.TOOLS == before
     assert registry.get("mail_a") is None

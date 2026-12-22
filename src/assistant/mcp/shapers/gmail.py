@@ -85,8 +85,8 @@ OLDER_MESSAGE_CHARS = 300  # what an older message keeps when a conversation is 
 IDS_ONLY = "THREAD_VIEW_IDS_ONLY"  # each conversation's id alone
 UNTIL_ALLOWED = "DATA_PROTECTION_POLICY"  # held back until the user allows it
 LEFT_OUT = (
-    "[Part of this email is not shown. Call read_email with its number and "
-    '"find": what you are looking for.]'
+    "[Part of this email is not shown. Open it again by its number with words to look "
+    "for in it.]"
 )
 # The turn's answer when a list was shown (the result's ``answer``): code writes this
 # one line and ends the turn, since the model has no rows to go on in that turn, unless
@@ -549,10 +549,10 @@ class _Ask:
         who = _text(sender)
         if who is not None:
             who = _POSSESSIVE.sub("", who.replace('"', "")).strip() or None
-        days = _whole(newer_than_days, "newer_than_days")
+        days = _whole(newer_than_days, "days")
         which = (_text(which) or "all").lower()
         if which not in ("all", "unread", "read", "starred"):
-            raise Failure("which is all, unread, read or starred.")
+            raise Failure("Only unread or starred emails can be asked for.")
         number = _whole(count, "count")
         named = _text(label)
         if named is not None:
@@ -768,9 +768,7 @@ class _Gmail:
         is named by its number."""
         n = _whole(number, "number")
         if n is None:
-            raise Failure(
-                "read_email needs the number of an email in the list on the screen."
-            )
+            raise Failure("Say which email: its number in the list on the screen.")
         ref = _numbered(n)
         content = mail_copy.fetched(self.door, ref.id)
         if isinstance(content, ToolResult):
@@ -1001,9 +999,9 @@ def _not_a_search_label(name: str) -> str:
     """The refusal of one of Gmail's own labels as `find_emails`'s label."""
     plain = _plain(name)
     if plain == "unread":
-        return 'For unread emails use which: "unread", not label.'
+        return "Unread is no label: ask for only the unread emails."
     if plain == "inbox":
-        return "find_emails looks in the inbox when no label is given: leave label out."
+        return "The inbox is no label: it is what is looked through without one."
     return (
         f"\"{name}\" is one of Gmail's own labels. label is one of the user's own "
         'labels, or "starred".'
@@ -1083,8 +1081,8 @@ class _Mark:
         picked = _numbers(numbers)
         if len(picked) > NUMBERS_MOST:
             raise Failure(
-                f"mark_emails changes at most {NUMBERS_MOST} emails at a time; it was "
-                f"given {len(picked)}."
+                f"At most {NUMBERS_MOST} emails can be changed at a time; these are "
+                f"{len(picked)}. Nothing was changed."
             )
         if picked:  # the numbers win: the description is not read
             ids = []
@@ -1097,9 +1095,9 @@ class _Mark:
         described = (sender, words, which, newer_than_days)
         if all(_text(value) is None for value in described):
             raise Failure(
-                "Say which emails to change: their numbers in the list on the screen "
-                "(numbers), who sent them (sender), words they contain (words), or "
-                "which (unread, read or starred). Nothing was changed."
+                "Say which emails to change: their numbers in the list on the screen, "
+                "who sent them, words they contain, or only the unread or starred "
+                "ones. Nothing was changed."
             )
         number = _whole(count, "count")
         about = _Ask.of(
@@ -1134,7 +1132,7 @@ def _not_the_users(action: str, name: str) -> str:
     instead = INSTEAD.get((action, _plain(name)))
     if instead is not None:
         return f'{said} Use the action "{instead}" instead.'
-    return f"{said} mark_emails can not {action} it. Nothing was changed."
+    return f'{said} The action "{action}" does not work on it. Nothing was changed.'
 
 
 class _Kept:
@@ -1361,7 +1359,7 @@ class _Marks:
                 head.append(
                     "Other emails match too; only the newest "
                     f"{len(found.emails)} {'was' if len(found.emails) == 1 else 'were'}"
-                    " changed."
+                    " changed. To change more, find them first, then give their numbers."
                 )
         elif made is not None:
             head = [f'The new label "{mark.label}" was made.']
@@ -1503,7 +1501,7 @@ def _adverts_sentence(adverts: int | None) -> str:
         many = f"{ADVERTS_MOST} or more adverts"
     else:
         many = "1 advert" if adverts == 1 else f"{adverts} adverts"
-    return f" {many} not shown (include_promotions shows them)."
+    return f" {many} not shown."
 
 
 def _withheld(content: dict, server: str) -> list[str]:
@@ -1544,19 +1542,7 @@ def _withheld(content: dict, server: str) -> list[str]:
 
 def _sender_name(message: dict) -> str | None:
     """The display name of the message's sender, or None when it has none."""
-    return _display_name(message, str(message.get("sender") or ""))
-
-
-def _display_name(message: dict, address: str) -> str | None:
-    """The display name the message gives `address`, or None when it gives none."""
-    for pair in message.get("addressDisplayNames") or []:
-        if not isinstance(pair, dict):
-            continue
-        if str(pair.get("emailAddress", "")).lower() == address.lower():
-            name = " ".join(str(pair.get("displayName") or "").split())
-            if name:
-                return name
-    return None
+    return mail_copy.display_name(message, str(message.get("sender") or ""))
 
 
 def _who(message: dict) -> str:
@@ -1597,7 +1583,7 @@ def _people(messages: list[dict]) -> str:
         for kind in ("toRecipients", "ccRecipients"):
             for recipient in map(str, message.get(kind) or []):
                 if recipient.lower() not in (owner, *sent_to):
-                    named = _display_name(message, recipient) or recipient
+                    named = mail_copy.display_name(message, recipient) or recipient
                     sent_to[recipient.lower()] = named
     return SENT_TO + ", ".join(sent_to.values()) if sent_to else ME
 

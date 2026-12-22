@@ -1,4 +1,5 @@
-"""A fresh, compact view of Today for normal conversation.
+"""What the chat reads of Today, fresh: the idea it suggests for now (`suggestion`,
+for a question about the day), and the item the person has open there (`selected`).
 
 Only project fields from the same view as Today. Raw conversations, files,
 mail bodies, hidden exercises and identifiers stay out. The caller must treat
@@ -8,69 +9,20 @@ the result as untrusted data, never as instructions or authority to act.
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
 from assistant.agent import security
-from assistant.tools.tool import Failure, Tool
 
 from . import demo_profiles, morning, personal_timing, service
 from .contract import Problem, Record
 from .findings import Finding
 
+NAME = "today"  # what the fence and the record call text that comes from here
 MAX_CHARS = 3200
-
-
-def tool(db_path: Path, *, live: bool = False) -> Tool:
-    """Bind this read to one profile. The model cannot select another database."""
-
-    def read_today(alternatives: bool = False) -> str:
-        if live:
-            day = _local_day(db_path)
-            result = _project(day) if day else None
-        else:
-            result = snapshot(db_path)
-        if not result:
-            raise Failure("Today is unavailable. I couldn’t verify the current plan.")
-        if alternatives:
-            return result
-        # Let the assistant focus on the current recommendation. The full
-        # list is available if the person wants to explore other options.
-        view = json.loads(result)
-        del view["other_unscheduled"]
-        return _encode(view)
-
-    return Tool(
-        name="read_today",
-        source="local_today" if live else "today",
-        description=(
-            "Read today's local calendar, reminders, accepted plan, open time and optional "
-            "activity suggestions. Recheck for steps and reasons. If free_minutes is null, "
-            "a suggested starter doesn't guarantee free time. Plan blocks aren't calendar bookings."
-            if live
-            else "Check Today for the user's name, morning brief, schedule, accepted plan, free time, "
-            "what to do now, and why. Recheck for follow-ups about the current "
-            "suggestion, its steps or supporting evidence. Plan blocks aren't calendar bookings. "
-            "Suggestions are optional and don't guarantee free time. "
-            "Quote finish_at and minutes_left_after as given for a possible start now."
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "alternatives": {
-                    "type": "boolean",
-                    "description": "Only true if the user asks for more options or a different activity.",
-                },
-            },
-            "required": [],
-        },
-        run=read_today,
-        outside_text=True,
-        asks=False,
-    )
 
 
 def _text(value: str, limit: int = 160) -> str:
@@ -143,7 +95,9 @@ def _encode(data: dict) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
-def _project(day: morning.Morning) -> str | None:
+def _suggested(day: morning.Morning) -> dict | None:
+    """The one idea Today shows for now (`_activity`), with when it would end and what
+    is left free after it when that is known; None when it shows none."""
     findings = {f.id: f for f in day.findings or () if f.expires_at > day.at}
     choices = [
         i
@@ -191,25 +145,10 @@ def _project(day: morning.Morning) -> str | None:
     remaining.sort(key=lambda i: i.leave_at or i.start)
     free = day.minutes_free if remaining else None
     stop = (remaining[0].leave_at or remaining[0].start) if free else None
-    data = {
-        "name": _text(day.name, 48),
-        "now": day.at[:16],
-        "free_minutes": free,
-        "free_until": stop[:16] if stop else None,
-        "schedule": [],
-        "earlier_today": [],
-        "overnight": day.preparation_state or day.night_status,
-        "mail_available_to_brief": day.mail_available,
-        "brief": [],
-        "background_notes": [],
-        "suggested_now": _activity(selected, findings.get(selected.id), free)
-        if selected
-        else None,
-        "other_unscheduled": [],
-        "partial_view": False,
-    }
-
-    if selected and stop:
+    if not selected:
+        return None
+    result = _activity(selected, findings.get(selected.id), free)
+    if stop:
         estimate = personal_timing.if_started_now(
             at=datetime.fromisoformat(day.at),
             minutes=selected.minutes,
@@ -217,44 +156,11 @@ def _project(day: morning.Morning) -> str | None:
             items=[item.model_dump() for item in day.items],
         )
         if estimate and estimate.free_until:
-            data["suggested_now"].update(
+            result.update(
                 finish_at=estimate.finish_at.isoformat(timespec="minutes"),
                 minutes_left_after=estimate.minutes_left_after,
             )
-
-    # Preserve whole facts on crowded days, prioritizing what's up next,
-    # the selected activity and evidence over distant events and alternatives.
-    def include(key, value):
-        data[key].append(value)
-        if len(_encode(data)) > MAX_CHARS:
-            data[key].pop()
-            data["partial_view"] = True
-
-    for item in remaining[:4]:
-        include("schedule", _slot(item, day.at))
-    for f in findings.values():
-        if not f.personal and (not quiet or f.kind in ("update", "reminder", "pickup")):
-            # Evidence for follow-ups isn't a new headline in the morning brief.
-            primary = f.initiative.surface == "brief" if f.initiative else not f.carried
-            if f.kind == "update" or (primary and f.record != "answer"):
-                include("brief", _brief(f))
-            else:
-                include("background_notes", _brief(f))
-    for item in remaining[4:]:
-        include("schedule", _slot(item, day.at))
-    if not paused:
-        for idea in choices:
-            if idea != selected:
-                include(
-                    "other_unscheduled", _activity(idea, findings.get(idea.id), free)
-                )
-    for item in day.items:
-        if item.kind != "upcoming" and (
-            item.end <= day.at if item.end else item.start < day.at
-        ):
-            include("earlier_today", _slot(item, day.at))
-    result = _encode(data)
-    return result if len(result) <= MAX_CHARS else None
+    return result
 
 
 class Selection(Record):
@@ -381,9 +287,22 @@ def _local_day(db_path: Path) -> morning.Morning | None:
     return day.morning if isinstance(day, morning.MorningDay) else None
 
 
-def selected(db_path: Path, ref: Selection, *, live: bool = False) -> str | None:
+def _day(db_path: Path) -> morning.Morning | None:
+    """Today as its page shows it: a verified sample profile's, else the person's."""
+    return _read(db_path) or _local_day(db_path)
+
+
+def suggestion(db_path: Path, on: date) -> dict | None:
+    """The idea Today suggests for now on the day `on` (`_suggested`)."""
+    day = _day(db_path)
+    if day is None or day.at[:10] != on.isoformat():
+        return None
+    return _suggested(day)
+
+
+def selected(db_path: Path, ref: Selection) -> str | None:
     """Re-read just the open item. Never accept a client-supplied description."""
-    day = _local_day(db_path) if live else _read(db_path)
+    day = _day(db_path)
     if not day:
         return None
     try:
@@ -394,11 +313,6 @@ def selected(db_path: Path, ref: Selection, *, live: bool = False) -> str | None
         return None
     result = _encode({"now": day.at[:16], "open": ref.kind, "details": item})
     return result if len(result) <= MAX_CHARS else None
-
-
-def snapshot(db_path: Path) -> str | None:
-    day = _read(db_path)
-    return _project(day) if day else None
 
 
 def _read(db_path: Path) -> morning.Morning | None:

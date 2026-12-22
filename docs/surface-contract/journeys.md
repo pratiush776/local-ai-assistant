@@ -264,7 +264,7 @@ and what it still needs:
 | Keep what the listener actually heard for the next turn. | The record keeps what was **sent** to the surface before the stop. Audio lags text, so what was heard is less than what was sent. A voice surface has to report how far playback got, and the record has to take that. **Not yet**; it needs one new call. |
 | Read back the corrected commitment, ask for approval, one outcome across a restart. | The card and "taken once" are the same as in text. **Works.** A spoken yes is the surface's to verify. |
 | First progress signal, first useful audio and the answer measured separately; 0.7 s and 1.5 s; 300 ms to cancel. | The measuring kit reports the first signal and the first answer word separately for text (0.8 s and 1.9 s; 1.2 s and 2.8 s). Audio is not measured. |
-| A short answer with the source on screen. | The loop has no "spoken" style: answers are written for a screen (lists, bold). **Not yet**: a surface hint for short spoken answers. |
+| A short answer with the source on screen. | In front of every message the model is told whether it was spoken or typed, and it answers a spoken one in one or two short sentences, without lists or formatting. **Works.** |
 
 Run the scenario in text first, as the handoff says: every step except the reminder's time
 of day can be driven today.

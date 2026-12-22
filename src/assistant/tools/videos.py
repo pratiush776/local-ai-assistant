@@ -81,7 +81,7 @@ def length(seconds: object, offered: tuple[int, ...]) -> int:
 
 def _check(description: object, seconds: object = None) -> None:
     if not isinstance(description, str) or not description.strip():
-        raise Failure("Error: make_video needs a description: what the video shows.")
+        raise Failure("Nothing made: say what the video shows.")
 
 
 def tools(worker: jobs.Worker) -> tuple[Tool, ...]:

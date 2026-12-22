@@ -205,7 +205,12 @@ def generic_card(name: str, args: dict, source: str | None) -> Card:
 
 
 class Failure(Exception):
-    """A tool could not do what was asked. Its message is what the model reads."""
+    """A tool could not do what was asked. Its message is what the model reads;
+    `outside_text` says it quotes text written by others (an invitation's title)."""
+
+    def __init__(self, message: str, *, outside_text: bool = False) -> None:
+        super().__init__(message)
+        self.outside_text = outside_text
 
 
 class ToolResult(str):

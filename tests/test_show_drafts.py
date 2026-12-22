@@ -21,7 +21,7 @@ from test_snapshot import THREAD, turn
 
 from assistant import app_view, apps, knowledge_view, mail_view
 from assistant.agent import engine, security, snapshot
-from assistant.app_view import Ref, What
+from assistant.app_view import Item, Ref, What
 from assistant.memory import store as memory_store
 from assistant.people import store as people
 from assistant.tools import mail, registry, store
@@ -349,19 +349,25 @@ def registry_turn():
     return in_turn(THREAD, "turn-1")
 
 
-def test_screen_opens_no_item_of_an_app_that_opens_none(db, monkeypatch):
-    monkeypatch.setitem(apps.PROVIDERS, "reminders", test_snapshot.reminders())
+def test_an_item_of_an_app_that_opens_none_is_read_whole_and_the_screen_stays(
+    db, monkeypatch
+):
+    shelf = test_snapshot.reminders()
+    whole = Item(Ref("reminder", "r2"), {}, "Pay rent", more="\n   note: flat 4")
+    monkeypatch.setattr(shelf, "whole", {"r2": whole}.get, raising=False)
+    monkeypatch.setitem(apps.PROVIDERS, "reminders", shelf)
     rows = ((Ref("reminder", "r1"), 1), (Ref("reminder", "r2"), 2))
     today = What("today", None, "today")
     seen = snapshot.Snapshot("s_1", "screen", None, "reminders", today, rows, None)
 
-    refused = screen_tool._numbered(seen, 2)
+    told = screen_tool._numbered(seen, 2)
 
-    assert refused.failed
-    assert str(refused) == (
-        "Reminders does not open its reminders: they are shown on its list."
-    )
-    assert refused.data is None
+    assert not told.failed
+    assert str(told) == "Reminder 2:\nPay rent\n   note: flat 4"
+    assert told.data is None
+    gone = screen_tool._numbered(seen, 1)
+    assert gone.failed and gone.data is None
+    assert str(gone) == screen_tool.GONE.format(Noun="Reminder", n=1)
 
 
 def test_a_knowledge_screen_warns_about_the_file_name():

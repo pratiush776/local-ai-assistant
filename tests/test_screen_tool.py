@@ -386,15 +386,11 @@ def test_an_empty_list_reads_as_empty_once_its_turn_ended():
 # ---------- nothing on the screen ----------
 
 
-def test_with_nothing_on_the_screen_it_is_on_the_menu_and_says_so(
-    model_server, db, shelves
-):
+def test_with_nothing_on_the_screen_it_says_so(model_server, db, shelves):
     model_server.script(asked("close"), reply("Nothing is open."))
 
     events = turn(db, "close it")  # the page's screen is null: nothing is open
 
-    menu = [t["function"]["name"] for t in model_server.chats[0].json["tools"]]
-    assert "screen" in menu  # the same menu on every request, the cached start kept
     last = results(db)[-1]
     assert last["is_error"]
     assert last["result"] == screen_tool.NOTHING_ON_SCREEN

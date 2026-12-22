@@ -22,8 +22,12 @@ Four kinds of entry, the same four things a chat model's own conversation format
 ``assistant``
     ``{"text", "requests", "stop_reason", "tokens_read", "tokens_written",
     "interrupted_after"}``. One reply of the model. `text` is the visible text.
-    `requests` are the tools it asked for, each ``{"id", "name", "arguments"}``; the
-    record assigns the id. `tokens_read` and `tokens_written` are the model server's own
+    `requests` are the operations it asked for, each ``{"id", "name", "arguments"}``;
+    the record assigns the id. One the model asked for in other words (an entry of its
+    menu, `tools.menu`) has them as ``"said"`` (``{"name", "arguments"}``), and one that
+    means no operation has its own words as its name and arguments, with the reason as
+    ``"refused"`` (and ``"outside_text"``, true, when that quotes others' text): see
+    `registry.settle`. `tokens_read` and `tokens_written` are the model server's own
     counts for the call that produced this reply (None when it did not report them).
     `interrupted_after` is None when the reply reached the user in full, otherwise the
     number of characters of `text` that had reached the user when it was stopped. A
@@ -81,6 +85,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..agent import security
+from ..context import builder
 from ..storage import APP_DB_PATH
 from ..tools import registry
 from . import attachments as files
@@ -117,12 +122,18 @@ class ToolRequest:
     (the request is waiting for approval, or its turn was cut short moments ago), False
     once the conversation has moved on."""
 
-    id: str
-    name: str
-    arguments: dict
+    request: dict  # as recorded
     entry_id: int
     turn_id: str
     still_open: bool
+
+    @property
+    def id(self) -> str:
+        return self.request["id"]
+
+    @property
+    def name(self) -> str:
+        return self.request["name"]
 
 
 def _now() -> str:
@@ -203,6 +214,13 @@ _FIELDS: dict[str, dict[str, _Check]] = {
     NOTE: {"what": _NAME, "data": _OBJECT},
 }
 _REQUEST_FIELDS: dict[str, _Check] = {"id": _NAME, "name": _NAME, "arguments": _OBJECT}
+_SAID_FIELDS: dict[str, _Check] = {"name": _NAME, "arguments": _OBJECT}
+# What a request may hold besides, checked when present.
+_REQUEST_OPTIONAL: dict[str, _Check] = {
+    "said": _OBJECT,
+    "refused": _NAME,
+    "outside_text": _FLAG,
+}
 # The fields a payload of a kind may hold besides its own, checked when present.
 _OPTIONAL: dict[str, dict[str, _Check]] = {
     USER: {
@@ -267,6 +285,12 @@ def _check_fields(
             raise RecordError(f"{where}.{name} must be {what}, got {got}")
 
 
+def _check_request(request: object, fields: dict[str, _Check]) -> None:
+    _check_fields("a tool request", request, fields, optional=_REQUEST_OPTIONAL)
+    if "said" in request:
+        _check_fields("what a tool request said", request["said"], _SAID_FIELDS)
+
+
 def validate_payload(kind: str, payload: dict) -> None:
     """Raise `RecordError` unless `payload` is what an entry of `kind` holds: exactly
     the fields listed in the module docstring, each of the right type. Every entry
@@ -298,7 +322,7 @@ def validate_payload(kind: str, payload: dict) -> None:
             raise RecordError("a region needs an edit and valid picture bounds")
     if kind == ASSISTANT:
         for request in payload["requests"]:
-            _check_fields("a tool request", request, _REQUEST_FIELDS)
+            _check_request(request, _REQUEST_FIELDS)
         ids = [request["id"] for request in payload["requests"]]
         if len(set(ids)) != len(ids):
             raise RecordError("two tool requests of one reply share an id")
@@ -436,8 +460,9 @@ def append_assistant(
     """Record one reply of the model, with the files it carries (`attachments`, as a
     user message's).
 
-    `requests` are the tools it asked for, in the order it asked, each
-    ``{"name": ..., "arguments": {...}}``. The record gives each one an id,
+    `requests` are the operations it asked for, in the order it asked, each
+    ``{"name": ..., "arguments": {...}}`` with what a request may hold besides (the
+    module docstring). The record gives each one an id,
     ``<turn_id>:<n>`` with `n` counting the turn's requests from 1, and returns the
     entry so the caller can read those ids back (`entry.payload["requests"]`). A result
     is later recorded against that id.
@@ -465,11 +490,7 @@ def append_assistant(
         )
         numbered = []
         for offset, request in enumerate(requests, start=1):
-            _check_fields(
-                "a tool request",
-                request,
-                {name: _REQUEST_FIELDS[name] for name in ("name", "arguments")},
-            )
+            _check_request(request, _SAID_FIELDS)
             numbered.append({"id": f"{turn_id}:{already + offset}", **request})
         payload = {
             "text": text,
@@ -559,7 +580,8 @@ def append_tool_result(
     Also the way to record that a request did NOT run: the user declined it, a guard
     refused it, the turn was cancelled first. `result` then says so and `ms` stays None.
 
-    The tool's name and the turn come from the request. `trusted` is False when the
+    The tool's name and the turn come from the request; the fence names the tool as
+    the model asked for it. `trusted` is False when the
     result holds text written by somebody other than the user (a web page, an email, a
     document): such a result gets the fence `security.fence` gives it, made
     once, here (see `fence_for`). A tool that reads text written by others (its
@@ -601,7 +623,7 @@ def append_tool_result(
             "tool_name": name,
             "result": result,
             "trusted": trusted,
-            "fence": None if trusted else fence_for(name),
+            "fence": None if trusted else fence_for(builder.as_said(request)[0]),
             "is_error": is_error,
             "ms": ms,
         }
@@ -848,9 +870,7 @@ def unanswered_requests(
         end = _last_spoken_id(db, thread_id)
         return [
             ToolRequest(
-                id=request["id"],
-                name=request["name"],
-                arguments=request["arguments"],
+                request=request,
                 entry_id=row["id"],
                 turn_id=row["turn_id"],
                 still_open=row["id"] == end,

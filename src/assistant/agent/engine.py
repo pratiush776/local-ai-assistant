@@ -118,7 +118,7 @@ from assistant.models import gateway
 from assistant.models.local import sampling
 from assistant.storage import APP_DB_PATH
 from assistant.today import chat_context, together
-from assistant.tools import approval_guard, edits, memory_actions, registry
+from assistant.tools import approval_guard, edits, memory_actions, registry, which
 from assistant.tools import pictures as picture_tools
 from assistant.tools import screen as screen_tool
 from assistant.tools import videos as video_tools
@@ -284,8 +284,8 @@ class Settings:
     settings (tests use a small window); None means the ones chosen for the primary
     model's window (`context_settings`).
 
-    `tools` are the tools the model may call in a turn started with these settings:
-    None, the whole menu; ``()``, none. It is recorded with the turn (its ``scope``
+    `tools` are the operations (`tools.registry`) that may run in a turn started with
+    these settings: None, all of them; ``()``, none. It is recorded with the turn (its ``scope``
     note), and every part of the turn reads it from there, so the settings a
     continuation is given do not change it. It says what may run, not what the model
     reads (`_Turn.menu`). `lane` is the gateway lane of the turn's answering calls:
@@ -662,9 +662,9 @@ _ASKED_BY_CODE = frozenset({edits.ANIMATE, memory_actions.NAME})
 def _menu(settings: Settings, scope: Collection[str] | None) -> list[dict]:
     """The tools a request carries: on the foreground lane the whole menu, whatever the
     turn's `scope`, so that what the model server has read stays good; on the background
-    lane the tools of the scope."""
-    if settings.lane == "foreground":
-        scope = None
+    lane the tools of the scope, or the whole menu when it has none."""
+    if settings.lane == "foreground" or scope is None:
+        return registry.menu()
     return registry.menu(_allowed(scope) - _ASKED_BY_CODE)
 
 
@@ -790,8 +790,8 @@ class _Turn:
         if self.today_selection:
             target, context = self.today_selection
             texts[target] = "\n\n".join(filter(None, (texts.get(target), context)))
-            if "read_today" not in self.carried:
-                self.carried.append("read_today")
+            if chat_context.NAME not in self.carried:
+                self.carried.append(chat_context.NAME)
         return texts
 
     def on_screen(self, entries: list[record.Entry]) -> list[str]:
@@ -1027,7 +1027,7 @@ def run_turn(
     message (and the scope) as a reply with no text, these requests, no stop reason
     and no token counts, then resolved like any reply's requests (the guards, approval,
     the events, the repeat guard, cancel and the deadline), with one difference: any
-    tool on the whole menu may be asked for, since the scope limits the model and this
+    operation the app has may be asked for, since the scope limits the model and this
     step is the caller's own code. The reads come first, then the approvals as a
     contiguous run: the turn pauses on each in order and `resolve_approval` resumes to
     the next (the old-drafts job asks about each old draft in one thread). Because the
@@ -1036,7 +1036,7 @@ def run_turn(
     answer, as after any tool step. No ``model_call`` event is emitted for it.
 
     Raises `ValueError` before anything is recorded when a name in `settings.tools` or
-    in `requests` is not on the whole menu, when a request's arguments are not an
+    in `requests` is no operation of the app, when a request's arguments are not an
     object or do not fit the tool's schema (`registry.check`, whose text it carries),
     when a read follows an approval in the first step, or when the step queues several
     approvals whose tools are not all in the turn's scope.
@@ -1104,13 +1104,10 @@ def run_turn(
                 turn.note("trust_eligible", {"addresses": []})
                 return turn, _first_step(turn, [action])
         if selection and surface == "web" and settings.tools is None:
-            reader = registry.get("read_today")
-            if reader is not None and reader.source in ("today", "local_today"):
-                live = reader.source == "local_today"
-                beside = _selected_today(selection, db_path, live=live)
-                if beside is None:
-                    return turn, _coded_answer(turn, TODAY_ITEM_GONE)
-                turn.today_selection = (message.id, beside)
+            beside = _selected_today(selection, db_path)
+            if beside is None:
+                return turn, _coded_answer(turn, TODAY_ITEM_GONE)
+            turn.today_selection = (message.id, beside)
         if settings.tools is not None:
             turn.note("scope", {"tools": list(settings.tools)})
         # The trust list as the turn begins. The send floors read this snapshot, so a
@@ -1163,16 +1160,14 @@ def _meeting_answer(turn: _Turn, message: record.Entry) -> str | None:
     )
 
 
-def _selected_today(
-    selection: chat_context.Selection, db_path: Path, *, live: bool
-) -> str | None:
+def _selected_today(selection: chat_context.Selection, db_path: Path) -> str | None:
     """The item the person has open in Today, as the model reads it beside their message
     for this turn alone, like an app's screen: its notes and finding text stay out of the
     stored message and of later requests. None when it changed or is gone."""
-    details = chat_context.selected(db_path, selection, live=live)
+    details = chat_context.selected(db_path, selection)
     if not details:
         return None
-    opening, closing = record.fence_for("read_today") or ("", "")
+    opening, closing = record.fence_for(chat_context.NAME) or ("", "")
     return f"{TODAY_ITEM_HEAD}\n{opening}{details}{closing}"
 
 
@@ -1197,8 +1192,8 @@ def _check_scope(scope: tuple[str, ...] | None) -> None:
 def _checked_first_step(
     requests: Sequence[dict], scope: tuple[str, ...] | None
 ) -> list[dict]:
-    """The caller's first step as the record takes it, each request settled as a
-    model's request is (`registry.settle`, which may make it another tool's request),
+    """The caller's first step as the record takes it, each request settled as an
+    operation is (`registry.settled_operation`, which may make it another tool's),
     after the checks `run_turn` names. It is checked before the turn begins, so no
     question waiting in the chat is one it corrects: the caller's code names its own
     requests."""
@@ -1211,7 +1206,7 @@ def _checked_first_step(
             # one error for every malformed step, as `run_turn` says
             message = f"the arguments of {name!r} must be an object"
             raise ValueError(message)  # noqa: TRY004
-        name, arguments = registry.settle(name, arguments, waiting=None)
+        name, arguments = registry.settled_operation(name, arguments, waiting=None)
         refused = registry.check(name, arguments)
         if refused is not None:
             raise ValueError(refused)
@@ -1227,7 +1222,7 @@ def _checked_first_step(
             "in the first step, the requests that need approval must come last, after "
             "the reads"
         )
-    # The first approval pauses resolved against the whole menu; the loop resumes to the
+    # The first approval pauses resolved against every operation; the loop resumes to the
     # rest against the turn's SCOPE (read from the record). So when several approvals are
     # queued, each must be in that scope, or the later ones are silently dropped as "not
     # available" on resume. A single preset approval has no resume, so a scopeless job
@@ -1607,11 +1602,7 @@ def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | N
     ``name``. ``decision`` is the question as it was asked, kept in the record."""
     for waiting in record.unanswered_requests(thread_id, db_path=db_path):
         if waiting.still_open and between_turns.undecided(thread_id, waiting, db_path):
-            request = {
-                "id": waiting.id,
-                "name": waiting.name,
-                "arguments": waiting.arguments,
-            }
+            request = waiting.request
             own = record.turn_entries(thread_id, waiting.turn_id, db_path=db_path)
             entries = record.entries(thread_id, db_path=db_path)
             return {
@@ -1798,8 +1789,8 @@ def _first_step(
     turn: _Turn, requests: list[dict], *, navigation: bool = False
 ) -> Generator[Event, None, bool]:
     """A step made by code in place of a model call (`run_turn`'s `requests`, and the
-    requests its `begin` plans): recorded as a reply with no text, resolved against the
-    whole menu, then the turn goes on as after any tool step, as in `_advance`: a step
+    requests its `begin` plans): recorded as a reply with no text, resolved against
+    every operation, then the turn goes on as after any tool step, as in `_advance`: a step
     that carries the turn's last sentence for code to write (`_Turn.coded`) ends it with
     that. A direct panel command (`navigation`) ends on the screen's own line
     (`_Turn.opened`): the model is never asked whether opening it worked. Returns as
@@ -2256,15 +2247,8 @@ def _stream(
 
     text = result.content
     calls = result.message.get("tool_calls", [])
-    # the record is read for what the requests are settled against only when a tool
-    # asked for settles
-    named = (
-        registry.get(str((m.get("function") or {}).get("name") or "").strip())
-        for m in calls
-    )
-    settles = any(tool is not None and tool.settle is not None for tool in named)
-    waiting, written = _settling(turn) if settles else (None, None)
-    with snapshot.settling(written):
+    waiting, written = _settling(turn) if calls else (None, None)
+    with snapshot.settling(written, (turn.thread_id, turn.db_path)):
         asked_for = [_request_of(made, waiting=waiting) for made in calls]
     for requested in asked_for:
         picture_request.apply_quality(
@@ -2406,9 +2390,9 @@ def _request_of(made: dict, *, waiting: dict | None) -> dict:
     then answers that its arguments are missing, which the model can act on). Then
     the request is settled (`registry.settle`) against the question `waiting` in the
     chat (`_settling`; under `snapshot.settling`, the screen its reply was written
-    from): what it names relative to now, or the question it corrects, is fixed here,
-    perhaps as another tool's request, so the card, the yes and the model's later
-    calls all read the same request."""
+    from): the operation it means, what it names relative to now, or the question it
+    corrects, is fixed here, so the card and the yes read the same request; the model
+    later reads its own words back (`builder.as_said`)."""
     function = made.get("function") or {}
     arguments = function.get("arguments")
     if isinstance(arguments, str):
@@ -2418,8 +2402,7 @@ def _request_of(made: dict, *, waiting: dict | None) -> dict:
             arguments = None
     name = str(function.get("name") or "").strip() or "(no name)"
     arguments = arguments if isinstance(arguments, dict) else {}
-    name, arguments = registry.settle(name, arguments, waiting=waiting)
-    return {"name": name, "arguments": arguments}
+    return registry.settle(name, arguments, waiting=waiting)
 
 
 # ---------- resolving the tool requests of one reply (D5) ----------
@@ -2450,7 +2433,8 @@ def _resolve(
     picture: `_Turn.clarification`), or why the turn must stop ("repeat", "cancelled",
     "time"; the rest are answered "not run" first).
 
-    A request is refused, before anybody is asked to approve it, when the turn does not
+    A request is refused, before anybody is asked to approve it, when it means no
+    operation (its ``refused``, `registry.settle`), when the turn does not
     allow its tool, when its arguments do not fit the tool's schema (`registry.check`),
     or when a guard refuses it (`security.check_call`). Its result says why, which the
     model reads and tells or asks the person.
@@ -2477,10 +2461,20 @@ def _resolve(
         if _repeated(turn, request):
             yield from _not_run(turn, requests[index:], NOT_RUN_REPEAT)
             return "repeat"
+        # It means no operation the app could tell (`registry.settle`): the reason is
+        # its result. One that quotes others' text is read as a tool's result with it is.
+        if "refused" in request:
+            quotes = request.get("outside_text", False)
+            yield from _result(
+                turn, request, request["refused"], is_error=True, quotes=quotes
+            )
+            if quotes:
+                turn.note(snapshot.READ, {"read": [name]})
+            continue
         # The turn's scope: the model reads the whole menu, and a tool the turn does not
         # allow is never run.
         if name not in allowed:
-            said = NOT_AVAILABLE.format(name=name)
+            said = NOT_AVAILABLE.format(name=builder.as_said(request)[0])
             yield from _result(turn, request, said, is_error=True)
             continue
         own = turn.own_entries()
@@ -2538,12 +2532,22 @@ def _web_warning(turn: _Turn, request: dict) -> str | None:
     if request["name"] not in security.WEB:
         return None
     entries = _before_reply(turn.entries(), request)
+    # a refusal names what a request may mean: their events, drafts and people
+    refused = {
+        r["id"]
+        for e in entries
+        if e.kind == "assistant"
+        for r in e.payload["requests"]
+        if "refused" in r
+    }
     results = [
         e.payload
         for e in entries
         if e.kind == "tool"
-        and e.payload["ms"] is not None
-        and not e.payload["is_error"]
+        and (
+            (e.payload["ms"] is not None and not e.payload["is_error"])
+            or e.payload["request_id"] in refused
+        )
     ]
     read = _read_by([e for e in entries if e.turn_id == turn.turn_id])
     return security.web_warning(
@@ -2682,11 +2686,13 @@ def _result(
     text: str,
     *,
     is_error: bool = False,
+    quotes: bool = False,
 ) -> Iterator[Event]:
     """Record the result of a request that did not run (a guard refused it, it is
-    not on the menu, the user declined it, the turn stopped first) and tell the
-    surface: both events come together, after the result is recorded."""
-    trusted = between_turns.trusted(request["name"])
+    not available, the user declined it, the turn stopped first) and tell the
+    surface: both events come together, after the result is recorded. `quotes`: `text`
+    holds text written by others."""
+    trusted = between_turns.trusted(request["name"]) and not quotes
     _record_result(turn, request, text, trusted=trusted, is_error=is_error)
     yield _tool_call(request)
     yield _tool_result(request, text, None, ok=False, trusted=trusted)
@@ -2870,6 +2876,13 @@ def _decision(
     (`_differing`). Its ``refs`` are the items a yes acts on (`Card.refs`), as the page
     names them."""
     card = registry.card(request["name"], request["arguments"])
+    # an address the app looked up for a name, taken from the mailbox: the person checks
+    asked, note = request["arguments"], card.note
+    to = asked.get("to") or asked.get("participants")
+    if "said" in request and to:
+        written = json.dumps(request["said"]["arguments"], ensure_ascii=False)
+        found = which.address_note(written, str(to))
+        note = " ".join(filter(None, (found, note))) or None
     if disclosure := registry.consent(request["name"]):
         warning = " ".join(filter(None, (warning, disclosure)))
     replaced = _replaced([e for e in entries if e.id < own[0].id], request)
@@ -2899,7 +2912,7 @@ def _decision(
         "title": card.title,
         "action": card.action,
         "rows": rows,
-        "note": card.note,
+        "note": note,
         "warning": warning,
         "done": card.done,
         "not_done": card.not_done,
@@ -3037,7 +3050,7 @@ def _resume(
     whose result carries the sentence the turn ends with (its ``reply``: empty for a
     picture or a video started) ends it with that sentence instead (`_coded_answer`),
     when none of the reply's requests failed."""
-    request = {"id": waiting.id, "name": waiting.name, "arguments": waiting.arguments}
+    request = waiting.request
     reply = None  # the sentence the change said yes to ends the turn with, if any
     result = None
     if approved:
@@ -3049,29 +3062,24 @@ def _resume(
                 _user_text(turn.own_entries()),
                 snapshot.seen(),
             )
-        if blocked or (
-            waiting.name == "delete_file" and not registry.get(waiting.name)
-        ):
-            line = (
-                blocked
-                or "File deletion isn’t available here. I didn’t remove anything."
-            )
+        if blocked:
             pending = [
-                {"id": r.id, "name": r.name, "arguments": r.arguments}
+                r.request
                 for r in record.unanswered_requests(
                     turn.thread_id, db_path=turn.db_path
                 )
                 if r.still_open and r.entry_id == waiting.entry_id
             ]
-            yield from _not_run(turn, pending, line)
-            return (yield from _coded_answer(turn, line))
+            yield from _not_run(turn, pending, blocked)
+            return (yield from _coded_answer(turn, blocked))
         result = yield from _run_tool(turn, request, approved=True)
         if result is not None and not result.failed:
             reply = (result.data or {}).get("reply")
     else:
-        yield from _result(turn, request, DECLINED.format(name=waiting.name))
+        name, _ = builder.as_said(request)
+        yield from _result(turn, request, DECLINED.format(name=name))
     rest = [
-        {"id": r.id, "name": r.name, "arguments": r.arguments}
+        r.request
         for r in record.unanswered_requests(turn.thread_id, db_path=turn.db_path)
         if r.still_open and r.entry_id == waiting.entry_id
     ]
@@ -3164,8 +3172,13 @@ def _end(
                 if e.kind == "assistant"
                 for r in e.payload["requests"]
             ],
+            moved=any(
+                e.kind == "tool"
+                and e.payload["tool_name"] == screen_tool.NAME
+                and not e.payload["is_error"]
+                for e in own
+            ),
         )
-        and not honesty.verified_tab_reply(answer, own)
     ):
         correction_text = honesty.CORRECTION
     if correction_text:

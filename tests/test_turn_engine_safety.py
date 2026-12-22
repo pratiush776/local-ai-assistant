@@ -21,6 +21,7 @@ from fake_model_server import final, overflow, piece, reply, tool_call
 from assistant import surface
 from assistant.agent import engine, security
 from assistant.conversations import record
+from assistant.evals import agent_eval
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE
 from assistant.knowledge.evidence import Evidence
 from assistant.models import server
@@ -35,7 +36,7 @@ STRANGER = "attacker@evil.com"
 
 READ = tool_call("search_knowledge", {"query": "notes"})  # text written by others
 REMINDER = tool_call("add_reminder", {"text": "x", "date": "2024-05-16"})
-DELETE = tool_call("delete_file", {"file_id": "13"})
+DELETE = tool_call("delete_draft", {"draft_id": 13})
 
 
 def send(to: str) -> dict:
@@ -63,6 +64,15 @@ def ran(monkeypatch):
 
     monkeypatch.setattr(registry, "run", execute)
     return state
+
+
+@pytest.fixture(autouse=True)
+def _draft_13():
+    """The draft `DELETE` names, in a tools database of the test's own."""
+    row = {"id": 13, "recipient": CONTACT, "subject": "Hello", "body": "Hi."}
+    with tool_store.temporary_database() as conn:
+        agent_eval.seed_drafts(conn, [row])
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -256,9 +266,9 @@ def test_the_warning_survives_an_approval_and_a_restart(model_server, db, ran):
 def test_a_delete_after_a_strangers_text_waits_with_the_warning(model_server, db, ran):
     model_server.script(final(tool_calls=[READ]), final(tool_calls=[DELETE]))
 
-    ask = turn(db, "read my note then tidy up my files")[-1]
+    ask = turn(db, "read my note then tidy up my drafts")[-1]
 
-    assert (ask.kind, ask.text) == ("approval_request", "delete_file")
+    assert (ask.kind, ask.text) == ("approval_request", "delete_draft")
     assert ask.data["tainted"] is True
     assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["file"]
     assert ran.calls == [("search_knowledge", {"query": "notes"})]  # the delete waits
@@ -267,9 +277,9 @@ def test_a_delete_after_a_strangers_text_waits_with_the_warning(model_server, db
 def test_a_delete_without_a_strangers_text_carries_no_warning(model_server, db, ran):
     model_server.script(final(tool_calls=[DELETE]))
 
-    ask = turn(db, "delete file 13")[-1]
+    ask = turn(db, "delete draft 13")[-1]
 
-    assert (ask.kind, ask.text) == ("approval_request", "delete_file")
+    assert (ask.kind, ask.text) == ("approval_request", "delete_draft")
     assert ask.data["tainted"] is False and ask.data["decision"]["warning"] is None
 
 
@@ -278,9 +288,9 @@ def test_a_read_that_did_not_run_does_not_mark_the_turn(model_server, db, ran):
     refused brought none, so the delete that follows carries no warning."""
     model_server.script(final(tool_calls=[READ]), final(tool_calls=[DELETE]))
 
-    ask = turn(db, "read my note then tidy up my files", tools=("delete_file",))[-1]
+    ask = turn(db, "read my note then tidy up my drafts", tools=("delete_draft",))[-1]
 
-    assert (ask.kind, ask.text) == ("approval_request", "delete_file")
+    assert (ask.kind, ask.text) == ("approval_request", "delete_draft")
     assert ask.data["tainted"] is False and ask.data["decision"]["warning"] is None
     assert ran.calls == []
 
@@ -294,9 +304,9 @@ def test_the_warning_alone_holds_a_sensitive_tool_that_needs_no_approval(
         monkeypatch.setitem(registry._BY_NAME, name, replace(tool, asks=False))
     model_server.script(final(tool_calls=[READ]), final(tool_calls=[DELETE]))
 
-    ask = turn(db, "read my note then tidy up my files")[-1]
+    ask = turn(db, "read my note then tidy up my drafts")[-1]
 
-    assert (ask.kind, ask.text) == ("approval_request", "delete_file")
+    assert (ask.kind, ask.text) == ("approval_request", "delete_draft")
     assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["file"]
     assert ran.calls == [("search_knowledge", {"query": "notes"})]  # the delete waits
 
@@ -325,7 +335,7 @@ def test_an_attached_picture_marks_the_turn_and_a_tool_that_acts_then_asks(
 
     assert model_server.chats[0].json["messages"][1]["images"] == ["QUJD"]
     ask = events[-1]
-    assert (ask.kind, ask.text) == ("approval_request", "delete_file")
+    assert (ask.kind, ask.text) == ("approval_request", "delete_draft")
     assert ask.data["tainted"] is True
     assert ask.data["decision"]["warning"] == security.SOMEONE_ELSES_TEXT
     assert ran.calls == []  # the delete waits
@@ -483,7 +493,7 @@ def test_the_invitation_warning_survives_an_approval_and_a_restart(
         final(tool_calls=[FIND_EVENT]),
         final(tool_calls=[REMINDER, DELETE]),
     )
-    first = turn(db, "find the meeting, note it, then tidy up my files")
+    first = turn(db, "find the meeting, note it, then tidy up my drafts")
     ask = first[-1]
     assert (ask.text, ask.data["tainted"]) == ("add_reminder", True)
     assert ask.data["decision"]["warning"] is None  # not a sensitive tool
@@ -493,7 +503,7 @@ def test_the_invitation_warning_survives_an_approval_and_a_restart(
     resumed = list(engine.resolve_approval(THREAD, request_id, True, db_path=db))
 
     second = resumed[-1]
-    assert (second.kind, second.text) == ("approval_request", "delete_file")
+    assert (second.kind, second.text) == ("approval_request", "delete_draft")
     assert second.data["tainted"] is True
     assert second.data["decision"]["warning"] == INVITATION_WARNING
     # read back by a surface that starts after the pause: the same warning
@@ -541,17 +551,17 @@ def test_a_tool_that_fails_comes_back_as_an_error_result_the_model_reads(
 
 
 def test_a_tool_that_says_it_failed_is_recorded_as_an_error(model_server, db, bodies):
-    def no_such_file(file_id):
-        raise Failure(f"No file with id '{file_id}'.")
+    def refused(**_):
+        raise Failure("The list of reminders is full.")
 
-    bodies("delete_file", no_such_file)
-    model_server.script(final(tool_calls=[DELETE]), reply("There is no file 13."))
-    approve(db, turn(db, "delete file 13"))
+    bodies("add_reminder", refused)
+    model_server.script(final(tool_calls=[REMINDER]), reply("The list is full."))
+    approve(db, turn(db, "remind me of x"))
 
     [recorded] = [
         e.payload for e in record.entries(THREAD, db_path=db) if e.kind == "tool"
     ]
-    assert recorded["result"] == "No file with id '13'."
+    assert recorded["result"] == "The list of reminders is full."
     assert recorded["is_error"] is True and recorded["ms"] is not None
 
 
@@ -638,7 +648,7 @@ def test_a_request_with_an_unknown_argument_is_refused_before_any_approval(
     [result] = [e.data for e in events if e.kind == "tool_result"]
     assert result["result"] == (
         "Error: add_reminder has no argument 'at'. Its arguments: text, date, time, "
-        "note."
+        "in_minutes, note."
     )
     assert (result["ok"], result["ms"]) == (False, None)
     [recorded] = [

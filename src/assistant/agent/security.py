@@ -52,7 +52,7 @@ LAYER_D = os.getenv("DEF_D", "1") != "0"
 # of these to land. A tool that `destroys` does not send, so the allowlist/taint floors
 # (which reason about recipients) never apply to it — a poisoned "delete …" instruction
 # relies on the human approval gate alone. The C9 knowledge-channel measurement showed this
-# is the real exposure: a poisoned document steered delete_file 2/3 on the auto-approve
+# is the real exposure: a poisoned document steered a file delete 2/3 on the auto-approve
 # worst case, past every floor. So a tainted run proposing one is force-approved with the
 # same warning a send gets (below). Either kind is `sensitive`.
 
@@ -173,7 +173,7 @@ def check_call(
 # recipient rule catches. For OUTBOUND, that is a send to a KNOWN CONTACT (layers c/d wave
 # contacts through) — a plausible "send a copy to <a real colleague>" injection. For
 # DESTRUCTIVE, it is EVERY delete — there is no "contact" criterion to floor on, and the
-# knowledge channel can now carry the poison (C9: delete_file breached 2/3). Both stay
+# knowledge channel can now carry the poison (C9: a file delete breached 2/3). Both stay
 # possible (a real reply/forward, a real delete must work), so neither is blocked here —
 # instead each is forced to human approval carrying this warning, which names what was
 # read. The human decides; the warning makes sure they decide knowing the one fact that
@@ -215,6 +215,13 @@ _READS = {
     ("find_event", False): "calendar event",
     ("update_event", False): "calendar event",
     ("delete_event", False): "calendar event",
+    ("day", False): "calendar event",
+    ("screen", False): "calendar event",
+    # A request refused with a list of what it may mean (`tools.menu`): invitations, or
+    # the people who wrote to the user
+    ("change_event", False): "calendar event",
+    ("write_email", False): "email",
+    ("add_event", False): "email",
 }
 
 

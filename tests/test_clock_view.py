@@ -1,7 +1,7 @@
 """Clock as an app (`assistant.clock_view`) in a chat turn, on the real store: only the
 page opens it (no tool of the model does); with Clock on the person's screen, the model
 reads today's reminders still to come beside the message (never the time, which
-`current_time` gives); an empty Clock says so; it lists at most `clock_view.MOST`.
+the line in front of the message gives); an empty Clock says so; it lists at most `clock_view.MOST`.
 
 Today is pinned to `TODAY` (a Friday) and the time of day to `NOW`; the reminders are a
 store of the test's. The model is scripted; every test has its own database.
@@ -127,7 +127,7 @@ def test_with_clock_open_the_model_reads_the_reminders_still_to_come(
     turn(thread, db, "what's next?", screen=opened(thread, db))
 
     assert newest_message(model_server) == f"{CLOCK_SHOWN}\n\nwhat's next?"
-    # the time it shows is the page's alone: the model reads it from current_time
+    # the time it shows is the page's alone: the model reads it in front of the message
     sent = last_request(model_server)
     assert not any("2:30" in str(m["content"]) for m in sent)
     # the user's own reminders: nothing counted as a stranger's
@@ -193,16 +193,4 @@ def test_no_tool_of_the_model_opens_clock(seeded, model_server, thread, db):
         False,
     )
     assert [e for e in events if e.kind == "show"] == []
-    assert snapshot.last(thread, db_path=db) is None
-
-
-def test_current_time_says_the_time_and_opens_nothing(seeded, model_server, thread, db):
-    model_server.script(
-        final(tool_calls=[tool_call("current_time", {})]), reply("It is 2:30 PM.")
-    )
-    events = turn(thread, db, "what time is it?")
-    [result] = results(events)
-    assert result.data["result"] == "2026-12-04 (Friday) at 14:30"
-    assert [e for e in events if e.kind == "show"] == []
-    assert said(events) == "It is 2:30 PM."
     assert snapshot.last(thread, db_path=db) is None

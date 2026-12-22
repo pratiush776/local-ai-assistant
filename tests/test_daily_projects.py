@@ -1,7 +1,6 @@
 """The real scheduler and both Today readers, with a scripted inference boundary."""
 
-import json
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -71,13 +70,12 @@ def test_once_per_local_day_restart_and_user_progress(setup):
     key = state["projects"][0]["key"]
     m = planner.overview(web)
     assert m["suggested_id"] == key and m["ideas"][0]["minutes"] == 5
-    view = json.loads(chat_context.tool(path, live=True).run())
-    assert "photography" in view["suggested_now"]["activity"]
-    assert not view["schedule"]
+    suggested = chat_context.suggestion(path, now[0].date())
+    assert "photography" in suggested["activity"]
     ref = chat_context.Selection(
         app="today", view=m["view_id"], kind="idea", indices=[0]
     )
-    assert "photography" in chat_context.selected(path, ref, live=True)
+    assert "photography" in chat_context.selected(path, ref)
     step = "Frame one view in two ways"
 
     def update(**kw):
@@ -88,7 +86,7 @@ def test_once_per_local_day_restart_and_user_progress(setup):
         )
 
     update(next_step=step)
-    assert not chat_context.selected(path, ref, live=True)
+    assert not chat_context.selected(path, ref)
     assert planner.overview(web)["ideas"][0]["title"] == step
     worker.run()
     assert infer.call_count == 1
@@ -165,7 +163,7 @@ def study():
 
 
 def test_study_uses_only_approved_phrases_and_rechecks_every_run(setup, monkeypatch):
-    path, now, web, _, infer = setup
+    _, now, web, _, infer = setup
     research = Mock(return_value=study())
     monkeypatch.setattr(project_research, "research", research)
     configure(web, topics=[TOPIC])
@@ -177,7 +175,6 @@ def test_study_uses_only_approved_phrases_and_rechecks_every_run(setup, monkeypa
     m = planner.overview(web)
     assert {f["kind"] for f in m["findings"] if f.get("web")} == {"study", "personal"}
     assert "Compare two compositions." in m["ideas"][0]["steps"]
-    assert "Grid lines" in chat_context.tool(path, live=True).run()
     now[0] += timedelta(days=1)
     assert not any(f.get("web") for f in planner.overview(web)["findings"])
     worker.run()
@@ -217,15 +214,14 @@ def test_changed_grants_stop_lookup_and_stale_tabs_cannot_restart_it(
 def test_interrupted_run_keeps_finished_work_and_retries_only_missing_topics(
     setup, monkeypatch
 ):
-    path, _, web, _, infer = setup
+    path, now, web, _, infer = setup
     research = Mock(side_effect=[study(), None, study()])
     monkeypatch.setattr(project_research, "research", research)
     configure(web, topics=[TOPIC, "Coastal photography techniques"])
     worker = web.app.state.daily_worker
     worker.run()
     assert worker.state()["state"] == "partial"
-    view = json.loads(chat_context.tool(path, live=True).run())
-    assert view["overnight"] == "partial" and view["suggested_now"]
+    assert chat_context.suggestion(path, now[0].date())
     assert worker.state()["count"] == 2
     worker.run()
     assert research.call_count == 2
@@ -290,11 +286,12 @@ def test_sample_and_new_conversation_share_the_product_overview(
     assert view.preparation_state == "ready"
     assert view.minutes_free == 97 and len(view.ideas) == 1
     assert "photography" in view.ideas[0].title
-    assert "photography" in chat_context.snapshot(path)
+    on = date(2026, 12, 16)
+    assert "photography" in chat_context.suggestion(path, on)["activity"]
     with daily.connect(path, write=True) as db:
         daily.configure(db, daily.Preferences())
     assert not morning.access(path, product=True).morning.ideas
-    assert "photography" not in chat_context.snapshot(path)
+    assert chat_context.suggestion(path, on) is None
 
 
 def test_completion_in_new_chat_survives_refresh_and_unrelated_deletion(setup):

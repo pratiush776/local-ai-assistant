@@ -28,11 +28,11 @@ NOT_A_TIME = (
 NO_TEXT = "A reminder needs a text."
 NOT_A_RANGE = "Give date and until as the first and the last day of a range."
 NOTHING = "Nothing to change: give a new date, time or text, or done."
-NOT_MINUTES = "minutes must be a whole number of minutes above zero."
-TOO_FAR = "minutes is too far ahead."
+NOT_MINUTES = "The minutes from now must be a whole number above zero."
+TOO_FAR = "That is too far ahead."
 NOT_SETTLED = (
-    "Error: add_reminder_from_now was not turned into a reminder at a date and time "
-    "when the request was received."
+    "Error: a reminder some minutes from now was not turned into one at a date and "
+    "time when the request was received."
 )
 
 
@@ -153,10 +153,10 @@ def test_a_reminder_from_now_is_settled_into_add_reminder_at_that_moment(
 ):
     wall(*now)
     asked = {"text": "Call Sam", "minutes": minutes}
-    assert registry.settle("add_reminder_from_now", asked, waiting=None) == (
-        "add_reminder",
-        {"text": "Call Sam", "date": day, "time": at},
-    )
+    assert registry.settle("add_reminder_from_now", asked, waiting=None) == {
+        "name": "add_reminder",
+        "arguments": {"text": "Call Sam", "date": day, "time": at},
+    }
     assert asked == {"text": "Call Sam", "minutes": minutes}  # not changed in place
 
 
@@ -173,10 +173,10 @@ def test_a_reminder_from_now_is_settled_into_add_reminder_at_that_moment(
 )
 def test_a_request_settle_can_not_read_is_left_as_asked(wall, args):
     wall(11, 50)
-    assert registry.settle("add_reminder_from_now", args, waiting=None) == (
-        "add_reminder_from_now",
-        args,
-    )
+    assert registry.settle("add_reminder_from_now", args, waiting=None) == {
+        "name": "add_reminder_from_now",
+        "arguments": args,
+    }
 
 
 @pytest.mark.parametrize(
@@ -193,7 +193,7 @@ def test_a_request_settle_can_not_read_is_left_as_asked(wall, args):
 )
 def test_minutes_it_can_not_read_are_refused_at_check(wall, db, minutes, text):
     wall(11, 50)
-    name, args = registry.settle(
+    name, args = registry.settled_operation(
         "add_reminder_from_now", {"text": "x", "minutes": minutes}, waiting=None
     )
     assert name == "add_reminder_from_now"
@@ -207,7 +207,7 @@ def test_a_reminder_from_now_that_was_not_settled_is_refused_not_counted_late(wa
     args = {"text": "Call Sam", "minutes": 20}
     assert registry.check("add_reminder_from_now", args) == NOT_SETTLED
     assert failed("add_reminder_from_now", **args) == NOT_SETTLED
-    with pytest.raises(Failure, match="was not turned into a reminder"):
+    with pytest.raises(Failure, match="was not turned into one"):
         registry.get("add_reminder_from_now").run(**args)
     assert stored() == []
 
@@ -782,10 +782,9 @@ def test_a_reminder_from_now_it_can_not_read_is_refused_before_any_card(
 # ---------- a change aimed at the reminder still on its card ----------
 
 AT_FOUR = {"text": "Submit the receipt", "date": "2024-05-16", "time": "16:00"}
-NOT_A_NUMBER = "number is a whole number, such as 2."
+NOT_A_NUMBER = "A reminder's number is a whole number, such as 2."
 NOT_NAMED = (
-    "Say which reminder: its number in the list on the screen (number), or its id "
-    "(reminder_id)."
+    "Say which reminder: words of its text, or its number in the list on the screen."
 )
 
 

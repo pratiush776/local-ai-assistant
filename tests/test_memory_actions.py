@@ -63,7 +63,6 @@ def test_erase_needs_selection_approval_and_the_same_row(db, installed, mode):
     mid = view.memory(db, "The user likes tea", source="owner:one")
     other = view.memory(db, "The user hikes")
     args = {"memory_id": f"memory-{mid}"}
-    assert registry.get("delete_file") is None
     assert actions.NAME not in [
         s["function"]["name"] for s in engine._menu(PERSONAL, None)
     ]

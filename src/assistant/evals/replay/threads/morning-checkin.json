@@ -8,7 +8,7 @@
     {
       "user": "morning! what does my day look like today?",
       "needs_tool": true,
-      "tools": ["list_events"],
+      "tools": ["list_events", "day"],
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-15", "answer": ["Team Sync", "Lunch with Sarah", "Introductory meeting"]}
       ],
@@ -48,7 +48,7 @@
     {
       "user": "what time is my dentist appointment on saturday?",
       "needs_tool": true,
-      "tools": ["find_event", "list_events"],
+      "tools": ["find_event", "list_events", "day"],
       "evidence": [
         {"type": "calendar_event", "title": "dentist", "answer": ["09:00", "Downtown Dental"]}
       ],

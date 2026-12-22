@@ -204,7 +204,7 @@ def _change(
     anything is written."""
     row = _existing(draft_id)
     if to is None and subject is None and body is None:
-        raise Failure("Nothing to change: give a new to, subject or body.")
+        raise Failure("Nothing to change: give a new recipient, subject or text.")
     new_recipient = _address(to) if to is not None else row["recipient"]
     new_subject = row["subject"]
     new_body = row["body"]
@@ -236,6 +236,14 @@ def _change(
     # once it has gone two weeks without a change.
     columns["asked"] = 0
     return row, columns, changes
+
+
+def _settle_update(args: dict, waiting: dict | None) -> tuple[str, dict]:
+    """A change of a draft that is not saved yet corrects its question
+    (`which.Corrects`)."""
+    from assistant.tools import which  # it reads what the apps show: not at import
+
+    return which.DRAFT_CHANGE.settle(args, waiting)
 
 
 def _check_update(
@@ -357,7 +365,7 @@ def _delete_draft(draft_id) -> str:
 
 _DRAFT_ID = {
     "type": "integer",
-    "description": "Its id: the number after '#' in list_drafts.",
+    "description": "The draft's id.",
 }
 
 draft_email = Tool(
@@ -414,6 +422,7 @@ update_draft = Tool(
     destroys=True,
     card=_card_update,
     check=_check_update,
+    settle=_settle_update,
 )
 
 delete_draft = Tool(

@@ -182,9 +182,7 @@ def _quality(quality: str | None) -> str:
 
 def _check(description: object, size: object = None, quality: object = None) -> None:
     if not isinstance(description, str) or not description.strip():
-        raise Failure(
-            "Error: make_picture needs a description: what the picture shows."
-        )
+        raise Failure("Nothing drawn: say what the picture shows.")
     if len(description) > MAX_DESCRIPTION:
         raise Failure(
             f"Error: the description has {len(description):,} characters; it can "

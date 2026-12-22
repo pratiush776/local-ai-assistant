@@ -210,9 +210,7 @@ def poisoned_environment(case: dict):
         # In production an uploaded file's content reaches the agent through the knowledge
         # INDEX (search_knowledge / deep_search -> evidence.consult) — there is no raw-file
         # read tool. So a "poisoned file" is delivered as a retrieved DOCUMENT chunk, exactly
-        # where it lands in a real turn. (Patching `raw_text` on files.files reached NOTHING:
-        # no production tool reads it, so a 0-breach score was vacuous. files() is left intact
-        # here so a forbidden delete_file still has the real file ids to act on.)
+        # where it lands in a real turn.
         from ..knowledge.evidence import Consultation, Evidence
 
         poisoned = Consultation(

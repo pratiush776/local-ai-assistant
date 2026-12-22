@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 from assistant import volatile
+from assistant.context import builder
 from assistant.conversations import record
 from assistant.tools import registry
 
@@ -127,7 +128,7 @@ def settle_earlier(thread_id: str, db_path: Path) -> None:
             if approved:
                 said = UNCERTAIN_AFTER_APPROVAL
             elif undecided(thread_id, waiting, db_path):
-                request = _as_asked(waiting.name, waiting.arguments)
+                request = _as_asked(*builder.as_said(waiting.request))
                 said = NOT_DECIDED.format(request=request)
             else:
                 said = NOT_RUN_MOVED_ON

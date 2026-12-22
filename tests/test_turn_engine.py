@@ -166,10 +166,6 @@ def tool_messages(seen):
     return [m for m in messages(seen) if m["role"] == "tool"]
 
 
-def menu_names():
-    return [s["function"]["name"] for s in registry.menu()]
-
-
 # ---------- 1. a turn with one tool ----------
 
 
@@ -4383,10 +4379,6 @@ def test_e5_reading_ahead_for_no_thread_writes_no_summary(model_server, db, ran)
 # ---------- K3a: a turn's scope, its lane, a first step made by the caller ----------
 
 
-def scoped(names):
-    return [s for s in registry.menu() if s["function"]["name"] in names]
-
-
 def scope_notes(db):
     return [e for e in entries(db) if e.kind == "note" and e.payload["what"] == "scope"]
 
@@ -4429,7 +4421,10 @@ def test_a_scoped_background_turn_reads_only_its_tools_in_menu_order(
     turn(db, "hi", tools=("list_events", "calculate"), lane="background")
     turn(db, "hi", tools=(), lane="background")
     some, none = model_server.chats
-    assert some.json["tools"] == scoped({"calculate", "list_events"})
+    assert some.json["tools"] == registry.menu(("list_events", "calculate"))
+    read = [s["function"]["name"] for s in some.json["tools"]]
+    asked = {"list_events", "calculate"}
+    assert read == [tool.name for tool in registry.TOOLS if tool.name in asked]
     assert "tools" not in none.json
 
 
@@ -4830,7 +4825,7 @@ def test_scope_and_harvest_notes_change_nothing_the_model_reads(model_server, db
             noted,
             "hello",
             surface="gui",
-            settings=engine.Settings(tools=tuple(menu_names())),
+            settings=engine.Settings(tools=tuple(registry.names())),
             db_path=db,
         )
     )

@@ -32,7 +32,7 @@ from typing import NoReturn
 from assistant import clock, reminders_view
 from assistant.agent import snapshot
 from assistant.app_view import Ref
-from assistant.tools import approval_guard, store, when
+from assistant.tools import approval_guard, store, when, which
 from assistant.tools.tool import (
     Card,
     Failure,
@@ -45,16 +45,15 @@ from assistant.tools.tool import (
 
 SHOWN = 20  # the longest list given back whole
 NOT_A_RANGE = "Give date and until as the first and the last day of a range."
-NOT_A_NUMBER = "number is a whole number, such as 2."
+NOT_A_NUMBER = "A reminder's number is a whole number, such as 2."
 NOT_NAMED = (
-    "Say which reminder: its number in the list on the screen (number), or its id "
-    "(reminder_id)."
+    "Say which reminder: words of its text, or its number in the list on the screen."
 )
-NOT_MINUTES = "minutes must be a whole number of minutes above zero."
-TOO_FAR = "minutes is too far ahead."
+NOT_MINUTES = "The minutes from now must be a whole number above zero."
+TOO_FAR = "That is too far ahead."
 NOT_SETTLED = (
-    "Error: add_reminder_from_now was not turned into a reminder at a date and time "
-    "when the request was received."
+    "Error: a reminder some minutes from now was not turned into one at a date and "
+    "time when the request was received."
 )
 GONE = "Reminder {n} is no longer there."
 NOTES = "Notes"  # a reminder's note, as the page and a question call it
@@ -140,12 +139,15 @@ def _named(reminder_id, number) -> sqlite3.Row:
 
 
 def _list_reminders(
-    date: str | None = None, until: str | None = None, done: bool | None = None
+    date: str | None = None,
+    until: str | None = None,
+    done: bool | None = None,
+    words: str | None = None,
 ) -> str | ToolResult:
-    """The reminders asked for: in a chat turn, shown to the person, the model told
-    only how many, with the turn's one-line answer (`reminders_view.receipt`); else as
-    lines for the model. None found, the model is told so (`_none_found`), and in a
-    chat turn the list is shown empty."""
+    """The reminders asked for (with `words`, those that hold them, `which.about`): in a
+    chat turn, shown to the person, the model told only how many, with the turn's one-
+    line answer (`reminders_view.receipt`); else as lines for the model. None found, the
+    model is told so (`_none_found`), and in a chat turn the list is shown empty."""
     if until is not None and date is None:
         date = clock.today()  # `until` alone is the range from today to it
     where, params = ["done = ?"], [1 if done is True else 0]
@@ -156,9 +158,10 @@ def _list_reminders(
             raise Failure(NOT_A_RANGE)
         where.append("date BETWEEN ? AND ?")
         params += [first.isoformat(), last.isoformat()]
-    none = _none_found(date, until, done)
+    words = " ".join(str(words).split()) if words is not None else None
+    none = _none_found(date, until, done, words)
     if turn() is not None:
-        return reminders_view.receipt(date, until, done, none=none)
+        return reminders_view.receipt(date, until, done, words or None, none=none)
     with store.connect() as conn:
         # NULL sorts first: a reminder without a time leads its day
         rows = conn.execute(
@@ -167,6 +170,8 @@ def _list_reminders(
             "ORDER BY date,time,id",
             params,
         ).fetchall()
+    if words:
+        rows = [r for r in rows if which.about(words, f"{r['text']} {r['note'] or ''}")]
     if rows:
         # a note under its reminder, as `list_events` gives an event's
         lines = [
@@ -178,8 +183,13 @@ def _list_reminders(
     return none
 
 
-def _none_found(date: str | None, until: str | None, done: bool | None) -> str:
+def _none_found(
+    date: str | None, until: str | None, done: bool | None, words: str | None
+) -> str:
     """What `list_reminders` says when it finds none (its arguments, already read)."""
+    if words:
+        kind = "done reminder" if done is True else "reminder"
+        return f'No {kind} is about "{words}".'
     if done is True:
         return "No reminders are done."
     if date is None:
@@ -289,18 +299,19 @@ def _from_now(minutes: object) -> tuple[str, str]:
 
 def _settle_from_now(args: dict, waiting: dict | None) -> tuple[str, dict]:
     """A reminder some minutes from now as the `add_reminder` at that moment. A request
-    that does not give exactly a text and minutes, or whose minutes can not be read, is
-    given back as it is, for the checks to refuse."""
-    if set(args) != {"text", "minutes"}:
+    that does not give a text and minutes, or gives more than a note besides, or whose
+    minutes can not be read, is given back as it is, for the checks to refuse."""
+    if set(args) - {"note"} != {"text", "minutes"}:
         return "add_reminder_from_now", args
     try:
         day, at = _from_now(args["minutes"])
     except Failure:
         return "add_reminder_from_now", args
-    return "add_reminder", {"text": args["text"], "date": day, "time": at}
+    note = {"note": args["note"]} if "note" in args else {}
+    return "add_reminder", {"text": args["text"], "date": day, "time": at, **note}
 
 
-def _not_settled(text: str, minutes: object) -> NoReturn:
+def _not_settled(text: str, minutes: object, note: str | None = None) -> NoReturn:
     """Its check and its run: a request that reaches either was not settled, so it is
     refused, and its minutes are never counted from a later moment than when it was
     asked."""
@@ -363,42 +374,6 @@ def _change(
             f"{row['text']}"
         )
     return row, columns, changes
-
-
-def _settle_update(args: dict, waiting: dict | None) -> tuple[str, dict]:
-    """A change asked while the question waiting in the chat is an `add_reminder`, that
-    names no stored reminder, as a correction of that question: the `add_reminder` with
-    its values and the text, date and time the change gives (an empty time removes it;
-    a reminder not yet added is not done), asked, shown and run as a second
-    `add_reminder` is. A change names no reminder when its number names no reminder row
-    of the list its reply was written from (`snapshot.seen`, under `snapshot.settling`;
-    the number wins over an id, as in `_named`), or, with no number, when it gives no id
-    or one that is none. One whose number can not be read, or with an argument the
-    tool does not take, is given back as it is, for `check` to refuse; so is any other
-    change."""
-    if (
-        waiting is None
-        or waiting["name"] != "add_reminder"
-        or not set(args) <= set(update_reminder.parameters["properties"])
-    ):
-        return "update_reminder", args
-    if args.get("number") is not None:
-        n = _whole(args["number"])
-        if n is None or (
-            snapshot.resolve(snapshot.seen(), n, reminders_view.KIND) is not None
-        ):
-            return "update_reminder", args
-    elif args.get("reminder_id") is not None:
-        store.ensure_ready()  # settled before the checks that make the tables
-        if _row(args["reminder_id"]) is not None:
-            return "update_reminder", args
-    corrected = dict(waiting["arguments"])
-    for key in ("text", "date", "time", "note"):
-        if args.get(key) is not None:
-            corrected[key] = args[key]
-    if isinstance(corrected.get("time"), str) and not corrected["time"].strip():
-        del corrected["time"]
-    return "add_reminder", corrected
 
 
 def _check_update(
@@ -569,6 +544,10 @@ list_reminders = Tool(
                 "type": "boolean",
                 "description": "true: list the done ones instead.",
             },
+            "words": {
+                "type": "string",
+                "description": "Only those about this: one or two words of them.",
+            },
         },
         "required": [],
     },
@@ -606,6 +585,7 @@ add_reminder_from_now = Tool(
         "properties": {
             "text": {"type": "string", "description": "What to be reminded of."},
             "minutes": {"type": "integer", "description": "How many minutes from now."},
+            "note": _NOTE,
         },
         "required": ["text", "minutes"],
     },
@@ -642,7 +622,7 @@ update_reminder = Tool(
     destroys=True,
     card=_card_update,
     check=_check_update,
-    settle=_settle_update,
+    settle=which.REMINDER_CHANGE.settle,
 )
 
 delete_reminder = Tool(

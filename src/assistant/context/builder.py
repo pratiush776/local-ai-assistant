@@ -405,6 +405,13 @@ def _full_result(payload: dict, settings: Settings) -> str:
     return f"{opening}{text[:keep]}{closing}{_cut_note(len(text) - keep, len(text))}"
 
 
+def as_said(request: dict) -> tuple[str, dict]:
+    """The name and arguments of a recorded request as the model wrote them: its
+    ``said``, else the request's own."""
+    said = request.get("said", request)
+    return said["name"], said["arguments"]
+
+
 def _stub(payload: dict, request: dict, settings: Settings) -> str:
     """The short form of a result a ``cleared`` note covers: which tool, with what
     arguments, how large the result was, and, for a trusted result, how it began.
@@ -414,10 +421,11 @@ def _stub(payload: dict, request: dict, settings: Settings) -> str:
     is over, no stranger's text stays in the request. It saves the fence's own words on
     every earlier result."""
     text = payload["result"]
-    arguments = json.dumps(request["arguments"], ensure_ascii=False)
+    name, asked = as_said(request)
+    arguments = json.dumps(asked, ensure_ascii=False)
     if len(arguments) > STUB_ARGUMENT_CHARS:
         arguments = arguments[:STUB_ARGUMENT_CHARS] + "…"
-    called = f"{request['name']}({arguments}) returned {len(text):,} characters"
+    called = f"{name}({arguments}) returned {len(text):,} characters"
     if settings.stub_chars == 0 or not payload["trusted"]:
         return f"{STUB_OPENING}{called}, no longer shown.]"
     # A trusted result has no fence (the record gives one only to untrusted results).
@@ -438,7 +446,7 @@ def _shown_result(
     if not short:
         return full
     # A stub that would be no shorter than the result is pointless: "Saved." and
-    # "The user declined to run 'delete_draft'." stay exactly as they are.
+    # "The user declined to run 'write_email'." stay exactly as they are.
     stub = _stub(payload, request, settings)
     shown = stub if len(stub) < len(full) else full
     line = facts.get(request["id"])
@@ -626,12 +634,14 @@ def _lay_out(
             message: dict = {"role": "assistant", "content": content}
             chars = len(content)
             if requests:
+                # The model reads its requests in its own words.
+                said = [as_said(r) for r in requests]
                 message["tool_calls"] = [
-                    {"function": {"name": r["name"], "arguments": r["arguments"]}}
-                    for r in requests
+                    {"function": {"name": name, "arguments": arguments}}
+                    for name, arguments in said
                 ]
                 chars += sum(
-                    len(r["name"]) + len(json.dumps(r["arguments"])) for r in requests
+                    len(name) + len(json.dumps(arguments)) for name, arguments in said
                 )
             add(message, entry.id, chars, REQUEST_OVERHEAD * len(requests))
 
@@ -652,10 +662,11 @@ def _lay_out(
                 shown_id = None
                 if step_is_open:
                     out.waiting_on.append(request["id"])
+            name, _ = as_said(request)
             add(
-                {"role": "tool", "tool_name": request["name"], "content": content},
+                {"role": "tool", "tool_name": name, "content": content},
                 shown_id,
-                len(content) + len(request["name"]),
+                len(content) + len(name),
             )
         # A result that answers none of this reply's requests has no place to go.
         out.not_shown.extend(

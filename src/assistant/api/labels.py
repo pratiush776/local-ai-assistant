@@ -61,9 +61,10 @@ _PEOPLE = Words(
 )
 _WORK_OUT = Words("Working it out…", "Worked it out", "Could not work it out")
 
-# Each tool's plain words, by its name.
+# Each tool's plain words, by its name: what the app does (`tools.registry`), then what
+# the model asks for by another name (`tools.menu`).
 WORDS = {
-    "read_today": Words("Checking Today…", "Checked Today", "Could not check Today"),
+    "day": Words("Checking your day…", "Checked your day", "Could not check your day"),
     "list_events": _CALENDAR,
     "find_event": _CALENDAR,
     "add_event": Words(
@@ -127,9 +128,6 @@ WORDS = {
     "erase_memory": Words(
         "Removing the memory…", "Removed the memory", "Could not remove the memory"
     ),
-    "delete_file": Words(
-        "Deleting the file…", "Deleted the file", "Could not delete the file"
-    ),
     "find_people": _PEOPLE,
     "recent_people_notes": _PEOPLE,
     "add_person": Words(
@@ -154,9 +152,6 @@ WORDS = {
     "calculate": _WORK_OUT,
     "shift_date": _WORK_OUT,
     "days_between": _WORK_OUT,
-    "current_time": Words(
-        "Checking the time…", "Checked the time", "Could not check the time"
-    ),
     # each starts a job that makes it in the background
     "edit_picture": Words(
         "Starting your edit…", "Started your edit", "Could not start your edit"
@@ -175,6 +170,36 @@ WORDS = {
     "make_video": Words(
         "Starting your video…", "Started your video", "Could not start your video"
     ),
+    "find": Words("Looking for it…", "Looked for it", "Could not look for it"),
+    "open": Words("Opening it…", "Opened it", "Could not open it"),
+    "change_event": Words(
+        "Changing the event…", "Changed the event", "Could not change the event"
+    ),
+    "change_reminder": Words(
+        "Changing the reminder…",
+        "Changed the reminder",
+        "Could not change the reminder",
+    ),
+    "write_email": Words(
+        "Writing a draft…", "Wrote a draft", "Could not write the draft"
+    ),
+    "save_person": Words(
+        "Changing People…", "Changed People", "Could not change People"
+    ),
+    "web": Words("Looking on the web…", "Looked on the web", "Could not use the web"),
+    "work_out": _WORK_OUT,
+    "picture": Words(
+        "Starting your picture…", "Started your picture", "Could not start your picture"
+    ),
+}
+# What `find` looks through, by its `what`.
+_LOOKS_THROUGH = {
+    "events": _CALENDAR,
+    "reminders": _REMINDERS,
+    "emails": WORDS["find_emails"],
+    "drafts": WORDS["list_drafts"],
+    "people": _PEOPLE,
+    "notes": _FILES,
 }
 
 
@@ -291,6 +316,20 @@ def _span(args: dict) -> str | None:
     if last is None or last == first:
         return f"for {first}"
     return f"from {first} to {last}"
+
+
+def _day_of(args: dict) -> Words | None:
+    span = _span(args)
+    if span is None:
+        return None
+    return _named(
+        "Checking your day", "Checked your day", span, "Could not check your day"
+    )
+
+
+def _find(args: dict) -> Words | None:
+    what = _plain(args.get("what"))
+    return _LOOKS_THROUGH.get(what.lower()) if what is not None else None
 
 
 def _list_events(args: dict) -> Words | None:
@@ -473,6 +512,8 @@ def _make_picture(args: dict) -> Words | None:
 _FROM_ARGUMENTS: dict[str, Callable[[dict], Words | None]] = {
     "web_search": _web_search,
     "web_fetch": _web_fetch,
+    "day": _day_of,
+    "find": _find,
     "list_events": _list_events,
     "find_event": _find_event,
     "add_event": _add_event,

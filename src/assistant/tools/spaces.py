@@ -94,6 +94,15 @@ def _fitting(said: str, spaces: list[tuple[Item, int]]) -> list[tuple[Item, int]
     return active or named
 
 
+def names_one(said: str) -> bool:
+    """Whether `said` names a space of theirs, or more than one (which `open_named`
+    then asks about). Knowledge that can not be read raises `Unreachable`."""
+    try:
+        return bool(_plain(said) and _fitting(said, _spaces()))
+    except BadRequest as exc:
+        raise Unreachable(str(exc)) from exc
+
+
 def _names(spaces: list[tuple[Item, int]]) -> str:
     return ", ".join(item.fields["title"] for item, _ in spaces)
 

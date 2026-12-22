@@ -104,11 +104,9 @@ def test_local_overview_and_chat_share_todays_data_without_demo_or_mail(profile)
     assert [i["summary"] for i in view["findings"]] == ["Return parcel"]
     assert "Design review" not in str(read(web))
     assert "morning" not in web.get("/v0/day?offset=1&overview=true").json()
-    reader = chat_context.tool(db, live=True)
-    data = reader.run()
-    assert reader.outside_text and json.loads(data)["free_minutes"] == 75
-    assert "Return parcel" in data and "no time set" in data
-    assert not any(s in data for s in ("Green book", "Ask for Mel", "blue bag"))
+    idea = chat_context.suggestion(db, now[0].date())
+    assert "Return parcel" in str(idea)
+    assert not any(s in str(idea) for s in ("Green book", "Ask for Mel", "blue bag"))
     now[0] = datetime(2026, 12, 15, 7, 1)
     for kind, index, note in [
         ("item", 0, "Green book"),
@@ -118,15 +116,12 @@ def test_local_overview_and_chat_share_todays_data_without_demo_or_mail(profile)
         ref = chat_context.Selection(
             app="today", view=view["view_id"], kind=kind, indices=[index]
         )
-        assert (
-            json.loads(chat_context.selected(db, ref, live=True))["details"]["note"]
-            == note
-        )
+        assert json.loads(chat_context.selected(db, ref))["details"]["note"] == note
     now[0] = datetime(2026, 12, 15, 8, 30)
     assert overview(web)["minutes_free"] == 0
     with store.connect() as conn:
         conn.execute("UPDATE reminders SET done=1 WHERE text='Return parcel'")
-    assert chat_context.selected(db, ref, live=True) is None
+    assert chat_context.selected(db, ref) is None
     assert not overview(web)["findings"]
 
 
@@ -173,10 +168,8 @@ def test_overview_reserves_only_accepted_current_plans_without_calendar_writes(p
     ref = chat_context.Selection(
         app="today", view=view["view_id"], kind="item", indices=[0]
     )
-    detail = json.loads(chat_context.selected(profile[0], ref, live=True))["details"]
+    detail = json.loads(chat_context.selected(profile[0], ref))["details"]
     assert detail["first_step"] == INTENT["first_step"]
-    data = json.loads(chat_context.tool(profile[0], live=True).run())
-    assert data["schedule"][0]["first_step"] == INTENT["first_step"]
     with store.connect() as conn:
         assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 0
         conn.execute("""INSERT INTO events(id,title,start,end,origin)
@@ -398,11 +391,10 @@ def test_next_step_reaches_today_without_inventing_a_deadline(profile):
     (idea,) = view["ideas"]
     assert view["suggested_id"] == idea["id"]
     assert idea["steps"][0] == "Finish the oak"
-    context = json.loads(chat_context.tool(db, live=True).run())
-    assert context["free_minutes"] is None
-    assert context["suggested_now"]["fits_now"] is None
-    assert "finish_at" not in context["suggested_now"]
-    assert "Finish the oak" in str(context["suggested_now"])
+    suggested = chat_context.suggestion(db, now[0].date())
+    assert suggested["fits_now"] is None
+    assert "finish_at" not in suggested
+    assert "Finish the oak" in str(suggested)
     state = read(web)
     change(
         web,
@@ -434,7 +426,7 @@ def test_personal_starters_follow_reminder_changes_and_never_check_it_off(profil
     initial = overview(web)
     (idea,) = initial["ideas"]
     assert idea["minutes"] == 5 and idea["can_start"]
-    assert "Private detail" not in chat_context.tool(db, live=True).run()
+    assert "Private detail" not in str(chat_context.suggestion(db, now[0].date()))
 
     def edit(action, **fields):
         return web.post(
@@ -490,12 +482,12 @@ def test_morning_calendar_comparison_survives_sleep_and_expires(profile):
     ref = chat_context.Selection(
         app="today", view=view["view_id"], kind="finding", indices=[0]
     )
-    selected = chat_context.selected(db, ref, live=True)
+    selected = chat_context.selected(db, ref)
     assert "10:05" in selected and "Private note" not in selected
     with store.connect() as conn:
         conn.execute("UPDATE events SET start='2026-12-16T10:15'")
     assert not overview(web)["findings"]
-    assert chat_context.selected(db, ref, live=True) is None
+    assert chat_context.selected(db, ref) is None
     with store.connect() as conn:
         conn.execute("UPDATE events SET start='2026-12-16T10:00'")
     now[0] = datetime(2026, 12, 16, 11)

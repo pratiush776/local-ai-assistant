@@ -47,6 +47,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 
+from assistant.agent import security
 from assistant.tools import store
 from assistant.tools.tool import ToolResult
 
@@ -510,6 +511,41 @@ def summaries(door: Door, ids: Sequence[str], *, touch: bool = True) -> dict[str
     if found and touch:
         _kept_while_signed_in(door, box, _read_now, list(found))
     return found
+
+
+def display_name(message: dict, address: str) -> str | None:
+    """The display name the message gives `address`, or None when it gives none."""
+    for pair in message.get("addressDisplayNames") or []:
+        if not isinstance(pair, dict):
+            continue
+        if str(pair.get("emailAddress", "")).lower() == address.lower():
+            name = " ".join(str(pair.get("displayName") or "").split())
+            if name:
+                return name
+    return None
+
+
+def senders(door: Door) -> list[tuple[str, str]]:
+    """Everybody a kept conversation's summary names as a sender, as (address in lower
+    case, the name they write under or ""), each pair once, by name; the user's own
+    address left out. Read from the copy alone."""
+    box = door.box()
+    if box is None:
+        return []
+    with _db() as conn:
+        rows = conn.execute(
+            f"SELECT {_AS_KEPT} FROM mail_copy WHERE mailbox = ?", (box,)
+        ).fetchall()
+    found: set[tuple[str, str]] = set()
+    for row in rows:
+        for message in _as_kept(*row).get("messages") or []:
+            if not isinstance(message, dict):
+                continue
+            address = str(message.get("sender") or "").strip().lower()
+            if not address or address == security.OWNER.lower():
+                continue
+            found.add((address, display_name(message, address) or ""))
+    return sorted(found, key=lambda each: (each[1].casefold(), each[0]))
 
 
 def search(door: Door, query: str, size: int, after: str | None) -> dict | ToolResult:

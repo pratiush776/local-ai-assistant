@@ -43,12 +43,11 @@ TOMORROW_SHOWN = (
     "Calendar is open on the screen. The user is looking at this list (2 events):\n"
     "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
     "2. Team sync | 2:00–2:30 PM\n"
-    "The user can see this list: do not read it out. To change an "
-    "event, give its number."
+    "The user can see this list: do not read it out. An event can be changed, or opened "
+    "for its whole note, by its number."
 )
 NOT_NAMED = (
-    "Say which event: its number in the list on the screen (number), or its id "
-    "(event_id)."
+    "Say which event: words of its title, or its number in the list on the screen."
 )
 
 
@@ -62,12 +61,13 @@ def calendar(tmp_path, monkeypatch):
     store.ensure_ready()
 
 
-def add(event_id, title, start, end, location=""):
+def add(event_id, title, start, end, location="", guests=None, note=None):
     with store.connect() as conn:
         conn.execute(
-            "INSERT INTO events (id,title,start,end,location,participants) "
-            "VALUES (?,?,?,?,?,?)",
-            (event_id, title, start, end, location, None),
+            "INSERT INTO events "
+            "(id,title,start,end,location,participants,description) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (event_id, title, start, end, location, guests, note),
         )
 
 
@@ -722,7 +722,11 @@ def test_the_line_quotes_the_title_plainly(model_server, thread, db):
             {"number": 0},
             "There is no event 0 on the list the user was looking at. It has 2 events.",
         ),
-        ("delete_event", {"number": "two"}, "number is a whole number, such as 2."),
+        (
+            "delete_event",
+            {"number": "two"},
+            "An event's number is a whole number, such as 2.",
+        ),
         ("delete_event", {}, NOT_NAMED),
         ("update_event", {"time": "15:00"}, NOT_NAMED),
     ],
@@ -771,7 +775,22 @@ def test_a_reminders_number_names_nothing_while_calendar_was_shown_last(
 
 
 def presentation():
-    add("8", "Client presentation", "2026-12-05T15:00", "2026-12-05T16:00", "Room 4")
+    add(
+        "8",
+        "Client presentation",
+        "2026-12-05T15:00",
+        "2026-12-05T16:00",
+        "Room 4",
+        "Ana Ruiz, Ben Okafor",
+        "Bring the Q4 numbers",
+    )
+
+
+PRESENTATION = (
+    "3. Client presentation | 3:00–4:00 PM | Room 4\n"
+    "   with: Ana Ruiz, Ben Okafor\n"
+    "   note: Bring the Q4 numbers"
+)
 
 
 def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
@@ -780,9 +799,9 @@ def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
     presentation()
     model_server.script(
         final(tool_calls=[tool_call("list_events", {"date": TOMORROW})]),
-        reply("Room 4, at three."),
+        reply("Ana Ruiz and Ben Okafor."),
     )
-    events = turn(thread, db, "where is my client presentation tomorrow?")
+    events = turn(thread, db, "who is in my client presentation tomorrow?")
 
     [show] = shows(events)  # the list is shown all the same
     assert [r["title"] for r in show["rows"]] == [
@@ -790,9 +809,9 @@ def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
         "Team sync",
         "Client presentation",
     ]
-    assert said(events) == "Room 4, at three."  # the model's words
+    assert said(events) == "Ana Ruiz and Ben Okafor."  # the model's words
     [read] = tool_contents(model_server)
-    assert "3. Client presentation | 3:00–4:00 PM | Room 4" in read
+    assert PRESENTATION in read
     assert "#" not in read  # no ids
 
     # from the next turn on the rows are read beside the message
@@ -803,17 +822,20 @@ def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
         "(3 events):\n"
         "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
         "2. Team sync | 2:00–2:30 PM\n"
-        "3. Client presentation | 3:00–4:00 PM | Room 4\n"
-        "The user can see this list: do not read it out. To "
-        "change an event, give its number.\n\nthanks"
+        f"{PRESENTATION}\n"
+        "The user can see this list: do not read it out. An event can be changed, or opened "
+        "for its whole note, by its number.\n\nthanks"
     )
 
 
-def test_a_list_with_an_invitation_is_read_fenced(seeded, model_server, thread, db):
+def test_a_list_with_an_invitation_is_read_fenced_and_its_note_quoted(
+    seeded, model_server, thread, db
+):
     presentation()
     with store.connect() as conn:
         conn.execute(
-            "UPDATE events SET organizer=? WHERE id='8'", ("ana.ruiz@client.example",)
+            "UPDATE events SET organizer=?, description=? WHERE id='8'",
+            ("ana.ruiz@client.example", "Bring the Q4 numbers\n\nAnd the deck"),
         )
     model_server.script(
         final(tool_calls=[tool_call("list_events", {"date": TOMORROW})]),
@@ -828,7 +850,12 @@ def test_a_list_with_an_invitation_is_read_fenced(seeded, model_server, thread, 
         "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
         "2. Team sync | 2:00–2:30 PM\n"
         "3. Client presentation | 3:00–4:00 PM | Room 4 | invited by "
-        "ana.ruiz@client.example"
+        "ana.ruiz@client.example\n"
+        "   with: Ana Ruiz, Ben Okafor\n"
+        "   note:\n"
+        "   > Bring the Q4 numbers\n"
+        "   >\n"
+        "   > And the deck"
     )
     assert "<untrusted_content source='list_events' id=" in read
     assert f"\n{rows}\n</untrusted_content id=" in read
@@ -969,8 +996,8 @@ def test_a_change_after_an_invitation_on_the_screen_carries_the_warning(
         "</untrusted_content id="
     ) in rest
     assert rest.endswith(
-        "The user can see this list: do not read it out. To change an event, give its "
-        "number.\n\ncancel the first"
+        "The user can see this list: do not read it out. An event can be changed, or "
+        "opened for its whole note, by its number.\n\ncancel the first"
     )
 
 

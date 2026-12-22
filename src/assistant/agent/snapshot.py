@@ -31,7 +31,7 @@ across chats (`waiting`, `is_waiting`).
 import json
 import logging
 import secrets
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -464,19 +464,49 @@ def request(thread_id: str, request_id: str, db_path: Path) -> Iterator[None]:
 
 
 # The snapshot the reply whose requests are being settled was written from
-# (`settling`): that reply is not recorded yet, so `written_from` can not find it.
-_settling: ContextVar[Snapshot | None] = ContextVar("snapshot_settling", default=None)
+# (`settling`), and its chat: that reply is not recorded yet, so `written_from` can not
+# find it.
+_settling: ContextVar[tuple[Snapshot | None, tuple[str, Path] | None] | None] = (
+    ContextVar("snapshot_settling", default=None)
+)
 
 
 @contextmanager
-def settling(written: Snapshot | None) -> Iterator[None]:
+def settling(
+    written: Snapshot | None, chat: tuple[str, Path] | None = None
+) -> Iterator[None]:
     """For the block: the requests settled in it (`registry.settle`) are of a reply
-    written from `written` (`latest_in`), which `seen` gives them."""
-    token = _settling.set(written)
+    written from `written` (`latest_in`), which `seen` gives them, in the chat `chat`
+    (its id and database), which `number` and `results_of` read."""
+    token = _settling.set((written, chat))
     try:
         yield
     finally:
         _settling.reset(token)
+
+
+def _chat() -> tuple[str, Path] | None:
+    """The chat of the request being run (`request`) or settled (`settling`)."""
+    place = _running.get()
+    if place is not None:
+        return place[0], place[2]
+    settled = _settling.get()
+    return None if settled is None else settled[1]
+
+
+def results_of(names: Collection[str]) -> list[str]:
+    """What the tools `names` gave back in the chat of the request being run or
+    settled, newest first; none outside one."""
+    chat = _chat()
+    if chat is None:
+        return []
+    return [
+        entry.payload["result"]
+        for entry in reversed(thread_record.entries(chat[0], db_path=chat[1]))
+        if entry.kind == "tool"
+        and entry.payload["tool_name"] in names
+        and entry.payload["ms"] is not None
+    ]
 
 
 def running() -> str | None:
@@ -492,7 +522,8 @@ def seen() -> Snapshot | None:
     from none. A tool that opens an item keeps the list it was opened from with it."""
     place = _running.get()
     if place is None:
-        return _settling.get()
+        settled = _settling.get()
+        return None if settled is None else settled[0]
     thread_id, request_id, db_path = place
     return written_from(thread_id, request_id, db_path=db_path)
 
@@ -583,7 +614,7 @@ def number(n: int, kind: str) -> Ref:
     last list of that kind (`_last_of`): one Splash showed (`NOTHING_NAMED`), or one
     the person had open (`NOTHING_OPENED`); there is no silent fall-back to an older
     list."""
-    place = _running.get()
+    chat = _chat()
     seen_from = seen()
     ref = resolve(seen_from, n, kind)
     if ref is not None:
@@ -599,7 +630,7 @@ def number(n: int, kind: str) -> Ref:
         (app.nouns for app in apps.APPS.values() if kind in _kinds_of(app.name)),
         "items",
     )
-    shown = None if place is None else _last_of(place[0], kind, db_path=place[2])
+    shown = None if chat is None else _last_of(chat[0], kind, db_path=chat[1])
     if shown is None:
         raise Failure(NOTHING_AT_ALL.format(nouns=nouns, n=n))
     words = _words(shown.app)
@@ -690,7 +721,7 @@ def render(snapshot: Snapshot) -> Rendered:
             head = words.rows_head.format(count=words.count(len(shown)))
             fence = words.list_tool or words.name
             opening, closing = _fence(fence) if outside else ("", "")
-            lines = "\n".join(f"{pos}. {item.line}" for pos, item in shown)
+            lines = "\n".join(f"{pos}. {item.line}{item.more}" for pos, item in shown)
             parts.append(f"{head}\n{opening}{lines}{closing}\n{words.rows_tail}")
     parts += gone_lines
     open_outside = False

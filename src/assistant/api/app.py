@@ -1313,11 +1313,7 @@ def create_app(
         raise ValueError("A scoped handler requires the fictional morning demo.")
     if product_demo and (not morning_demo or scoped_chat):
         raise ValueError("The product demo needs Today and normal assistant turns.")
-    today_reader = (
-        chat_context.tool(db_path, live=not morning_demo)
-        if product_demo or not morning_demo
-        else None
-    )
+    with_today = product_demo or not morning_demo  # an item open there reaches the chat
     dist = web_dist if web_dist is not None else _default_dist()
     voice = machine.voice
     if voice is not None:
@@ -1538,19 +1534,12 @@ def create_app(
         media_jobs.fail_unfinished(db_path=db_path)  # nothing finishes them any more
         previous_memory = None
         installed_memory = False
-        previous_reader = None
-        installed_reader = False
         try:
             if desktop:
                 previous_memory = registry.swap(
                     memory_actions.SOURCE, [memory_actions.tool(db_path)]
                 )
                 installed_memory = True
-            if today_reader:
-                previous_reader = registry.swap(
-                    today_reader.source, [today_reader], before="list_events"
-                )
-                installed_reader = True
             # The file reader queues files left half read by a crash first.
             ingest.start_worker()
             if drawing is not None:
@@ -1610,11 +1599,6 @@ def create_app(
                     registry.swap(memory_actions.SOURCE, *previous_memory)
                 else:
                     registry.remove(memory_actions.SOURCE)
-            if today_reader and installed_reader:
-                if previous_reader:
-                    registry.swap(today_reader.source, *previous_reader)
-                else:
-                    registry.remove(today_reader.source)
             if pictures is not None:  # once no turn runs: none reads the menu
                 registry.remove(picture_tools.SOURCE)
             if video is not None:
@@ -2204,7 +2188,7 @@ def create_app(
                 isinstance(message.screen, dict)
                 and message.screen.get("app") == "today"
             ):
-                if today_reader:
+                if with_today:
                     try:
                         on_screen = chat_context.Selection.model_validate(
                             message.screen

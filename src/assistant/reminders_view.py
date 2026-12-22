@@ -52,8 +52,8 @@ ROWS_HEAD = (
     "Reminders is open on the screen. The user is looking at this list ({count}):"
 )
 ROWS_TAIL = (
-    "The user can see this list: do not read it out. To change a "
-    "reminder, give its number."
+    "The user can see this list: do not read it out. A reminder can be changed, or "
+    "opened for its whole note, by its number."
 )
 # What the model reads once the list on the screen is empty (every reminder on it was
 # done or deleted, or the user's tab has none). Not sampled.
@@ -92,22 +92,25 @@ _AS_READ = "text IS ? AND date IS ? AND time IS ? AND done IS ? AND note IS ?"
 @dataclass(frozen=True)
 class _Asked:
     """What a list asks for: its first and last day (None: any day), and whether it
-    lists the done reminders or the others."""
+    lists the done reminders or the others, and the words they must hold (None: any)."""
 
     first: Day | None
     last: Day | None
     done: bool
+    words: str | None = None
 
 
 def _today() -> Day:
     return Day.fromisoformat(clock.today())
 
 
-def _asked(date: str | None = None, until: str | None = None, done=None) -> _Asked:
+def _asked(
+    date: str | None = None, until: str | None = None, done=None, words=None
+) -> _Asked:
     """`list_reminders`' arguments, read as it reads them."""
     first = when.day(date) if date is not None else None
     last = when.day(until) if until is not None else first
-    return _Asked(first, last, done is True)
+    return _Asked(first, last, done is True, words)
 
 
 def _tab_asked(tab: str) -> _Asked:
@@ -148,15 +151,36 @@ def _found(asked: _Asked, tab: str | None) -> list[sqlite3.Row]:
         found = conn.execute(
             f"SELECT {_COLUMNS} FROM reminders WHERE {' AND '.join(where)}", params
         ).fetchall()
+    if asked.words is not None:
+        from assistant.tools import which  # it reads what the apps show: not at import
+
+        found = [
+            row
+            for row in found
+            if which.about(asked.words, f"{row['text']} {row['note'] or ''}")
+        ]
     return sorted(found, key=_place)
 
 
-def _item(row: sqlite3.Row) -> Item:
+def due(first: Day, last: Day, *, overdue: bool) -> list[sqlite3.Row]:
+    """The reminders not done of the days from `first` to `last`, in a list's order
+    (`_place`); with `overdue`, those of the days before too."""
+    asked = _Asked(Day.min if overdue else first, last, False)
+    return _found(asked, None)
+
+
+def under(row: sqlite3.Row, *, whole: bool = False) -> str:
+    """The note of the reminder `row`, under its row for the model
+    (`app_view.under`)."""
+    return app_view.under(None, row["note"], others=False, whole=whole)
+
+
+def _item(row: sqlite3.Row, *, whole: bool = False) -> Item:
     """A stored reminder as a list shows it: its text, when it is (as the person reads
     it, and as stored, its day and time, for the form that edits it), whether it is
     done and whether it is overdue, and its note (None for none); its line for the
-    model is `Call the bank | Friday, December 4 at 5:00 PM | overdue`, without the
-    note."""
+    model is `Call the bank | Friday, December 4 at 5:00 PM | overdue`, its note under
+    it (`under`, `whole`)."""
     text = row["text"]
     at = when.in_words(Day.fromisoformat(row["date"]), row["time"])
     done = bool(row["done"])
@@ -178,6 +202,7 @@ def _item(row: sqlite3.Row) -> Item:
             "note": row["note"],
         },
         " | ".join(parts),
+        more=under(row, whole=whole),
     )
 
 
@@ -193,9 +218,10 @@ def _what(asked: _Asked, tab: str | None) -> str:
             if asked.last == asked.first
             else f"from {first} to {when.in_words(asked.last)}"
         )
-    if asked.done:
-        return f"done {days}".strip()
-    return days or "not done"
+    what = f"done {days}".strip() if asked.done else days or "not done"
+    if asked.words is None:
+        return what
+    return f'{what}, about "{app_view.plain(asked.words)}"'
 
 
 def reminder_id(id: str) -> int | None:
@@ -261,6 +287,11 @@ class Reminders:
 
     def open(self, id: str) -> None:
         """Reminders has no open item."""
+
+    def whole(self, id: str) -> Item | None:
+        """The reminder `id` with its whole note; None when it is gone."""
+        row = stored([id]).get(id)
+        return None if row is None else _item(row, whole=True)
 
     def act(
         self,
@@ -370,14 +401,19 @@ def _not_written(id: str) -> None:
 
 
 def receipt(
-    date: str | None = None, until: str | None = None, done=None, *, none: str
+    date: str | None = None,
+    until: str | None = None,
+    done=None,
+    words: str | None = None,
+    *,
+    none: str,
 ) -> ToolResult:
     """What `list_reminders` tells the model in a chat turn (its arguments; the tab's
     list when they are a tab's): how many it shows (`app_view.SHOWN`: how many matched
     too, when the list was cut at `BATCH`), with one line that says so to the person
     (``data["answer"]``) and the list shown to them (``data["shown"]``).
     When it finds none, `none` (what the model is told) and the list shown empty."""
-    asked = _asked(date, until, done)
+    asked = _asked(date, until, done, words)
     tab = _tab(asked)
     found = _found(asked, tab)
     items = [_item(row) for row in found[:BATCH]]

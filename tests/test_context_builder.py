@@ -47,13 +47,13 @@ TOOL_KINDS = {
     "calculate": (False, "tiny"),
     "create_reminder": (False, "tiny"),
     "send_email": (False, "tiny"),
-    "delete_file": (False, "tiny"),
+    "delete_draft": (False, "tiny"),
     "search_knowledge": (True, "medium"),
     "web_search": (True, "medium"),
     "web_fetch": (True, "long"),
     "find_emails": (True, "long"),
 }
-NEEDS_APPROVAL = ("send_email", "delete_file", "create_reminder")
+NEEDS_APPROVAL = ("send_email", "delete_draft", "create_reminder")
 TOOLS = [
     {
         "type": "function",
@@ -1435,7 +1435,7 @@ def test_a_request_without_a_result_gets_a_stand_in_that_says_so():
 def test_a_result_that_arrives_replaces_its_stand_in_only_while_the_step_is_open():
     thread = MemoryThread()
     thread.user("t0", "delete the old draft")
-    asked = thread.reply("t0", "", [call("delete_file", name="draft.txt")])
+    asked = thread.reply("t0", "", [call("delete_draft", name="draft.txt")])
     [request_id] = ids_of(asked)
     thread.note("t0", "approval_requested", {"request_id": request_id})
     waiting = make(thread.entries)
@@ -1455,7 +1455,7 @@ def test_a_result_that_arrives_replaces_its_stand_in_only_while_the_step_is_open
 def test_granted_but_never_recorded_is_not_reported_as_waiting_for_approval():
     thread = MemoryThread()
     thread.user("t0", "delete the old draft")
-    asked = thread.reply("t0", "", [call("delete_file", name="draft.txt")])
+    asked = thread.reply("t0", "", [call("delete_draft", name="draft.txt")])
     [request_id] = ids_of(asked)
     thread.note("t0", "approval_requested", {"request_id": request_id})
     thread.note("t0", "approval_granted", {"request_id": request_id})

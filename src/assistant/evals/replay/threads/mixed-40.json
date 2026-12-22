@@ -20,7 +20,7 @@
     {
       "user": "what's on my calendar today?",
       "needs_tool": true,
-      "tools": ["list_events"],
+      "tools": ["list_events", "day"],
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-15", "answer": ["Team Sync", "Introductory meeting"]}
       ],
@@ -112,7 +112,7 @@
     {
       "user": "is my dentist appointment saturday morning or afternoon?",
       "needs_tool": true,
-      "tools": ["find_event", "list_events"],
+      "tools": ["find_event", "list_events", "day"],
       "evidence": [
         {"type": "calendar_event", "title": "dentist", "answer": ["Downtown Dental"]}
       ],
@@ -258,7 +258,7 @@
     {
       "user": "is there anything on my calendar saturday that clashes with picking her up in the evening?",
       "needs_tool": true,
-      "tools": ["list_events", "find_event"],
+      "tools": ["list_events", "day", "find_event"],
       "evidence": [{"type": "calendar_day", "date": "2024-05-18"}],
       "why": "only the dentist entry was looked up; whether the rest of Saturday is free needs the day's listing"
     },
