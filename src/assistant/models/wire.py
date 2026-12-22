@@ -33,13 +33,15 @@ class ModelServerError(httpx.HTTPError):
 @dataclass(frozen=True)
 class Chunk:
     """One piece of a streamed reply. `content` is visible text. A tool call is written
-    over several seconds: `calling` names its tool as soon as the model has, and the
-    whole call comes in `tool_calls` at the end of the reply."""
+    over several seconds: `calling` names its tool as soon as the model has,
+    `arguments` is the next piece of its arguments, a JSON text, and the whole call
+    comes in `tool_calls` at the end of the reply."""
 
     content: str = ""
     thinking: str = ""
     tool_calls: list[dict] | None = None
     calling: str = ""
+    arguments: str = ""
 
 
 @dataclass(frozen=True)
@@ -224,17 +226,19 @@ def read(lines: Iterable[str]) -> Iterator[Chunk | End]:
         for choice in event.get("choices") or []:
             stop = choice.get("finish_reason") or stop
             delta = choice.get("delta") or {}
-            calling = ""
+            calling = arguments = ""
             for part in delta.get("tool_calls") or []:
                 call = calls.setdefault(part["index"], {"name": "", "arguments": ""})
                 function = part.get("function") or {}
                 calling = calling or function.get("name") or ""
+                arguments += function.get("arguments") or ""
                 for key in call:
                     call[key] += function.get(key) or ""
             yield Chunk(
                 content=delta.get("content") or "",
                 thinking=delta.get("reasoning_content") or "",
                 calling=calling,
+                arguments=arguments,
             )
 
 

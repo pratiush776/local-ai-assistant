@@ -36,7 +36,8 @@
 //   "reminders"    shows today's reminders (a `show`), then one line
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
 //   "tides"        two steps, a web search done and a page that could not be read, then
-//                  the answer: the turn's trail holds both, the second with its cross
+//                  the answer: the turn's trail holds both, the second with its cross.
+//                  Each step is named (`naming`) while its request is written
 //   "hike"         three look-ups, then an answer that cites two of what it read ([S7],
 //                  [S12], the model's tags) and its `sources` before `done`: Mark's email
 //                  (Mail) and Garden plan.md (Knowledge), cited, then trails.example.org,
@@ -48,13 +49,8 @@
 //                  one line
 //   "time is it"   shows the Clock, then one line
 //   "email"        shows the five latest emails, then one line
-//   "inbox"        shows the five latest emails and sends that line early, then says more
-//                  in its place; with "then the clock", goes on to open the Clock instead
-//                  (its working line under the line, then the Clock's line in its place)
-// A step that only changed the screen (a list shown alone, an app opened, back, close, a
-// tab) sends its line as `early` at once; the turn ends on it `HELD_MS` later, the line
-// then sent again as the turn's text, as the backend does when the model asked once more
-// has nothing more to say.
+//   "inbox"        shows the five latest emails, then sums them up; with "then the
+//                  clock", goes on to open the Clock instead, then one line
 //   "draw …"       (a message that starts with "draw") says what the model says first
 //                  ("Sure, I'll draw that for you."), then asks, as the backend does: a
 //                  card of kind "picture" with the prompt (the rest of the message), size
@@ -169,8 +165,10 @@ const FIRST_SIGN_MS = 800
 const WAKE_MS = 3000
 const WORD_MS = 1000 / 35
 const LOOKUP_MS = 1200
-/** How long the model is asked once more after a step that only changed the screen. */
-const HELD_MS = 1500
+/** How long a request is written after its tool is named. */
+const ASKING_MS = 600
+/** How long the model reads a step's result before it writes. */
+const READING_MS = 300
 const JOINABLE_AFTER_END_MS = 60_000
 const QUIET_MS = 10_000
 const LIST_LIMIT = 100
@@ -2275,16 +2273,17 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
       at += WORD_MS
     }
   }
-  /**
-   * Code's line for a step that only changed the screen: sent at once, then, once the model
-   * asked once more says nothing more (`HELD_MS`), as the text the turn ends on.
-   */
+  /** The one line the turn ends on after a step that changed the screen, in one piece. */
   const ends = (line) => {
-    steps.push({ at, event: 'early', data: { text: line } })
-    at += HELD_MS
+    at += READING_MS
     steps.push({ at, event: 'delta', data: { text: line } })
   }
   const done = (stopped) => steps.push({ at, event: 'done', data: { stopped } })
+  /** A step is named while its request is written: the sentence for that, from the tool alone. */
+  const names = (label) => {
+    steps.push({ at, event: 'naming', data: { label } })
+    at += ASKING_MS
+  }
   /** A step begins: the sentence of its work, written as the backend writes it from its arguments. */
   const call = (name, label) => steps.push({ at, event: 'tool_call', data: { name, label } })
   /** The step ended: the line it leaves in the turn's trail. */
@@ -2385,9 +2384,11 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     at += 300
     decide(deleteQuestion())
   } else if (text.includes('tides')) {
+    names('Looking on the web…')
     call('web_search', 'Searching the web: tide times…')
     at += LOOKUP_MS
     result('web_search', 'Searched the web: tide times')
+    names('Looking on the web…')
     call('web_fetch', 'Reading tides.example.com…')
     at += LOOKUP_MS
     result('web_fetch', 'tides.example.com: could not be read', false)
@@ -2504,14 +2505,12 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     at += LOOKUP_MS
     done('model_error')
   } else if (text.includes('inbox')) {
-    // The latest emails shown, then the model asked once more says more in the line's
-    // place ("summary"), or goes on to open the Clock ("then the clock").
+    // The latest emails shown, then summed up, or the Clock opened next ("then the clock").
     call('find_emails', 'Searching your email…')
     at += LOOKUP_MS
     result('find_emails', 'Searched your email')
     show('mail', whatOf('mail', 'all', null), () => rowsOf('mail', APPS.mail.list('all', null), 'all'))
-    steps.push({ at, event: 'early', data: { text: 'Here are your 5 latest emails.' } })
-    at += HELD_MS
+    at += READING_MS
     if (text.includes('then the clock')) {
       call('screen', 'Opening Clock…')
       at += LOOKUP_MS
@@ -2598,8 +2597,6 @@ class Run {
     this.timers = []
     this.ended = false
     this.endedAt = 0
-    /** A step's line sent early, while no text or next step has come after it. */
-    this.early = null
     /** Playback requested: the answer is read aloud (`speech`), each piece ready `voiceMs` after its words. */
     this.speak = false
     this.voiceMs = VOICE_READY_MS
@@ -2607,31 +2604,15 @@ class Run {
     this.said = []
     this.speechReaders = new Set()
     this.speechTaken = false
-    /** As the backend's `Speech.hear`: the next text starts new words; the early line said, while text may repeat it. */
+    /** As the backend's `Speech.hear`: the next text starts new words. */
     this.fresh = true
-    this.saidEarly = null
   }
 
   /** The words `message` starts, as the backend's speech marks them (`event_id`); null when it starts none. */
   startsWords(message) {
     const { event, data } = message
-    if (event === 'early') {
-      this.fresh = true
-      this.saidEarly = data.text
-      return { id: message.id, text: data.text }
-    }
-    if (event === 'tool_call') {
-      this.fresh = true
-      this.saidEarly = null
-      return null
-    }
-    if (event !== 'delta' || data.text.trim() === '') return null
-    if (this.saidEarly !== null) {
-      const said = this.saidEarly
-      this.saidEarly = null
-      if (data.text.trim() === said.trim()) return null
-    }
-    if (!this.fresh) return null
+    if (event === 'naming' || event === 'tool_call') this.fresh = true
+    if (event !== 'delta' || data.text.trim() === '' || !this.fresh) return null
     this.fresh = false
     return { id: message.id, text: data.text }
   }
@@ -2654,8 +2635,6 @@ class Run {
   push(event, data) {
     if (this.ended) return
     const message = { id: this.events.length + 1, event, data }
-    if (event === 'early') this.early = data.text
-    else if (event === 'delta' || event === 'tool_call') this.early = null
     this.events.push(message)
     if (event === 'delta' && data.ending) {
       this.turn.ending = (this.turn.ending ?? '') + data.text
@@ -2706,8 +2685,6 @@ class Run {
     for (const part of this.turn.parts) {
       if (part.type === 'decision' && part.outcome === 'doing') part.outcome = 'uncertain'
     }
-    // Stopped while the model is asked once more after a step's line: the turn ends on it.
-    if (this.early !== null) this.push('delta', { text: this.early })
     this.push('done', { stopped: 'cancelled' })
     return true
   }

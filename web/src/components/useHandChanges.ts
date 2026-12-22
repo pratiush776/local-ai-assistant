@@ -4,7 +4,6 @@ import { ApiError, type ActResult, type ListQuery, type SendResult } from '../co
 import { APP_CLOSE_ID, failureLine, REFUSED_LINE } from '../core/apps'
 import { focusAfterEventEdit, refusedEvent, type EventFields } from '../core/calendar'
 import type { ChangeOutcome } from '../core/hand'
-import { sendAfterAnswer } from '../core/held'
 import { afterErase, ITEM_HEADING_ID, knowledgeRowId, listAfterAdding, refusedChange, refusedFile } from '../core/knowledge'
 import { sameRef, type Look } from '../core/looks'
 import {
@@ -41,9 +40,6 @@ interface RowChange<R> {
 const REMINDER_CHANGE: RowChange<ReminderRow> = { refused: refusedReminder, focusAfter: focusAfterEdit }
 const EVENT_CHANGE: RowChange<CalendarRow> = { refused: refusedEvent, focusAfter: focusAfterEventEdit }
 
-/** A change held for a turn that went on too long: taken as the backend's refusal of it would be. */
-const BUSY = { kind: 'refused', reason: 'busy' } as const
-
 /**
  * The changes made by hand in a place's island (ChatApp): a reminder ticked, a reminder or an
  * event edited or deleted, a memory corrected or erased, a draft edited, deleted or sent, a
@@ -53,9 +49,6 @@ const BUSY = { kind: 'refused', reason: 'busy' } as const
  * with how it was taken; its quiet line is drawn in that chat at once, the lists it touched
  * are read again and the focus is handed on. A refusal or a failure the island says is set
  * with `setSaid`, for the look it was made on.
- * A change made while the chat's turn stands on a step's line as its answer is held until
- * that turn ends, then sent once (`sendAfterAnswer`): its control shows it being made
- * meanwhile, and a turn that goes on too long has it refused as busy.
  */
 export function useHandChanges({
   place,
@@ -83,15 +76,10 @@ export function useHandChanges({
   setSaid: (said: { look: Look; line: string } | null) => void
   setArriving: (key: string | null) => void
 }) {
-  const { api, looks, live } = useServices()
+  const { api, looks } = useServices()
   const queryClient = useQueryClient()
   // A file is being added to Knowledge.
   const [adding, setAdding] = useState(false)
-
-  /** Sends `send` once the chat's turn, if it stands on a step's line, has ended; else `busy` (`sendAfterAnswer`). */
-  function held<T, B>(send: () => Promise<T>, busy: B): Promise<T | B> {
-    return sendAfterAnswer(() => (threadId === null ? undefined : live.get(threadId)?.turn), send, busy)
-  }
 
   /** Refused because a question waits on the item, which the page did not know of: its row is locked now. */
   function lockIfWaiting(reason: string) {
@@ -113,7 +101,7 @@ export function useHandChanges({
     setSaid(null)
     let result: ActResult
     try {
-      result = await held(() => api.act(on.app, row.ref.id, action, threadId), BUSY)
+      result = await api.act(on.app, row.ref.id, action, threadId)
     } catch {
       setSaid({ look: on, line: failureLine('list', on.app) })
       return false
@@ -155,10 +143,7 @@ export function useHandChanges({
     setSaid(null)
     let result: ActResult
     try {
-      result = await held(
-        () => api.act(on.app, row.ref.id, action, threadId, undefined, fields ? { ...fields } : undefined),
-        BUSY,
-      )
+      result = await api.act(on.app, row.ref.id, action, threadId, undefined, fields ? { ...fields } : undefined)
     } catch (error) {
       return rowRefused(how, on, row, action, error instanceof ApiError ? error.error : null)
     }
@@ -218,7 +203,7 @@ export function useHandChanges({
     if (!ref) return { done: false, line: null, close: true }
     let result: ActResult
     try {
-      result = await held(() => api.act(on.app, ref.id, action, threadId, text), BUSY)
+      result = await api.act(on.app, ref.id, action, threadId, text)
     } catch (error) {
       const word = error instanceof ApiError ? error.error : null
       if (word === 'changed') void queryClient.invalidateQueries({ queryKey: itemQuery(api, 'knowledge', ref.id).queryKey })
@@ -270,10 +255,7 @@ export function useHandChanges({
     if (!ref) return { done: false, line: null, close: true } satisfies ChangeOutcome
     let result: ActResult
     try {
-      result = await held(
-        () => api.act(on.app, ref.id, action, threadId, undefined, fields ? { ...fields } : undefined),
-        BUSY,
-      )
+      result = await api.act(on.app, ref.id, action, threadId, undefined, fields ? { ...fields } : undefined)
     } catch (error) {
       const word = error instanceof ApiError ? error.error : null
       if (word === 'changed' || word === 'not_found') void knowledgeChanged(queryClient, apps, [ref], false)
@@ -297,7 +279,7 @@ export function useHandChanges({
   async function fileInSpace(thing: Ref, space: Ref, action: 'file' | 'unfile'): Promise<ChangeOutcome> {
     let result: ActResult
     try {
-      result = await held(() => api.act('knowledge', thing.id, action, threadId, space.id), BUSY)
+      result = await api.act('knowledge', thing.id, action, threadId, space.id)
     } catch (error) {
       const word = error instanceof ApiError ? error.error : null
       if (word === 'changed' || word === 'not_found') void knowledgeChanged(queryClient, apps, [thing, space], false)
@@ -323,7 +305,7 @@ export function useHandChanges({
     const original = before?.map((each) => each.id)
     let result: ActResult
     try {
-      result = await held(() => api.act('knowledge', on.id, action, threadId, undefined, undefined, ids, original), BUSY)
+      result = await api.act('knowledge', on.id, action, threadId, undefined, undefined, ids, original)
     } catch (error) {
       const word = error instanceof ApiError ? error.error : null
       if (action === 'spaces' && word === 'changed') {
@@ -351,7 +333,7 @@ export function useHandChanges({
   async function makeSpace(fields: SpaceFields): Promise<ChangeOutcome & { made?: Ref }> {
     let result: ActResult
     try {
-      result = await held(() => api.makeSpace(fields, threadId), BUSY)
+      result = await api.makeSpace(fields, threadId)
     } catch (error) {
       return refusedSpace('make', error instanceof ApiError ? error.error : null, fields)
     }
@@ -395,22 +377,14 @@ export function useHandChanges({
       }
       if (action === 'acknowledge_send') {
         if (!draft.unconfirmed) return refused('changed')
-        result = await held(
-          () => api.act('mail', ref.id, action, threadId, draft.unconfirmed),
-          BUSY,
-        )
+        result = await api.act('mail', ref.id, action, threadId, draft.unconfirmed)
       } else if (action === 'send_answer') {
         if (answer === undefined) return refused(null)
-        // Sent as the page goes away is sent at once: nothing is left to wait.
-        const sent = () => api.sendDraft(ref.id, threadId, { answer }, answer.keepalive)
-        result = answer.keepalive ? await sent() : await held(sent, BUSY)
+        result = await api.sendDraft(ref.id, threadId, { answer }, answer.keepalive)
       } else if (action === 'send') {
-        result = await held(() => api.sendDraft(ref.id, threadId, { fields: fields ? { ...fields } : {} }), BUSY)
+        result = await api.sendDraft(ref.id, threadId, { fields: fields ? { ...fields } : {} })
       } else {
-        result = await held(
-          () => api.act(on.app, ref.id, action, threadId, undefined, fields ? { ...fields } : undefined),
-          BUSY,
-        )
+        result = await api.act(on.app, ref.id, action, threadId, undefined, fields ? { ...fields } : undefined)
       }
     } catch (error) {
       const word = error instanceof ApiError ? error.error : null
@@ -485,13 +459,9 @@ export function useHandChanges({
     try {
       let result
       try {
-        result = await held(() => api.addFile(file, threadId), null)
+        result = await api.addFile(file, threadId)
       } catch (error) {
         setSaid({ look: on, line: refusedFile(error instanceof ApiError ? error.error : null) })
-        return
-      }
-      if (result === null) {
-        setSaid({ look: on, line: refusedFile('busy') })
         return
       }
       drawHandLine(result)

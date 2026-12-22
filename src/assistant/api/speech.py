@@ -4,16 +4,22 @@ synthesized, beside its stream. The turn itself does not know it is spoken.
 A run started by a spoken message (`Runs.start` with ``speak``) gets a `Speech`. The run's
 worker hands it each message as it is published (`hear`): the text written is fed to
 a `voice.Speaker` as it streams, a look-up releases what was said before it, and the
-turn's ``done`` ends it (a stop cancels it). Code's line for a step that only changed
-the screen (``early``) is released for speech the moment it comes, while the model is
-still asked whether there is more: the text the turn then ends on repeats it and is not
-spoken again; the model's own words that take its place are spoken after it, and the
-next step's line after those, one after another on the speaker's one queue. One reader
-takes its pieces as audio (`read`); a piece is synthesized only when that reader pulls
-for it, so a reader that goes away stops the synthesis after at most the piece in
-flight. The first piece of the words a message started (an ``early`` line, or the
-first text of a turn or after a step began) carries that message's id, so the page can
-start the words on the screen and their sound together.
+turn's ``done`` ends it (a stop cancels it). One reader takes its pieces as audio
+(`read`); a piece is synthesized only when that reader pulls for it, so a reader that
+goes away stops the synthesis after at most the piece in flight. The first piece of the
+words a message started (the first text of a turn, or after a tool was named or a step
+began) carries that message's id, so the page can start the words on the screen and
+their sound together.
+
+What code already knows is said at once, so the voice is not silent while Splash works.
+When the model names a tool (`Speech.named`) the words it wrote before it are released,
+and are the line for it; without any, code has a line of its own (`aloud`). The first
+line of a turn is said right away. Once anything was said, a line waits until the voice
+has been silent for `QUIET_SECONDS`, and is dropped when other words come first or a
+newer line takes its place. A turn that has said nothing and named no tool for as long
+says that it is thinking, or that the model is still starting. No line comes twice in a
+turn, or after a question was asked, the turn's end or a stop. The change made after a
+yes is confirmed with its ``outcome``, before the model has said anything about it.
 
 Whether the speech is over on the page (`over`): the page says when it finished playing
 it or stopped it (`played`); without that word, it is over `PLAY_MARGIN_SECONDS` after
@@ -30,9 +36,13 @@ import time
 from collections.abc import AsyncIterator
 
 from assistant import voice
+from assistant.agent import security
+from assistant.api import aloud
 from assistant.api.narration import Narration, caption, delivery
+from assistant.models import gateway
 from assistant.voice import pocket
 
+QUIET_SECONDS = 3.0  # the longest silence before a line of code's is said
 PLAY_MARGIN_SECONDS = 3.0  # added to a speech's audio for the page's own delays
 PLAY_CAP_SECONDS = 60.0  # the longest a speech is taken to play after its reading ended
 
@@ -66,12 +76,27 @@ def _trim_start(pcm, rate: int):
 class _TimedSpeaker(voice.Speaker):
     """A speaker that notes when it took its latest item off its queue (the synthesis
     of that item's first piece starts there: `Speaker.chunks`) and how many items it has
-    taken (`taken`): the item whose pieces are being made is the `taken`-th."""
-
-    taken_at = 0.0
-    taken = 0
+    taken (`taken`): the item whose pieces are being made is the `taken`-th. With a
+    `narration`, it also says code's own lines (`line`, `_idle`), at the times the
+    module gives. A line goes straight into the queue: it is no sentence of the answer,
+    so `narration` does not see it."""
 
     narration: Narration | None = None
+
+    def __init__(self, **settings) -> None:
+        super().__init__(**settings)
+        self.taken_at = 0.0
+        self.taken = 0
+        # the id of the message whose words each item starts, by the item's number
+        self.starts: dict[int, int] = {}
+        self._starting: int | None = None  # ...of the words fed next
+        self._words = False  # the reply being written has said something itself
+        # when the last sound read has been played; at first the turn's start
+        self.quiet_since = 0.0
+        self._named = False  # the turn has named a tool
+        self._lines = True  # false once a question was asked: no line from then on
+        self._lines_said: set[str] = set()
+        self._waiting: str | None = None  # the `aloud` row of the line that waits
 
     def _segment(self) -> str:
         if self.narration:
@@ -92,6 +117,24 @@ class _TimedSpeaker(voice.Speaker):
     def _prepare(self, sentence: str) -> str | None:
         return self.narration.prepare(sentence) if self.narration else sentence
 
+    def _release(self, sentences: list[str]) -> None:
+        number = self.released()
+        super()._release(sentences)
+        if self.released() > number:
+            self._words = True
+            self._waiting = None
+            self._start(number)
+
+    def _start(self, number: int) -> None:
+        """Under the lock: the words fed last begin with the item `number`."""
+        if self._starting is not None:
+            self.starts[number], self._starting = self._starting, None
+
+    def starting(self, message_id: int) -> None:
+        """The words of the message `message_id` are fed next."""
+        with self._cv:
+            self._starting = message_id
+
     def end(self) -> None:
         # Closing words follow all ordinary text and can never race a cancel.
         with self._cv:
@@ -99,8 +142,76 @@ class _TimedSpeaker(voice.Speaker):
                 return
             if self.narration:
                 self._new_segment()
-                self._queue.extend(self.narration.closing())
+                if closing := self.narration.closing():
+                    self._start(self.released())
+                    self._queue.extend(closing)
             super().end()
+
+    def step(self) -> None:
+        """A step begins: the text so far is released, and the reply it came in is
+        over."""
+        self.flush()
+        with self._cv:
+            self._words = False
+
+    def confirm(self) -> None:
+        """Say the receipt of the change just made."""
+        with self._cv:
+            if self._cancelled or self._ended:
+                return
+            if receipt := self.narration.confirm():
+                self._waiting = None
+                self._queue.extend(receipt)
+                self._cv.notify_all()
+
+    def line(self, row: str | None) -> None:
+        """The model named a tool, whose line is one of the `aloud` row `row` (None for
+        a tool without one). The reply's own words, released before this, are the line
+        when there are any."""
+        with self._cv:
+            self._named = True
+            if row is None or self._words or not self._lines:
+                return
+            if self.released():
+                self._waiting = row
+                self._cv.notify_all()  # the reader has a time to wait for now
+            else:
+                self._say(row)
+
+    def no_more_lines(self) -> None:
+        with self._cv:
+            self._lines = False
+            self._waiting = None
+
+    def _say(self, row: str) -> None:
+        """Under the lock: queue a line of `row`, if the turn has not said them all."""
+        if self._ended or self._cancelled:
+            return
+        if said := aloud.pick(row, self._lines_said):
+            self._lines_said.add(said)
+            self._queue.append(said)
+            self._cv.notify_all()
+
+    def _idle(self) -> float | None:
+        if not self.narration or not self._lines:
+            return None
+        silent = not self._named and not self.released()
+        if self._waiting is None and not silent:
+            return None
+        left = self.quiet_since + QUIET_SECONDS - time.monotonic()
+        if left > 0:
+            return left
+        row, self._waiting = self._waiting, None
+        if row is None:
+            row = aloud.THINKING if gateway.answering() else aloud.WAKING
+        self._say(row)
+        return 0
+
+    def sounds(self, ready: float, seconds: float) -> None:
+        """A piece of sound of this length was handed out at `ready`: it plays then, or
+        once the piece before it has ended."""
+        with self._cv:
+            self.quiet_since = max(ready, self.quiet_since) + seconds
 
     def _take(self):
         with self._cv:  # counted under the lock `released` reads it under
@@ -125,11 +236,12 @@ class Speech:
         self, started: float, config: voice.TTSConfig, *, request: str | None = None
     ) -> None:
         self.started = started
-        # The page wakes its output device as the person presses: no silence added.
         expressive = config.expressive and config.voice != pocket.VOICE
         if request and expressive:
             config = delivery(request, config)
+        # The page wakes its output device as the person presses: no silence added.
         self.speaker = _TimedSpeaker(lead_silence_s=0, tail_silence_s=0, config=config)
+        self.speaker.quiet_since = started
         if request is not None:
             self.speaker.narration = Narration(request, expressive)
         self._lock = threading.Lock()
@@ -140,13 +252,9 @@ class Speech:
         self._claimed_at = 0.0  # when a reader took it (`time.monotonic`)
         self._quiet = threading.Event()
         self._reading = False  # True once its reader began reading it
-        # the id of the message whose words each item starts, by the item's number
-        self._starts: dict[int, int] = {}
-        # the next text written begins new words: at the turn's start, and after a step
-        # began or an early line
+        # the next text written begins new words: at the turn's start, and after a tool
+        # was named or a step began
         self._fresh = True
-        # the early line released for speech, while the text after it may repeat it
-        self._early: str | None = None
 
     def played(self) -> None:
         """The page finished playing the speech, or stopped it."""
@@ -168,54 +276,52 @@ class Speech:
 
     def hear(self, event: str, data: dict, message_id: int) -> None:
         """A message of the run (its id `message_id`), as it is published: a
-        ``delta``'s text is spoken, an ``early`` line is released for speech at once, a
-        ``tool_call`` releases what was written before it, and ``done`` ends the speech
-        (a stopped turn's is cancelled). After an early line, the blank text that sets
-        off what follows it is not spoken, nor is text that repeats it (the turn ended
-        on it); other text is spoken after it."""
-        if event == "early":
-            self._starting(message_id)
-            self.speaker.feed(data["text"])
-            self.speaker.flush()  # released now: nothing more of it is coming
-            self._early = data["text"]
-            self._fresh = True
-        elif event == "delta":
+        ``delta``'s text is spoken, a ``tool_call`` releases what was written before it,
+        an ``outcome`` says the receipt of a change that was made, and ``done`` ends the
+        speech (a stopped turn's is cancelled). A look-up on the web that was made after
+        a yes is no change: its answer is the point, and its receipt is said at the end
+        if nothing else was."""
+        if event == "delta":
             text = data["text"]
-            if self._early is not None:
-                if not text.strip():
-                    return
-                said, self._early = self._early, None
-                if text.strip() == said.strip():
-                    return
             if self._fresh and text.strip():
-                self._starting(message_id)
+                self.speaker.starting(message_id)
                 self._fresh = False
             self.speaker.feed(text)
         elif event == "tool_call":
-            if self.speaker.narration:
-                self.speaker.narration.tool(data["name"])
-            self.speaker.flush()
-            self._early = None
-            self._fresh = True
+            self._tool(data["name"])
+            self.speaker.step()
         elif event == "decision" and self.speaker.narration:
+            self.speaker.no_more_lines()
             self.speaker.narration.pending = data["title"]
             self.speaker.narration.playful = False
             self.speaker.narration.cue = None
         elif event == "outcome" and self.speaker.narration:
-            self.speaker.narration.outcome = data["outcome"]
+            narration = self.speaker.narration
+            narration.outcome = data["outcome"]
+            narration.receipt = data.get("spoken", "")
+            looked_up = any(name in security.WEB for name in narration.tools)
+            if narration.receipt and not looked_up:
+                self.speaker.confirm()
         elif event == "done":
             if data.get("stopped") == "cancelled":
                 self.cancel()
             else:
-                if self.speaker.narration:
-                    self.speaker.narration.receipt = data.get("spoken", "")
                 self.speaker.end()
 
-    def _starting(self, message_id: int) -> None:
-        """The words of the message `message_id` are fed next: the next item released
-        starts them."""
-        with self._lock:
-            self._starts[self.speaker.released()] = message_id
+    def named(self, tool: str, what: str | None) -> None:
+        """The model named `tool` in the reply it is writing, with its `what` if the
+        tool has one: what it wrote before that is released, or a line is said."""
+        self._tool(tool)
+        self.speaker.flush()
+        if self.speaker.narration:
+            self.speaker.line(aloud.row(tool, what))
+
+    def _tool(self, name: str) -> None:
+        """A tool was named, or a step with it began: the text after this begins new
+        words."""
+        if self.speaker.narration:
+            self.speaker.narration.tool(name)
+        self._fresh = True
 
     def cancel(self) -> None:
         """Stop the speech now: nothing more is synthesized, and its reader ends."""
@@ -267,9 +373,10 @@ class Speech:
                 )
                 with self._lock:
                     self._audio_s += len(pcm) / chunk.sample_rate
-                    # the item being made is the last one taken: the next is taken only
-                    # once this one's pieces have all been read
-                    starts = self._starts.get(self.speaker.taken - 1)
+                self.speaker.sounds(ready, len(pcm) / chunk.sample_rate)
+                # the item being made is the last one taken: the next is taken only once
+                # this one's pieces have all been read
+                starts = self.speaker.starts.get(self.speaker.taken - 1)
                 seq += 1
                 audio = {
                     "seq": seq,

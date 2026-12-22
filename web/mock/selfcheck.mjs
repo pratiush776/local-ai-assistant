@@ -465,41 +465,33 @@ try {
     assert.deepEqual((await get(`/v0/threads/${ferry}`)).body.turns[0].sources, uncited, 'read back as the stream gave them')
   })
 
-  await check("a step's early line: right after its show; then the same line as text, words in its place, or the next step", async () => {
+  await check('a step named while its request is written, then its call; a show, then the words after it', async () => {
     const said = (sent) => sent.filter((e) => e.event === 'delta').map((e) => e.data.text).join('')
     const kinds = (sent) => sent.map((e) => e.event)
-    const send = async (text) => events(`/v0/threads/${await chat(null)}/messages`, { text, client_id: 'early' })
+    const send = async (text) => events(`/v0/threads/${await chat(null)}/messages`, { text, client_id: 'named' })
 
-    const dropped = await send('Show me my latest email')
-    const [early] = dropped.filter((e) => e.event === 'early')
-    keys(early.data, ['text'], 'early')
-    assert.deepEqual(kinds(dropped).slice(-5), ['tool_result', 'show', 'early', 'delta', 'done'])
-    assert.equal(said(dropped), early.data.text, 'the turn ends on the line')
+    const tides = await send('When are the tides?')
+    assert.deepEqual(kinds(tides).slice(1, 7), ['naming', 'tool_call', 'tool_result', 'naming', 'tool_call', 'tool_result'])
+    for (const { data } of tides.filter((e) => e.event === 'naming')) keys(data, ['label'], 'naming')
 
-    const more = await send('summarise my inbox')
-    assert.equal(kinds(more).indexOf('early'), kinds(more).indexOf('show') + 1)
-    assert.notEqual(said(more), early.data.text, 'its own words in the line\'s place')
-
+    const shown = await send('Show me my latest email')
+    assert.deepEqual(kinds(shown).slice(-4), ['tool_result', 'show', 'delta', 'done'])
     const chain = await send('my inbox, then the clock')
-    assert.deepEqual(
-      chain.filter((e) => e.event === 'early').map((e) => e.data.text),
-      [early.data.text, 'Opened Clock.'],
-    )
-    assert.ok(kinds(chain).indexOf('tool_call', kinds(chain).indexOf('early')) > 0, 'the next step after the line')
+    assert.equal(kinds(chain).filter((kind) => kind === 'show').length, 2)
     assert.equal(said(chain), 'Opened Clock.')
   })
 
-  await check("a spoken answer: a piece per message's words, the first marked with its id; the line said once", async () => {
+  await check("a spoken answer: a piece per message's words, the first marked with its id", async () => {
     const id = await chat(null)
     const sent = await events(`/v0/threads/${id}/messages`, { text: 'Show me my latest email', client_id: 's1', speak: true })
     const response = await fetch(`${base}/v0/threads/${id}/speech?client_id=s1`)
     assert.equal(response.status, 200)
     const spoken = parse(await response.text())
-    assert.deepEqual(spoken.map((e) => e.event), ['audio', 'end'], 'the line said once, not again as the text it ends on')
+    assert.deepEqual(spoken.map((e) => e.event), ['audio', 'end'])
     const [audio] = spoken
     keys(audio.data, ['seq', 'sample_rate', 'pcm', 'text', 'audio_ms', 'synth_ms', 'since_start_ms', 'event_id'], 'audio')
-    // ids count from 1 in the stream: the early line's is its place plus one
-    assert.equal(audio.data.event_id, sent.findIndex((e) => e.event === 'early') + 1)
+    // ids count from 1 in the stream: the words' is their place plus one
+    assert.equal(audio.data.event_id, sent.findIndex((e) => e.event === 'delta') + 1)
     assert.equal((await fetch(`${base}/v0/threads/${id}/speech?client_id=s1`)).status, 409, 'one reader')
     assert.equal((await fetch(`${base}/v0/threads/${id}/speech/played?client_id=s1`, { method: 'POST' })).status, 204)
     const typed = await chat('hello there')

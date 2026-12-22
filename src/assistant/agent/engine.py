@@ -2013,7 +2013,7 @@ def _confirm(turn: _Turn) -> str:
     held back (`_Turn.held`, their fact lines by request id), that reply dropped: the
     lines are recorded as one reply, which the model reads and the person is not shown
     (`ACKNOWLEDGED`, with no words: the receipt is the confirmation). Returns the lines
-    as one sentence, to be spoken."""
+    as one sentence: what the turn, which shows no words, says."""
     held, turn.held = turn.held, None
     line = " ".join(held.values())
     entry = record.append_assistant(
@@ -2136,6 +2136,9 @@ def _stream(
     the ``delta`` events handed out, and the tool requests it was still writing are
     not recorded. A call that fails before anything was shown leaves no reply.
 
+    A ``naming`` event says which tool the reply asks for while it is still being
+    written, once per reply, for its first request (`_Naming`).
+
     While the turn holds its reply back (`_Turn.held`), its text is handed out only
     once it ended, not cut, and is to be shown (`_shown_after_yes`): then it is
     recorded as any reply, and the hold is released (`_release`) before any of its
@@ -2168,6 +2171,7 @@ def _stream(
         thread_id=turn.thread_id,
     )
     turn.running.attach(stream)
+    naming = _Naming(turn, request, own)
     shown: list[str] = []  # the visible text handed to the surface so far
     said = False  # the reply has written visible text, handed out or held back
     thought, asked, over_budget = 0, False, False
@@ -2184,6 +2188,8 @@ def _stream(
                         yield Event("delta", text=SHOWN_SEPARATOR)
                     shown.append(chunk.content)
                     yield Event("delta", text=chunk.content)
+            if named := naming.read(chunk):
+                yield named
             asked = asked or bool(chunk.tool_calls)
             thought += len(chunk.thinking)
             if (
@@ -2311,6 +2317,73 @@ def _stream(
         yield Event("delta", text=text)
     yield Event("model_call", data=call)
     return _Reply(text, entry.payload["requests"], result.stop_reason, cut_by)
+
+
+# The value of `what` in the text of a request's arguments, as far as it is written: a
+# quote inside a value is escaped, so the first unescaped one ends it.
+_WHAT = re.compile(r'"what"\s*:\s*("(?:[^"\\]|\\.)*")')
+
+
+class _Naming:
+    """Reads the first request of one reply while the model writes it, for the
+    ``naming`` event: the tool's name as the model wrote it and, for a tool of the menu
+    whose first argument is called `what`, that value, as soon as it is complete.
+
+    There is no event in a turn that wraps up (nothing it asks for runs), for a name
+    that is not on the menu, and, in a reply that is held back (`_Turn.held`), for a
+    tool the turn has already asked for: such a reply may only repeat a step, and then
+    nobody sees it (`_shown_after_yes`)."""
+
+    def __init__(
+        self, turn: _Turn, request: builder.Request, own: list[record.Entry]
+    ) -> None:
+        # the first argument of each tool an event may name
+        self._first: dict[str, str | None] = {}
+        self._name = ""
+        self._arguments = ""
+        self._over = turn.wrap_reason is not None
+        for entry in request.tools or []:
+            tool = entry["function"]
+            arguments = tool["parameters"].get("properties") or {}
+            self._first[tool["name"]] = next(iter(arguments), None)
+        if turn.held is not None:
+            for name in _asked_for(own):
+                self._first.pop(name, None)
+
+    def read(self, chunk: gateway.Chunk) -> Event | None:
+        """The event, once `chunk` makes it known."""
+        if self._over or not (chunk.calling or chunk.arguments):
+            return None
+        if chunk.calling and self._name:
+            self._over = True  # the next request begins: the first has no `what`
+            return None
+        self._name = self._name or chunk.calling
+        if self._name not in self._first:
+            self._over = True
+            return None
+        what = None
+        if self._first[self._name] == "what":
+            self._arguments += chunk.arguments
+            written = _WHAT.search(self._arguments)
+            if written is None:
+                return None
+            try:
+                what = json.loads(written[1])
+            except ValueError:  # no JSON: the request is dropped when it ends
+                self._over = True
+                return None
+        self._over = True
+        return Event("naming", text=self._name, data={"what": what})
+
+
+def _asked_for(own: list[record.Entry]) -> set[str]:
+    """The tools the turn's entries `own` ask for, by the names the model wrote."""
+    return {
+        builder.as_said(request)[0]
+        for entry in own
+        if entry.kind == "assistant"
+        for request in entry.payload["requests"]
+    }
 
 
 # The kind of job each tool that makes one starts (`_prompt_line`).
@@ -2597,7 +2670,9 @@ def _run_tool(
     (`_Turn.coded`), and the job it started (its ``job``) is handed out
     as a ``job`` event after its ``tool_result``. A request the user said yes to
     (`approved`) that ran keeps its fact line (`CONFIRMED`): the line its result
-    carries (an app's change), else one made from its question (`_fact_line`).
+    carries (an app's change), else one made from its question (`_fact_line`). Its
+    ``tool_result`` carries that line, to be spoken (``spoken``), unless the result
+    brings its own sentence, or its silence, for the turn to end with (``reply``).
 
     A result that showed a list or an item (``data["shown"]``) is kept as a snapshot
     with the turn (`snapshot.record`) and handed out as a ``show`` event; one that
@@ -2687,14 +2762,19 @@ def _run_tool(
     reply = data.get("reply")
     if isinstance(reply, str) and not result.failed:
         turn.coded = reply
+    receipt = None
     if approved and not result.failed:
         line = answer
         if not isinstance(line, str):
             line = _fact_line(_kept_decision(request, turn.entries()))
         turn.note(CONFIRMED, {"request_id": request["id"], "line": line})
+        if not isinstance(reply, str):
+            receipt = line
     if not result.failed and honesty.writes(request["name"]):
         turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
-    yield _tool_result(request, result, ms, ok=not result.failed, trusted=trusted)
+    yield _tool_result(
+        request, result, ms, ok=not result.failed, trusted=trusted, spoken=receipt
+    )
     if not result.failed:
         if data.get("job") is not None:
             yield Event("job", data={"job": data["job"]})
@@ -2770,10 +2850,17 @@ def _tool_call(request: dict) -> Event:
 
 
 def _tool_result(
-    request: dict, text: str, ms: int | None, *, ok: bool, trusted: bool
+    request: dict,
+    text: str,
+    ms: int | None,
+    *,
+    ok: bool,
+    trusted: bool,
+    spoken: str | None = None,
 ) -> Event:
     """`ok`: the tool ran and did not fail. `untrusted`: the result is not trusted
-    (see `between_turns.trusted`)."""
+    (see `between_turns.trusted`). `spoken`: the fact line of a change the person said
+    yes to, now that it is made."""
     return Event(
         "tool_result",
         text=request["name"],
@@ -2783,6 +2870,7 @@ def _tool_result(
             "ms": ms,
             "ok": ok,
             "untrusted": not trusted,
+            **({"spoken": spoken} if spoken is not None else {}),
         },
     )
 
@@ -3169,7 +3257,8 @@ def _end(
     set off only when that answer has text: the answer, not the transcript. A turn
     that ends while the reply after a yes is held back (`_Turn.held`) ends on its
     changes (`_confirm`), before the sentence: ``done`` carries their fact lines as one
-    sentence to be spoken (``done.data["spoken"]``)."""
+    sentence (``done.data["spoken"]``), each of which was handed out to be spoken with
+    its change's ``tool_result`` (`_run_tool`)."""
     spoken = _confirm(turn) if turn.held is not None else None
     answer = "".join(turn.answer)
     written = sentence is not None

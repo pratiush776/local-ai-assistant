@@ -202,6 +202,22 @@ def calling(calls: list[dict]) -> bytes:
     return sent
 
 
+def naming(name: str, *arguments: str) -> bytes:
+    """The start of a tool call, or all of it: its name with the first of `arguments`,
+    then each other piece of their JSON text by itself."""
+    function = {"name": name, "arguments": arguments[0] if arguments else ""}
+    opening = {"index": 0, "id": "call-0", "type": "function", "function": function}
+    return _choice({"tool_calls": [opening]}) + more(*arguments[1:])
+
+
+def more(*arguments: str) -> bytes:
+    """The next pieces of the arguments of the call that is being written."""
+    return b"".join(
+        _choice({"tool_calls": [{"index": 0, "function": {"arguments": piece}}]})
+        for piece in arguments
+    )
+
+
 def final(
     *,
     done_reason: str = "stop",

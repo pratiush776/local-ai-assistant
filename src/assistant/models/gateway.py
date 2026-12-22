@@ -869,7 +869,8 @@ def _generate(call: _Call) -> Iterator[Chunk]:
                 visible = strip.feed(piece.content) if piece.content else ""
                 if visible and record.first_content_ms is None:
                     record.first_content_ms = _ms(time.perf_counter() - sent)
-                if visible or piece.thinking or piece.calling or piece.tool_calls:
+                calls = piece.calling or piece.arguments or piece.tool_calls
+                if visible or piece.thinking or calls:
                     content.append(visible)
                     thinking.append(piece.thinking)
                     tool_calls.extend(piece.tool_calls or [])
@@ -1404,3 +1405,11 @@ def bring_back() -> None:
 def away() -> bool:
     """Whether the models are put away (`put_away`)."""
     return _away
+
+
+def answering() -> bool:
+    """Whether the chat's server answers by now: false while it still starts. A server
+    this process does not run is taken to answer. Asks nobody and starts nothing."""
+    if _transport is not None or os.environ.get(SERVER_URL_ENV):
+        return True
+    return server.chat.answers()

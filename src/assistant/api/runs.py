@@ -32,7 +32,8 @@ keeper's wait for the running turns sees every turn that started.
 
 A spoken message (`Runs.start` with ``speak``) or a voiced decision (`Runs.answer`
 with a fresh client ID) gets a `speech.Speech` while speaking is available. It
-hears each message as it is published without changing the agent or its record.
+hears each message as it is published, and which tool the model has named, without
+changing the agent or its record.
 A stop or the next run in the chat cancels speech, which may still be playing
 after the turn has ended.
 
@@ -53,7 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from assistant import surface, volatile
-from assistant.agent import engine, reading, snapshot
+from assistant.agent import engine, reading, security, snapshot
 from assistant.api import labels, narration
 from assistant.api.meeting import Meeting
 from assistant.api.speech import Speech
@@ -119,15 +120,13 @@ def _messages(
     left out (the screen says how a turn ended in its own words), except one written at
     the turn, which names what only the backend knows (``"written"``: a model that can
     not see the message's pictures, and those that can): it is a ``delta`` with
-    ``"ending": true``. Code's line for a step that only changed the screen, sent
-    while the model is asked once more, is its ``early``; a spoken run's speech says it
-    at once, and not again in the ``delta`` of a turn that ends on it (`Speech.hear`). A
-    question ends the turn's stream: its ``decision``, then ``done`` with
+    ``"ending": true``. A tool the model has named while it still writes the request is
+    a ``naming`` with the sentence for that (`labels.naming`), none when there is no
+    such sentence. A question ends the turn's stream: its ``decision``, then ``done`` with
     ``needs_decision``. In the run of an `answer`, the answered request's events say
     what became of it: its ``tool_call`` is shown for a yes only (the change being
-    made), and its ``tool_result`` becomes its ``outcome``. A ``done`` of a turn that ended on the changes made on a yes, with
-    nothing more after them, carries their fact lines as a sentence to be spoken
-    (``spoken``), which the page does not draw."""
+    made), and its ``tool_result`` becomes its ``outcome``, which carries the fact line
+    of a change that was made, to be spoken (``spoken``); the page does not draw it."""
     answered = answer is not None and event.data.get("request_id") == answer.request_id
     if event.kind == "delta":
         if event.data.get("ending"):
@@ -135,8 +134,9 @@ def _messages(
                 return [("delta", {"text": event.text, "ending": True})]
             return []  # the screen says how a turn ended in its own words
         return [("delta", {"text": event.text})]
-    if event.kind == "early":
-        return [("early", {"text": event.text})]
+    if event.kind == "naming":
+        label = labels.naming(event.text, event.data["what"])
+        return [("naming", {"label": label})] if label is not None else []
     if event.kind == "tool_call":
         args = event.data.get("args")
         asked[event.data["request_id"]] = args
@@ -148,8 +148,13 @@ def _messages(
     if event.kind == "tool_result":
         ok = event.data["ok"]
         if answered:
-            outcome = ("done" if ok else "failed") if answer.yes else "declined"
-            return [("outcome", {"request_id": answer.request_id, "outcome": outcome})]
+            outcome = {
+                "request_id": answer.request_id,
+                "outcome": ("done" if ok else "failed") if answer.yes else "declined",
+            }
+            if "spoken" in event.data:
+                outcome["spoken"] = event.data["spoken"]
+            return [("outcome", outcome)]
         args = asked.get(event.data["request_id"])
         return [
             (
@@ -168,10 +173,7 @@ def _messages(
     if event.kind == "citations":
         return [("sources", {"sources": event.data["sources"]})]
     if event.kind == "done":
-        done = {"stopped": event.data.get("stopped")}
-        if "spoken" in event.data:  # for a voice: the fact lines of the changes made
-            done["spoken"] = event.data["spoken"]
-        return [("done", done)]
+        return [("done", {"stopped": event.data.get("stopped")})]
     if event.kind == "approval_request":
         return [
             ("decision", event.data["decision"]),
@@ -666,6 +668,8 @@ class Runs:
                     self._publish(run, *message)
                     if message[0] == "changed":
                         self.on_change()
+                if run.speech is not None:
+                    self._say_what_starts(run, event)
         except Exception:
             if run.ended:
                 log.exception("the loop failed after the answer in %s", run.thread_id)
@@ -698,6 +702,22 @@ class Runs:
         message_id = run.publish(event, data)
         if run.speech is not None:
             run.speech.hear(event, data, message_id)
+
+    @staticmethod
+    def _say_what_starts(run: Run, event: Event) -> None:
+        """Tell the run's speech of the tool the model has named, so it can say what
+        Splash does now, also where the screen gets no message for it; and of a web
+        look-up as it begins after the yes it waited for."""
+        if event.kind == "naming":
+            run.speech.named(event.text, event.data["what"])
+        elif (
+            event.kind == "tool_call"
+            and event.text in security.WEB
+            and run.answer is not None
+            and event.data["request_id"] == run.answer.request_id
+            and run.answer.yes
+        ):
+            run.speech.named("web", None)
 
     def _replied(self, thread_id: str, *, otherwise: bool) -> bool:
         """True when the chat holds a reply with text (`record.messages`); `otherwise`

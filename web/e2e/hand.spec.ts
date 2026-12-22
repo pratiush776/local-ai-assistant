@@ -27,7 +27,7 @@ async function openApp(page: Page, name: string) {
 
 /**
  * Sends `text` from the keyboard, so no press lands outside the island, and waits for the
- * answer and for the turn to end: a step's line is drawn while the turn still runs, and a
+ * answer and for the turn to end: the answer is drawn while the turn still runs, and a
  * tick made then is refused as busy.
  */
 async function say(page: Page, text: string, answer: string | RegExp) {
@@ -45,6 +45,7 @@ const tick = (page: Page, text: string) =>
 async function askingChat(page: Page): Promise<string> {
   const id = await openNewChat(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-grown', '')
   await say(page, 'Please delete reminder 2', "This can't be undone.")
   return id
 }
@@ -90,22 +91,6 @@ test('a tick refused says why in the island, once, and the row is not ticked: a 
     await expect(page.getByText(words)).toHaveCount(1)
     await expect(tick(page, 'Submit the receipt')).toBeVisible()
   }
-})
-
-test("a tick made while a list's line stands as the answer, the turn still running, is made once that turn ends", async ({ page }) => {
-  await openNewChat(page)
-  await page.getByLabel('Message Splash').focus()
-  await page.keyboard.type('What are my reminders today?')
-  await page.keyboard.press('Enter')
-  await expect(page.locator('main').getByText('You have 3 reminders today.')).toBeVisible()
-  // The line stands while the model is asked once more: the turn still runs.
-  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
-  await tick(page, 'Call the dentist').click()
-  await expect(page.locator('main').getByText('You marked "Call the dentist" done.', { exact: true })).toBeVisible()
-  // Done, it leaves Today.
-  await expect(tick(page, 'Call the dentist')).toHaveCount(0)
-  await expect(tick(page, 'Submit the receipt')).toBeVisible()
-  await expect(page.getByText('Splash is busy. Try again in a moment.')).toHaveCount(0)
 })
 
 test('a row a question waits on in another chat is locked, with its line and a way to that chat', async ({ page }) => {

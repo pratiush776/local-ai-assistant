@@ -166,7 +166,7 @@ class Speaker:
         self._raw = ""  # answer text as fed, before speech-shaping
         self._released = 0  # sentences already queued, so feed only adds the new ones
         self._opened = False  # something was released: no opening clause from here on
-        self._clause = False  # the turn's first item is its opening clause
+        self._clause: str | None = None  # the opening clause, until it is spoken
         self._queue: deque[str] = deque()
         self._ended = False
         self._cancelled = False
@@ -232,8 +232,10 @@ class Speaker:
                     # the opening clause is a segment of its own; the rest opens the next
                     rest = self._raw[cut:].lstrip()
                     self._raw = self._raw[:cut]
-                    self._clause = True
+                    queued = len(self._queue)
                     self._new_segment()
+                    if len(self._queue) > queued:
+                        self._clause = self._queue[-1]
                     self._raw = rest
             # Release every complete sentence but the last: its boundary may still be
             # ambiguous (an abbreviation, a decimal, a tag) until more text arrives.
@@ -267,6 +269,12 @@ class Speaker:
         with _live_lock:
             _live.discard(self)
 
+    def _idle(self) -> float | None:
+        """Under the lock, when there is nothing to speak yet: how long to wait for it at
+        most, in seconds; None for as long as it takes. An adapter with something to say
+        into a silence queues it here, or returns when it is due."""
+        return None
+
     def _take(self) -> tuple[str, bool] | None:
         """Block for the next (sentence, is_last); None once cancelled, or ended and drained."""
         with self._cv:
@@ -278,7 +286,7 @@ class Speaker:
                     return sentence, (self._ended and not self._queue)
                 if self._ended:
                     return None
-                self._cv.wait()
+                self._cv.wait(self._idle())
 
     def chunks(self):
         """Yield an AudioChunk per piece. Silent (no yields) when TTS is unavailable."""
@@ -293,15 +301,14 @@ class Speaker:
             return
         import numpy as np
 
-        first = True
         while True:
             nxt = self._take()
             if nxt is None:
                 return
             sentence, is_last = nxt
-            # the opening clause, always the first item, ends without a sentence's pause
-            tail_s = OPENING_TAIL_S if first and self._clause else None
-            first = False
+            tail_s = None
+            if sentence == self._clause:  # it ends without a sentence's pause
+                tail_s, self._clause = OPENING_TAIL_S, None
             sr = tts.SAMPLE_RATE
             text = sentence
             cpu = self._config.voice == pocket.VOICE

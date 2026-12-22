@@ -785,11 +785,8 @@ export type TurnEvent =
   | { id: number; event: 'turn'; data: { thread_id: string; client_id: string } }
   /** A piece of the answer; `ending`: the sentence the turn ends with, written by the backend. */
   | { id: number; event: 'delta'; data: { text: string; ending?: boolean } }
-  /**
-   * Code's line for a step that only changed the screen: drawn as the answer at once,
-   * while the turn decides whether there is more; the next text takes its place.
-   */
-  | { id: number; event: 'early'; data: { text: string } }
+  /** The assistant is writing a request: `label` is the sentence to show until its step begins. */
+  | { id: number; event: 'naming'; data: { label: string } }
   /** A step began (or, after a yes, the change): `label` is the sentence to show while it runs. */
   | { id: number; event: 'tool_call'; data: { name: string; label: string } }
   /** That step ended: `line` is what it leaves in the turn's steps. */

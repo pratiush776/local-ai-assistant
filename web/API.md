@@ -417,14 +417,14 @@ kind) and `data` (JSON):
 |---|---|---|
 | `turn` | First, at once: the backend has the message. | `{"thread_id", "client_id"}` |
 | `delta` | A piece of the answer arrived. | `{"text"}`. Glued together, the deltas between two questions are one text part of the turn. The one exception is `{"text", "ending": true}`: the sentence a turn ends with when it says something only the backend knows (`unsupported`, below); it is not part of the turn's text parts. |
-| `early` | A step that only changed the screen (a list shown, an app opened, back, close, a tab) just ended, and its line is the answer unless the assistant goes on or has more to say: right after the step's `tool_result` and `show`, while the model is asked once more. No step sends one at present: the assistant answers after a screen step in its own words. | `{"text"}`: the line, written by the backend ("Here are your 6 unread emails.", "Opened Knowledge."). The screen draws it at once as the answer and ends the step's working line; the turn still runs. A message, or a change made by hand, made while this line stands as the answer is held by the page until the turn ends, then sent. It is not part of the turn's text parts and is never read back. What follows decides: the next `delta` with text takes its place (the same line when the turn ends on it; the assistant's own words when it has more to say; set off from an earlier text part by a `delta` of `"\n\n"` first, which does not replace it); another step's `tool_call` leaves it standing above that step's working line, and that step's own `early` takes its place; at `done` an `early` not replaced by text is gone, as the chat reads back. A spoken turn says it at once (its first `audio` piece carries this message's id: "The speech stream"), and not again in the `delta` that ends on it; the assistant's own words that take its place are said after it. |
+| `naming` | The assistant is writing a request: its tool is known, the rest of it is still to come. At most once in each of its replies, for the first request, and before that request's `tool_call`. None for a change, which asks first, but for the two that take a while to write (a draft, a picture's description). | `{"label"}`: the plain sentence to show until the `tool_call`'s own takes its place, written by the backend from the tool alone: "Checking your calendar…", "Looking on the web…", "Writing a draft…", "Describing your picture…". |
 | `tool_call` | The assistant started a step (a look-up, or a change it makes without asking), or (after a yes) making the change. | `{"name", "label"}`. `label` is the plain sentence to show while it runs, written by the backend from the tool and its arguments, never by the model: "Searching the web: tide times…", "Opening email 4…", "Adding the reminder \"buy milk\"…"; a tool whose arguments name nothing keeps its plain sentence ("Checking your calendar…"). |
 | `tool_result` | That step ended. | `{"name", "ok", "line"}`: a Step. `line` is what the step leaves in the turn's trail, written the same way: "Searched the web: tide times", "Opened email 4"; when `ok` is false, in the tool's own words, never the error's: "tides.example.com: could not be read". |
 | `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
 | `job` | One event per job after a successful `outcome`. A combined picture and animation request emits two events in order. | a Job (see "Making a picture", "Making a video") |
 | `show` | A tool made a list, opened an item, or closed the island, for the person. Right after its `tool_result`, before the reply. | a Show, or `{"app": null, "open": null}` for the island closed (see "The island's apps") |
 | `changed` | After the `outcome` of an approved change. | `{"refs": [Ref]}` |
-| `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}` |
+| `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}`, and `"spoken"` with a change that was made: what became of it, in a sentence for the voice ("Reminder added: buy milk, Thursday, May 16."). The screen shows the receipt instead. |
 | `sources` | What the turn read for its answer: once, right before `done`, on every ending of a turn that read anything. | `{"sources": [Source]}`: everything it read, once each, the ones the text cites first (see below) |
 | `done` | The turn ended. Always last; the stream then closes. | `{"stopped": null \| "<code>"}` |
 
@@ -1942,15 +1942,29 @@ stays out of the record.
 | `audio_ms` | The piece's length. |
 | `synth_ms` | The time it took to make: an item's first piece from the item being taken up, a later one from the piece before it. |
 | `since_start_ms` | From the turn's start (a preview: from the request) to the piece being ready. |
-| `event_id` | Only on the first piece of the words a message of the turn's event stream started: that message's `id`. Those messages are each `early` line, and the first `delta` with text of the turn and after each `tool_call` (not one that repeats the `early` line before it). A turn's speech only. |
+| `event_id` | Only on the first piece of the words a message of the turn's event stream started: that message's `id`. Those messages are the first `delta` with text of the turn and after each `naming` and `tool_call`. The backend's own lines (below) are no message's words and carry none. A turn's speech only. |
 
-A spoken turn's response starts on one beat: the page holds a `show` that an `early` follows
-and that `early` (or, with no screen change, the turn's first text) until the piece with
-that message's `event_id` starts playing, then changes the island, draws the line and lets
-the sound start together; it waits at most 1.2 s for that piece, and not at all once the
-speech stream has ended or could not be opened. A typed turn draws a `show` and the `early`
-after it together. A step's working line, its trail, a question and a `show` no `early`
-follows are drawn as they come.
+A spoken turn's words start on one beat with their sound: the page holds the turn's first
+text, and its first after a step was named or began, until the piece with that message's
+`event_id` starts playing. It waits at most 1.2 s for that piece, and not at all once the
+speech stream has ended or could not be opened. A `naming`, a `tool_call` or a question
+gives out a text that is held: those words led there and are not the answer. Everything
+else is drawn as it comes, a `show` too.
+
+The voice also says what the backend knows before the assistant has written it, so it is
+not silent while Splash works. These are the backend's own short lines, and are no part of
+the turn's text:
+
+- When the assistant names a tool, the words it wrote before that are spoken at once. If it
+  wrote none, the backend says a line for that tool: "Let me check your calendar.", "Let me
+  look that up.", "Okay." for a change. The first line of a turn comes at once. Once
+  anything was said, a line waits until the voice has been silent for three seconds; it is
+  dropped when other words come first, and a newer line takes its place.
+- A turn that has said nothing and named no tool for three seconds says "Let me think.", or
+  "One moment, I'm just waking up." while the model is still starting.
+- A change made after a yes is confirmed with its `outcome` (`spoken`).
+
+No line is said twice in a turn, nor after a `decision`, `done` or a stop.
 
 Playback uses the audio clock. Fast packets start immediately. When synthesis
 approaches real time, the player can hold up to 160 ms before the first sound

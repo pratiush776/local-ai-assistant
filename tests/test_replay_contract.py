@@ -160,7 +160,8 @@ def test_an_approved_write_is_asked_then_executed(model_server, db, ran):
 
     result = driver_for(db).send(THREAD, "remind me to call Dana tomorrow", "approve")
 
-    assert kinds(result)[:5] == [
+    assert kinds(result)[:6] == [
+        "naming",
         "model_call",
         "approval_request",
         "approval_decision",

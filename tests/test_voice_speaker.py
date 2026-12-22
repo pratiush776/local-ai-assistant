@@ -681,6 +681,19 @@ def test_a_sentence_released_by_a_flush_first_caps_nothing(tails):
     assert tails == [("Let me check that.", None), (LONG, None)]
 
 
+def test_the_opening_clause_is_capped_after_an_item_an_adapter_queued(tails):
+    sp = voice.Speaker()
+    sp._queue.append("Let me look.")
+    sp.feed(LONG)
+    sp.end()
+    list(sp.chunks())
+    assert tails == [
+        ("Let me look.", None),
+        (CLAUSE, voice.speaker.OPENING_TAIL_S),
+        ("and they hold hands.", None),
+    ]
+
+
 def test_the_tag_of_a_source_is_never_read_aloud():
     said = voice.clean_for_speech(
         "The lease ends January 31 [S2]. Notice is due first [S1, S3][S4], by mail "

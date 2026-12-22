@@ -24,6 +24,8 @@ import test_snapshot
 from fake_model_server import (
     Stalled,
     final,
+    more,
+    naming,
     overflow,
     piece,
     reply,
@@ -129,13 +131,16 @@ def confirmed_alone(events, db, *questions):
     """After yeses that ended the turn on the changes, the receipt alone: the person is
     shown no text after it, while the model reads the fact lines of the changes asked
     by `questions` (the ``approval_request`` events) as the turn's reply, which
-    ``done`` also carries to be spoken. Returns the fact lines."""
+    ``done`` also carries, and the ``tool_result`` of each change made in `events` has
+    its own to be spoken. Returns the fact lines."""
     ending = done(events)
     line = " ".join(engine._fact_line(q.data["decision"]) for q in questions)
     replies = [e.payload["text"] for e in entries(db) if e.kind == "assistant"]
     assert (ending.data["spoken"], replies[-1]) == (line, line)
     assert said(events) == ending.text == ""
     assert "stopped" not in ending.data
+    receipts = [e.data["spoken"] for e in events if "spoken" in e.data and e != ending]
+    assert receipts and line.endswith(" ".join(receipts))
     return line
 
 
@@ -420,7 +425,7 @@ def test_approving_the_first_of_two_requests_runs_both_in_order(model_server, db
 
     paused = turn(db, "remind me to call Dana tomorrow and list my reminders")
 
-    assert kinds(paused) == ["model_call", "approval_request"]
+    assert kinds(paused) == ["naming", "model_call", "approval_request"]
     request = paused[-1]
     assert request.text == "add_reminder"
     assert request.data["args"] == {"text": "call Dana", "date": "2024-05-16"}
@@ -561,6 +566,166 @@ def test_a_paused_turn_completes_from_the_record_alone(model_server, db, ran):
 def test_resolving_something_that_is_not_waiting_is_refused(db):
     with pytest.raises(engine.ApprovalError):
         engine.resolve_approval(THREAD, "nope:1", True, db_path=db)
+
+
+# ---------- the tool a reply asks for is told while it is written ----------
+
+
+def named(events):
+    return [(e.text, e.data["what"]) for e in events if e.kind == "naming"]
+
+
+def test_a_tool_is_named_before_its_arguments_are_written(model_server, db, ran):
+    writing = Stalled(
+        before=naming("write_email", '{"to": "'),
+        after=more('Dana", "subject": "Lunch", "body": "Noon?"}') + final(),
+    )
+    model_server.script(writing, reply("Done."))
+    running = engine.run_turn(THREAD, "write to Dana", surface="gui", db_path=db)
+
+    first = next(running)
+
+    assert (first.kind, first.text, first.data) == (
+        "naming",
+        "write_email",
+        {"what": None},
+    )
+    assert not writing.stalled.is_set()  # nothing after its first piece was read
+    writing.finish()
+    assert named(running) == []  # once per reply
+
+
+def test_a_tool_with_a_what_is_named_once_that_is_written(model_server, db, ran):
+    writing = Stalled(
+        before=naming("find", '{"what', '": "remin', 'ders", "words": "'),
+        after=more('milk"}') + final(),
+    )
+    model_server.script(writing, reply("There it is."))
+    running = engine.run_turn(THREAD, "the milk one?", surface="gui", db_path=db)
+
+    first = next(running)
+
+    assert (first.kind, first.text, first.data) == (
+        "naming",
+        "find",
+        {"what": "reminders"},
+    )
+    assert not writing.stalled.is_set()  # its words are still being written
+    writing.finish()
+    rest = list(running)
+    assert named(rest) == []
+    assert kinds(rest)[:2] == ["model_call", "tool_call"]
+
+
+@pytest.mark.parametrize(
+    "arguments, what",
+    [
+        ({"what": "email 2"}, "email 2"),
+        ({"what": 'the "big" one\\'}, 'the "big" one\\'),
+        ({"words": 'say "what": "mail"', "what": "clock"}, "clock"),
+    ],
+)
+def test_the_what_is_read_as_the_model_wrote_it(model_server, db, ran, arguments, what):
+    model_server.script(
+        final(tool_calls=[tool_call("open", arguments)]), reply("It is open.")
+    )
+    assert named(turn(db, "open it")) == [("open", what)]
+
+
+def test_a_reply_names_its_first_request_and_each_reply_its_own(model_server, db, ran):
+    model_server.script(
+        piece("Let me see. ")
+        + final(
+            tool_calls=[
+                tool_call("find", {"what": "events"}),
+                tool_call("web", {"search": "tides"}),
+            ]
+        ),
+        final(tool_calls=[tool_call("web", {"search": "ferry"})]),
+        reply("Two things."),
+    )
+
+    events = turn(db, "my events and the tides")
+
+    assert named(events) == [("find", "events"), ("web", None)]
+    assert kinds(events)[:3] == ["delta", "naming", "model_call"]
+
+
+def test_a_request_without_its_what_or_off_the_menu_is_not_named(model_server, db, ran):
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("find", {"words": "milk"}),
+                tool_call("find", {"what": "events"}),
+            ]
+        ),
+        final(tool_calls=[tool_call("teleport", {"what": "home"})]),
+        reply("I can not do that."),
+    )
+    assert named(turn(db, "take me home")) == []
+
+
+def test_a_turn_that_wraps_up_names_no_tool(model_server, db, ran):
+    model_server.script(
+        final(tool_calls=[tool_call("web", {"search": "tides"})]),
+        final(tool_calls=[tool_call("web", {"search": "ferry"})]),
+    )
+
+    events = turn(db, "look up a lot", max_steps=1)
+
+    assert len(model_server.chats) == 2
+    assert named(events) == [("web", None)]
+
+
+def test_after_a_yes_a_repeat_is_not_named_and_another_tool_is(model_server, db, ran):
+    add = {"text": "call Dana", "date": "2024-05-16"}
+    ask = final(tool_calls=[tool_call("add_reminder", add)])
+    model_server.script(ask, ask)
+    paused = turn(db, "remind me to call Dana tomorrow")
+    assert named(paused) == [("add_reminder", None)]
+
+    repeated = approve(db, paused)
+
+    assert named(repeated) == []
+    confirmed_alone(repeated, db, paused[-1])
+
+    model_server.script(
+        final(tool_calls=[tool_call("add_reminder", {**add, "text": "buy milk"})]),
+        final(tool_calls=[tool_call("find", {"what": "reminders"})]),
+        reply("You have two reminders."),
+    )
+    going_on = approve(db, turn(db, "and to buy milk, then list them"))
+
+    assert named(going_on) == [("find", "reminders")]
+    assert said(going_on) == "You have two reminders."
+
+
+def test_naming_a_tool_changes_nothing_the_record_or_the_model_holds(
+    model_server, db, ran, tmp_path, monkeypatch
+):
+    def replies():
+        return (
+            piece("Let me look.")
+            + final(tool_calls=[tool_call("find", {"what": "events"})]),
+            reply("Nothing is on."),
+        )
+
+    model_server.script(*replies())
+    with_it = turn(db, "what is on?")
+    kept = [(e.kind, e.payload["text"]) for e in entries(db) if "text" in e.payload]
+    sent = [chat.json["messages"] for chat in model_server.chats]
+
+    monkeypatch.setattr(engine._Naming, "read", lambda self, chunk: None)
+    other = tmp_path / "other.db"
+    model_server.script(*replies())
+    without = turn(other, "what is on?")
+
+    assert [e.kind for e in with_it if e.kind != "naming"] == kinds(without)
+    assert said(with_it) == said(without)
+    assert kept == [
+        (e.kind, e.payload["text"]) for e in entries(other) if "text" in e.payload
+    ]
+    assert sent == [chat.json["messages"] for chat in model_server.chats[len(sent) :]]
 
 
 # ---------- after a yes, the turn goes on ----------

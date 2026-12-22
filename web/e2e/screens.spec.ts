@@ -95,6 +95,7 @@ test('screenshots: Splash island’s apps, the switch pill, Splash at rest and T
   const reminders = async () => {
     await openNewChat(page)
     await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
+    await grown(page)
     await say(page, 'Please delete reminder 2', "This can't be undone.")
   }
   const calendar = async () => {

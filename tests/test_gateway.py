@@ -133,6 +133,20 @@ def test_the_model_that_answers_starts_without_the_one_that_searches(
     assert started == ["searches", "answers"]
 
 
+def test_whether_the_model_answers_yet_is_told_without_asking_it(
+    monkeypatch, model_server
+):
+    assert gateway.answering()  # a server somebody else runs is there
+    gateway.use_transport(None)
+    monkeypatch.setenv(gateway.SERVER_URL_ENV, "http://127.0.0.1:1")
+    assert gateway.answering()
+    monkeypatch.delenv(gateway.SERVER_URL_ENV)
+    for answers in (False, True):
+        monkeypatch.setattr(server.chat, "answers", lambda answers=answers: answers)
+        assert gateway.answering() is answers
+    assert model_server.requests == []
+
+
 def test_a_start_that_fails_is_told_only_to_who_asked_for_it():
     # The conftest transport refuses every connection, like a stopped model server.
     gateway._warm_quietly()
@@ -1158,9 +1172,11 @@ def test_a_reply_that_is_only_a_stray_tag_has_no_visible_content(
     chunks = list(stream)
 
     # what is being called is known seconds before the whole call is written
-    assert [(c.content, c.calling, c.tool_calls) for c in chunks] == [
-        ("", "list_events", None),
-        ("", "", [call]),
+    written = '"date": "2024-05-15"}'
+    assert [(c.content, c.calling, c.arguments, c.tool_calls) for c in chunks] == [
+        ("", "list_events", "{", None),
+        ("", "", written, None),
+        ("", "", "", [call]),
     ]
     assert stream.result.message == {
         "role": "assistant",

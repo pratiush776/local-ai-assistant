@@ -1,0 +1,457 @@
+"""What the voice says by itself while Splash works, and when: the line for a tool the
+model named (`aloud`), the receipt of a change, and the silences before them (`Speech`).
+
+A spoken turn is played on a pretend clock with a pretend synthesizer: a script says when
+each message of the turn comes, and the reader's own waiting is what moves the clock on.
+No thread sleeps, no engine loads.
+"""
+
+import asyncio
+import json
+import re
+import threading
+from itertools import pairwise
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from assistant import voice
+from assistant.api import aloud, speech
+from assistant.models import gateway
+from assistant.tools import menu
+
+RATE = 1000
+SOUNDS = 1.0  # how long every item sounds
+CALENDAR = ("find", "events")
+FIRST, SECOND = aloud.LINES["find events"]
+RECEIPT = "Reminder added: cat food, 5 p.m."
+
+
+class Stage:
+    """The pretend clock of one turn, and its script: what comes, and when."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.script: list = []
+        self.answering = True
+        self.made: list[str] = []  # what the synthesizer was given
+        self.spoken: speech.Speech | None = None
+
+    def until(self, then: float | None) -> None:
+        """Let time pass up to `then`, or up to the script's next moment if that is
+        sooner; None waits for that moment, however long it takes."""
+        if self.script and (then is None or self.script[0][0] <= then):
+            at, told = self.script[0]
+            self.now = max(self.now, at)
+            while self.script and self.script[0][0] <= self.now:
+                told = self.script.pop(0)[1]
+                told(self.spoken)
+            return
+        assert then is not None, "the reader waits for something that never comes"
+        self.now = then
+
+    def play(self, *script, request="What is on today?", read_from=0.0):
+        """The turn told by `script` ((when, `told`) each), read from `read_from` on:
+        when each item begins to sound, its text and the id its piece carries."""
+        self.spoken = speech.Speech(self.now, voice.tts.DEFAULT_TTS, request=request)
+        self.spoken.speaker._cv = Waiting(self)
+        self.script = sorted(script, key=lambda entry: entry[0])
+        while self.now < read_from:
+            self.until(read_from)
+
+        async def read():
+            return [audio async for audio in self.spoken.read()]
+
+        heard, ends = [], 0.0
+        for audio in asyncio.run(read()):
+            begins = max(audio["since_start_ms"] / 1000, ends)
+            ends = begins + audio["audio_ms"] / 1000
+            heard.append((round(begins, 3), audio["text"], audio.get("event_id")))
+        return heard
+
+
+class Waiting(threading.Condition):
+    """The speaker's lock, whose waits take pretend time."""
+
+    def __init__(self, stage: Stage) -> None:
+        super().__init__()
+        self.stage = stage
+
+    def wait(self, timeout=None):
+        self.stage.until(None if timeout is None else self.stage.now + timeout)
+
+
+@pytest.fixture
+def stage(monkeypatch):
+    stage = Stage()
+
+    def synthesize(sentence, config, tail_s):
+        stage.made.append(sentence)
+        yield RATE, np.full(int(RATE * SOUNDS), 7, dtype="<i2")
+
+    monkeypatch.setattr(speech, "time", SimpleNamespace(monotonic=lambda: stage.now))
+    monkeypatch.setattr(voice.tts, "available", lambda: True)
+    monkeypatch.setattr(voice.tts, "_stream_one", synthesize)
+    monkeypatch.setattr(gateway, "answering", lambda: stage.answering)
+    monkeypatch.setattr(aloud, "_last", {})
+    monkeypatch.setattr(aloud, "random", SimpleNamespace(choice=lambda lines: lines[0]))
+    return stage
+
+
+def said(heard):
+    return [(at, text) for at, text, _ in heard]
+
+
+def named(at, tool, what=None):
+    return at, lambda spoken: spoken.named(tool, what)
+
+
+def message(at, event, data, message_id=9):
+    return at, lambda spoken: spoken.hear(event, data, message_id)
+
+
+def words(at, text, message_id=9):
+    return message(at, "delta", {"text": text}, message_id)
+
+
+def step(at, name="list_events"):
+    return message(at, "tool_call", {"name": name})
+
+
+def outcome(at, what="done", **receipt):
+    return message(at, "outcome", {"outcome": what, **receipt})
+
+
+def done(at, **data):
+    return message(at, "done", {"stopped": None, **data})
+
+
+# ---------- a tool is named ----------
+
+
+def test_the_first_line_of_a_turn_is_said_at_once(stage):
+    heard = stage.play(
+        named(1.3, *CALENDAR),
+        step(2),
+        words(4, "You have one event.", 7),
+        done(4.5),
+    )
+    # the answer's words carry their message's id, code's line none
+    assert heard == [(1.3, FIRST, None), (4.5, "You have one event.", 7)]
+
+
+def test_the_models_own_words_before_the_tool_are_the_line(stage):
+    heard = stage.play(
+        words(1, "I will have a look", 3),
+        named(1.5, *CALENDAR),
+        step(8),
+        words(12, "Nothing is on."),
+        done(12.1),
+    )
+    # said when the tool is named, though the sentence has no end yet
+    assert heard[0] == (1.5, "I will have a look", 3)
+    assert said(heard)[1:] == [(12.1, "Nothing is on.")]
+
+
+def test_words_nobody_hears_are_no_line(stage):
+    heard = stage.play(
+        words(1, "Done."),  # a claim, held back by `Narration`
+        named(1.5, *CALENDAR),
+        done(2),
+    )
+    assert said(heard) == [(1.5, FIRST), (2.5, "I couldn't verify that change.")]
+
+
+def test_a_later_line_waits_for_three_seconds_of_silence(stage):
+    heard = stage.play(
+        named(1, *CALENDAR),  # sounds from 1 to 2
+        step(1.5),
+        named(3, "web"),
+        step(4),
+        words(9, "It rains."),
+        done(9),
+    )
+    assert said(heard) == [
+        (1, FIRST),
+        (5, aloud.LINES["web"][0]),
+        (9, "It rains."),
+    ]
+
+
+def test_the_silence_begins_when_the_last_sound_has_been_played(stage):
+    heard = stage.play(
+        # three sentences, handed out at once: they sound from 1 to 4
+        words(1, "One here. Two here. Three here. "),
+        step(1.1),
+        named(2, *CALENDAR),
+        done(20),
+    )
+    assert said(heard)[-1] == (7, FIRST)
+
+
+def test_a_line_that_comes_after_a_long_silence_does_not_wait(stage):
+    heard = stage.play(
+        words(1, "I start with the mail. "), step(1.1), named(9, *CALENDAR), done(20)
+    )
+    assert said(heard) == [(1.1, "I start with the mail."), (9, FIRST)]
+
+
+def test_words_released_drop_the_line_that_waits(stage):
+    heard = stage.play(
+        named(1, *CALENDAR),
+        step(1.5),
+        named(3, "web"),
+        step(3.5),
+        words(4, "It rains. And"),
+        words(20, " more."),
+        done(20),
+    )
+    assert said(heard) == [(1, FIRST), (4, "It rains."), (20, "And more.")]
+
+
+def test_a_newer_line_takes_the_place_of_the_one_that_waits(stage):
+    heard = stage.play(
+        named(1, *CALENDAR),
+        step(1.5),
+        named(2.5, "web"),
+        step(3),
+        named(4, "find", "emails"),
+        done(20),
+    )
+    assert said(heard) == [(1, FIRST), (5, aloud.LINES["find emails"][0])]
+
+
+def test_a_line_is_said_at_most_once_in_a_turn(stage):
+    asked = [named(1 + 6 * n, *CALENDAR) for n in range(4)]
+    steps = [step(2 + 6 * n) for n in range(4)]
+    heard = stage.play(*asked, *steps, done(40))
+    assert said(heard) == [(1, FIRST), (7, SECOND)]
+
+
+def test_a_tool_without_a_line_is_silent(stage):
+    heard = stage.play(named(1, "open", "back"), step(1.1), done(10))
+    assert heard == []
+
+
+# ---------- no tool yet ----------
+
+
+def test_three_seconds_without_a_word_or_a_tool_are_filled_once(stage):
+    heard = stage.play(words(15, "Here it is."), done(15))
+    assert said(heard) == [(3, "Let me think."), (15, "Here it is.")]
+
+
+def test_after_that_a_line_waits_its_three_seconds(stage):
+    heard = stage.play(named(3.5, *CALENDAR), done(20))
+    assert said(heard) == [(3, "Let me think."), (7, FIRST)]
+
+
+def test_while_the_model_starts_the_voice_says_so(stage):
+    stage.answering = False
+    heard = stage.play(words(9, "Good morning."), done(9))
+    assert said(heard) == [(3, "One moment, I'm just waking up."), (9, "Good morning.")]
+
+
+def test_a_reader_that_comes_late_is_told_at_once(stage):
+    heard = stage.play(done(9), read_from=5)
+    assert said(heard) == [(5, "Let me think.")]
+
+
+# ---------- when nothing more is said ----------
+
+
+def test_no_line_after_the_turns_end(stage):
+    heard = stage.play(
+        named(1, *CALENDAR), step(1.5), named(2, "web"), done(2.5), named(2.6, "day")
+    )
+    assert said(heard) == [(1, FIRST)]
+
+
+def test_no_line_after_a_question(stage):
+    heard = stage.play(
+        named(1, "add_event"),
+        named(1.5, "web"),
+        message(2, "decision", {"title": "Add this event?"}),
+        named(2.5, "day"),
+        done(20, stopped="needs_decision"),
+    )
+    assert said(heard) == [(1, "Okay."), (20, "Add this event?")]
+
+
+@pytest.mark.parametrize("asked", [2, 4.5])
+def test_no_line_after_a_stop(stage, asked):
+    """Neither the one that waited for the silence at 5, nor one asked for later."""
+    stop = 4, lambda spoken: spoken.cancel()
+    heard = stage.play(named(1, *CALENDAR), step(1.5), stop, named(asked, "web"))
+    assert said(heard) == [(1, FIRST)]
+    stage.until(5)
+    assert not stage.spoken.speaker._queue
+
+
+def test_a_stop_before_the_first_words_leaves_silence(stage):
+    stop = 2, lambda spoken: spoken.cancel()
+    assert stage.play(stop, named(2.5, *CALENDAR)) == []
+    stage.until(2.5)
+    assert not stage.spoken.speaker._queue
+
+
+# ---------- code's lines are no part of the answer ----------
+
+
+def test_a_line_is_not_the_answers_first_sentence(stage):
+    stage.play(named(1, *CALENDAR), done(2))
+    narration = stage.spoken.speaker.narration
+    assert (narration.said, narration.last) == (0, "")
+
+
+def test_a_laugh_is_for_the_answer_not_for_the_line(stage):
+    stage.play(words(9, "A sentence."), done(9), request="Give a little chuckle")
+    assert stage.made == ["Let me think.", "<chuckle> A sentence."]
+
+
+# ---------- the receipt ----------
+
+
+def test_the_receipt_is_said_when_the_change_is_made_and_once(stage):
+    heard = stage.play(
+        step(0.1, "add_reminder"),
+        outcome(0.2, spoken="Reminder added: cat food, 17:00."),
+        done(4),
+        request="",
+    )
+    assert said(heard) == [(0.2, RECEIPT)]
+
+
+def test_a_reply_that_says_more_comes_after_the_receipt(stage):
+    heard = stage.play(
+        step(0.1, "add_reminder"),
+        outcome(0.2, spoken="Reminder added: cat food, 17:00."),
+        words(2, "Do you want one for the vet too?", 5),
+        done(2),
+        request="",
+    )
+    assert heard == [
+        (0.2, RECEIPT, None),
+        (2, "Do you want one for the vet too?", 5),
+    ]
+
+
+def test_after_a_receipt_a_dropped_claim_needs_no_word(stage):
+    heard = stage.play(
+        step(0.1, "add_reminder"),
+        outcome(0.2, spoken="Reminder added: cat food, 17:00."),
+        words(2, "Done."),
+        done(2),
+        request="",
+    )
+    assert said(heard) == [(0.2, RECEIPT)]
+
+
+def test_two_changes_in_a_row_are_each_confirmed_before_the_next_question(stage):
+    heard = stage.play(
+        step(0.1, "add_reminder"),
+        outcome(0.2, spoken="Reminder added: cat food, 17:00."),
+        message(0.3, "decision", {"title": "Add this event?"}),
+        done(0.3, stopped="needs_decision"),
+        request="",
+    )
+    assert said(heard) == [(0.2, RECEIPT), (1.2, "Add this event?")]
+
+
+@pytest.mark.parametrize(
+    "what, line",
+    [("failed", "I couldn't make that change."), ("declined", "I left it as it was.")],
+)
+def test_a_change_that_was_not_made_is_said_at_the_end(stage, what, line):
+    heard = stage.play(outcome(0.2, what), done(1), request="")
+    assert said(heard) == [(1, line)]
+
+
+def test_a_look_up_after_a_yes_says_its_answer_not_its_receipt(stage):
+    looked = "Searched: tide times."
+    heard = stage.play(
+        step(0.1, "web_search"),
+        named(0.1, "web"),
+        outcome(2, spoken=looked),
+        words(4, "High tide is at noon."),
+        done(4),
+        request="",
+    )
+    line = aloud.LINES["web"][0]
+    assert said(heard) == [(0.1, line), (4, "High tide is at noon.")]
+
+    stage.now = 0.0
+    silent = stage.play(
+        step(0.1, "web_search"),
+        named(0.1, "web"),
+        outcome(2, spoken=looked),
+        done(4),
+        request="",
+    )
+    assert said(silent)[-1] == (4, looked)  # nothing else was said of it
+
+
+# ---------- the table ----------
+
+
+def rows_of_the_menu():
+    """Every tool of the menu, with each value its `what` can name."""
+    tools = json.loads((Path(__file__).parent / "tool_menu.json").read_text())
+    for tool in (entry["function"] for entry in tools):
+        arguments = tool["parameters"]["properties"]
+        what = arguments.get("what")
+        if what is None:
+            yield tool["name"], None
+        elif "enum" in what:
+            yield from ((tool["name"], value) for value in what["enum"])
+        else:
+            told = what["description"].removeprefix("One of: ").split(".")[0]
+            yield from ((tool["name"], value) for value in told.split(", "))
+
+
+def test_every_tool_and_every_what_of_the_menu_has_its_row():
+    asked = list(rows_of_the_menu())
+    assert {tool for tool, _ in asked} == set(menu.BY_NAME)
+    assert len([what for _, what in asked if what]) == 6 + 7
+    for tool, what in asked:
+        assert aloud.row(tool, what) in aloud.LINES, (tool, what)
+        if what is not None:  # a row of its own, not the tool's
+            assert aloud.row(tool, what) == f"{tool} {what}"
+
+
+@pytest.mark.parametrize(
+    "tool, what, row",
+    [
+        ("open", "email 2", "open"),
+        ("open", "My Calendar", "open calendar"),
+        ("open", "Close", "open close"),
+        ("find", "pictures", "find"),
+        ("find", " Emails ", "find emails"),
+        ("teleport", None, None),
+    ],
+)
+def test_a_what_is_read_as_a_person_would_write_it(tool, what, row):
+    assert aloud.row(tool, what) == row
+
+
+def test_the_line_said_last_is_not_said_next(monkeypatch):
+    monkeypatch.setattr(aloud, "_last", {})
+    lines = [aloud.pick("change", ()) for _ in range(40)]
+    assert set(lines) == set(aloud.LINES["change"])
+    assert all(one != next for one, next in pairwise(lines))
+    # a row of one line has no other to take turns with
+    assert [aloud.pick("find drafts", ()) for _ in range(2)] == list(
+        aloud.LINES["find drafts"] * 2
+    )
+    assert aloud.pick("find drafts", aloud.LINES["find drafts"]) is None
+
+
+def test_no_event_or_message_is_called_early():
+    """`naming` is the one word for a step that is about to begin."""
+    root = Path(__file__).parents[1]
+    files = [root / "web" / "API.md", *(root / "src" / "assistant").rglob("*.py")]
+    files += (root / "web" / "src").rglob("*.ts*")
+    name = re.compile(r"""["'`]early["'`]|\bearly[:=]|\.early\b""")
+    assert [path for path in files if name.search(path.read_text("utf-8"))] == []

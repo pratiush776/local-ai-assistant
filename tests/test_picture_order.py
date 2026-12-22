@@ -55,6 +55,8 @@ def read_out(spoken: speech.Speech, seconds: float) -> None:
         chunks=lambda: iter([chunk]),
         taken_at=time.monotonic(),
         taken=1,
+        starts={},
+        sounds=lambda ready, seconds: None,
         cancel=lambda: None,
     )
     assert spoken.claim()

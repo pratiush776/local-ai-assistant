@@ -251,9 +251,11 @@ def test_silence_until_a_verified_receipt_then_no_duplicate():
     speech.hear("delta", {"text": "Done. I've added the reminder."}, 2)
     speech.hear("tool_call", {"name": "add_reminder"}, 3)
     assert not speech.speaker._queue
-    speech.hear("outcome", {"outcome": "done"}, 4)
-    speech.hear("done", {"spoken": "Reminder added: cat food, 17:00."}, 5)
-    speech.hear("done", {"spoken": "Reminder added: cat food, 17:00."}, 5)
+    receipt = "Reminder added: cat food, 17:00."
+    speech.hear("outcome", {"outcome": "done", "spoken": receipt}, 4)
+    assert list(speech.speaker._queue) == ["Reminder added: cat food, 5 p.m."]
+    speech.hear("done", {}, 5)
+    speech.hear("done", {}, 5)
     assert list(speech.speaker._queue) == ["Reminder added: cat food, 5 p.m."]
 
 
@@ -289,7 +291,6 @@ def test_a_failed_or_declined_change_never_speaks_a_success_receipt(
         [
             ("outcome", {"outcome": outcome}),
             delta(claim),
-            ("done", {"spoken": "Reminder added."}),
         ]
     )
     assert items == [expected]
@@ -298,8 +299,8 @@ def test_a_failed_or_declined_change_never_speaks_a_success_receipt(
 def test_cancelling_a_continuation_drops_an_unheard_outcome():
     assert not render(
         [
-            ("outcome", {"outcome": "done"}),
-            ("done", {"stopped": "cancelled", "spoken": "Added."}),
+            ("outcome", {"outcome": "done", "spoken": "Added."}),
+            ("done", {"stopped": "cancelled"}),
         ]
     )
 

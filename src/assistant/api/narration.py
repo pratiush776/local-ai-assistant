@@ -247,6 +247,7 @@ class Narration:
         self.outcome: str | None = None
         self.pending = ""
         self.receipt = ""
+        self.confirmed = False  # the receipt was said when the change was made
         self.tools: list[str] = []
 
     def segment(self, raw: str) -> str:
@@ -337,6 +338,12 @@ class Narration:
                 return sentence + " <chuckle>"
         return sentence
 
+    def confirm(self) -> list[str]:
+        """The receipt of the change just made, to be said now."""
+        line = voice.clean_for_speech(self.segment(self.receipt))
+        self.confirmed = bool(line)
+        return voice.sentences(line) if line else []
+
     def closing(self) -> list[str]:
         """Only a verified successful outcome can speak an affirmative receipt."""
         if self.pending:
@@ -345,10 +352,7 @@ class Narration:
             title = voice.clean_for_speech(self.segment(self.pending))
             return [title] if title else []
         if self.outcome == "done" and self.receipt:
-            line = voice.clean_for_speech(self.segment(self.receipt))
-            if not line or self.last.casefold() == line.casefold():
-                return []
-            return voice.sentences(line)
+            return [] if self.confirmed or self.said else self.confirm()
         # A one-line joke has no second sentence for the usual punchline cue.
         if (
             self.joke

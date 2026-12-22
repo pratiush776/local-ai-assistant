@@ -19,7 +19,6 @@ import { handsFree, idleFiller } from '../core/handsfree'
 import type { MicError, VoiceFinal } from '../core/capture'
 import { mergeDraft, needsReview, recentNames } from '../core/spokenInput'
 import { HandsFreeDock, ListeningStrip, TranscriptReview } from './SpokenInput'
-import { turnEnded } from '../core/held'
 import { Tray } from '../core/tray'
 import type { Attachment, PictureIntent } from '../core/types'
 import { featuresQuery, settingsQuery, useServices, useVoice, voiceQuery } from '../services'
@@ -71,13 +70,8 @@ interface Props {
   approvalPending?: boolean
   beforePrivate?: Ref<() => boolean>
   privateShortcuts?: boolean
-  /** A turn runs in this chat: the one button is Stop, and Enter does not send (but see `answered`). */
+  /** A turn runs in this chat: the one button is Stop, and Enter does not send. */
   running: boolean
-  /**
-   * The running turn stands on a step's line, drawn as its answer, while the model decides
-   * whether there is more: Enter sends the message once that turn ends.
-   */
-  answered?: boolean
   /** The chat is being saved to memory: the field and Send are off, and the line says so. */
   saving?: boolean
   /** The field's placeholder: "Or say what to change" while a question card waits. */
@@ -112,7 +106,6 @@ type Hold = 'idle' | 'opening' | 'listening' | 'working'
 export function Composer({
   running,
   setup = false,
-  answered = false,
   recentWords = '',
   approvalPending = false,
   transferMicTo,
@@ -410,26 +403,16 @@ export function Composer({
     }
   }
 
-  /**
-   * Sends what is typed, with the pictures in the tray once they are all uploaded. While the
-   * turn's answer already stands (`answered`), it goes once that turn ends; when the turn
-   * goes on past `TURN_ENDING_MS`, it returns to the field.
-   */
+  /** Sends what is typed, with the pictures in the tray once they are all uploaded. */
   async function send() {
     if (active || review || empty || saving || tooLong || sending) return
-    if (running && !answered) {
+    if (running) {
       setNotice(BUSY)
       return
     }
     if (waiting) return
     setDraft({ text: '', voiceInput: false })
     const { attachments, putBack, ...intent } = tray.take()
-    if (running && !(await turnEnded(() => runningNow.current))) {
-      setDraft(previous => mergeDraft(previous, draft))
-      putBack()
-      setNotice(BUSY)
-      return
-    }
     // A restored recording has no active microphone gesture to wake playback.
     if (draft.voiceInput && ability?.speak && settings?.spoken_replies !== 'never') {
       voice.preparePlayback(ability.sample_rate)

@@ -161,6 +161,13 @@ def test_a_call_is_named_at_once_and_comes_whole_at_the_end():
         "set_reminder",
         "list_events",
     ]
+    # each piece of the arguments as it is written, the second call's after the first's
+    assert [c.arguments for c in said[:-1] if c.arguments] == [
+        "{",
+        '"title":"Call',
+        ' the dentist"}',
+        "{}",
+    ]
     assert said[-2] == Chunk(
         tool_calls=[
             {

@@ -1,0 +1,84 @@
+"""What the voice says while Splash works, written by code: one short line for the tool
+the model has just named (`row`), or that it is thinking or still starting.
+
+Each row of `LINES` holds the lines for one kind of work, so that the same work is not
+always announced alike (`pick`).
+"""
+
+import random
+import threading
+from collections.abc import Collection
+
+from assistant.tools import screen
+
+THINKING = "thinking"  # no tool is named yet
+WAKING = "waking"  # the model does not answer yet: it is still starting
+_CHANGE = "change"
+
+# By what the model asks for: a tool, or a tool and its `what`.
+LINES: dict[str, tuple[str, ...]] = {
+    "day": ("Let me look at your day.", "Let me check your day."),
+    "find": ("Let me look.",),
+    "find events": ("Let me check your calendar.", "Let me look at your calendar."),
+    "find reminders": (
+        "Let me check your reminders.",
+        "Let me look at your reminders.",
+    ),
+    "find emails": ("Let me look through your email.", "Let me check your email."),
+    "find drafts": ("Let me check your drafts.",),
+    "find people": ("Let me look through your people.", "Let me check who that is."),
+    "find notes": ("Let me look through your notes.", "Let me check my notes."),
+    "open": ("Let me read it.", "Let me open it."),  # an item of a list
+    "open calendar": ("Opening your calendar.",),
+    "open reminders": ("Opening your reminders.",),
+    "open mail": ("Opening your mail.",),
+    "open clock": ("Opening the clock.",),
+    "open knowledge": ("Opening Knowledge.",),
+    "open back": (),
+    "open close": (),
+    "web": ("Let me look that up.", "Let me check that on the web."),
+    "work_out": ("Let me work that out.", "Let me do the math."),
+    "write_email": ("Let me write that.", "Let me put that into words."),
+    "picture": ("Let me picture that.",),
+    _CHANGE: ("Okay.", "Sure.", "All right."),
+    THINKING: ("Let me think.", "Give me a second."),
+    WAKING: ("One moment, I'm just waking up.",),
+}
+# The changes with little to write: the question that follows says what they do.
+_CHANGES = (
+    "add_event",
+    "change_event",
+    "add_reminder",
+    "change_reminder",
+    "mark_emails",
+    "save_person",
+)
+_ROWS = dict.fromkeys(_CHANGES, _CHANGE)
+
+_last: dict[str, str] = {}  # the line said last of each row
+_lock = threading.Lock()
+
+
+def row(tool: str, what: str | None) -> str | None:
+    """The row of `LINES` for the tool `tool` the model named, with its `what` where it
+    has one: the tool's own row for a `what` without one, None for a tool with none."""
+    if what is not None:
+        said = " ".join(what.split()).lower()
+        if tool == "open":  # an app by any of its names, as the tool reads it
+            said = screen.app_named(said) or said
+        if f"{tool} {said}" in LINES:
+            return f"{tool} {said}"
+    name = _ROWS.get(tool, tool)
+    return name if name in LINES else None
+
+
+def pick(row: str, said: Collection[str]) -> str | None:
+    """The line to say now for `row`: none of those `said` in this turn, and another
+    than the row's last one while there is another. None when no line is left."""
+    with _lock:
+        left = [line for line in LINES[row] if line not in said]
+        others = [line for line in left if line != _last.get(row)]
+        if not left:
+            return None
+        _last[row] = random.choice(others or left)
+        return _last[row]

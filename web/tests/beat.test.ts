@@ -5,7 +5,6 @@ import {
   due,
   flush,
   heard,
-  LINE_GRACE_MS,
   nextAt,
   openBeat,
   silent,
@@ -34,7 +33,7 @@ const show = (id: number): TurnEvent => ({
   event: 'show',
   data: { id: `s${id}`, app: 'mail', tab: null, title: 'Mail', rows: [], open: null } as never,
 })
-const early = (id: number, text = 'Opened Mail.'): TurnEvent => ({ id, event: 'early', data: { text } })
+const named = (id: number, label = 'Opening it…'): TurnEvent => ({ id, event: 'naming', data: { label } })
 const delta = (id: number, text: string): TurnEvent => ({ id, event: 'delta', data: { text } })
 const done = (id: number, stopped: string | null = null): TurnEvent => ({
   id,
@@ -54,79 +53,64 @@ function take(beat: Beat, events: TurnEvent[], now = 0): { beat: Beat; out: numb
 }
 
 describe('the beat of a turn not spoken', () => {
-  it('draws a show and the line after it together', () => {
-    const shown = take(openBeat(false), [turn, call(2), result(3), show(4)])
-    expect(shown.out).toEqual([1, 2, 3]) // the step's working line and trail at once
-    const lined = take(shown.beat, [early(5)])
-    expect(lined.out).toEqual([4, 5])
-    expect(lined.beat.held).toEqual([])
-  })
-
-  it('draws a show no line follows as soon as the next event comes, or at the grace', () => {
-    const shown = take(openBeat(false), [turn, show(2)])
-    expect(take(shown.beat, [call(3)]).out).toEqual([2, 3])
-    expect(nextAt(shown.beat)).toBe(LINE_GRACE_MS)
-    expect(due(shown.beat, LINE_GRACE_MS - 1).out).toEqual([])
-    expect(due(shown.beat, LINE_GRACE_MS).out.map((e) => e.id)).toEqual([2])
-  })
-
-  it('holds no text', () => {
-    expect(take(openBeat(false), [turn, delta(2, 'Hi'), delta(3, ' there.'), done(4)]).out).toEqual([1, 2, 3, 4])
+  it('draws everything as it comes, a show too', () => {
+    const { beat, out } = take(openBeat(false), [turn, named(2), call(3), result(4), show(5), delta(6, 'Hi'), done(7)])
+    expect(out).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(beat.held).toEqual([])
   })
 })
 
 describe('the beat of a spoken turn', () => {
-  /** A spoken turn whose step opened Mail: its show and line wait for the line's sound. */
-  const opened = () => take(openBeat(true), [turn, call(2), result(3), show(4), early(5)], 0)
+  /** A spoken turn whose step opened Mail: what it says of it waits for its sound. */
+  const opened = () => take(openBeat(true), [turn, call(2), result(3), show(4), delta(5, 'Mail is open.')], 0)
 
-  it("holds the show and its line until the line's sound starts, then gives out both", () => {
+  it('draws a show as it comes, and holds the text after it until its sound starts', () => {
     const { beat, out } = opened()
-    expect(out).toEqual([1, 2, 3])
-    expect(beat.held.map((e) => e.id)).toEqual([4, 5])
+    expect(out).toEqual([1, 2, 3, 4])
+    expect(beat.held.map((e) => e.id)).toEqual([5])
     expect(heard(beat, 5, 300, 200).out).toEqual([]) // ready, starting at 300
     const ready = heard(beat, 5, 300, 200).beat
     expect(nextAt(ready)).toBe(300)
-    expect(due(ready, 300).out.map((e) => e.id)).toEqual([4, 5])
+    expect(due(ready, 300).out.map((e) => e.id)).toEqual([5])
   })
 
-  it('gives them out at the bound, from the show, when the sound has not come', () => {
-    const shown = take(openBeat(true), [turn, show(2)], 0)
-    const { beat } = take(shown.beat, [early(3)], 40)
+  it('gives the text out at the bound when the sound has not come', () => {
+    const { beat } = opened()
     expect(nextAt(beat)).toBe(SYNC_BOUND_MS)
     expect(due(beat, SYNC_BOUND_MS - 1).out).toEqual([])
-    expect(due(beat, SYNC_BOUND_MS).out.map((e) => e.id)).toEqual([2, 3])
+    expect(due(beat, SYNC_BOUND_MS).out.map((e) => e.id)).toEqual([5])
   })
 
-  it('gives them out at once when the sound came before them', () => {
-    const before = heard(openBeat(true), 3, 10, 10).beat
-    expect(take(before, [turn, show(2), early(3)], 20).out).toEqual([1, 2, 3])
+  it('gives it out at once when the sound came before it', () => {
+    const before = heard(openBeat(true), 2, 10, 10).beat
+    expect(take(before, [turn, delta(2, 'Hi.')], 20).out).toEqual([1, 2])
   })
 
-  it('gives them out at once when no sound is coming', () => {
-    expect(silent(opened().beat).out.map((e) => e.id)).toEqual([4, 5])
+  it('gives it out at once when no sound is coming', () => {
+    expect(silent(opened().beat).out.map((e) => e.id)).toEqual([5])
     const off = silent(openBeat(true)).beat
-    expect(take(off, [turn, show(2), early(3)]).out).toEqual([1, 2, 3])
+    expect(take(off, [turn, delta(2, 'Hi.')]).out).toEqual([1, 2])
   })
 
   it('takes the sound of later words as the beat: those it waited for made none', () => {
-    expect(heard(opened().beat, 7, 100, 100).out.map((e) => e.id)).toEqual([4, 5])
+    expect(heard(opened().beat, 7, 100, 100).out.map((e) => e.id)).toEqual([5])
     expect(heard(opened().beat, 3, 100, 100).out).toEqual([]) // earlier words: not this beat
   })
 
-  it('keeps the events behind a held one behind it, in order', () => {
-    const { beat } = take(opened().beat, [call(6), result(7)])
-    expect(beat.held.map((e) => e.id)).toEqual([4, 5, 6, 7])
-    expect(heard(beat, 5, 0, 0).out.map((e) => e.id)).toEqual([4, 5, 6, 7])
+  it('keeps the events behind a held text behind it, in order', () => {
+    const { beat } = take(opened().beat, [delta(6, ' Want more?'), show(7)])
+    expect(beat.held.map((e) => e.id)).toEqual([5, 6, 7])
+    expect(heard(beat, 5, 0, 0).out.map((e) => e.id)).toEqual([5, 6, 7])
   })
 
   it('gives out everything at done, a stopped turn or one that failed too', () => {
     for (const stopped of [null, 'cancelled', 'model_error']) {
-      expect(take(opened().beat, [delta(6, 'Opened Mail.'), done(7, stopped)]).out).toEqual([4, 5, 6, 7])
+      expect(take(opened().beat, [delta(6, ' It is.'), done(7, stopped)]).out).toEqual([5, 6, 7])
     }
   })
 
   it('gives out everything when the stream is over or broke', () => {
-    expect(flush(opened().beat).out.map((e) => e.id)).toEqual([4, 5])
+    expect(flush(opened().beat).out.map((e) => e.id)).toEqual([5])
   })
 
   it("holds the first text of an answer with no screen change until its sound starts", () => {
@@ -139,49 +123,39 @@ describe('the beat of a spoken turn', () => {
     expect(take(after, [delta(4, ' Warm too.')]).out).toEqual([4])
   })
 
-  it('gives out a first text held at once when a step follows it: it was not the answer', () => {
+  it('gives out a first text held at once when a step is named or follows it: it was not the answer', () => {
     const { beat } = take(openBeat(true), [turn, delta(2, 'Let me search.')])
+    expect(take(beat, [named(3, 'Looking on the web…')]).out).toEqual([2, 3])
     expect(take(beat, [call(3, 'Searching the web: tides…')]).out).toEqual([2, 3])
     expect(take(beat, [{ id: 3, event: 'decision', data: {} as never }]).out).toEqual([2, 3])
   })
 
   it("holds the answer's first text after a step until its own sound starts", () => {
-    const narrated = take(openBeat(true), [turn, delta(2, 'Let me search.'), call(3), result(4)])
-    expect(narrated.out).toEqual([1, 2, 3, 4])
-    const answer = take(narrated.beat, [delta(5, 'High tide is at 4.')])
+    const narrated = take(openBeat(true), [turn, delta(2, 'Let me search.'), named(3), call(4), result(5)])
+    expect(narrated.out).toEqual([1, 2, 3, 4, 5])
+    const answer = take(narrated.beat, [delta(6, 'High tide is at 4.')])
     expect(answer.out).toEqual([])
     expect(heard(answer.beat, 2, 0, 0).out).toEqual([]) // the narration's sound is not the answer's
-    expect(heard(answer.beat, 5, 0, 0).out.map((e) => e.id)).toEqual([5])
+    expect(heard(answer.beat, 6, 0, 0).out.map((e) => e.id)).toEqual([6])
   })
 
-  it('never holds a working line, a trail, a question, a job or a show no line follows', () => {
+  it('holds the first text after a named step whose request never came', () => {
+    const { beat } = take(openBeat(true), [turn, delta(2, 'Let me search.'), named(3)])
+    expect(take(beat, [delta(4, 'It is at 4.')]).out).toEqual([])
+  })
+
+  it('never holds a working line, a trail, a question, a job, a show or a blank text', () => {
     const { out } = take(openBeat(true), [
       turn,
-      call(2),
-      result(3),
-      { id: 4, event: 'job', data: {} as never },
-      show(5),
-      call(6),
-      { id: 7, event: 'decision', data: {} as never },
+      named(2),
+      call(3),
+      result(4),
+      { id: 5, event: 'job', data: {} as never },
+      show(6),
+      delta(7, '\n\n'),
+      { id: 8, event: 'decision', data: {} as never },
     ])
-    expect(out).toEqual([1, 2, 3, 4, 5, 6, 7])
-  })
-
-  it('never holds the text that takes the place of a standing line, nor a blank one', () => {
-    const { beat } = opened()
-    const after = heard(beat, 5, 0, 0).beat
-    expect(take(after, [delta(6, '\n\n'), delta(7, 'Mail is open. Want more?')]).out).toEqual([6, 7])
-    // a chain: the next step's working line under the line, then its own line waits
-    const chained = take(after, [call(6, 'Opening the Clock…'), result(7), show(8), early(9, 'Opened the Clock.')])
-    expect(chained.out).toEqual([6, 7])
-    expect(chained.beat.held.map((e) => e.id)).toEqual([8, 9])
-  })
-
-  it("holds the answer's first text after a step that followed a line, until its own sound starts", () => {
-    const after = heard(opened().beat, 5, 0, 0).beat
-    const looked = take(after, [call(6, 'Checking your calendar…'), result(7), delta(8, 'You are free at 4.')])
-    expect(looked.out).toEqual([6, 7])
-    expect(heard(looked.beat, 8, 0, 0).out.map((e) => e.id)).toEqual([8])
+    expect(out).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
   })
 })
 
@@ -195,21 +169,21 @@ describe('the gate', () => {
     const lane = new VoiceLane()
     const released: number[][] = []
     const gate = new BeatGate(lane, (events) => released.push(events.map((e) => e.id)))
-    for (const event of [turn, show(2), early(3)]) gate.admit(event)
+    for (const event of [turn, delta(2, 'Mail is open.'), delta(3, ' Want more?')]) gate.admit(event)
     expect(released).toEqual([[1]])
     vi.advanceTimersByTime(200)
-    lane.sound(3, 100) // ready now, sounding in 100 ms
+    lane.sound(2, 100) // ready now, sounding in 100 ms
     vi.advanceTimersByTime(99)
     expect(released).toEqual([[1]])
     vi.advanceTimersByTime(1)
     expect(released).toEqual([[1], [2, 3]])
 
-    for (const event of [call(4), result(5), show(6), early(7)]) gate.admit(event)
+    for (const event of [call(4), show(5), delta(6, 'Here it is.')]) gate.admit(event)
     expect(released).toEqual([[1], [2, 3], [4], [5]])
     vi.advanceTimersByTime(SYNC_BOUND_MS - 1)
     expect(released).toHaveLength(4)
     vi.advanceTimersByTime(1)
-    expect(released.at(-1)).toEqual([6, 7])
+    expect(released.at(-1)).toEqual([6])
     gate.close()
   })
 
@@ -218,7 +192,7 @@ describe('the gate', () => {
     const lane = new VoiceLane()
     const released: number[][] = []
     const gate = new BeatGate(lane, (events) => released.push(events.map((e) => e.id)))
-    for (const event of [turn, show(2), early(3)]) gate.admit(event)
+    for (const event of [turn, delta(2, 'Mail is open.'), delta(3, ' Want more?')]) gate.admit(event)
     lane.off()
     expect(released).toEqual([[1], [2, 3]])
     gate.close()
@@ -228,7 +202,7 @@ describe('the gate', () => {
     vi.useFakeTimers({ now: 0 })
     const released: number[][] = []
     const gate = new BeatGate(new VoiceLane(), (events) => released.push(events.map((e) => e.id)))
-    for (const event of [turn, show(2), early(3)]) gate.admit(event)
+    for (const event of [turn, delta(2, 'Mail is open.'), delta(3, ' Want more?')]) gate.admit(event)
     gate.close()
     expect(released).toEqual([[1], [2, 3]])
     vi.advanceTimersByTime(SYNC_BOUND_MS)
@@ -241,7 +215,7 @@ describe('a live turn spoken', () => {
     vi.useRealTimers()
   })
 
-  it('opens the island and draws the line in one update, when the sound starts', async () => {
+  it('opens the island at once and draws the words when their sound starts', async () => {
     vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     let push!: (text: string) => void
     const body = new ReadableStream<Uint8Array>({
@@ -263,17 +237,16 @@ describe('a live turn spoken', () => {
     const drawn: LiveEntry[] = []
     live.subscribe(() => drawn.push(live.get('t')!))
     void live.send('t', 'open mail', 0, { speak: true, lane })
-    push([turn, call(2), result(3), show(4), early(5)].map((e) => sse(e.id, e.event, e.data)).join(''))
-    await vi.waitFor(() => expect(live.get('t')?.turn.lastId).toBe(3))
-    expect(shown).not.toHaveBeenCalled()
-    expect(live.get('t')?.turn.parts).toEqual([])
+    push([turn, call(2), result(3), show(4), delta(5, 'Mail is open.')].map((e) => sse(e.id, e.event, e.data)).join(''))
+    await vi.waitFor(() => expect(live.get('t')?.turn.lastId).toBe(4))
+    expect(shown).toHaveBeenCalledTimes(1)
+    expect(live.get('t')?.turn.parts.map((part) => part.type)).toEqual(['shown'])
 
     const updates = drawn.length
     lane.sound(5, 0)
     vi.advanceTimersByTime(0)
-    expect(drawn.length).toBe(updates + 1) // one update: the island and the line together
+    expect(drawn.length).toBe(updates + 1)
     expect(live.get('t')?.turn.lastId).toBe(5)
     expect(live.get('t')?.turn.parts.map((part) => part.type)).toEqual(['shown', 'text'])
-    expect(shown).toHaveBeenCalledTimes(1)
   })
 })

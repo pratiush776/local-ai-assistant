@@ -62,10 +62,10 @@ def ends(process, seconds=5):
 
 def test_first_call_starts_it_and_the_next_shares_it(make):
     one = make()
-    assert not one.running()
+    assert not one.running() and not one.answers()
     socket = one.address()
     engine = pid(socket)
-    assert one.running()
+    assert one.running() and one.answers()
     assert one.address() == socket
     assert pid(socket) == engine
 
@@ -223,7 +223,7 @@ def test_a_caller_may_give_up_and_the_start_goes_on(make):
     with pytest.raises(server.NotRunning) as given_up:
         one.address(given_up=lambda: True)
     assert given_up.value.reason == "stopped"
-    assert one.running()
+    assert one.running() and not one.answers()
     with pytest.raises(server.NotRunning) as slow:
         one.address(timeout=0.3)
     assert slow.value.reason == "slow"

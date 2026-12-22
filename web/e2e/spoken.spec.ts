@@ -461,20 +461,22 @@ test('a clip refused because voice is off is no error: the microphone goes', asy
 })
 
 test.describe("a spoken response's beat", () => {
-  const LINE = 'Here are your 5 latest emails.'
-  /** The stand-in's: the step's show comes this long after the message (`FIRST_SIGN_MS` + `LOOKUP_MS`). */
-  const SHOW_MS = 800 + 1200
+  /** How the stand-in's words begin: the inbox summed up, and its long answer. */
+  const SUMMARY = 'Two of the five'
+  const LONG = 'Part 1.'
+  /** The stand-in's: the long answer begins this long after the message (`FIRST_SIGN_MS`). */
+  const WORDS_MS = 800
   /** The page's longest wait for the sound (`SYNC_BOUND_MS`). */
   const BOUND_MS = 1200
 
   /**
    * Types `message` in a chat already open, with spoken replies "Always", so its answer is
-   * read aloud; the page's time as it is sent. (Sent from the new-chat screen against the
+   * read aloud, watching for the words `line`; the page's time as it is sent. (Sent from the new-chat screen against the
    * dev server, its speech stream was seen to be let go of at once, its cause not looked into.)
    */
-  async function sendSpoken(page: Page, message: string): Promise<number> {
+  async function sendSpoken(page: Page, message: string, line: string): Promise<number> {
     await voiceOn(page)
-    await watchBeat(page, LINE)
+    await watchBeat(page, line)
     await page.request.put('/v0/settings', { data: { spoken_replies: 'always' } })
     const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
     await page.goto(`/c/${id}`)
@@ -494,28 +496,23 @@ test.describe("a spoken response's beat", () => {
     return sent
   }
 
-  test('the island opens, the line is drawn and its sound starts in the same frame when the sound is ready in time', async ({
-    page,
-  }) => {
-    await sendSpoken(page, `Show me my latest email ${Date.now()}`)
-    await expect(page.getByRole('main').locator('.answer')).toHaveText(LINE)
+  test('the island opens as it comes, and the words are drawn in the frame their sound starts in', async ({ page }) => {
+    await sendSpoken(page, `Summarise my inbox ${Date.now()}`, SUMMARY)
+    await expect(page.getByRole('main').locator('.answer')).toContainText(SUMMARY)
     await expect.poll(async () => (await beatSeen(page)).sounds.length).toBeGreaterThan(0)
     const { island, line, sounds } = await beatSeen(page)
-    expect(island, 'the island opened').not.toBeNull()
-    expect(line!.frame - island!.frame, 'frames between the island and the line').toBe(0)
-    expect(Math.abs(sounds[0].frame - island!.frame), 'frames between the island and the sound').toBeLessThanOrEqual(1)
+    expect(line!.at - island!.at, 'the island waits for no word').toBeGreaterThan(100)
+    expect(Math.abs(sounds[0].frame - line!.frame), 'frames between the words and the sound').toBeLessThanOrEqual(1)
   })
 
-  test('the island and the line wait for the sound at most the bound, then go without it', async ({ page }) => {
-    // The turn goes on to open the Clock, so its end comes long after the bound and the
-    // line's late sound (`VOICE_LATE_MS` after it), and lets go of nothing before them.
-    const sent = await sendSpoken(page, `My inbox, then the clock, late voice ${Date.now()}`)
+  test('the words wait for their sound at most the bound, then go without it', async ({ page }) => {
+    // The answer is still being written long after the bound and its late sound
+    // (`VOICE_LATE_MS` after its first words): its end lets go of nothing before them.
+    const sent = await sendSpoken(page, `A slow one, late voice ${Date.now()}`, LONG)
     await expect.poll(async () => (await beatSeen(page)).sounds.length, { timeout: 10_000 }).toBeGreaterThan(0)
-    const { island, line, sounds } = await beatSeen(page)
-    expect(island, 'the island opened').not.toBeNull()
-    expect(line!.frame - island!.frame, 'frames between the island and the line').toBe(0)
-    expect(island!.at - sent, 'held for the sound').toBeGreaterThan(SHOW_MS + BOUND_MS - 300)
-    expect(island!.at - sent, 'let go at the bound').toBeLessThan(SHOW_MS + BOUND_MS + 600)
-    expect(sounds[0].at - island!.at, 'not waiting for the late sound').toBeGreaterThan(800)
+    const { line, sounds } = await beatSeen(page)
+    expect(line!.at - sent, 'held for the sound').toBeGreaterThan(WORDS_MS + BOUND_MS - 300)
+    expect(line!.at - sent, 'let go at the bound').toBeLessThan(WORDS_MS + BOUND_MS + 600)
+    expect(sounds[0].at - line!.at, 'not waiting for the late sound').toBeGreaterThan(800)
   })
 })

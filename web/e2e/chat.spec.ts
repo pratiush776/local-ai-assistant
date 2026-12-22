@@ -507,54 +507,39 @@ test('nothing jumps while a turn is written: the words take the working line’s
   }
 })
 
-test.describe("a step's early line", () => {
+test('the working line names a step while its request is written, then what it works on', async ({ page }) => {
+  await startChat(page, `When are the tides? ${unique()}`)
+  const working = page.getByRole('status')
+  await expect(working).toHaveText('Looking on the web…')
+  await expect(working).toHaveText('Searching the web: tide times…')
+  await expect(working).toHaveText('Looking on the web…')
+  await expect(working).toHaveText('Reading tides.example.com…')
+})
+
+test.describe('a step that shows a list', () => {
   const LINE = 'Here are your 5 latest emails.'
 
-  test('a list shown alone: its line is the answer at once, with no working line or caret, and stays put as the turn ends on it', async ({ page }) => {
+  test('the list opens as it comes, and the words follow under it and stay put', async ({ page }) => {
+    await watchBeat(page, LINE)
     await startChat(page, `Show me my latest email ${unique()}`)
     await watchTurn(page)
     await expect(page.getByRole('status')).toHaveText('Searching your email…')
     const answer = main(page).locator('.answer')
     await expect(answer).toHaveText(LINE)
-    // the model is still asked whether there is more: the turn runs, and only the message
-    // box says so
-    await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
-    await expect(page.getByRole('status')).toHaveCount(0)
-    await expect(main(page).locator('.answer-live')).toHaveCount(0)
-
     await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
     await expect(answer).toHaveText(LINE)
     const { drift } = await moves(page)
     expect(drift, 'the line stays where it was drawn').toBeLessThan(0.05)
-  })
-
-  test('the island opens and the line is drawn in the same frame', async ({ page }) => {
-    await watchBeat(page, LINE)
-    await startChat(page, `Show me my latest email ${unique()}`)
-    await expect(main(page).locator('.answer')).toHaveText(LINE)
     const { island, line } = await beatSeen(page)
-    expect(island, 'the island opened').not.toBeNull()
-    expect(line!.frame - island!.frame, 'frames between the island and the line').toBe(0)
+    expect(line!.at - island!.at, 'the island does not wait for the words').toBeGreaterThan(100)
   })
 
-  test('with more to say, the words take its place', async ({ page }) => {
-    await startChat(page, `Summarise my inbox ${unique()}`)
-    const answer = main(page).locator('.answer')
-    await expect(answer).toHaveText(LINE)
-    await expect(answer).toHaveText(/^Two of the five are from Maya/)
-    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
-    await expect(main(page).getByText(LINE)).toHaveCount(0)
-  })
-
-  test("going on, the next step's working line is under it, then that step's line takes its place", async ({ page }) => {
+  test('going on, the next working line takes the place of the last', async ({ page }) => {
     await startChat(page, `My inbox, then the clock ${unique()}`)
-    const answer = main(page).locator('.answer')
-    await expect(answer).toHaveText(LINE)
+    await expect(page.getByRole('status')).toHaveText('Searching your email…')
     await expect(page.getByRole('status')).toHaveText('Opening Clock…')
-    await expect(answer).toHaveText(LINE)
-    await expect(answer).toHaveText('Opened Clock.')
+    await expect(main(page).locator('.answer')).toHaveText('Opened Clock.')
     await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
-    await expect(answer).toHaveText('Opened Clock.')
   })
 })
 

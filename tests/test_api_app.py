@@ -30,6 +30,8 @@ from fake_model_server import (
     FakeModelServer,
     Stalled,
     final,
+    more,
+    naming,
     piece,
     reply,
     tool_call,
@@ -39,8 +41,8 @@ from fastapi.testclient import TestClient
 
 from assistant import mail_copy, mcp, voice
 from assistant.agent import engine, reading, security, snapshot
+from assistant.api import aloud, labels, runs, speech
 from assistant.api import app as api
-from assistant.api import labels, runs, speech
 from assistant.context import builder
 from assistant.conversations import record, retirement, titles
 from assistant.conversations import store as conversations
@@ -995,11 +997,15 @@ def test_a_yes_makes_the_change_and_the_receipt_is_the_confirmation(
             "tool_call",
             {"name": "add_reminder", "label": 'Adding the reminder "buy milk"…'},
         ),
-        ("outcome", {"request_id": request_id, "outcome": "done"}),
         (
-            "done",
-            {"stopped": None, "spoken": "Reminder added: buy milk, Thursday, May 16."},
+            "outcome",
+            {
+                "request_id": request_id,
+                "outcome": "done",
+                "spoken": "Reminder added: buy milk, Thursday, May 16.",
+            },
         ),
+        ("done", {"stopped": None}),
     ]
     # the card was the confirmation: the model is asked once more, and the page is
     # sent none of its text
@@ -1073,10 +1079,9 @@ def test_an_answer_while_the_chat_is_held_is_busy(saving_client, db, model_serve
     assert refused.status_code == 409 and refused.json() == {"error": "busy"}
     distill.release()
     until(lambda: listed(client, thread_id)["memory"] == "saved", "the save")
-    assert answered(client, thread_id, request_id, "yes")[-1]["data"] == {
-        "stopped": None,
-        "spoken": "Reminder added: buy milk, Thursday, May 16.",
-    }
+    outcome, end = answered(client, thread_id, request_id, "yes")[-2:]
+    assert (outcome["event"], outcome["data"]["outcome"]) == ("outcome", "done")
+    assert end["data"] == {"stopped": None}
 
 
 def test_an_answers_run_belongs_to_the_backend_and_can_be_joined(
@@ -2725,6 +2730,7 @@ def heard_from(messages):
     """What a run's speaker is told, from the messages its stream published."""
     told = {
         "delta": lambda m: ("feed", m["data"]["text"]),
+        "naming": lambda m: ("flush",),
         "tool_call": lambda m: ("flush",),
     }
     heard = [told[m["event"]](m) for m in messages if m["event"] in told]
@@ -2942,68 +2948,122 @@ def test_a_spoken_turn_whose_loop_raises_still_ends_its_speech(
         ]
 
 
-def ends_on_its_early_line(*args, **kwargs):
-    """A turn after a step that only changed the screen, whose held reply was dropped:
-    code's line handed out early, then as the text the turn ends on."""
-    yield Event("early", "Closed Mail.")
-    yield Event("delta", "Closed Mail.")
-    yield Event("done", "Closed Mail.")
+def names_then_asks(what=None):
+    """A turn that reads the calendar, then wants a change, as the loop tells it."""
+
+    def turn(*args, **kwargs):
+        yield Event("naming", "find", {"what": "events"})
+        args = {"date": "2024-05-16"}
+        asked = {"request_id": "r:1", "args": args}
+        yield Event("tool_call", "list_events", asked)
+        yield Event("tool_result", "list_events", {"request_id": "r:1", "ok": True})
+        yield Event("naming", what or "add_reminder", {"what": None})
+        decision = {"request_id": "r:2", "title": "Add this reminder?"}
+        yield Event("approval_request", "add_reminder", {"decision": decision})
+
+    return turn
 
 
-def test_the_early_line_is_its_own_message_of_the_stream(client, monkeypatch):
-    monkeypatch.setattr(engine, "run_turn", ends_on_its_early_line)
-    thread_id = new_thread(client)
+def test_a_named_tool_is_a_message_before_its_call(client, monkeypatch):
+    monkeypatch.setattr(engine, "run_turn", names_then_asks())
 
-    messages = whole_turn(client, thread_id, "close mail")
+    messages = whole_turn(client, new_thread(client), "remind me")
 
-    assert [(m["event"], m["data"]) for m in messages[1:]] == [
-        ("early", {"text": "Closed Mail."}),
-        ("delta", {"text": "Closed Mail."}),
-        ("done", {"stopped": None}),
+    # none for the change: it asks first, and nothing is under way
+    assert [m["event"] for m in messages[1:]] == [
+        "naming",
+        "tool_call",
+        "tool_result",
+        "decision",
+        "done",
+    ]
+    assert messages[1]["data"] == {"label": "Checking your calendar…"}
+    assert messages[2]["data"]["label"] == (
+        "Checking your calendar for Thursday, May 16…"
+    )
+
+
+@pytest.mark.parametrize(
+    "tool, label",
+    [("write_email", "Writing a draft…"), ("picture", "Describing your picture…")],
+)
+def test_a_change_with_a_long_text_to_write_is_a_message(
+    client, monkeypatch, tool, label
+):
+    monkeypatch.setattr(engine, "run_turn", names_then_asks(tool))
+
+    messages = whole_turn(client, new_thread(client), "write to Dana")
+
+    assert [m["data"] for m in messages if m["event"] == "naming"] == [
+        {"label": "Checking your calendar…"},
+        {"label": label},
     ]
 
 
-def test_a_spoken_turn_says_its_early_line_once_when_the_turn_ends_on_it(
-    voiced, engines, monkeypatch
-):
-    monkeypatch.setattr(engine, "run_turn", ends_on_its_early_line)
+def test_a_tool_the_model_names_is_heard_while_it_writes(voiced, model_server, engines):
+    writing = Stalled(
+        before=naming("find", '{"what": "reminders", "words": "'),
+        after=more('milk"}') + final(),
+    )
+    model_server.script(writing, reply("There is one."))
     thread_id = new_thread(voiced)
 
-    whole_spoken_turn(voiced, thread_id, "close mail")
-
-    # said as it came, and not again in the text the turn ends on
-    [speaker] = engines.speakers
-    assert speaker.heard == [("feed", "Closed Mail."), ("flush",), ("end",)]
-
-
-def test_a_spoken_turns_early_line_is_spoken_before_its_held_reply_is_decided(
-    voiced, engines, monkeypatch
-):
-    decided = threading.Event()
-
-    def held(*args, **kwargs):
-        yield Event("early", "Closed Mail.")
-        assert decided.wait(5)  # the model asked once more has not answered yet
-        yield Event("delta", "Closed Mail.")
-        yield Event("done", "Closed Mail.")
-
-    monkeypatch.setattr(engine, "run_turn", held)
-    thread_id = new_thread(voiced)
-
-    with say(voiced, thread_id, "close mail") as response:
+    with say(voiced, thread_id, "the milk?") as response:
         stream = parse(response)
-        assert [next(stream)["event"] for _ in range(2)] == ["turn", "early"]
+        assert [next(stream)["event"] for _ in range(2)] == ["turn", "naming"]
         with speech_of(voiced, thread_id) as heard:
             spoken = parse(heard)
-            first = next(spoken)
-            assert first["event"] == "audio"
-            assert first["data"]["text"] == "Closed Mail."
-            assert first["data"]["event_id"] == 2  # the early line's message
-            decided.set()
-            assert list(stream)[-1]["data"] == {"stopped": None}
-            assert [m["event"] for m in spoken] == ["end"]
+            first = next(spoken)["data"]
+            assert first["text"] in aloud.LINES["find reminders"]
+            assert "event_id" not in first  # no message of the stream has its words
+            writing.finish()
+            assert "tool_call" in [m["event"] for m in stream]
+            answer = next(spoken)["data"]
+            assert answer["text"] == "There is one."
+            assert "event_id" in answer
 
-    assert engines.synthesized == ["Closed Mail."]  # said once
+
+def test_a_change_named_without_a_message_is_heard_too(voiced, monkeypatch, engines):
+    def turn(*args, **kwargs):
+        yield Event("naming", "add_reminder", {"what": None})
+        yield Event("done")
+
+    monkeypatch.setattr(engine, "run_turn", turn)
+    thread_id = new_thread(voiced)
+
+    messages = whole_spoken_turn(voiced, thread_id, "remind me")
+
+    assert [m["event"] for m in messages] == ["turn", "done"]
+    with speech_of(voiced, thread_id) as heard:
+        [line] = [m["data"]["text"] for m in parse(heard) if m["event"] == "audio"]
+    assert line in aloud.LINES["change"]
+
+
+@pytest.mark.parametrize("answer, lines", [("yes", 1), ("no", 0)])
+def test_a_web_look_up_after_a_yes_says_so_as_it_begins(
+    voiced, model_server, ran, engines, monkeypatch, answer, lines
+):
+    thread_id, request_id = asking(voiced, model_server)
+
+    def resolve(*args, **kwargs):
+        for name, asked in (("web_search", request_id), ("web_search", "other")):
+            yield Event("tool_call", name, {"request_id": asked, "args": {}})
+            yield Event("tool_result", name, {"request_id": asked, "ok": True})
+        yield Event("delta", "High tide is at noon.")
+        yield Event("done")
+
+    monkeypatch.setattr(engine, "resolve_approval", resolve)
+    path = f"/v0/threads/{thread_id}/decisions/{request_id}"
+    body = {"answer": answer, "client_id": "yes-1"}
+    assert voiced.post(path, json=body).status_code == 200
+
+    with speech_of(voiced, thread_id, "yes-1") as heard:
+        *before, last = [
+            m["data"]["text"] for m in parse(heard) if m["event"] == "audio"
+        ]
+    assert len(before) == lines and set(before) <= set(aloud.LINES["web"])
+    if answer == "yes":
+        assert last == "High tide is at noon."
 
 
 def spoken_speech(*heard):
@@ -3027,40 +3087,13 @@ def test_the_first_piece_of_a_turns_words_carries_their_message_id(engines):
     ]
 
 
-def test_words_shown_in_place_of_the_early_line_are_spoken_after_it(engines):
+def test_the_words_after_a_named_tool_carry_their_own_id(engines):
     assert spoken_speech(
-        ("early", {"text": "Closed Mail."}, 4),
+        ("delta", {"text": "Opening Mail."}, 2),
+        ("tool_call", {"name": "screen", "label": "Opening Mail…"}, 4),
         ("delta", {"text": engine.SHOWN_SEPARATOR}, 5),
-        ("delta", {"text": "Mail is closed. Want the Clock?"}, 6),
-    ) == [("Closed Mail.", 4), ("Mail is closed.", 6), ("Want the Clock?", None)]
-
-
-def test_a_chains_lines_are_spoken_in_order_one_after_another(engines, monkeypatch):
-    made = []
-
-    def stream(sentence, config, tail_s):
-        made.append(("begins", sentence))
-        try:
-            yield RATE, np.full(SAMPLES, 7, dtype="<i2")
-        finally:
-            made.append(("ends", sentence))
-
-    monkeypatch.setattr(voice.tts, "_stream_one", stream)
-
-    spoken = spoken_speech(
-        ("early", {"text": "Opened Mail."}, 4),
-        ("tool_call", {"name": "screen", "label": "Opening the Clock…"}, 5),
-        ("early", {"text": "Opened the Clock."}, 8),
-        ("delta", {"text": "Opened the Clock."}, 9),
-    )
-
-    assert spoken == [("Opened Mail.", 4), ("Opened the Clock.", 8)]
-    assert made == [
-        ("begins", "Opened Mail."),
-        ("ends", "Opened Mail."),
-        ("begins", "Opened the Clock."),
-        ("ends", "Opened the Clock."),
-    ]
+        ("delta", {"text": "Mail is open. Want the Clock?"}, 6),
+    ) == [("Opening Mail.", 2), ("Mail is open.", 6), ("Want the Clock?", None)]
 
 
 def test_a_spoken_question_speaks_what_was_written_and_its_answer_is_silent(
@@ -3074,7 +3107,8 @@ def test_a_spoken_question_speaks_what_was_written_and_its_answer_is_silent(
     messages = whole_spoken_turn(voiced, thread_id, "remind me to buy milk")
     assert messages[-1]["data"] == {"stopped": "needs_decision"}
     [asked] = engines.speakers
-    assert asked.heard == [("feed", "I'll set that reminder."), ("end",)]
+    # released when the tool is named, before the turn ends on its question
+    assert asked.heard == [("feed", "I'll set that reminder."), ("flush",), ("end",)]
     idle(voiced, thread_id)
 
     answered(voiced, thread_id, messages[-2]["data"]["request_id"], "yes")

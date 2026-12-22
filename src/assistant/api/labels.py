@@ -1,7 +1,8 @@
 """What the screen says of a tool's work, written by code from the tool's name and the
-arguments of its request, never by the model: the sentence while it runs (`label`), the
-line it leaves once it ended (`line`), and a turn's steps read back from the record
-(`steps`), in the same lines.
+arguments of its request, never by the model: the sentence while the model still writes
+those arguments (`naming`), the one while the tool runs (`label`), the line it leaves
+once it ended (`line`), and a turn's steps read back from the record (`steps`), in the
+same lines.
 
 The arguments are the model's text, shown as plain text only (`_shown`): one line, its
 control and format characters taken out, its whitespace squeezed, cut to `CUT`
@@ -20,7 +21,7 @@ from urllib.parse import urlsplit
 from assistant import mail_view
 from assistant.agent import between_turns
 from assistant.conversations import record
-from assistant.tools import when
+from assistant.tools import menu, when
 from assistant.tools.tool import Failure
 
 CUT = 60  # the most characters of one argument shown
@@ -200,6 +201,12 @@ _LOOKS_THROUGH = {
     "drafts": WORDS["list_drafts"],
     "people": _PEOPLE,
     "notes": _FILES,
+}
+# The changes whose request takes the model a while to write: a whole email, a picture's
+# description. What it writes is a draft or a description; the question comes after it.
+_WRITES_LONG = {
+    "write_email": "Writing a draft…",
+    "picture": "Describing your picture…",
 }
 
 
@@ -545,6 +552,16 @@ def words(name: str, args: object) -> Words:
 def label(name: str, args: object) -> str:
     """The sentence while the request runs: "Searching the web: tide times…"."""
     return words(name, args).doing
+
+
+def naming(name: str, what: str | None) -> str | None:
+    """The sentence while the model writes a request for the tool `name` of its menu,
+    of whose arguments only `what` is known, if the tool has one: "Checking your
+    calendar…". None for a change, which asks first and is under way only after a yes;
+    for one with a long text to write, that it is being written (`_WRITES_LONG`)."""
+    if name in menu.CHANGES:
+        return _WRITES_LONG.get(name)
+    return label(name, {"what": what})
 
 
 def line(name: str, args: object, ok: bool) -> str:

@@ -36,11 +36,6 @@ interface Props {
   /** The turn is still running: its text is a polite live region and ends in a caret. */
   live?: boolean
   /**
-   * Its last text is code's line for a step (`early`), already whole: no caret after it
-   * while the turn decides whether there is more.
-   */
-  early?: boolean
-  /**
    * While working: the sentence beside the dot, or `null` for the dot alone. A card whose
    * change is being made holds it; otherwise it follows the parts.
    */
@@ -91,7 +86,6 @@ export function Answer({
   steps,
   sources,
   live = false,
-  early = false,
   working,
   ending,
   onRetry,
@@ -105,7 +99,7 @@ export function Answer({
   onSource,
 }: Props) {
   const doing = parts.some((part) => part.type === 'decision' && part.outcome === 'doing')
-  const caret = live && working === undefined && !ending && !finished && !early
+  const caret = live && working === undefined && !ending && !finished
   // While the turn runs, the text still to come has its polite live region in place before
   // its first words arrive, so they are read out; the text part then takes it over.
   const nextText = live && !finished && parts.at(-1)?.type !== 'text'

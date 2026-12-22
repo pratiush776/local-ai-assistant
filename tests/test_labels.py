@@ -5,6 +5,9 @@ the arguments shown as plain text only, whatever the model put in them."""
 import pytest
 
 from assistant.api import labels
+from assistant.tools import menu
+
+LONG = {"write_email", "picture"}  # the changes with a long text to write
 
 # A request whose arguments name what it works on: its sentence, its line once done,
 # its line once failed.
@@ -233,6 +236,27 @@ def test_every_tool_has_its_plain_words_while_and_after(name):
     assert plain.doing.endswith("…") and plain.doing.count("…") == 1
     assert not plain.done.endswith("…") and not plain.failed.endswith("…")
     assert len({plain.doing, plain.done, plain.failed}) == 3
+
+
+@pytest.mark.parametrize(
+    "name, what, sentence",
+    [
+        ("find", "events", "Checking your calendar…"),
+        ("find", "emails", "Searching your email…"),
+        ("find", "notes", "Searching your files…"),
+        ("find", "something", "Looking for it…"),
+        ("open", "email 2", "Opening it…"),
+        ("day", None, "Checking your day…"),
+        ("web", None, "Looking on the web…"),
+        ("work_out", None, "Working it out…"),
+        ("write_email", None, "Writing a draft…"),
+        ("picture", None, "Describing your picture…"),
+        *((name, None, None) for name in sorted(menu.CHANGES - LONG)),
+    ],
+)
+def test_a_request_still_being_written_is_named(name, what, sentence):
+    """With no more than its tool, and its `what`; a change that will ask is silent."""
+    assert labels.naming(name, what) == sentence
 
 
 def test_a_picture_or_a_video_is_said_as_started_in_the_background():

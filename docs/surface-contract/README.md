@@ -80,8 +80,8 @@ Every statement carries one of three marks:
 ```
 send a message ──► the part's events, in order ──► one of two endings
 
-  delta*  tool_call  tool_result  delta*  …      done                (the turn is over)
-                                                  approval_request    (the turn waits)
+  delta*  naming  tool_call  tool_result  delta*  …   done                (the turn is over)
+                                                      approval_request    (the turn waits)
 
 answer the approval ──► a new part of the same turn ──► the same two endings
 ```
@@ -94,8 +94,9 @@ events; the recorded examples hold real ones).
 | `kind` | When | `text` | `data` | What a surface does |
 |---|---|---|---|---|
 | `delta` | A piece of visible answer arrived. | The piece. | `{}` | Append it to the answer being shown. Glued together, the deltas of a turn are exactly what the thread shows for that turn later. |
-| `tool_call` | A tool is about to run (or was refused: then its result follows at once). | The tool's name. | `{"args": {…}}`, and `"source"` for a tool on an outside server ([section 3.4](#34-a-tool-on-an-outside-server)) | Show activity ("Checking your calendar…"). On a turn that uses a tool this is the first sign of life. |
-| `tool_result` | The tool finished, or did not run. | The tool's name. | `{"result": "<text>", "ms": <int or null>, "ok": <bool>, "untrusted": <bool>}` | End that activity line, as done or as failed. `ok` is true only when the tool ran and did what was asked: it is false for a tool that failed, and for a request that did not run. `ms` null means it did not run (refused, declined, out of scope, turn stopped). `untrusted` true means the result holds text written by others ([S3](#5-what-the-backend-expects-of-a-surface)); the text can be long. |
+| `naming` | The model has named a tool and is still writing its request. At most one per reply, for its first request. | The tool's name, as the model wrote it. | `{"what"}`: what the tool is to look through or open, for a tool whose first argument is that (`find`, `open`), else null | Show or say what is starting ("Checking your calendar…"), until the `tool_call` or the question. On a turn that uses a tool this is the first sign of life. |
+| `tool_call` | A tool is about to run (or was refused: then its result follows at once). | The tool's name. | `{"args": {…}}`, and `"source"` for a tool on an outside server ([section 3.4](#34-a-tool-on-an-outside-server)) | Show activity ("Checking your calendar…"). |
+| `tool_result` | The tool finished, or did not run. | The tool's name. | `{"result": "<text>", "ms": <int or null>, "ok": <bool>, "untrusted": <bool>}` | End that activity line, as done or as failed. `ok` is true only when the tool ran and did what was asked: it is false for a tool that failed, and for a request that did not run. `ms` null means it did not run (refused, declined, out of scope, turn stopped). `spoken`, only with a change made after a yes: what became of it, in a sentence a voice can say at once. `untrusted` true means the result holds text written by others ([S3](#5-what-the-backend-expects-of-a-surface)); the text can be long. |
 | `approval_request` | A request needs the user's decision. **The part ends here.** | The tool's name. | `{"thread_id", "request_id", "args", "preview", "warnings", "tainted", "replaces", "timing"}`, and `"source"` for a tool on an outside server | Show the decision card ([section 3.3](#33-a-decision)). |
 | `citations` | Just before `done`, when the turn read evidence (a file, a memory, a person's note, a past chat, an email or a web page), in any of its parts. | `"N source(s)"` | `{"ids": […], "texts": […], "sources": [{"n", "kind", "name", "detail", "text", "ref", "url"}]}`: the ids and passages of every piece read, and the sources the answer marks by number (`[n]`), in the order it first marks them | Show sources. See limit 4 above. `kind` is `mail`, `file`, `memory`, `person`, `chat` or `web`; `ref` is the item as the apps name it (`{"kind", "id"}`) or null; `url` is a web page's address or null. The web app reads the same sources as its `sources` event (`web/API.md`). |
 | `done` | The turn ended. **Exactly one per turn, always last in its part.** | The answer: what was said after the last tool step, plus the sentence the turn ended with when it did not end normally. | `{"steps", "model_ms", "tools_ms", "input_tokens", "output_tokens", "stop_reason", "cut_off"}` and, when it did not end normally, `"stopped"` (and `"error"`). | Close the turn. If `stopped` is set, mark the answer ([section 3.2](#32-how-a-turn-can-end)). |
@@ -505,8 +506,9 @@ What that asks of the screen:
 
 1. **Acknowledge at once, from a real signal.** Show the user's message immediately; show
    "working" when the `turn` message arrives (A1), not on a timer.
-2. **Name the tool while it runs.** "Checking your calendar…" from `tool_call` to
-   `tool_result`. A deep search through every file takes 10 to 20 s.
+2. **Name the tool as soon as the model has.** "Checking your calendar…" from `naming`,
+   while the request is still being written, to `tool_result`. A deep search through every
+   file takes 10 to 20 s.
 3. **Stream the answer** as `delta`s arrive. Do not buffer to the end.
 4. **Keep Stop reachable for the whole turn**, and keep the text that had arrived.
 5. **Never assume a turn has failed because it is quiet.** The backend ends every turn

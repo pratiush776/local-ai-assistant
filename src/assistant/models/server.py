@@ -190,6 +190,12 @@ class Server:
         with self._changing:
             return self._run is not None and not self._run.over()
 
+    def answers(self) -> bool:
+        """Whether the server has answered since it started, and still runs."""
+        with self._changing:
+            run = self._run
+            return run is not None and not run.over() and run._answers
+
     def stop(self) -> None:
         """End the server, also while it starts: the memory it held is free when this
         returns. The next `address` starts it again."""

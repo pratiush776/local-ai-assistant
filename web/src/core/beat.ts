@@ -1,13 +1,7 @@
 import type { TurnEvent } from './types'
 
-/** The longest a response's screen change and words wait for their sound. */
+/** The longest a response's words wait for their sound. */
 export const SYNC_BOUND_MS = 1200
-
-/**
- * The longest a `show` waits to see whether its step's line (`early`) follows it: the
- * backend sends the line right after the show, so the two land together.
- */
-export const LINE_GRACE_MS = 100
 
 /** What a spoken turn's voice says: the sound of a message's words starts at `at` (ms, `Date.now`), or no more sound is coming. */
 export type Cue = { kind: 'sound'; id: number; at: number } | { kind: 'off' }
@@ -50,18 +44,15 @@ export class VoiceLane {
   }
 }
 
-/**
- * What the events held wait for: a `show`, whether its step's line follows it (`line`);
- * or the sound of the words of the message `id` (`sound`), which a first text gives up
- * when a step follows it (`text`: it was words on the way to a step, not the answer).
- */
-type Wait =
-  | { kind: 'line'; since: number; until: number }
-  | { kind: 'sound'; id: number; until: number; text: boolean }
+/** The events held wait for the sound of the words of the message `id`, at most until `until`. */
+interface Wait {
+  id: number
+  until: number
+}
 
 /**
- * How a live turn's events reach the screen so that a response's screen change, its words
- * and their sound start on one beat. Events are taken in order and given out in order.
+ * How a live turn's events reach the screen so that a response's words and their sound
+ * start on one beat. Events are taken in order and given out in order.
  */
 export interface Beat {
   /** The turn's words are spoken, and their sound may still come. */
@@ -69,14 +60,8 @@ export interface Beat {
   /** The events held, in order. */
   held: TurnEvent[]
   wait: Wait | null
-  /** No text has come since the turn's start or since its last step began. */
+  /** No text has come since the turn's start or since a step was last named or began. */
   fresh: boolean
-  /**
-   * A step's line stands as the answer and nothing has happened since: the text that takes
-   * its place is said after it, not held. Once another step begins, the text after it is
-   * the answer's first again (`fresh`).
-   */
-  standing: boolean
   /** When the first piece of each message's words starts to sound, as the voice told it. */
   sounds: { id: number; at: number }[]
 }
@@ -88,19 +73,18 @@ export interface Given {
 }
 
 export function openBeat(voice: boolean): Beat {
-  return { voice, held: [], wait: null, fresh: true, standing: false, sounds: [] }
+  return { voice, held: [], wait: null, fresh: true, sounds: [] }
 }
 
 /** What the beat knows of the stream after `event`, whether it is held or not. */
 function after(beat: Beat, event: TurnEvent): Beat {
   switch (event.event) {
-    case 'early':
-      return { ...beat, standing: true, fresh: false }
     case 'delta':
       if (event.data.ending || event.data.text.trim() === '') return beat
-      return { ...beat, standing: false, fresh: false }
+      return { ...beat, fresh: false }
+    case 'naming':
     case 'tool_call':
-      return { ...beat, fresh: true, standing: false }
+      return { ...beat, fresh: true }
     default:
       return beat
   }
@@ -114,48 +98,26 @@ function release(beat: Beat, more: TurnEvent[] = []): Given {
 /** Takes `event` with nothing held. */
 function place(beat: Beat, event: TurnEvent, now: number): Given {
   const next = after(beat, event)
-  const hold = (wait: Wait): Given => due({ ...next, held: [event], wait }, now)
-  const sound = (text: boolean) => hold({ kind: 'sound', id: event.id, until: now + SYNC_BOUND_MS, text })
-  if (event.event === 'show') return hold({ kind: 'line', since: now, until: now + LINE_GRACE_MS })
-  if (event.event === 'early' && beat.voice) return sound(false)
-  if (
-    event.event === 'delta' &&
-    beat.voice &&
-    !event.data.ending &&
-    event.data.text.trim() !== '' &&
-    beat.fresh &&
-    !beat.standing
-  ) {
-    return sound(true)
+  if (event.event === 'delta' && beat.voice && !event.data.ending && event.data.text.trim() !== '' && beat.fresh) {
+    return due({ ...next, held: [event], wait: { id: event.id, until: now + SYNC_BOUND_MS } }, now)
   }
   return { beat: next, out: [event] }
 }
 
 /**
- * Takes the next event of the stream. A `show` waits for its step's line, at most
- * `LINE_GRACE_MS`; any other event after it gives it out at once. A show and its line
- * then wait, when the turn is spoken, for the sound of that line, at most `SYNC_BOUND_MS`
- * from the show; so does a spoken turn's line with no show before it, and its first text
- * after its start or a step's start, unless a step's line stands. A first text held is
- * given out at once when a step or a question follows it. Events behind what is held
- * wait behind it, and `done` gives out everything.
+ * Takes the next event of the stream. The first text of a spoken turn, and its first after
+ * a step was named or began, waits for its sound, at most `SYNC_BOUND_MS`. A step that is
+ * named or begins, or a question, gives it out at once: it was words on the way there, not
+ * the answer. Any other event waits behind it, and `done` gives out everything.
  */
 export function admit(beat: Beat, event: TurnEvent, now: number): Given {
-  const wait = beat.wait
-  if (wait === null) return place(beat, event, now)
-  if (event.event === 'done') return release(beat, [event])
-  if (wait.kind === 'line') {
-    if (event.event !== 'early') {
-      const shown = release(beat)
-      const placed = place(shown.beat, event, now)
-      return { beat: placed.beat, out: [...shown.out, ...placed.out] }
-    }
-    const next = { ...after(beat, event), held: [...beat.held, event] }
-    if (!beat.voice) return release(next)
-    return due({ ...next, wait: { kind: 'sound', id: event.id, until: wait.since + SYNC_BOUND_MS, text: false } }, now)
-  }
-  if (wait.text && (event.event === 'tool_call' || event.event === 'decision')) {
-    return release(after(beat, event), [event])
+  if (beat.wait === null) return place(beat, event, now)
+  switch (event.event) {
+    case 'naming':
+    case 'tool_call':
+    case 'decision':
+    case 'done':
+      return release(after(beat, event), [event])
   }
   return { beat: { ...after(beat, event), held: [...beat.held, event] }, out: [] }
 }
@@ -171,10 +133,8 @@ export function due(beat: Beat, now: number): Given {
   const wait = beat.wait
   if (wait === null) return { beat, out: [] }
   if (now >= wait.until) return release(beat)
-  if (wait.kind === 'sound') {
-    const at = soundAt(beat, wait.id)
-    if (at !== undefined && now >= at) return release(beat)
-  }
+  const at = soundAt(beat, wait.id)
+  if (at !== undefined && now >= at) return release(beat)
   return { beat, out: [] }
 }
 
@@ -182,7 +142,6 @@ export function due(beat: Beat, now: number): Given {
 export function nextAt(beat: Beat): number | null {
   const wait = beat.wait
   if (wait === null) return null
-  if (wait.kind === 'line') return wait.until
   const at = soundAt(beat, wait.id)
   return at === undefined ? wait.until : Math.min(at, wait.until)
 }

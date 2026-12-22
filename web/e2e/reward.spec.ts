@@ -57,7 +57,7 @@ async function openReminders(page: Page) {
 
 /**
  * Sends `text` from the keyboard and waits for `answer` in the conversation and for the turn
- * to end: a step's line is drawn while the turn still runs, and a tick made then is refused
+ * to end: the answer is drawn while the turn still runs, and a tick made then is refused
  * as busy.
  */
 async function say(page: Page, text: string, answer: string | RegExp) {
@@ -595,6 +595,7 @@ test('where motion is reduced: the tick and the strike are at once, a row leavin
   await restart(page)
   await openNewChat(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
+  await grown(page)
   await say(page, 'Please delete reminder 2', "This can't be undone.")
   await pressInChat(page, 'Delete reminder')
   await expect(page.locator('main').getByText('Reminder deleted')).toBeVisible()
@@ -708,6 +709,8 @@ test('screenshots: the tick drawing, a row leaving, the finished day, a card set
   await openNewChat(page)
   await say(page, 'Show me my latest email', 'Here are your 5 latest emails.')
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
+  // The number said next is a row in sight: the island has opened on its list.
+  await grown(page)
   await say(page, 'Please delete reminder 2', "This can't be undone.")
   await page.getByLabel('Message Splash').blur()
   const card = page.locator('main section[role="group"]')

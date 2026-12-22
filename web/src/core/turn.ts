@@ -14,7 +14,7 @@ export interface LiveTurn extends PictureIntent {
   jobs: Job[]
   /** The steps that ended, in order: those recorded for it, then one per `tool_result`. */
   steps: Step[]
-  /** The sentence of the look-up (or change) in progress, until it is over or another replaces it. */
+  /** The sentence of the look-up (or change) in progress, or still being asked for, until it is over or another replaces it. */
   label: string | null
   /** The id of the last event applied. Events at or below it are replays and are ignored. */
   lastId: number
@@ -25,12 +25,6 @@ export interface LiveTurn extends PictureIntent {
   ending: string | null
   /** What it read for its answer, the cited ones first, once they are sent. */
   sources: Source[]
-  /**
-   * Code's line for a step that only changed the screen (`early`), while the turn decides
-   * whether there is more: the text part at `at`, and the blank lines sent since that set
-   * off the text that will take its place (`gap`).
-   */
-  early: { at: number; gap: string } | null
 }
 
 /** A show as the chat records it, a part of its turn: the item open on it by its ref. */
@@ -78,13 +72,8 @@ export function startTurn(
     stopped: null,
     ending: null,
     sources,
-    early: null,
   }
 }
-
-/** The turn's parts without its early line, if it has one. */
-const withoutEarly = (turn: LiveTurn): Part[] =>
-  turn.early === null ? turn.parts : turn.parts.filter((_, index) => index !== turn.early?.at)
 
 export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
   if (turn.ended || event.id <= turn.lastId) return turn
@@ -101,29 +90,15 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
     case 'delta': {
       // The sentence the turn ends with is drawn as its ending line, not as its text.
       if (event.data.ending) return { ...next, ending: (turn.ending ?? '') + event.data.text, label: null }
-      // Blank lines alone leave an early line standing: the text after them takes its place.
-      if (turn.early !== null && event.data.text.trim() === '') {
-        return { ...next, early: { ...turn.early, gap: turn.early.gap + event.data.text } }
-      }
-      const before = withoutEarly(turn)
-      const text = (turn.early?.gap ?? '') + event.data.text
-      const last = before.at(-1)
+      const { text } = event.data
+      const last = turn.parts.at(-1)
       const parts: Part[] =
         last?.type === 'text'
-          ? [...before.slice(0, -1), { type: 'text', text: last.text + text }]
-          : [...before, { type: 'text', text }]
-      return { ...next, parts, label: null, early: null }
+          ? [...turn.parts.slice(0, -1), { type: 'text', text: last.text + text }]
+          : [...turn.parts, { type: 'text', text }]
+      return { ...next, parts, label: null }
     }
-    case 'early': {
-      // The step's line is the answer for now: the step's working line ends with it.
-      const before = withoutEarly(turn)
-      return {
-        ...next,
-        parts: [...before, { type: 'text', text: event.data.text }],
-        label: null,
-        early: { at: before.length, gap: '' },
-      }
-    }
+    case 'naming':
     case 'tool_call':
       return { ...next, label: event.data.label }
     case 'decision':
@@ -159,15 +134,7 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
     case 'sources':
       return { ...next, sources: Array.isArray(event.data.sources) ? event.data.sources : [] }
     case 'done':
-      // An early line no text took the place of is not the answer: the turn went on.
-      return {
-        ...next,
-        parts: withoutEarly(turn),
-        label: null,
-        ended: true,
-        stopped: event.data.stopped,
-        early: null,
-      }
+      return { ...next, label: null, ended: true, stopped: event.data.stopped }
   }
 }
 

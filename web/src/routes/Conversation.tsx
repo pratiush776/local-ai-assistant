@@ -406,7 +406,6 @@ export function ConversationView({ threadId }: { threadId: string }) {
             approvalPending={asking}
             privateShortcuts={!!privateSession && !asking && recorded.length > 0 && !messagesWait.waits}
             running={running}
-            answered={entry !== undefined && entry.turn.early !== null}
             saving={saving}
             placeholder={messagesWait.placeholder ?? (asking ? 'Or say what to change' : privateSession ? 'Message privately' : undefined)}
             chat={() => Promise.resolve(threadId)}
@@ -523,7 +522,6 @@ function LiveTurnView({
         steps={entry.turn.steps}
         sources={entry.turn.sources}
         live
-        early={entry.turn.early !== null}
         working={working}
         ending={entry.turn.ended ? endingFor(entry.turn.stopped, entry.turn.ending) : null}
         onRetry={onRetry}
