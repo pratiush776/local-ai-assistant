@@ -25,6 +25,16 @@ after the generator's end. The model writes it in its other place, so it still h
 chat. A naming call that gave the model to a person's call (`gateway.Preempted`) leaves
 the chat's name owed: it is written after the chat's next turn.
 
+A spoken message can be sent `open`: the person may still be speaking. Its turn runs as
+any other, but waits before a step that changes something, asks a question or sends
+something out of the Mac until the message is `OPEN_SECONDS` old (`Runs._may_act`); from
+the first such step on it is settled. Until then it can be taken back
+(`Runs.take_back`), also after its ``done``: its work and its speech are stopped, and the
+turn is erased, so the chat is as if the message had never been sent
+(`conversations.take_back`). Its stream ends with ``done``, ``stopped: "taken_back"``.
+The work after its answer waits for the speech to be read to its end, or, with no speech
+being read, until `FOLLOW_SECONDS` after its ``done``.
+
 A chat held for its delete or its save (`hold`) starts no turn until it is released.
 While Splash is away (a video is being made: `media.keeper`), no turn starts and no
 question is answered; that is decided under the same lock that registers a run, so the
@@ -58,7 +68,7 @@ from assistant.agent import engine, reading, security, snapshot
 from assistant.api import labels, narration
 from assistant.api.meeting import Meeting
 from assistant.api.speech import Speech
-from assistant.conversations import record, titles
+from assistant.conversations import record, take_back, titles
 from assistant.conversations import store as conversations
 from assistant.events import Event
 from assistant.models import gateway
@@ -72,6 +82,11 @@ log.addFilter(volatile.public_record)
 KEEP_SECONDS = 60.0  # how long an ended run can still be joined
 HEARTBEAT_SECONDS = 10.0  # the longest silence on a stream before a comment line
 SHUTDOWN_SECONDS = 10.0  # how long shutdown waits for each stopped turn's record
+OPEN_SECONDS = 1.5  # the age an open message reaches before anything is done for it
+FOLLOW_SECONDS = 4.0  # how long after an open run's `done` the work after it waits
+
+
+TAKEN_BACK = {"stopped": "taken_back"}  # the ``done`` of a turn taken back
 
 
 def settings() -> engine.Settings:
@@ -190,7 +205,12 @@ class Run:
     message's run); `speech` its answer read aloud (None when it is not). `drained` is
     set once its worker has read the engine's generator to the end (the work after the
     answer included); `over` once its worker has ended (the chat's naming after it
-    included)."""
+    included).
+
+    `open` says that the message can be taken back while it is not `settled`; `before`
+    is how the chat stood before it (None for a run that is not open), and `owed` whether
+    a name was owed to the chat then. `hurry` wakes what waits on an open run: it was
+    taken back or stopped, or its chat is needed."""
 
     def __init__(
         self,
@@ -199,12 +219,22 @@ class Run:
         client_id: str | None,
         answer: Answer | None = None,
         speech: Speech | None = None,
+        before: take_back.Mark | None = None,
+        owed: bool = False,
     ) -> None:
         self.thread_id = thread_id
         self.text = text
         self.client_id = client_id
         self.answer = answer
         self.speech = speech
+        self.before = before
+        self.owed = owed
+        self.started = time.monotonic()
+        self.settled = False
+        self.taken = False
+        self.hurry = threading.Event()
+        self.named = False  # its worker wrote the chat's name
+        self.trace_id: str | None = None  # of its trace, once it is written
         self.stop_asked = False
         self.ended_at: float | None = None
         self.finished = threading.Event()
@@ -215,8 +245,16 @@ class Run:
         self._lock = threading.Lock()
 
     def yield_to_synthesis(self) -> None:
-        if self.speech:
-            self.speech.yield_to_synthesis()
+        """The work after the answer waits here: for the speech to be read to its end,
+        and, of an open message with no speech being read, `FOLLOW_SECONDS`."""
+        read = self.speech is not None and self.speech.yield_to_synthesis()
+        if self.open and not read and self.ended_at is not None:
+            left = self.ended_at + FOLLOW_SECONDS - time.monotonic()
+            self.hurry.wait(max(0.0, left))
+
+    @property
+    def open(self) -> bool:
+        return self.before is not None
 
     @property
     def ended(self) -> bool:
@@ -299,6 +337,7 @@ class Runs:
         self._owed_names: set[str] = set()
         # chats held for a delete or a save under way, with why: "deleting" or "saving"
         self._held: dict[str, str] = {}
+        self._taking: set[str] = set()  # chats whose latest message is being taken back
         # the end (`Run.over`) of the run that started each picture or video job not yet
         # let start (`job_held`): only the event, so a job cancelled before it was let
         # start leaves no run behind
@@ -335,10 +374,14 @@ class Runs:
 
     def when_idle(self, work: Callable[[], None]) -> bool:
         """Run `work` under the lock, so no turn starts while it runs (`start` waits),
-        when no turn runs and no chat is held for its delete or its save; True when it
-        ran."""
+        when no turn runs, no chat is held for its delete or its save and no message is
+        being taken back; True when it ran."""
         with self._lock:
-            if self._held or any(not run.ended for run in self._runs.values()):
+            if (
+                self._held
+                or self._taking
+                or any(not run.ended for run in self._runs.values())
+            ):
                 return False
             work()
             return True
@@ -387,14 +430,18 @@ class Runs:
     def hold(self, thread_id: str, reason: str) -> str:
         """Hold the chat for its delete or its save (`reason`: ``"deleting"`` or
         ``"saving"``), so no turn starts in it meanwhile: ``"held"``. Nothing is held
-        when a turn runs there (``"busy"``) or it is held already (why it is)."""
+        when a turn runs there or its message is being taken back (``"busy"``) or it is
+        held already (why it is). An open message there is settled."""
         with self._lock:
             run = self._get(thread_id)
-            if run is not None and not run.ended:
+            if thread_id in self._taking or (run is not None and not run.ended):
                 return "busy"
             if thread_id in self._held:
                 return self._held[thread_id]
             self._held[thread_id] = reason
+            if run is not None:
+                run.settled = True
+                run.hurry.set()
             return "held"
 
     def release(self, thread_id: str, *, gone: bool) -> None:
@@ -434,6 +481,7 @@ class Runs:
         animate: bool = False,
         region: tuple[float, float, float, float] | None = None,
         voice_input: bool | None = None,
+        open: bool = False,
     ) -> Run | str:
         """The run a message belongs to: the one `client_id` started on this thread
         (running, or still joinable), else a new turn answering `text` and the files it
@@ -443,9 +491,10 @@ class Runs:
         speech of the chat's run before it is cancelled. With nothing started:
         ``"away"`` while `away()`, ``"busy"`` while another message's turn runs there
         or the chat is held for its delete or its save. `voice_input` says whether the
-        message was spoken; whether the answer is read aloud is a separate choice."""
+        message was spoken; whether the answer is read aloud is a separate choice.
+        `open`: it can be taken back (`take_back`)."""
         with self._lock:
-            if thread_id in self._held:
+            if thread_id in self._held or thread_id in self._taking:
                 return "busy"
             run = self._get(thread_id)
             if run is not None and run.answer is None and run.client_id == client_id:
@@ -454,14 +503,20 @@ class Runs:
                 return "away"
             if run is not None and not run.ended:
                 return "busy"
-            if run is not None and run.speech is not None:
-                run.speech.cancel()
+            if run is not None:
+                run.hurry.set()
+                if run.speech is not None:
+                    run.speech.cancel()
             speech = (
                 Speech(time.monotonic(), voice, request=text)
                 if speak and self.speaking()
                 else None
             )
-            run = Run(thread_id, text, client_id, speech=speech)
+            before = take_back.mark(thread_id, db_path=self.db_path) if open else None
+            owed = thread_id in self._owed_names
+            run = Run(
+                thread_id, text, client_id, speech=speech, before=before, owed=owed
+            )
             run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
             self._runs[thread_id] = run
         options = self.turn_settings()
@@ -497,7 +552,8 @@ class Runs:
                 surface="web",
                 voice_input=voice_input,
                 settings=options,
-                before_summary=run.yield_to_synthesis if speech else None,
+                before_summary=run.yield_to_synthesis if speech or open else None,
+                before_acting=(lambda: self._may_act(run)) if open else None,
                 attachments=attachments,
                 screen=screen,
                 **({"edit": True, "region": region} if edit else {}),
@@ -527,7 +583,7 @@ class Runs:
         with self._lock:
             if self.away():
                 return "away"
-            if thread_id in self._held:
+            if thread_id in self._held or thread_id in self._taking:
                 return "busy"
             previous = self._get(thread_id)
             run = Run(
@@ -579,8 +635,78 @@ class Runs:
             if run is None or run.ended:
                 return False
             run.stop_asked = True
+            run.hurry.set()
         engine.cancel(thread_id)
         return True
+
+    def _may_act(self, run: Run) -> bool:
+        """Before a step that can not be undone, on the open run's worker: wait until its
+        message is `OPEN_SECONDS` old. True settles it: it can not be taken back any
+        more. False when it was taken back or stopped."""
+        run.hurry.wait(max(0.0, run.started + OPEN_SECONDS - time.monotonic()))
+        with self._lock:
+            if run.taken or run.stop_asked:
+                return False
+            run.settled = True
+            return True
+
+    def take_back(self, thread_id: str, client_id: str) -> bool:
+        """Take back the message `client_id`, when it is the chat's latest, was sent
+        `open` and is not settled: its speech and its work are stopped, its worker is
+        waited for as a delete does (`settle`), and its turn is erased
+        (`conversations.take_back`). No turn starts in the chat meanwhile. False when it
+        stands: also when its worker did not end in time, which stops it only."""
+        with self._lock:
+            run = self._get(thread_id)
+            if (
+                run is None
+                or not run.open
+                or run.client_id != client_id
+                or run.settled
+                or run.taken
+                or thread_id in self._held
+            ):
+                return False
+            run.taken = True
+            self._taking.add(thread_id)
+            run.hurry.set()
+            if run.speech is not None:
+                run.speech.cancel()
+        try:
+            if not self._drained(run):
+                log.warning("the turn taken back in %s did not stop in time", thread_id)
+                with self._lock:
+                    run.taken, run.settled = False, True
+                    run.stop_asked = True
+                return False
+            take_back.erase(
+                thread_id,
+                run.before,
+                named=run.named,
+                trace_id=run.trace_id,
+                db_path=self.db_path,
+            )
+            with self._lock:
+                self._runs.pop(thread_id, None)
+                self._naming.discard(thread_id)
+                if run.owed:
+                    self._owed_names.add(thread_id)
+            return True
+        finally:
+            with self._lock:
+                self._taking.discard(thread_id)
+
+    @staticmethod
+    def _drained(run: Run) -> bool:
+        """Cancel the run's work until its worker has read the generator to its end, at
+        most `SHUTDOWN_SECONDS`. Asked again and again: a cancel that comes before the
+        turn holds its thread, or before its summary began, does not reach it."""
+        deadline = time.monotonic() + SHUTDOWN_SECONDS
+        while time.monotonic() < deadline:
+            engine.cancel(run.thread_id)
+            if run.drained.wait(0.05):
+                return True
+        return False
 
     def stop_all(self) -> None:
         """Stop every running turn and every run's speech, and wait for each turn to
@@ -592,6 +718,8 @@ class Runs:
             live = [run for run in self._runs.values() if not run.ended]
             for run in live:
                 run.stop_asked = True
+            for run in self._runs.values():
+                run.hurry.set()
         for run in live:
             engine.cancel(run.thread_id)
         for run in live:
@@ -601,9 +729,10 @@ class Runs:
     def _work(self, run: Run, stream: Iterator[Event]) -> None:
         """The worker: read the run's events to the end of its generator, then name
         the chat when this run gave it its first reply with text; then the run is
-        `over`. A spoken run's speech hears each message as it is published, the
-        ``done`` that always ends the run included. A job a ``job`` message names is
-        the run's from then on (`job_held`)."""
+        `over`. One taken back ends with nothing done after its generator. A spoken
+        run's speech hears each message as it is published, the ``done`` that always
+        ends the run included. A job a ``job`` message names is the run's from then on
+        (`job_held`)."""
         try:
             self._read(run, stream)
         finally:
@@ -632,7 +761,7 @@ class Runs:
                 if run.ended:
                     continue  # the loop's work after the answer: nobody is shown it
                 events.append(event)
-                if run.stop_asked:
+                if run.stop_asked or run.taken:
                     # again on every event: a stop that came before the turn held its
                     # thread did not reach it
                     engine.cancel(run.thread_id)
@@ -642,6 +771,8 @@ class Runs:
                             run.answer is None
                             and not message[1].get("stopped")
                             and not run.stop_asked
+                            # what they said is noted from here on
+                            and (not run.open or self._may_act(run))
                         ):
                             try:
                                 self.introduction.answered(
@@ -662,6 +793,8 @@ class Runs:
                             naming = self._begin_naming(run.thread_id)
                     if message[0] == "done":
                         changed = self._turn_ended(run.thread_id)
+                        if run.taken:
+                            message = ("done", TAKEN_BACK)
                     if message[0] == "job":
                         with self._lock:
                             self._jobs[message[1]["id"]] = run.over
@@ -677,6 +810,10 @@ class Runs:
                 log.exception("the turn in thread %s failed", run.thread_id)
         finally:
             run.drained.set()
+        if run.taken:
+            if not run.ended:
+                self._publish(run, "done", TAKEN_BACK)
+            return
         if not run.ended:  # it raised, or ended without done: no reader waits forever
             changed = self._turn_ended(run.thread_id)
             self._publish(run, "done", {"stopped": "model_error"})
@@ -686,8 +823,8 @@ class Runs:
             run.yield_to_synthesis()
         if changed:
             reading.ready(run.thread_id, db_path=self.db_path)
-        if naming:
-            self._name(run.thread_id)
+        if naming and not run.taken:
+            self._name(run)
 
     def _turn_ended(self, thread_id: str) -> bool:
         """What the turn that ends in the chat changed for every chat
@@ -744,17 +881,20 @@ class Runs:
         with self._lock:
             return thread_id in self._owed_names
 
-    def _name(self, thread_id: str) -> None:
+    def _name(self, run: Run) -> None:
         """Write the chat's name (`titles.name`) and end `naming`. A failure is logged:
         the title it has stays, and the turn and its record are as they were. A naming
         call that gave the model to a person's call (`gateway.Preempted`) is no failure:
         nothing is written, and the name is owed to the chat's next turn
-        (`_owes_name`)."""
-        owed = False
+        (`_owes_name`). Nothing is written either once the run was taken back."""
+        thread_id, owed = run.thread_id, False
         try:
             title = titles.name(thread_id, db_path=self.db_path)
             if title is not None:
-                conversations.set_title(thread_id, title, db_path=self.db_path)
+                with self._lock:
+                    if not run.taken:
+                        conversations.set_title(thread_id, title, db_path=self.db_path)
+                        run.named = True
         except gateway.Preempted:
             owed = True
             log.info("the chat %s gave the model to a person; named later", thread_id)
@@ -762,17 +902,19 @@ class Runs:
             log.exception("the name of the chat %s was not written", thread_id)
         finally:
             with self._lock:
-                self._naming.discard(thread_id)
-                if owed:
-                    self._owed_names.add(thread_id)
-                else:
-                    self._owed_names.discard(thread_id)
+                if not run.taken:  # else `take_back` puts both as they were
+                    self._naming.discard(thread_id)
+                    if owed:
+                        self._owed_names.add(thread_id)
+                    else:
+                        self._owed_names.discard(thread_id)
 
     @staticmethod
     def _trace(run: Run, events: list[Event]) -> None:
         """Record the turn's trace, labelled with its chat. A trace is for looking back:
         one that can not be written is logged, and the turn goes on."""
         try:
-            recorder.capture(run.text, events, thread_id=run.thread_id)
+            traced = recorder.capture(run.text, events, thread_id=run.thread_id)
+            run.trace_id = traced.get("turn_id")
         except Exception:
             log.exception("the trace of the turn in %s was not written", run.thread_id)

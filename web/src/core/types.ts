@@ -187,6 +187,8 @@ export type StopCode =
   | 'working_room'
   | 'needs_decision'
   | 'busy'
+  /** The message was taken back: the chat holds nothing of the turn. */
+  | 'taken_back'
   /** The model can not take the message's attachments: the turn's `ending` says so. */
   | 'unsupported'
 

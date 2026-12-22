@@ -198,7 +198,7 @@ test('only a deliberate press opens the device and the final transcript starts a
     return route.fulfill({ json: {
       hearing: !finish, partial: finish ? '' : 'Revisable words',
       pending: false, candidate: false,
-      final: finish ? { text: 'Check my calendar', review: null, error: null, ms: 6, endpoint_ms: 32 } : null,
+      final: finish ? { text: 'Check my calendar', reopened: false, error: null, ms: 6, endpoint_ms: 32 } : null,
     } })
   })
   const records: Record<string, unknown>[] = []
@@ -290,7 +290,7 @@ test('hands-free never submits partial words or silently replaces a typed draft'
     }
     const finish = url.searchParams.get('finish') === 'true'
     const final = finish && !completed
-      ? { text: 'Friday at five', ms: 21, review: 'number', error: null }
+      ? { text: 'Friday at five', reopened: false, ms: 21, error: null }
       : null
     if (final) completed = true
     return route.fulfill({ json: {
@@ -312,7 +312,7 @@ test('hands-free never submits partial words or silently replaces a typed draft'
   await expect.poll(() => cancelled.size).toBe(1)
   await expect(strip).toContainText('Thursday at four')
   await strip.getByRole('button', { name: 'Finish' }).click()
-  const review = page.getByLabel('Did I get the number right?')
+  const review = page.getByLabel('Review your message')
   await expect(review).toHaveValue('Friday at five')
   await review.fill('Friday at six')
   await page.getByRole('button', { name: 'Add to draft' }).click()
@@ -381,6 +381,100 @@ test('a spoken message preserves the picture tray for deliberate review and send
   expect(sent[0].postDataJSON().attachments).toHaveLength(1)
   await expect(tray).toHaveCount(0)
 })
+
+/** A listener whose words the test speaks: `says` while they are heard, `ends` when a pause has ended them. */
+async function listener(page: Page) {
+  const quiet = { hearing: false, partial: '', reopened: false }
+  let now = quiet
+  let final: object | null = null
+  const packets: URLSearchParams[] = []
+  await page.route('**/v0/voice/listen/**', route => {
+    if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 })
+    packets.push(new URL(route.request().url()).searchParams)
+    const given = final
+    final = null
+    return route.fulfill({ json: { candidate: false, pending: false, ...now, final: given } })
+  })
+  return {
+    packets,
+    says(partial: string, reopened = false) {
+      now = { hearing: true, partial, reopened }
+    },
+    ends(text: string, reopened = false) {
+      now = quiet
+      final = { text, reopened, ms: 20, error: null, endpoint_ms: 448 }
+    },
+  }
+}
+
+for (const place of ['a chat', 'a private chat', 'the new-chat screen'] as const) {
+  test(`two halves of a thought are one message with one answer, in ${place}`, async ({ page }) => {
+    const first = 'Tell me something slow, and'
+    const whole = 'Tell me something slow, and make it about the sea'
+    await voiceOn(page, { ...VOICE_ON, streaming: true })
+    const mic = await listener(page)
+    const sent: { text: string; open?: boolean }[] = []
+    const asked: string[] = []
+    page.on('request', req => {
+      if (isMessage(req)) sent.push(req.postDataJSON())
+      if (req.url().endsWith('/take-back')) asked.push(req.url())
+    })
+    let id = ''
+    if (place !== 'the new-chat screen') id = (await (await page.request.post('/v0/threads')).json()).thread_id
+    if (place === 'a private chat') {
+      await page.route('**/v0/private', route => route.request().method() === 'POST'
+        ? route.fulfill({ status: 201, json: { thread_id: id, token: 'sample' } }) : route.fulfill({ status: 204 }))
+    }
+    await page.goto(place === 'a chat' ? `/c/${id}` : '/today')
+    if (place === 'a private chat') {
+      await page.getByRole('navigation', { name: 'Conversations' })
+        .getByRole('button', { name: 'Start private chat' }).click()
+      await expect(page.getByRole('heading', { name: 'What’s on your mind?' })).toBeVisible()
+    }
+    await page.getByRole('button', { name: 'Hold to talk' }).click()
+    const dock = page.getByTestId('voice-session')
+    await expect(dock).toHaveAttribute('data-voice-state', 'listening')
+
+    // The first half goes out at the pause, and its answer begins.
+    mic.says(first)
+    await expect(dock).toContainText(first)
+    mic.ends(first)
+    const chat = page.getByRole('main')
+    const bubble = chat.locator('.bg-bubble')
+    await expect(bubble).toHaveText([first])
+    await expect(chat.locator('.answer')).toContainText('Part 1.')
+    await expect(dock).toHaveAttribute('data-voice-state', 'speaking')
+    await bubble.evaluate(el => {
+      Object.assign(window, { bubble: el, entries: 0 })
+      el.addEventListener('transitionrun', () => { (window as unknown as { entries: number }).entries++ })
+    })
+
+    // The person goes on: the same bubble grows, and nothing of that answer stays.
+    mic.says('make it')
+    await expect(bubble).toHaveText([first + ' make it'])
+    await expect(chat.locator('.answer')).toHaveCount(0)
+    await expect(dock).toHaveAttribute('data-voice-state', 'hearing')
+    await expect(dock).not.toContainText('make it')
+    await expect.poll(() => mic.packets.filter(packet => packet.get('reopen') === 'true').length).toBe(1)
+    mic.says(first + ' make it about', true)
+    await expect(bubble).toHaveText([first + ' make it about'])
+    expect(sent).toHaveLength(1)
+    mic.ends(whole, true)
+    await expect(bubble).toHaveText([whole])
+    await expect(chat.locator('.answer')).toHaveCount(1)
+    await expect(chat.locator('.answer')).toContainText('Part 1.')
+    expect(sent.map(({ text, open }) => [text, open])).toEqual([[first, true], [whole, true]])
+    expect(asked).toHaveLength(1)
+    expect(mic.packets.every(packet => packet.get('patience') === 'open')).toBe(true)
+    expect(await bubble.evaluate(el => {
+      const page = window as unknown as { bubble: Element; entries: number }
+      return [page.bubble === el, page.entries]
+    }), 'the same element, which never came in again').toEqual([true, 0])
+    if (!id) id = new URL(page.url()).pathname.split('/').at(-1)!
+    const { turns } = await (await page.request.get(`/v0/threads/${id}`)).json()
+    expect(turns.map((turn: { user: string }) => turn.user)).toEqual([whole])
+  })
+}
 
 /** `/v0/voice` and `/v0/features` of a backend whose voice is where `at()` says. */
 async function voiceSwitchable(page: Page, at: () => 'ready' | 'off' | 'away') {

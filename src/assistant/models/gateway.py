@@ -228,13 +228,15 @@ def log_call(record: dict) -> None:
             f.write(json.dumps(record) + "\n")
 
 
-def erase_calls(turn_ids: Collection[str]) -> None:
+def erase_calls(turn_ids: Collection[str], since: date | None = None) -> None:
     """Take the records of the calls made for the turns `turn_ids` out of every daily
-    file of the log, as their chat is deleted. A record of no turn stays: it carries
-    nothing of a chat. Raises OSError when a file can not be rewritten."""
+    file of the log (with `since`, the day they began, of the files from then on), as their chat is deleted or their message taken back. A record of
+    no turn stays: it carries nothing of a chat. Raises OSError when a file can not be
+    rewritten."""
     with _log_lock:
         for path in sorted(CALL_LOG_DIR.glob("????-??-??.jsonl")):
-            lines.drop(path, lambda record: record.get("turn_id") in turn_ids)
+            if since is None or path.stem >= since.isoformat():
+                lines.drop(path, lambda record: record.get("turn_id") in turn_ids)
 
 
 _listeners: list[Callable[[dict], None]] = [log_call]

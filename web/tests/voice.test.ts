@@ -382,7 +382,7 @@ describe('the spoken answer', () => {
     } as unknown as Api
     const voice = new Voice(api, () => {})
     if (options.handsFree) {
-      voice.spoken({ text: 'hello', review: null, error: null, ms: 140, endpoint_ms: 640 }, 24000)
+      voice.spoken({ text: 'hello', error: null, ms: 140, endpoint_ms: 640 }, 24000)
     } else await voice.press(() => {}, 24000)
     const lane = new VoiceLane()
     const cues: Cue[] = []
@@ -413,6 +413,45 @@ describe('the spoken answer', () => {
       await vi.waitFor(() => expect(cues.at(-1)).toEqual({ kind: 'off' }))
     } finally {
       vi.restoreAllMocks()
+    }
+  })
+
+  it('tells the lane once a second of the answer has sounded, not counting the time it is held back', async () => {
+    const { voice, context, send, cues } = await speaking()
+    Object.assign(context, { suspend: async () => {} })
+    const heard = () => cues.filter((cue) => cue.kind === 'heard')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await send({ ...piece(1, 'Let me check.', 700), event_id: 4 })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(heard(), 'only 0.7 s has come').toEqual([])
+      await send(piece(2, '', 700))
+      await vi.advanceTimersByTimeAsync(500)
+      context.currentTime = 0.5
+      voice.pauseOutput(true)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(heard(), 'held back').toEqual([])
+      voice.pauseOutput(false)
+      await vi.advanceTimersByTimeAsync(480)
+      expect(heard(), 'half a second is missing').toEqual([])
+      await vi.advanceTimersByTimeAsync(40)
+      expect(heard()).toEqual([{ kind: 'heard', any: true }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('tells the lane at the end of an answer shorter than a second, and when none of it was heard', async () => {
+    for (const any of [true, false]) {
+      const { voice, context, send, stream, sources, cues } = await speaking()
+      if (any) {
+        await send({ ...piece(1, 'Yes.', 400), event_id: 4 })
+        stream.push(speechEvent('end', {}))
+        await vi.waitFor(() => expect(cues.at(-1)).toEqual({ kind: 'off' }))
+        context.currentTime = 0.4
+        sources[0].onended?.()
+      } else voice.stopSpeaking()
+      expect(cues.filter((cue) => cue.kind === 'heard')).toEqual([{ kind: 'heard', any }])
     }
   })
 
@@ -501,7 +540,7 @@ describe('the spoken answer', () => {
     const cues: Cue[] = []
     lane.subscribe((cue) => cues.push(cue))
     voice.follow('t', lane)({ id: 1, event: 'turn', data: { thread_id: 't', client_id: 'c1' } }, 'c1')
-    await vi.waitFor(() => expect(cues).toEqual([{ kind: 'off' }]))
+    await vi.waitFor(() => expect(cues).toEqual([{ kind: 'off' }, { kind: 'heard', any: false }]))
   })
 
   it('tells the backend once when it was stopped, so a picture waiting for it may start', async () => {
@@ -1149,7 +1188,7 @@ describe('the microphone', () => {
       expect(mode).toBe('hold')
       return {
         candidate: false, hearing: !finish, pending: false, partial: finish ? '' : 'Thursday',
-        final: finish ? { text: 'Friday', ms: 13, review: null, error: null } : null,
+        final: finish ? { text: 'Friday', ms: 13, error: null } : null,
       }
     })
     const close = vi.fn(async () => {})

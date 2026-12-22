@@ -121,6 +121,7 @@ class DuringSetup:
                     in {
                         thread + "/messages",
                         thread + "/stop",
+                        thread + "/take-back",
                         thread + "/speech/played",
                         meeting + "/finish",
                         meeting + "/portrait",

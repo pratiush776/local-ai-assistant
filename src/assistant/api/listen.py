@@ -11,7 +11,6 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from urllib.parse import unquote
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
@@ -28,22 +27,6 @@ _NO_STORE = {"Cache-Control": "no-store"}
 
 def _error(status: int, code: str) -> JSONResponse:
     return JSONResponse({"error": code}, status, headers=_NO_STORE)
-
-
-def _names(value: str) -> tuple[str, ...]:
-    """Accept a bounded list of names, never instructions or a document."""
-    if len(value) > 4096:
-        return ()
-    names = unquote(value).splitlines()[:8]
-    return tuple(
-        dict.fromkeys(
-            word
-            for name in names
-            for word in name.split()[:3]
-            if re.fullmatch(r"[^\W\d_][^\W\d_'-]*([’'-][^\W\d_]+)*", word)
-            and 2 <= len(word) <= 48
-        )
-    )
 
 
 @dataclass
@@ -108,7 +91,7 @@ class Listeners:
                     self._forget(key)
             self._schedule()
 
-    def feed(self, stream_id, seq, mode, pcm, finish, names):
+    def feed(self, stream_id, seq, mode, pcm, finish, patience, reopen):
         key = (id(volatile.current.get()), stream_id)
         # The shared lock covers a few CPU-only detector frames. MLX work is
         # queued, never awaited, while the lock is held.
@@ -138,10 +121,10 @@ class Listeners:
                 return _error(409, "stale")
             stream.updated = now
             stream.seq += 1
-            if names is not None:
-                stream.mic.set_vocabulary(names)
             try:
-                result = stream.mic.feed(pcm, finish=finish)
+                result = stream.mic.feed(
+                    pcm, finish=finish, patience=patience, reopen=reopen
+                )
             except OverflowError:
                 self._forget(key)
                 return _error(413, "too_large")
@@ -157,11 +140,18 @@ def install(app: FastAPI, *, prefix: str, ready: Callable[[], bool]) -> Listener
 
     @app.post(path)
     async def listen(
-        request: Request, stream_id: str, seq: int, mode: str, finish: bool = False
+        request: Request,
+        stream_id: str,
+        seq: int,
+        mode: str,
+        finish: bool = False,
+        patience: str = "closed",
+        reopen: bool = False,
     ):
         if (
             seq < 0
             or mode not in {"handsfree", "hold"}
+            or patience not in {"open", "closed"}
             or not re.fullmatch(ID, stream_id)
         ):
             return _error(422, "invalid")
@@ -174,10 +164,15 @@ def install(app: FastAPI, *, prefix: str, ready: Callable[[], bool]) -> Listener
         if len(audio) % 2:
             listeners.stop(stream_id)
             return _error(422, "invalid")
-        header = request.headers.get("x-splash-vocabulary")
-        names = _names(header) if header is not None else None
         return await asyncio.to_thread(
-            listeners.feed, stream_id, seq, mode, bytes(audio), finish, names
+            listeners.feed,
+            stream_id,
+            seq,
+            mode,
+            bytes(audio),
+            finish,
+            patience,
+            reopen,
         )
 
     @app.delete(path, status_code=204)

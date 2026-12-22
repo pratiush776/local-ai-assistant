@@ -41,12 +41,13 @@ always groups activity by the device's local date, even during a demo.
 | `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
 | `DELETE /v0/threads/{id}?unsaved=save\|discard` | Deletes a chat (see "Deleting a chat"). | `204` deleted; `202` `{"memory": "saving"}` it is being saved to memory and is deleted after; `409` `{"error": "not_saved" \| "saving" \| "busy"}`; `404` no such chat; `422` `{"error": "unsaved"}` when `unsaved` is anything else; `500` `{"error": "leftovers"}` deleted, but not everything of it could be erased |
 | `POST /v0/threads/{id}/save` | Saves a chat to memory now; the chat stays (see "Saving a chat to memory now"). | `202` `{"memory": "saving"}`; `204` nothing to do; `409` `{"error": "busy"}`; `404` no such chat |
-| `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments", "screen"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"); `screen` (optional) identifies an open app or Today detail (see "The island's apps"). | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `409` `{"error": "away"}` while a video is made (see "Making a video"); `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat; `422` `{"error": "screen"}` a `screen` not of its shape (nothing is started) |
+| `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments", "screen"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"); `screen` (optional) identifies an open app or Today detail (see "The island's apps"); `"open": true` (optional, a spoken message without attachments) lets it be taken back (see "A message that can be taken back"). | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `409` `{"error": "away"}` while a video is made (see "Making a video"); `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat; `422` `{"error": "screen"}` a `screen` not of its shape (nothing is started); `422` `{"error": "open"}` `open` on a typed message or on one with attachments |
 | `POST /v0/threads/{id}/attachments` | Uploads a picture for a message of this chat (see "Pictures"). Body: the file's bytes; header `Content-Type: image/jpeg \| image/png \| image/webp`. | `201` `{"id", "kind": "image", "media_type", "bytes"}`; `413` over 5 MB; `415` another type, or bytes that are not that type; `404` no such chat; `409` `{"error": "busy"}` while the chat is being deleted |
 | `GET /v0/threads/{id}/attachments/{attachment_id}` | A picture or a video of this chat. A `Range: bytes=a-b` (or `a-`, or `-n` for the last n) asks for one piece of it. | The bytes, as their media type, with `Cache-Control: no-store` (the browser keeps no copy) and `Accept-Ranges: bytes`; for a range, `206` with that piece and `Content-Range: bytes a-b/<size>`; `416` with `Content-Range: bytes */<size>` for a range that starts past the end; several ranges, or one that can not be read, get the whole file; `404` for anything that is not there |
 | `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. Add a fresh `client_id` to request a spoken continuation and use it for the speech and played routes. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `409` `{"error": "away"}` while a video is made; `422` `{"error": "answer"}` for any other answer |
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
+| `POST /v0/threads/{id}/take-back` | Takes back a message sent `open`. Body `{"client_id"}`. See "A message that can be taken back". | `{"taken": true \| false}`; `404` no such chat |
 | `GET /v0/jobs/{job_id}` | One picture or video job (see "Making a picture"). | a Job; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/cancel` | Cancels an active picture or video job. See "Making and animating a picture together" for linked jobs. No body. | the Job as it is afterwards; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/speech` | What Splash says of a job that ended (its `said`), read aloud, once (see "Making a picture"). It first waits, at most 60 s, for the voice put away while the job was made to be loaded again. No body. | A speech stream (below). `404` when there is no such job, it has nothing said, or this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded; `409` `{"error": "busy"}` while a turn runs in its chat or that chat's answer is still being spoken; `409` `{"error": "spoken"}` once it was read aloud |
@@ -124,6 +125,36 @@ always groups activity by the device's local date, even during a demo.
 - `client_id` is any unique string the screen makes per message. Sending the same one again
   (a retry after a lost connection) joins the turn it already started; it never starts a
   second one.
+
+### A message that can be taken back
+
+A spoken message may be half of a thought: the person pauses, its answer begins, and they
+go on. Sent `open`, it can be taken back until its answer has reached them.
+
+- `take-back` with its `client_id` answers `{"taken": true}` when the message is the chat's
+  latest, was sent `open`, and is not settled. Its answer may still be written or already
+  be complete. Its work and its speech stop, and the turn is erased: the message, the
+  answer, what was read for it, its trace and its model calls. The chat is as if the
+  message had never been sent. A question it left unanswered waits again. The chat stays,
+  also when this was its first message. The answer to the call comes once all of this is
+  done.
+- A message is settled by the first step of its turn that changes something, asks the
+  person a question or sends something out of the Mac (a web search, a page). Such a step
+  waits until the message is 1.5 s old. Reading Splash's own lists or the connected mail
+  settles nothing and waits for nothing. Deleting or saving the chat settles it too, and so
+  does the end of a turn of an introduction, whose notes are taken then.
+- `{"taken": false}`: nothing changed. The message stands, and what the person said since
+  is a message of its own.
+- The stream of a turn taken back ends with `done`, `"stopped": "taken_back"`. Draw nothing
+  for it.
+- What follows an answer (the chat's name, its summary) begins once the answer has been read
+  aloud, at the latest 4 s after `done`.
+
+The page takes a message back at the first real word it hears, as long as less than a second
+of the answer has sounded, no word of an answer that is not spoken is drawn, and no question
+or list is drawn. Until that word, a sound only holds the answer's voice back. The message
+stays where it is and grows by what is heard, and its whole is sent as a new message with a
+`client_id` of its own.
 
 ## Personal desktop profile
 
@@ -472,6 +503,7 @@ A failure inside a turn is never an HTTP error: the stream ends with `done` and 
 | `model_in_use` | Another Splash on this Mac is using the model: there is room for it once. |
 | `model_missing` | The model's file is not on this Mac. |
 | `context_overflow` | The chat is too long to read. |
+| `taken_back` | The message was taken back. The chat holds nothing of the turn. |
 | `max_steps`, `working_room` | It ran out of steps or room and answered with what it had. |
 | `needs_decision` | It asks before changing something (the `decision` just before). Answering continues the turn. |
 | `busy` | Another part of the assistant held this chat for too long. Nothing was recorded, the message included: the screen keeps the message and offers to send it again. |
@@ -1816,7 +1848,7 @@ sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 | `GET /v0/voice` | What the backend can do by voice at the moment. | `{"listen": bool, "speak": bool, "streaming"?: true, "state", "sample_rate": int \| null, "voices": [{"name", "label"}], "styles": [name], "paces": [name]}` |
 | `GET /v0/settings` | What the page applies itself, and the voice answers are read in. | `{"spoken_replies": "spoken" \| "always" \| "never", "review_voice"?: bool, "expressive"?: bool, "voice", "voice_style", "voice_pace": null \| "slow" \| "fast"}` |
 | `PUT /v0/settings` | Changes some of them: a body with any subset of those keys. Kept across restarts. | The full settings, as `GET` gives them. `422` `{"error": "settings"}` for a key or a value it does not know, and nothing changes |
-| `POST /v0/voice/listen/{stream_id}?mode=hold&seq=0` | Push mono 16 kHz signed little-endian PCM, up to 16,000 bytes. See streaming input below. | `{candidate, hearing, partial, pending, final}` |
+| `POST /v0/voice/listen/{stream_id}?mode=hold&seq=0` | Push mono 16 kHz signed little-endian PCM, up to 16,000 bytes. See streaming input below. | `{candidate, hearing, partial, reopened, pending, final}` |
 | `DELETE /v0/voice/listen/{stream_id}` | Cancel this capture and forget its audio. | `204` |
 | `POST /v0/voice/preview` | Plays the saved voice. Use `?playful=true` for an expressive sample. No body. | A speech stream (below). `404` when this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded (`state` is not `"ready"`) |
 | `GET /v0/threads/{id}/speech?client_id={c}` | The answer of the turn that the spoken message `client_id` started, read aloud. | A speech stream. `404` when that turn is not known or was not spoken; `409` `{"error": "taken"}` when it has a reader already |
@@ -1915,7 +1947,11 @@ memory, about 3 GB, so they are loaded only while voice is on.
 
 Check `listen` and `speak` separately. Each can remain available when the other fails. Use `/v0/voice/transcribe` for a WAV clip if `streaming` is absent. With streaming, generate a fresh 16–64 character URL-safe identifier and send ordered chunks numbered from zero using either `mode=hold` or `mode=handsfree`. Append `finish=true` on explicit release. Poll with empty numbered chunks while waiting for the final result. Send DELETE on stop, error or navigation. Abandoned sessions expire after 15 seconds of inactivity on the next cleanup sweep.
 
-Only `final` can become a chat message. Its `review` value flags an uncertain detail. A nonempty `error` prevents submission. A `time` or `name` flag may include the complete proposed wording as `suggestion`. Leave the transcript unchanged until the person chooses the suggestion and require a separate send action. A client can pass a bounded, percent-encoded list of names separated by newlines in the `X-Splash-Vocabulary` header for review suggestions. Private capture requires the same private token as its chat and expires with that session. Audio and tentative words stay in memory.
+Hands-free, a pause ends what the person says. Send `patience` with each chunk. With `patience=open` (the message can be taken back) a pause of 448 ms ends it, or 1,248 ms when the words sound unfinished. With `patience=closed`, the default, a pause of 1,248 ms does. Use `closed` while a question waits, a draft stands in the field or the person reads their words over before sending. In `mode=hold` only `finish=true` ends it.
+
+When the person goes on after a pause, send `reopen=true` with one chunk while they are being heard. The sound of the turn that ended last is put in front of what is heard, and both are recognized as one: `partial` and `final.text` then begin with the words of the earlier part, and `reopened` says so, on the answer for `partial` and in `final` for its `text`. That sound is kept for 6 seconds in memory, until another turn ends or the stream is closed. When it is gone, or nothing is being heard any more, `reopen` changes nothing. Join the two texts with a space then.
+
+Only `final` can become a chat message: `{text, reopened, ms, endpoint_ms, error}`. A nonempty `error` prevents submission. Words the recognizer is unsure of are sent like any others. Private capture requires the same private token as its chat and expires with that session. Audio and tentative words stay in memory.
 
 `review_voice` defaults to false and opens an editable transcript before sending when enabled. `expressive` defaults to true and enables optional vocal cues in supported voices. The CPU preset `pocket-alba` has a fixed voice style and pace.
 
@@ -2007,7 +2043,7 @@ local API. Never put it in a URL or retry without it. A stale token returns
 410. An endpoint outside its scope returns 403. Private responses use
 `Cache-Control: no-store`.
 
-The token permits the matching thread's messages, decisions, events, stop,
+The token permits the matching thread's messages, take-back, decisions, events, stop,
 uploads and media, private jobs, speech and transcription, and read-only
 status, settings, features and voice. A private thread has no profile route,
 title generation, transcript traces, model call records, voice timings,

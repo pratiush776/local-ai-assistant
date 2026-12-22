@@ -41,7 +41,7 @@ async function firstVisit(page: Page, entry: 'window' | 'html' = 'window') {
   let heardName = false
   await page.route('**/v0/voice/listen/**', route => {
     if (route.request().method() === 'DELETE') return route.fulfill({ status: 204 })
-    const final = heardName ? null : { text: 'Rain', suggestion: 'Ray', review: 'name', error: null, ms: 8 }
+    const final = heardName ? null : { text: 'Ray', reopened: false, error: null, ms: 8 }
     heardName = true
     return route.fulfill({ json: { hearing: false, candidate: false, pending: false, partial: '', final } })
   })
@@ -84,7 +84,7 @@ async function firstVisit(page: Page, entry: 'window' | 'html' = 'window') {
   return { sent, unexpected, finished }
 }
 
-test('one protected introduction keeps a corrected spoken name and subsequent typing distinct', async ({ page }, info) => {
+test('one protected introduction keeps a spoken name and subsequent typing distinct', async ({ page }, info) => {
   const { sent, unexpected, finished } = await firstVisit(page)
   const setup = page.getByTestId('first-run')
   const field = page.getByLabel('Message Splash')
@@ -106,9 +106,6 @@ test('one protected introduction keeps a corrected spoken name and subsequent ty
   await page.screenshot({ path: info.outputPath('welcome.png'), animations: 'disabled' })
 
   await page.getByRole('button', { name: 'Hold to talk' }).click()
-  await page.getByRole('button', { name: 'Use “Ray”' }).click()
-  expect(sent).toEqual([])
-  await page.getByRole('button', { name: 'Send message' }).click()
   await expect(setup).toHaveAttribute('data-step', 'project', { timeout: 15_000 })
   expect(sent).toHaveLength(1)
   expect(sent[0]).toMatchObject({ text: 'Ray', voice_input: true, speak: true })

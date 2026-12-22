@@ -227,7 +227,8 @@ def test_an_entry_can_not_be_changed(db):
     # 1. The module's interface: adding, reading, one whole-thread removal. Nothing
     #    that edits an entry or removes a single one. (The other whole-thread
     #    removals, the delete rule's and the user's, are store.delete_thread_content
-    #    and store.delete_chat.)
+    #    and store.delete_chat; a whole turn goes with a message taken back,
+    #    take_back.erase.)
     public = {
         name
         for name, value in vars(record).items()
@@ -244,6 +245,7 @@ def test_an_entry_can_not_be_changed(db):
         "append_tool_result",
         "append_note",
         "entries",
+        "entries_in",
         "turn_entries",
         "messages",
         "stats",

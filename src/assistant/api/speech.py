@@ -293,9 +293,9 @@ class Speech:
         ``delta``'s text is spoken, a ``tool_call`` releases what was written before it,
         a ``tool_result`` from the web is about to be read (`aloud.READING`), an
         ``outcome`` says the receipt of a change that was made, and ``done`` ends the
-        speech (a stopped turn's is cancelled). A look-up on the web that was made after
-        a yes is no change: its answer is the point, and its receipt is said at the end
-        if nothing else was."""
+        speech (that of a turn stopped or taken back is cancelled). A look-up on the web
+        that was made after a yes is no change: its answer is the point, and its receipt
+        is said at the end if nothing else was."""
         if event == "delta":
             text = data["text"]
             if self._fresh and text.strip():
@@ -323,7 +323,7 @@ class Speech:
             elif narration.receipt:
                 self.speaker.confirm()
         elif event == "done":
-            if data.get("stopped") == "cancelled":
+            if data.get("stopped") in ("cancelled", "taken_back"):
                 self.cancel()
             else:
                 self.speaker.end()
@@ -348,14 +348,16 @@ class Speech:
         self.speaker.cancel()
         self._quiet.set()
 
-    def yield_to_synthesis(self) -> None:
-        """Background work can use the accelerator once the last chunk is made."""
+    def yield_to_synthesis(self) -> bool:
+        """Background work can use the accelerator once the last chunk is made. False
+        when nobody is reading the speech."""
         if self._quiet.wait(0.2):
-            return
+            return True
         with self._lock:
             reading = self._reading
         if reading:
             self._quiet.wait(PLAY_CAP_SECONDS)
+        return reading
 
     def claim(self) -> bool:
         """Take the speech for one reader. False when it has one already."""

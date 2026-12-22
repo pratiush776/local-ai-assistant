@@ -230,7 +230,6 @@ test.describe('private voice', () => {
     await page.route('**/v0/voice/listen/**', route => {
       const request = route.request()
       expect(request.headers()['x-splash-private']).toBe(token)
-      expect(request.headers()['x-splash-vocabulary']).toBeUndefined()
       if (request.method() === 'DELETE') {
         closed = true
         return route.fulfill({ status: 204 })
@@ -238,7 +237,7 @@ test.describe('private voice', () => {
       const finish = new URL(request.url()).searchParams.get('finish') === 'true'
       return route.fulfill({ json: {
         hearing: !finish, candidate: false, partial: '', pending: false,
-        final: finish ? { text: message, ms: 30, review: null, error: null } : null,
+        final: finish ? { text: message, reopened: false, ms: 30, error: null } : null,
       } })
     })
     const seen = await privateServer(page)

@@ -192,7 +192,9 @@ export function ConversationView({ threadId }: { threadId: string }) {
   }
 
   const recorded = entry ? thread.turns.slice(0, entry.base) : thread.turns
-  const running = entry ? !entry.turn.ended : thread.running
+  // While the person goes on with their message, nothing of its answer is drawn, and none is on its way.
+  const goesOn = !!entry && entry.goesOn !== null
+  const running = entry ? !entry.turn.ended && !goesOn : thread.running
   // Being saved to memory (or deleted, from another window): the backend refuses a message
   // until that ends.
   const saving = latest?.memory === 'saving' || latest?.deleting === true
@@ -201,12 +203,12 @@ export function ConversationView({ threadId }: { threadId: string }) {
   // later question corrects as replaced. The last turn drawn is the live one, if any.
   const replaced = replacedIds([
     ...recorded.map((turn) => turn.parts),
-    ...(entry ? [entry.turn.parts] : []),
+    ...(entry && !goesOn ? [entry.turn.parts] : []),
   ])
   const drawn = recorded.map((turn, index) =>
     shownParts(turn.parts, !entry && index === recorded.length - 1, replaced),
   )
-  const liveParts = entry ? shownParts(entry.turn.parts, true, replaced) : []
+  const liveParts = entry && !goesOn ? shownParts(entry.turn.parts, true, replaced) : []
   const asking = waitingDecision(entry ? liveParts : (drawn.at(-1) ?? [])) !== undefined
 
   function retry(turn: Recorded) {
@@ -241,6 +243,8 @@ export function ConversationView({ threadId }: { threadId: string }) {
       attachments: options?.attachments,
       ...pictureIntent(options),
       screen: onScreen,
+      open: options?.open,
+      introduction: introduction || start,
     })
     if (result === 'away') {
       waiting.add(target, text, { ...options, screen: onScreen })
@@ -369,7 +373,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
           })}
           {entry && (
             <LiveTurnView
-              key={entry.key}
+              key={entry.place}
               threadId={threadId}
               entry={entry}
               parts={liveParts}
@@ -402,7 +406,6 @@ export function ConversationView({ threadId }: { threadId: string }) {
           {privateSession && <PrivateTools session={privateSession} running={running} />}
           <Composer
             ref={composer}
-            recentWords={recorded.slice(-2).map(turn => turn.user).join(' ')}
             approvalPending={asking}
             privateShortcuts={!!privateSession && !asking && recorded.length > 0 && !messagesWait.waits}
             running={running}
@@ -509,11 +512,11 @@ function LiveTurnView({
           drawn at once. */}
       <UserMessage
         threadId={threadId}
-        text={entry.turn.user}
+        text={entry.goesOn ?? entry.turn.user}
         attachments={entry.turn.user_attachments}
         arriving={entry.seeded === 0}
       />
-      <Answer
+      {entry.goesOn === null && <Answer
         threadId={threadId}
         attachments={[]}
         parts={parts}
@@ -533,7 +536,7 @@ function LiveTurnView({
         onShow={onShow}
         pressedSource={pressedSource}
         onSource={onSource}
-      />
+      />}
     </TurnView>
   )
 }

@@ -17,7 +17,8 @@ import { PICTURE_TYPES, pictureIntent, preparePicture } from '../core/pictures'
 import { timingsLine } from '../core/stopwatch'
 import { handsFree, idleFiller } from '../core/handsfree'
 import type { MicError, VoiceFinal } from '../core/capture'
-import { mergeDraft, needsReview, recentNames } from '../core/spokenInput'
+import type { OpenMessage } from '../core/live'
+import { mergeDraft, needsReview } from '../core/spokenInput'
 import { HandsFreeDock, ListeningStrip, TranscriptReview } from './SpokenInput'
 import { Tray } from '../core/tray'
 import type { Attachment, PictureIntent } from '../core/types'
@@ -60,13 +61,14 @@ export interface ComposerHandle {
 export interface MessageOptions extends PictureIntent {
   attachments?: Attachment[]
   voiceInput: boolean
+  /** Said hands-free: the message can be taken back while the person goes on with it. */
+  open?: (message: OpenMessage) => void
 }
 
 interface Props {
   /** The first conversation accepts only text and speech. */
   setup?: boolean
   transferMicTo?: RefObject<string | null>
-  recentWords?: string
   approvalPending?: boolean
   beforePrivate?: Ref<() => boolean>
   privateShortcuts?: boolean
@@ -106,7 +108,6 @@ type Hold = 'idle' | 'opening' | 'listening' | 'working'
 export function Composer({
   running,
   setup = false,
-  recentWords = '',
   approvalPending = false,
   transferMicTo,
   saving = false,
@@ -126,10 +127,6 @@ export function Composer({
   const [review, setReview] = useState<VoiceFinal | null>(null)
   const [queued, setQueued] = useState<VoiceFinal | null>(null)
   const sendingVoice = useRef(false)
-  useLayoutEffect(() => {
-    api.voiceNames(privateSession ? [] : recentNames(recentWords))
-    return () => api.voiceNames([])
-  }, [api, recentWords, privateSession])
   const [draft, setDraft] = useState({ text: '', voiceInput: false })
   const { text } = draft
   const [notice, setNotice] = useState<string | null>(null)
@@ -300,9 +297,10 @@ export function Composer({
       return
     }
     const busy = runningNow.current || sendingVoice.current || sending || saving
-    if (busy || (mode !== 'approved' && needsReview(final, {
+    if (busy || (mode !== 'approved' && needsReview({
       review: !settings || settings.review_voice, draft: keepDraft, pending: approvalPending,
     }))) {
+      handsFree.letGo()
       if (mode === 'free' && !keepDraft && !approvalPending) handsFree.pauseForReview()
       else handsFree.stop()
       voice.stopSpeaking()
@@ -314,8 +312,9 @@ export function Composer({
     setNotice(null)
     try {
       if (mode !== 'hold') voice.spoken(final, ability?.sample_rate ?? null)
-      await submit(final.text, { voiceInput: true })
+      await submit(final.text, { voiceInput: true, ...(mode === 'free' && { open: handsFree.sent }) })
     } finally {
+      handsFree.letGo()
       sendingVoice.current = false
       setSending(false)
     }
@@ -333,16 +332,22 @@ export function Composer({
     final => setQueued(previous => {
       if (idleFiller(final.text, approvalPending)) return previous
       if (!previous) return final
-      // A following correction can arrive during the previous final pass. Keep
-      // both, and ask for review instead of acting on an incomplete instruction.
+      // What follows before the first is sent is one message with it.
       return {
         ...final, text: [previous.text, final.text].filter(Boolean).join(' '),
-        review: previous.review ?? final.review ?? 'unclear', suggestion: null,
         error: previous.text || final.text ? null : final.error,
       }
     }),
     reason => { setQueued(null); setNotice(micError(reason)) },
   ))
+
+  // A message goes out by itself, and can be taken back, unless the person's yes, a draft
+  // or their own reading comes first.
+  const takesBack = !approvalPending && !text.trim() && !pictures.length && !!settings && !settings.review_voice
+  useLayoutEffect(() => {
+    handsFree.patience = takesBack ? 'open' : 'closed'
+    return () => { handsFree.patience = 'closed' }
+  }, [takesBack])
 
   const acceptNow = useRef(accept)
   useLayoutEffect(() => { acceptNow.current = accept })
@@ -500,7 +505,7 @@ export function Composer({
         setNotice(MISSED)
         return
       }
-      await acceptNow.current({ text: words, review: null, error: null, ms: 0 }, 'hold')
+      await acceptNow.current({ text: words, error: null, ms: 0 }, 'hold')
     } finally {
       if (gesture === attempt.current) {
         tapAllowed.current = false
@@ -583,11 +588,14 @@ export function Composer({
             resumes={free === 'review' && !!listen && !keepDraft && !approvalPending}
             disabled={running || sending || saving}
             onCancel={() => { setReview(null); returnToTyping() }}
-            onChange={value => setReview({ ...review, text: value, review: null, suggestion: null })}
+            onChange={value => setReview({ ...review, text: value })}
             onSend={sendReview} />
         ) : inHandsFree ? (
           <HandsFreeDock state={voiceState} fieldId={MESSAGE_FIELD_ID}
-            partial={audible ? '' : [queued?.text, session.partial].filter(Boolean).join(' ')}
+            // The words a message goes on with are drawn in it, in the chat. The first
+            // conversation draws no messages: they are drawn here.
+            partial={audible ? '' : session.goesOn !== null ? (setup ? session.goesOn : '')
+              : [queued?.text, session.partial].filter(Boolean).join(' ')}
             close={returnToTyping} interrupt={() => handsFree.interrupt()}
             stop={stopping ? stop : undefined} finish={() => handsFree.finish()}
             cancel={() => { setQueued(null); handsFree.cancel() }} />

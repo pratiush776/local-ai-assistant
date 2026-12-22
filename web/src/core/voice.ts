@@ -38,6 +38,9 @@ interface Hold {
   bytes: number
 }
 
+/** This much of an answer's sound is an answer heard: its message is not taken back. */
+export const HEARD_MS = 1000
+
 /** Delay after which a tap that wasn't transferred to hands-free lets go of the device. */
 const TAP_GRACE_MS = 150
 
@@ -113,6 +116,9 @@ export class Voice {
   private aloud: string | null = null
   /** The lane of the spoken turn playing or on its way: told when each message's words start to sound. */
   private lane: VoiceLane | null = null
+  /** The spoken turn playing or on its way until a second of it has sounded, and its pieces on the output clock. */
+  private unheard: { lane: VoiceLane; pieces: { at: number; seconds: number }[] } | null = null
+  private heardTimer?: ReturnType<typeof setTimeout>
 
   constructor(api: Api, off: () => void) {
     this.api = api
@@ -217,6 +223,7 @@ export class Voice {
       if (!this.playing || !context.suspend) return
       this.paused = true
       clearTimeout(this.onsetTimer)
+      clearTimeout(this.heardTimer)
       this.update({ audible: false })
       const generation = this.generation
       void context.suspend().then(() => {
@@ -229,6 +236,7 @@ export class Voice {
       this.paused = false
       void context.resume().catch(() => {})
       this.markAudible()
+      this.markHeard()
     }
   }
 
@@ -391,7 +399,7 @@ export class Voice {
     if (hold.fallback) return fallback()
     this.hold = undefined
     this.update({ partial: '' })
-    if (!final) return { kind: 'transcript', final: { text: '', error: 'failed', review: null, ms: 0 } }
+    if (!final) return { kind: 'transcript', final: { text: '', error: 'failed', ms: 0 } }
     watch.sttMs = final.ms
     watch.words = performance.now()
     if (hold.partialAt !== undefined) watch.firstPartialMs = Math.round(hold.partialAt - watch.capture)
@@ -440,8 +448,9 @@ export class Voice {
    * is told when the answer finished playing or was stopped: a picture or a video asked
    * for in the chat starts after it. What Splash says in this chat of a job that ended is
    * read aloud too (`speakJob`), until a message there is sent and not answered aloud.
-   * `lane` is told when the first piece of each message's words starts to sound, and when
-   * no more sound is coming: the speech ended, was stopped, or is not played at all.
+   * `lane` is told when the first piece of each message's words starts to sound, when a
+   * second of the answer has sounded (`HEARD_MS`; the end of a shorter one), and when no
+   * more sound is coming: the speech ended, was stopped, or is not played at all.
    */
   follow(threadId: string, lane: VoiceLane): (event: TurnEvent, clientId: string) => void {
     this.chat = threadId
@@ -450,7 +459,7 @@ export class Voice {
     if (watch) watch.chat = threadId
     return (event, clientId) => {
       if (!watch || watch !== this.watch) {
-        lane.off() // another press took over
+        lane.silent() // another press took over
         return
       }
       if (event.event === 'tool_call') watch.firstTool ??= performance.now()
@@ -461,7 +470,7 @@ export class Voice {
           const over = () => void this.api.speechPlayed(threadId, clientId).catch(() => {})
           void this.play((signal) => this.api.speech(threadId, clientId, signal), watch, over, lane)
         } else {
-          lane.off()
+          lane.silent()
         }
       }
       if (event.event === 'delta' && watch.firstText === undefined) watch.firstText = performance.now()
@@ -505,6 +514,7 @@ export class Voice {
     this.abort?.abort()
     this.abort = null
     this.streaming = false
+    this.answered()
     this.player?.stop()
     clearTimeout(this.onsetTimer)
     this.onset = undefined
@@ -549,6 +559,7 @@ export class Voice {
     this.speech = watch
     this.over = over
     this.lane = lane
+    this.unheard = lane && { lane, pieces: [] }
     this.streaming = true
     this.update({ speaking: true })
     try {
@@ -586,6 +597,8 @@ export class Voice {
       if (this.recentWords.length > 64) this.recentWords.shift()
     }
     if (audio.event_id !== undefined) this.lane?.sound(audio.event_id, Math.max(0, (at - context.currentTime) * 1000))
+    this.unheard?.pieces.push({ at, seconds: audio.audio_ms / 1000 })
+    this.markHeard()
     if (watch) this.time(audio, watch, context, ended, at)
     // A late source can arrive before the previous onended is dispatched.
     // Don't show speech or resume during the new reserve.
@@ -613,6 +626,32 @@ export class Voice {
     }
     if (wait > 0) this.onsetTimer = setTimeout(started, wait)
     else started()
+  }
+
+  /** Tells the lane once a second of the answer has sounded; the time it is held back does not count. */
+  private markHeard(): void {
+    clearTimeout(this.heardTimer)
+    if (this.paused || !this.unheard || !this.context) return
+    let left = HEARD_MS / 1000
+    for (const { at, seconds } of this.unheard.pieces) {
+      if (seconds < left) {
+        left -= seconds
+        continue
+      }
+      const wait = (at + left - this.context.currentTime) * 1000
+      if (wait > 0) this.heardTimer = setTimeout(() => this.answered(), wait)
+      else this.answered()
+      return
+    }
+  }
+
+  /** The lane is told that the answer has been heard, or that none of it was. */
+  private answered(): void {
+    clearTimeout(this.heardTimer)
+    const unheard = this.unheard
+    this.unheard = null
+    const now = this.context?.currentTime ?? 0
+    unheard?.lane.heard(unheard.pieces.some(piece => piece.at < now))
   }
 
   /** A piece's place in the stopwatch: the first sound, or how late it came after the one before. */
@@ -658,6 +697,7 @@ export class Voice {
     this.update({ audible: false })
     if (this.streaming) return
     this.recentWords.length = 0
+    this.answered()
     this.update({ speaking: false })
     this.ended()
   }

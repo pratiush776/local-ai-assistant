@@ -1078,6 +1078,8 @@ class NewMessage(BaseModel):
     client_id: str
     speak: bool = False  # Request audio output.
     voice_input: StrictBool | None = None  # Typed messages may also be read aloud.
+    # it can be taken back (`runs.Runs.take_back`): a spoken message with no files
+    open: StrictBool = False
     # the files it carries: ids uploaded to its chat, at most `MAX_ATTACHMENTS`
     attachments: list[str] = []
     edit: StrictBool = False
@@ -1086,6 +1088,10 @@ class NewMessage(BaseModel):
     # what is on the person's screen (`snapshot.from_screen`), null for nothing open;
     # checked by the call, which also tells it from a message that has none
     screen: object = None
+
+
+class TakeBack(BaseModel):
+    client_id: str
 
 
 class Timings(BaseModel):
@@ -2195,6 +2201,8 @@ def create_app(
             not message.edit or not files.valid_region(message.region)
         ):
             return JSONResponse({"error": "region"}, status_code=422)
+        if message.open and (message.voice_input is not True or ids):
+            return JSONResponse({"error": "open"}, status_code=422)
         if onboarding and onboarding.thread_id and (ids or message.screen):
             return JSONResponse({"error": "setup_required"}, status_code=409)
         if scoped_chat and ids:
@@ -2242,6 +2250,7 @@ def create_app(
             message.client_id,
             speak=message.speak,
             voice_input=message.voice_input,
+            open=message.open,
             voice=voice_saved(),
             attachments=attached,
             screen=on_screen,
@@ -2718,6 +2727,15 @@ def create_app(
     def stop(thread_id: str) -> dict:
         _, live = runtime()
         return {"stopped": live.stop(thread_id)}
+
+    @app.post(f"{API}/threads/{{thread_id}}/take-back")
+    def take_back(thread_id: str, message: TakeBack):
+        """Take the chat's latest message back, when it was sent `open` and nothing has
+        come of it yet (`runs.Runs.take_back`)."""
+        if chat(thread_id) is None:
+            return _not_found()
+        _, live = runtime()
+        return {"taken": live.take_back(thread_id, message.client_id)}
 
     @app.get(f"{API}/threads/{{thread_id}}/speech")
     def speech(thread_id: str, client_id: str):

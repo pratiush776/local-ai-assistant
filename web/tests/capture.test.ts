@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ListenStream, SpeechResampler, type ListenResult } from '../src/core/capture'
+import type { Api } from '../src/core/api'
+import { ListenStream, SpeechResampler, type ListenResult, type Patience } from '../src/core/capture'
 
 describe('the microphone resampler', () => {
   it.each([16000, 24000, 44100, 48000, 96000])('maintains sample time across arbitrary %i Hz device quanta', rate => {
@@ -22,8 +23,8 @@ describe('the microphone resampler', () => {
 })
 
 describe('ordered local voice packets', () => {
-  const idle: ListenResult = { hearing: false, pending: false, partial: '', candidate: false, final: null }
-  const final = { text: 'Friday', review: null, error: null, ms: 23 }
+  const idle: ListenResult = { hearing: false, pending: false, partial: '', reopened: false, candidate: false, final: null }
+  const final = { text: 'Friday', error: null, ms: 23 }
   const closed = async () => {}
   const mic = () => new Float32Array(1024).fill(0.45)
 
@@ -64,6 +65,26 @@ describe('ordered local voice packets', () => {
     await vi.waitFor(() => expect(result).toHaveBeenCalledWith(expect.objectContaining({ final })))
     expect(api.listen.mock.calls.map(([, seq, , data, finish]) => [seq, data.byteLength, finish])).toEqual([
       [0, 2048, false], [1, 254, true], [2, 0, false],
+    ])
+    wire.close()
+  })
+
+  it('tells with each packet how a pause ends the turn, and once that the turn before goes on', async () => {
+    const api = {
+      listen: vi.fn(async (..._args: Parameters<Api['listen']>) => idle),
+      closeListen: closed,
+    }
+    let patience: Patience = 'closed'
+    const wire = new ListenStream(api, 'handsfree', 16000, vi.fn(), vi.fn(), () => patience)
+    for (const next of ['open', 'open', 'closed'] as const) {
+      patience = next
+      if (api.listen.mock.calls.length === 1) wire.reopen()
+      wire.feed(mic())
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+    expect(api.listen.mock.calls.map(call => call[6])).toEqual([
+      { patience: 'open', reopen: false }, { patience: 'open', reopen: true }, { patience: 'closed', reopen: false },
     ])
     wire.close()
   })

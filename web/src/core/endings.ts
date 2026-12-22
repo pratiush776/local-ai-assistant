@@ -30,6 +30,7 @@ export const ENDINGS: Record<StopCode, Ending | null> = {
   working_room: null,
   // The question card says it.
   needs_decision: null,
+  taken_back: null,
   unsupported: { line: "I can't see pictures yet.", retry: false },
 }
 

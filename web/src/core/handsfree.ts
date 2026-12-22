@@ -1,4 +1,5 @@
-import { Capture, ListenStream, type ListenResult, type MicError, type VoiceFinal } from './capture'
+import { Capture, ListenStream, type ListenResult, type MicError, type Patience, type VoiceFinal } from './capture'
+import type { OpenMessage } from './live'
 import type { Voice } from './voice'
 import { encodeWav, joinSamples } from './wav'
 
@@ -110,6 +111,8 @@ export type Free = 'off' | 'listening' | 'hearing' | 'review'
 interface Details {
   partial: string
   pending: boolean
+  /** The message the person goes on with: its words and those heard since. */
+  goesOn: string | null
   /** Playback on a device without confirmed acoustic echo cancellation. */
   protected: boolean
 }
@@ -120,7 +123,27 @@ interface Handler {
   onBarge?: () => void
 }
 
-const EMPTY: Details = { partial: '', pending: false, protected: false }
+/** A message the person goes on with, from the first word heard until its whole is sent. */
+interface GoingOn {
+  readonly message: OpenMessage
+  /**
+   * Its words in front of those whose sound the listener still keeps; undefined when it
+   * keeps none of them, so the two parts are joined as text.
+   */
+  readonly before?: string
+  /** Its words so far. */
+  text: string
+  /** The backend has answered: it was taken back. */
+  taken: boolean
+  /** What was heard while the backend had not answered. */
+  readonly waiting: VoiceFinal[]
+  /** Its whole has been given to be sent. */
+  given: boolean
+}
+
+const EMPTY: Details = { partial: '', pending: false, goesOn: null, protected: false }
+
+const joined = (...parts: string[]) => parts.filter(Boolean).join(' ')
 
 function normalized(text: string): string {
   return text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
@@ -143,7 +166,14 @@ function matchesPlayback(words: string, playback: string): boolean {
 
 /** The page owns one hands-free visit. It can follow the initial transition
  * into chat. Changing chats, cancellation and late API results cannot splice
- * one person's unfinished phrase into the next turn. */
+ * one person's unfinished phrase into the next turn.
+ *
+ * A message sent from it stays open until its answer reaches the person (`OpenMessage`).
+ * Sound heard in that time holds the answer back; the first real word takes the message
+ * back, and what is said is its rest: one message, sent whole. Its earlier part is put in
+ * front of what the listener hears (`reopen`), or joined as text when the listener does
+ * not have it any more. A message taken back is never lost: when no more words come, it is
+ * sent again as it was. */
 export class HandsFreeSession {
   private readonly watchers = new Set<() => void>()
   private state: Free = 'off'
@@ -162,12 +192,20 @@ export class HandsFreeSession {
   private pausedAt?: number
   private resumeTimer?: ReturnType<typeof setTimeout>
   private expired = false
+  /** The message sent last from this visit. */
+  private message?: OpenMessage
+  private going?: GoingOn
+  /** The words of the turn whose sound the listener keeps. */
+  private kept?: string
   private beginning?: number
   private interrupted?: number
   private partialAt?: number
   private legacyQueue = Promise.resolve()
   private legacyPending = 0
   private legacyBytes = 0
+
+  /** Whether the next message can be taken back: the page says so for the listener's patience. */
+  patience: Patience = 'closed'
 
   attach(heard: Handler['heard'], interrupted?: Handler['interrupted'], onBarge?: Handler['onBarge']): () => void {
     const handler = { heard, interrupted, onBarge }
@@ -256,7 +294,7 @@ export class HandsFreeSession {
     if (!voice?.playing) return
     if (this.pausedAt === undefined) this.playback = voice.spokenWords()
     const words = normalized(partial)
-    if (words && (NON_SPEECH.test(words) || (matchesPlayback(words, this.playback) && !CORRECTION.test(words)))) {
+    if (words && this.noise(words)) {
       this.resume()
       return
     }
@@ -270,6 +308,11 @@ export class HandsFreeSession {
       clearTimeout(this.resumeTimer)
       this.resumeTimer = undefined
     }
+  }
+
+  /** No words of the person's: a cough, a hesitation, or Splash's own sentence through the speaker. */
+  private noise(words: string): boolean {
+    return !words || NON_SPEECH.test(words) || (matchesPlayback(words, this.playback) && !CORRECTION.test(words))
   }
 
   private limitPause(): void {
@@ -291,7 +334,7 @@ export class HandsFreeSession {
     const voice = this.voice
     if (!voice) return
     this.initialBlocks = undefined
-    const { candidate, hearing, partial, pending, final } = update
+    const { candidate, hearing, partial, reopened, pending, final } = update
     const now = performance.now()
     if (voice.playing && candidate) this.playback = voice.spokenWords()
     voice.duck(voice.playing && !this.value.protected && candidate && !hearing)
@@ -299,19 +342,100 @@ export class HandsFreeSession {
     if (partial) this.partialAt ??= now
     if (hearing && !this.value.protected) this.checkSpeech(partial)
     else if (pending) this.limitPause()
-    this.set(hearing ? 'hearing' : 'listening', {
-      partial, pending, protected: this.value.protected,
-    })
+    this.set(hearing ? 'hearing' : 'listening', { ...this.value, partial, pending })
+    if (hearing && !this.value.protected && !this.noise(normalized(partial))) this.goOn()
+    if (hearing && partial) this.grow(partial, reopened)
     if (final) this.accept(final)
     else if (!hearing && !pending && !candidate) this.clearTurn()
   }
 
+  /** The person goes on with the message sent last, which their words reached in time: it is taken back. */
+  private goOn(): void {
+    const message = this.message
+    if (!message?.open) return
+    this.message = undefined
+    const { kept } = this
+    const going: GoingOn = {
+      message,
+      before: kept && message.text.endsWith(kept) ? message.text.slice(0, -kept.length).trim() : undefined,
+      text: message.text,
+      taken: false,
+      waiting: [],
+      given: false,
+    }
+    this.going = going
+    message.grow(message.text)
+    this.set(this.state, { ...this.value, goesOn: message.text })
+    const answer = message.takeBack()
+    this.voice?.stopSpeaking()
+    this.resume()
+    void answer.then(taken => this.answered(going, taken))
+  }
+
+  private answered(going: GoingOn, taken: boolean): void {
+    if (this.going !== going) return
+    if (taken) {
+      going.taken = true
+      // Only while the rest is being heard, and it is the first thing heard since.
+      if (this.state === 'hearing' && !this.value.pending && !going.waiting.length && going.before !== undefined)
+        this.wire?.reopen()
+      for (const final of going.waiting) this.give(going, final)
+      return
+    }
+    this.going = undefined
+    this.set(this.state, { ...this.value, goesOn: null })
+    for (const final of going.waiting) if (!final.error) this.handler?.heard(final)
+  }
+
+  /** What is heard now is drawn as the rest of the message. */
+  private grow(partial: string, reopened: boolean): void {
+    const going = this.going
+    if (!going) return
+    const text = reopened && going.before !== undefined && !going.given
+      ? joined(going.before, partial) : joined(going.text, partial)
+    going.message.grow(text)
+    this.set(this.state, { ...this.value, goesOn: text })
+  }
+
+  /** The words a pause ended, or none (`error`), for the message gone on with: it is given whole to be sent. */
+  private give(going: GoingOn, final: VoiceFinal): void {
+    // Said after the whole was given and before it was sent: the page that sends it adds this to it.
+    const added = going.given
+    if (added && final.error) return
+    if (!final.error) {
+      going.text = final.reopened && !added
+        ? joined(going.before ?? '', final.text) : joined(going.text, final.text)
+    }
+    going.given = true
+    going.message.grow(going.text)
+    this.set(this.state, { ...this.value, goesOn: going.text })
+    this.handler?.heard(added ? final : { ...final, text: going.text, error: null })
+  }
+
+  /** The message given last was sent: the person may go on with it. */
+  readonly sent = (message: OpenMessage): void => {
+    if (!this.voice) return message.close()
+    this.message = message
+    this.going?.message.letGo() // its whole went to another chat: nothing of it is left in this one
+    this.going = undefined
+    this.set(this.state, { ...this.value, goesOn: null })
+  }
+
+  /** The whole given last is not sent as a message of this visit: nothing is drawn of it. */
+  letGo(): void {
+    if (!this.going?.given) return
+    this.going.message.letGo()
+    this.going = undefined
+    this.set(this.state, { ...this.value, goesOn: null })
+  }
+
   private accept(final: VoiceFinal): void {
-    const words = normalized(final.text)
-    const echo = matchesPlayback(words, this.playback)
+    const noise = !!final.error || this.noise(normalized(final.text))
+    if (!noise) this.goOn()
+    this.kept = noise ? undefined : final.text
     const speaking = this.voice?.current().speaking
-    const overlap = speaking || !!this.playback || this.pausedAt !== undefined
-    if (overlap && (final.error || !words || NON_SPEECH.test(words) || (echo && !CORRECTION.test(words)))) {
+    const overlap = speaking || !!this.playback || this.pausedAt !== undefined || !!this.message?.open
+    if (noise && overlap && !this.going) {
       this.clearTurn()
       return
     }
@@ -319,13 +443,13 @@ export class HandsFreeSession {
     const first = this.partialAt !== undefined && this.beginning !== undefined
       ? Math.round(this.partialAt - this.beginning) : undefined
     const interrupt = this.interrupted
+    const going = this.going
+    const heard = { ...final, first_partial_ms: first, interrupt_ms: interrupt }
+    if (going && noise) heard.error ??= 'silence'
+    if (!going) this.handler?.heard(heard)
+    else if (going.taken) this.give(going, heard)
+    else going.waiting.push(heard)
     this.clearTurn()
-    // A correction such as “no” can be genuine even if it was also spoken
-    // in the reply. Have the person review it before taking any action.
-    this.handler?.heard({
-      ...final, review: echo ? final.review ?? 'unclear' : final.review,
-      first_partial_ms: first, interrupt_ms: interrupt,
-    })
   }
 
   private queueClip(clip: Float32Array): void {
@@ -352,7 +476,7 @@ export class HandsFreeSession {
         this.stop()
         return
       }
-      this.accept({ ...result, review: null, error: result.text ? null : 'silence' })
+      this.accept({ ...result, error: result.text ? null : 'silence' })
     } catch {
       if (detector === this.legacy) this.lost('offline')
     } finally {
@@ -385,8 +509,10 @@ export class HandsFreeSession {
     if (clip) this.queueClip(clip)
   }
 
-  /** Abandon a partial or pending phrase without reopening the microphone. */
+  /** Abandon a partial or pending phrase, with the message it goes on, without reopening the microphone. */
   cancel(): void {
+    this.going?.message.letGo()
+    this.going = undefined
     this.reset()
     const device = this.device
     const voice = this.voice
@@ -406,7 +532,7 @@ export class HandsFreeSession {
           this.cancel()
           for (const block of blocks) this.receive(block)
         } else this.lost('offline')
-      })
+      }, () => this.patience)
     } else this.legacy = new Endpointer(device.rate)
     if (this.state !== 'off') this.set('listening', EMPTY)
   }
@@ -423,6 +549,12 @@ export class HandsFreeSession {
     this.wire?.close()
     this.wire = this.legacy = this.initialBlocks = undefined
     this.clearTurn()
+    // What was going on stands as the message it was: nobody hears its rest.
+    this.going?.message.sendAgain()
+    this.going = undefined
+    this.message?.close()
+    this.message = undefined
+    this.kept = undefined
     this.blockedUntil = 0
     this.legacyPending = this.legacyBytes = 0
     this.legacyQueue = Promise.resolve()
@@ -453,7 +585,7 @@ export class HandsFreeSession {
 
   private set(state: Free, value: Details): void {
     const detailChanged = this.value.partial !== value.partial || this.value.pending !== value.pending ||
-      this.value.protected !== value.protected
+      this.value.protected !== value.protected || this.value.goesOn !== value.goesOn
     if (state === this.state && !detailChanged) return
     this.isFresh = state === 'listening' && (this.state === 'off' || this.isFresh)
     this.state = state

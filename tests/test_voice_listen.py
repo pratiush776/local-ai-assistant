@@ -39,6 +39,15 @@ def resolve(mic, event):
     return mic.feed(b"")["final"]
 
 
+def ended(mic, pcm=b""):
+    """The final of `pcm`, fed to a microphone whose message can be taken back."""
+    mic.feed(pcm + QUIET * 10, patience="open")
+    runtime.run(lambda: None)
+    final = mic.feed(QUIET * 4, patience="open")["final"]
+    assert final is not None
+    return final
+
+
 def test_onset_and_quiet_short_reply(audio):
     mic = listener.Listener("handsfree")
     assert not mic.feed(QUIET * 14)["candidate"]
@@ -46,28 +55,31 @@ def test_onset_and_quiet_short_reply(audio):
     assert start["candidate"] and not start["hearing"]
     heard = mic.feed(SPEECH * 2)
     assert heard["hearing"] and not heard["candidate"]
-    assert not mic.feed(QUIET * 19)["pending"]
+    assert not mic.feed(QUIET * 38)["pending"]
     end = mic.feed(QUIET)
     assert not end["hearing"] and not end["candidate"]
     final = resolve(mic, end)
-    assert final["text"] == "Cancel." and not final["review"]
-    assert final["endpoint_ms"] == 640
+    assert final["text"] == "Cancel."
+    assert final["endpoint_ms"] == 1248
     assert not mic.feed(b"")["final"]  # no resubmission on poll
     assert len(audio[-1][0]) == 9600 * 2 + 4 * FRAME
 
 
 @pytest.mark.parametrize(
-    "text, endpoint_ms",
+    "text, patience, endpoint_ms",
     [
-        ("What is the weather?", 448),
-        ("How does rain form.", 448),
-        ("What is the weather", 640),
-        ("When do I send it?", 640),
-        ("What is the weather in?", 1248),
+        ("What is the weather?", "open", 448),
+        ("What is the weather", "open", 448),
+        ("Send it to Maya.", "open", 448),
+        ("What is the weather in?", "open", 1248),
+        ("I've been thinking, and", "open", 1248),
+        ("What is the weather?", "closed", 1248),
+        ("Send it to Maya.", "closed", 1248),
+        ("What is the weather in?", "closed", 1248),
     ],
 )
-def test_early_decode_stays_private_until_endpoint(
-    audio, monkeypatch, text, endpoint_ms
+def test_the_pause_that_ends_a_turn_follows_the_patience_and_the_words(
+    audio, monkeypatch, text, patience, endpoint_ms
 ):
     def decode(data, offset):
         audio.append((data, offset))
@@ -76,13 +88,15 @@ def test_early_decode_stays_private_until_endpoint(
     monkeypatch.setattr(stt, "decode", decode)
     mic = listener.Listener("handsfree")
     speech = SPEECH * 8
-    mic.feed(speech + QUIET * 10)  # 320 ms of quiet, enough for the final padding
+    # 320 ms of quiet, enough for the final padding
+    mic.feed(speech + QUIET * 10, patience=patience)
     runtime.run(lambda: None)
     assert audio == [(speech + bytes(300 * 32), 0)]
-    for event in (mic.feed(b""), mic.feed(QUIET * (endpoint_ms // 32 - 11))):
+    for quiet in (b"", QUIET * (endpoint_ms // 32 - 11)):
+        event = mic.feed(quiet, patience=patience)
         assert event["hearing"] and not event["pending"]
         assert not event["partial"] and event["final"] is None
-    final = mic.feed(QUIET)["final"]
+    final = mic.feed(QUIET, patience=patience)["final"]
     assert final["text"] == text and final["endpoint_ms"] == endpoint_ms
     assert mic.feed(b"")["final"] is None
     assert len(audio) == 1
@@ -98,13 +112,13 @@ def test_resumed_speech_replaces_the_early_decode(audio, monkeypatch):
     monkeypatch.setattr(stt, "decode", decode)
     mic = listener.Listener("handsfree")
     first = SPEECH * 6 + QUIET * 12
-    mic.feed(first)
+    mic.feed(first, patience="open")
     runtime.run(lambda: None)
     assert len(audio) == 1
-    resumed = mic.feed(SPEECH * 4 + QUIET * 10)
+    resumed = mic.feed(SPEECH * 4 + QUIET * 10, patience="open")
     assert resumed["hearing"] and not resumed["partial"] and not resumed["final"]
     runtime.run(lambda: None)
-    final = mic.feed(QUIET * 4)["final"]
+    final = mic.feed(QUIET * 4, patience="open")["final"]
     assert final["text"] == "What is the weather in Rome?"
     assert len(audio) == 2 and audio[-1][0] == first + SPEECH * 4 + bytes(300 * 32)
 
@@ -117,11 +131,11 @@ def test_completed_statement_supersedes_an_unfinished_preview(audio, monkeypatch
     runtime.run(lambda: None)
     mic.feed(SPEECH * 4 + QUIET * 10)
     runtime.run(lambda: None)
-    waiting = mic.feed(QUIET * 9)
+    waiting = mic.feed(QUIET * 3, patience="open")
     assert waiting["partial"] == "Remind me to" and waiting["hearing"]
     assert not waiting["pending"] and not waiting["final"]
-    final = mic.feed(QUIET)["final"]
-    assert final["text"] == "Remind me to stretch." and final["endpoint_ms"] == 640
+    final = mic.feed(QUIET, patience="open")["final"]
+    assert final["text"] == "Remind me to stretch." and final["endpoint_ms"] == 448
 
 
 def test_unfinished_preview_holds_a_slow_final_without_resubmission(audio, monkeypatch):
@@ -136,11 +150,11 @@ def test_unfinished_preview_holds_a_slow_final_without_resubmission(audio, monke
         return jobs[-1]
 
     monkeypatch.setattr(runtime.pool, "submit", submit)
-    waiting = mic.feed(QUIET * 38)
+    waiting = mic.feed(QUIET * 38, patience="open")
     assert waiting["partial"] == "Remind me to" and waiting["hearing"]
     assert not waiting["pending"] and waiting["final"] is None
     assert len(jobs) == 1
-    assert mic.feed(QUIET)["pending"]
+    assert mic.feed(QUIET, patience="open")["pending"]
     assert len(jobs) == 1
     jobs[0].set_result([stt.Word("Remind me to stretch.", 0, 1)])
     final = mic.feed(b"")["final"]
@@ -185,10 +199,113 @@ def test_hesitation_extends_the_pause_without_issuing_an_action(audio, monkeypat
     mic = listener.Listener("handsfree")
     mic.feed(SPEECH * 10)
     runtime.run(lambda: None)
-    assert mic.feed(QUIET * 32)["hearing"]
-    assert mic.feed(SPEECH * 4)["hearing"]
-    assert not mic.feed(QUIET * 38)["pending"]
-    assert resolve(mic, mic.feed(QUIET))["endpoint_ms"] == 1248
+    assert mic.feed(QUIET * 32, patience="open")["hearing"]
+    assert mic.feed(SPEECH * 4, patience="open")["hearing"]
+    assert not mic.feed(QUIET * 38, patience="open")["pending"]
+    assert resolve(mic, mic.feed(QUIET, patience="open"))["endpoint_ms"] == 1248
+
+
+def seconds(data, offset):
+    """One word per complete second, numbered by the time it is heard at."""
+    if offset:
+        assert data.startswith(bytes(9600))
+        data, offset = data[9600:], offset + 0.3
+    return [
+        stt.Word(f" {round(offset) + i}", offset + i, 1.0)
+        for i in range(len(data) // 32_000)
+    ]
+
+
+def test_a_reopened_turn_is_recognised_as_one(audio, monkeypatch):
+    monkeypatch.setattr(stt, "decode", lambda *a: (audio.append(a), seconds(*a))[1])
+    mic = listener.Listener("handsfree")
+    first = SPEECH * 64  # two seconds
+    assert ended(mic, first)["reopened"] is False
+    kept = mic.last.pcm
+    assert kept == first + QUIET * 14
+    alone = mic.feed(SPEECH * 40, patience="open")
+    assert alone["hearing"] and alone["reopened"] is False
+
+    runtime.run(lambda: None)
+    joined = mic.feed(SPEECH, patience="open", reopen=True)
+    assert joined["hearing"] and joined["reopened"] is False  # the words of the second
+    runtime.run(lambda: None)
+    both = mic.feed(SPEECH, patience="open")
+    assert both["reopened"] is True and both["partial"].split()[0] == "0"
+
+    final = ended(mic, SPEECH * 30)
+    assert final["reopened"] is True
+    assert audio[-1] == (kept + SPEECH * 72 + bytes(300 * 32), 0)
+    assert final["text"].split() == [str(i) for i in range(len(audio[-1][0]) // 32_000)]
+    # The joined sound is the last ended turn now: it goes on in the same way.
+    assert mic.last.pcm.startswith(kept)
+
+
+def test_a_reopened_turn_goes_past_the_window(audio, monkeypatch):
+    monkeypatch.setattr(stt, "decode", seconds)
+    mic = listener.Listener("handsfree")
+
+    def speak(batches, **asked):
+        for i in range(batches):
+            mic.feed(SPEECH * 15, patience="open", **(asked if i == 0 else {}))
+            runtime.run(lambda: None)
+
+    speak(50)  # 24 s, so its start is held as words alone
+    ended(mic)
+    assert mic.last.offset == 18 and mic.last.prefix
+    speak(3)
+    speak(40, reopen=True)
+    assert len(mic.pcm) < 13 * 32_000
+    final = ended(mic)
+    assert final["reopened"] is True
+    words = [int(word) for word in final["text"].split()]
+    assert words == list(range(len(words))) and len(words) >= 44
+
+
+def test_what_is_kept_goes_with_time_with_cancel_and_with_the_next_end(
+    audio, monkeypatch
+):
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(listener, "monotonic", lambda: clock.now)
+    mic = listener.Listener("handsfree")
+    ended(mic, SPEECH * 8)
+    clock.now += listener.KEEP_SECONDS - 0.1
+    mic.feed(QUIET, patience="open")
+    assert mic.last is not None
+    clock.now += 0.1
+    mic.feed(QUIET, patience="open")
+    assert mic.last is None
+
+    ended(mic, SPEECH * 8)
+    mic.cancel()
+    assert mic.last is None
+
+    mic = listener.Listener("handsfree")
+    ended(mic, SPEECH * 8)
+    ended(mic, SPEECH * 20)
+    assert mic.last.pcm.count(SPEECH) == 20
+
+
+def test_reopen_changes_nothing_with_nothing_kept_or_nothing_heard(audio):
+    mic = listener.Listener("handsfree")
+    mic.feed(SPEECH * 8, patience="open", reopen=True)
+    assert len(mic.pcm) == 8 * FRAME and not mic.reopened
+    ended(mic)
+    kept = mic.last
+    quiet = mic.feed(QUIET * 2, patience="open", reopen=True)
+    assert not quiet["hearing"] and mic.last is kept and not mic.reopened
+    # Its start is held as words alone, so nothing can be put in front of it.
+    mic.feed(SPEECH * 8, patience="open")
+    mic.offset = 9.0
+    mic.feed(SPEECH, patience="open", reopen=True)
+    assert mic.last is kept and not mic.reopened
+    mic.cancel()
+
+
+def test_a_held_microphone_keeps_no_sound_after_its_end(audio):
+    mic = listener.Listener("hold")
+    assert resolve(mic, mic.feed(SPEECH * 8, finish=True))["text"] == "Cancel."
+    assert mic.last is None
 
 
 def test_next_utterance_starts_during_pending_final(audio, monkeypatch):
@@ -202,7 +319,7 @@ def test_next_utterance_starts_during_pending_final(audio, monkeypatch):
     monkeypatch.setattr(stt, "decode", decode)
     mic = listener.Listener("handsfree")
     try:
-        assert mic.feed(SPEECH * 4 + QUIET * 20)["pending"]
+        assert mic.feed(SPEECH * 4 + QUIET * 39)["pending"]
         assert blocked.wait(3)
         e = mic.feed(SPEECH * 4)
         assert e["hearing"] and e["pending"] and e["final"] is None
@@ -247,47 +364,8 @@ def test_ninety_seconds_of_continuous_speech_is_one_bounded_turn(audio, monkeypa
         assert e["hearing"] and not e["pending"] and not e["final"]
         assert len(mic.pcm) < 13 * 32_000
     assert mic.offset >= 72
-    final = resolve(mic, mic.feed(QUIET * 20))
+    final = resolve(mic, mic.feed(QUIET * 39))
     assert final["text"].split() == [str(i % 3) for i in range(90)]
-
-
-@pytest.mark.parametrize(
-    ("word", "label"),
-    [
-        ("not", "negation"),
-        ("don't", "negation"),
-        ("No", "negation"),
-        ("4:15", "number"),
-        ("Thursday", "number"),
-        ("five", "number"),
-        ("Maria", "name"),
-        ("apple", "unclear"),
-    ],
-)
-def test_uncertain_details_are_not_silently_changed(word, label):
-    words = [stt.Word("Choose", 0, 1), stt.Word(" " + word, 0.5, 0.45)]
-    assert recognition.review(words, ()) == (label, None)
-    assert recognition.text_of(words) == "Choose " + word
-
-
-def test_garbled_negation_before_an_action_is_flagged_even_if_not_in_dictionary():
-    words = [
-        stt.Word("Do", 0, 1),
-        stt.Word(" knot", 0.2, 0.64),
-        stt.Word(" send", 0.4, 1),
-    ]
-    assert recognition.review(words, ()) == ("negation", None)
-
-
-def test_ephemeral_name_suggestion_needs_evidence_and_never_overwrites_input():
-    vocabulary = listen._names("Maya%20Gupta%0A123%0ANeha%0A%3Cjunk%3E")
-    assert vocabulary == ("Maya", "Gupta", "Neha")
-    words = [stt.Word("Call", 0, 1), stt.Word(" Maia.", 0.4, 0.67)]
-    assert recognition.review(words, vocabulary) == ("name", "Call Maya.")
-    assert recognition.review(words, ()) == ("name", None)
-    assert recognition.text_of(words) == "Call Maia."
-    words[1] = stt.Word(" Maia.", 0.4, 0.99)
-    assert recognition.review(words, vocabulary) == (None, None)
 
 
 def test_clip_compatibility_never_opens_a_temp_file(monkeypatch):
@@ -316,10 +394,10 @@ def api(audio):
     manager.clear()
 
 
-def post(client, *, seq=0, mode="hold", pcm=SPEECH, finish=False, headers=None):
+def post(client, *, seq=0, mode="hold", pcm=SPEECH, finish=False, headers=None, **told):
     return client.post(
         URL,
-        params={"mode": mode, "seq": seq, "finish": finish},
+        params={"mode": mode, "seq": seq, "finish": finish, **told},
         content=pcm,
         headers=headers,
     )
@@ -392,20 +470,29 @@ def test_only_this_private_microphone_is_closed(audio, tmp_path):
         listeners.clear()
 
 
-def test_a_screen_change_updates_and_clears_names_without_resending_every_packet(api):
+def test_the_page_tells_the_patience_and_the_reopening(api):
     manager, client = api
-    header = "X-Splash-Vocabulary"
-    assert post(client, headers={header: "Maya"}).is_success
-    mic = next(iter(manager.streams.values())).mic
-    assert mic.vocabulary == ("Maya",)
-    assert post(client, seq=1).is_success
-    assert mic.vocabulary == ("Maya",)
-    assert post(client, seq=2, headers={header: "Emilie%20Chen"}).is_success
-    assert mic.vocabulary == ("Emilie", "Chen")
-    assert post(client, seq=3, headers={header: ""}).is_success
-    assert not mic.vocabulary
-    client.delete(URL)
-    assert not mic.pcm and not mic.rest and not mic.partial and mic.probability is None
+    fed = []
+
+    class Mic:
+        mode = "handsfree"
+
+        def feed(self, pcm, **asked):
+            fed.append(asked)
+            return {}
+
+        def cancel(self):
+            pass
+
+    assert post(client, mode="handsfree").is_success
+    next(iter(manager.streams.values())).mic = Mic()
+    for seq, told in enumerate(({}, {"patience": "open", "reopen": True}), start=1):
+        assert post(client, seq=seq, mode="handsfree", **told).is_success
+    assert fed == [
+        {"finish": False, "patience": "closed", "reopen": False},
+        {"finish": False, "patience": "open", "reopen": True},
+    ]
+    assert post(client, seq=3, mode="handsfree", patience="short").status_code == 422
 
 
 def test_earlier_words_are_retained_when_decoder_skips_an_overlap():
@@ -413,28 +500,3 @@ def test_earlier_words_are_retained_when_decoder_skips_an_overlap():
     right = [stt.Word("the", 13.0, 1), stt.Word(" email.", 13.4, 1)]
     merged = recognition._join(left, right, 10.5)
     assert recognition.text_of(merged) == "Don't send the email."
-
-
-@pytest.mark.parametrize(
-    "time, option",
-    [
-        ("attend", "ten"),
-        ("at to", "two"),
-        ("at for", "four"),
-        ("at won", "one"),
-        ("ate", "eight"),
-        ("at too", "two"),
-    ],
-)
-def test_ambiguous_times_prompt_instead_of_changing_a_reminder(time, option):
-    sentence = f"Remind me tomorrow {time} to call home."
-    words = [stt.Word(sentence, 0, 1)]
-    assert recognition.review(words, ()) == (
-        "time",
-        f"Remind me tomorrow at {option} to call home.",
-    )
-    assert recognition.text_of(words) == sentence
-    assert recognition.review([stt.Word("I plan to attend tomorrow.", 0, 1)], ()) == (
-        None,
-        None,
-    )

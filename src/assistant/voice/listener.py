@@ -17,6 +17,12 @@ _PAD = 300 * 32  # 32 bytes per millisecond of 16 kHz mono PCM16
 _PREVIEW = 224 * 32
 _MAX_BUFFER = 180 * 32_000
 _MAX_TURN = 15 * 60  # fail closed on runaway input, never submit a fragment
+# How long the quiet after a turn is, in ms: when its message can be taken back, and when
+# the words sound unfinished or the message can not be taken back.
+_SHORT_MS = 448
+_LONG_MS = 1248
+# How long the sound of the last ended turn is kept for `reopen`, in seconds.
+KEEP_SECONDS = 6
 
 
 @dataclass
@@ -25,14 +31,24 @@ class Decoding:
     started: float
     endpoint_ms: int = 0
     window_complete: bool = False
-    context: int = 0
+    reopened: bool = False
+
+
+@dataclass(frozen=True)
+class Ended:
+    """The sound of a turn that ended, as it stood: what `reopen` puts back in front."""
+
+    pcm: bytes
+    prefix: list[stt.Word]
+    offset: float
+    at: float
 
 
 class Listener:
-    def __init__(self, mode: str, vocabulary: tuple[str, ...] = ()):
+    def __init__(self, mode: str):
         self.mode = mode
-        self.vocabulary = vocabulary
-        self.context = 0
+        self.patience = "closed"
+        self.last: Ended | None = None
         self.probability = vad.Silero()
         self.pending: deque[Decoding] = deque()
         self.preview: Decoding | None = None
@@ -55,19 +71,16 @@ class Listener:
         self.next_preview = 0
         self.partial = ""
         self.hearing = False
-
-    def set_vocabulary(self, names: tuple[str, ...]):
-        # Never carry suggestions over a screen change, even if a result is
-        # still on its way from the model when a new screen is opened.
-        if names != self.vocabulary:
-            self.vocabulary = names
-            self.context += 1
+        # What is heard follows the turn before it (`reopen`), and whether `partial`
+        # holds the words of both.
+        self.reopened = False
+        self.partial_reopened = False
 
     def cancel(self):
         """Abandon drafts and queued work. A result in flight has no destination."""
         self._reset()
         self.rest = b""
-        self.vocabulary = ()
+        self.last = None
         self.probability = None  # drop the recurrent state and last samples
         for item in self.pending:
             item.future.cancel()
@@ -83,7 +96,7 @@ class Listener:
             self.offset,
         )
         return Decoding(
-            job, started, endpoint_ms, end == recognition.WINDOW, self.context
+            job, started, endpoint_ms, end == recognition.WINDOW, self.reopened
         )
 
     def _partial(self):
@@ -96,6 +109,7 @@ class Listener:
             return  # preview failures never promote a partial or skip the final pass
         words = job.result()
         self.partial = recognition.text_of(words)
+        self.partial_reopened = self.reopened
         if advance:
             # A full window was decoded. Advance to its overlap, anchoring the
             # new recognition against this snapshot's words on the next pass.
@@ -150,7 +164,7 @@ class Listener:
                     self.preview.future.cancel()
                     self.preview = None
                 self.candidate = self._submit(self.spoken + _PAD)
-            if quiet >= 448 * 32 and quiet >= self._endpoint() * 32:
+            if quiet >= _SHORT_MS * 32 and quiet >= self._endpoint() * 32:
                 self._finish()
 
     def _discard_candidate(self):
@@ -159,14 +173,33 @@ class Listener:
             self.candidate = None
 
     def _endpoint(self) -> int:
-        job = self.candidate
+        if self.patience != "open":
+            return _LONG_MS
+        text, job = "", self.candidate
         if job is not None and job.future.done() and job.future.exception() is None:
             text = recognition.text_of(job.future.result())
-            if recognition.unfinished(text):
-                return 1248
-            if text.strip():
-                return 448 if recognition.complete_question(text) else 640
-        return 1248 if recognition.unfinished(self.partial) else 640
+        return _LONG_MS if recognition.unfinished(text or self.partial) else _SHORT_MS
+
+    def _reopen(self):
+        """Put the last ended turn back in front of what is being heard now.
+
+        Nothing changes when none is kept, when nothing is being heard, or when the start
+        of what is being heard is no longer held.
+        """
+        last = self.last
+        if last is None or not self.hearing or self.offset:
+            return
+        self.last = None
+        if self.preview is not None:  # of the second part alone
+            self.preview.future.cancel()
+            self.preview = None
+        self._discard_candidate()
+        self.pcm = bytearray(last.pcm) + self.pcm
+        self.spoken += len(last.pcm)
+        self.onset += len(last.pcm)
+        self.next_preview = 0
+        self.prefix, self.offset = last.prefix, last.offset
+        self.reopened = True
 
     def _finish(self):
         if len(self.pending) >= 4:
@@ -183,6 +216,10 @@ class Listener:
             else:
                 result = self._submit(min(len(self.pcm), self.spoken + _PAD), delay)
             self.pending.append(result)
+            if self.mode == "handsfree":
+                self.last = Ended(
+                    bytes(self.pcm), self.prefix, self.offset, monotonic()
+                )
         else:
             # A held microphone with no speech still deserves a terminal event.
             silent = Future()
@@ -195,30 +232,40 @@ class Listener:
             return None
         item = self.pending.popleft()
         text = ""
-        error = check = suggestion = None
+        error = None
         try:
-            words = item.future.result()
-            text = recognition.text_of(words)
-            if text:
-                check, suggestion = recognition.review(
-                    words, self.vocabulary if item.context == self.context else ()
-                )
-            else:
+            text = recognition.text_of(item.future.result())
+            if not text:
                 error = "silence"
         except Exception:  # noqa: BLE001 - never reflect decoder errors in API responses
             error = "failed"
         return {
             "text": text,
-            "review": check,
-            "suggestion": suggestion,
+            "reopened": item.reopened,
             "ms": round((monotonic() - item.started) * 1000),
             "endpoint_ms": item.endpoint_ms,
             "error": error,
         }
 
-    def feed(self, pcm: bytes, *, finish: bool = False) -> dict:
-        """Feed arbitrary whole samples. A zero-byte poll just collects results."""
+    def feed(
+        self,
+        pcm: bytes,
+        *,
+        finish: bool = False,
+        patience: str = "closed",
+        reopen: bool = False,
+    ) -> dict:
+        """Feed arbitrary whole samples. A zero-byte poll just collects results.
+
+        `patience`: "open" while the message can be taken back, so a turn may end early.
+        `reopen`: the turn that ended last goes on (`_reopen`).
+        """
+        self.patience = patience
         self._partial()
+        if self.last is not None and monotonic() - self.last.at >= KEEP_SECONDS:
+            self.last = None
+        if reopen:
+            self._reopen()
         data = self.rest + pcm
         end = len(data) // _FRAME * _FRAME
         for start in range(0, end, _FRAME):
@@ -237,6 +284,7 @@ class Listener:
             "hearing": self.hearing,
             "candidate": not self.hearing and any(self.frames),
             "partial": self.partial,
+            "reopened": self.partial_reopened,
             "pending": bool(self.pending),
             "final": final,
         }

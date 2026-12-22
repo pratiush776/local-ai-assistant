@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import { reviewPrompt, suggestedWords } from '../core/spokenInput'
+import { reviewPrompt } from '../core/spokenInput'
 import type { VoiceFinal } from '../core/capture'
 import { SplashFace } from './Splash'
 import { CloseIcon, StopIcon } from './Icons'
@@ -26,7 +26,7 @@ export function TranscriptReview({ result, pending, draft, resumes, disabled, on
   }, [result.text])
   return (
     <div className="flex min-w-0 flex-col gap-1 pb-1 pr-2 pt-2">
-      <label className="text-meta font-medium text-ink-muted" htmlFor="voice-review">{reviewPrompt(result, pending)}</label>
+      <label className="text-meta font-medium text-ink-muted" htmlFor="voice-review">{reviewPrompt(pending)}</label>
       <textarea
         id="voice-review" ref={input} value={result.text} rows={1} autoComplete="off"
         autoCorrect="off" spellCheck={false} disabled={disabled}
@@ -37,13 +37,6 @@ export function TranscriptReview({ result, pending, draft, resumes, disabled, on
           if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onSend() }
         }}
         className="max-h-[6lh] w-full resize-none rounded-lg bg-transparent py-1.5 text-body leading-[1.45] text-ink focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-ink-muted" />
-      {result.suggestion && result.suggestion !== result.text && (
-        <button type="button" disabled={disabled}
-          className={action + ' self-start bg-tint text-left wrap-anywhere hover:underline'}
-          onClick={() => { onChange(result.suggestion!); input.current?.focus() }}>
-          Use “{suggestedWords(result.text, result.suggestion)}”
-        </button>
-      )}
       <div className="flex flex-wrap items-center justify-end gap-1">
         {resumes && <span className="me-auto text-chip text-ink-muted">Mic paused. Send to resume hands-free.</span>}
         <button type="button" className={action} onClick={onCancel}>Discard</button>

@@ -714,6 +714,7 @@ class _Turn:
     part: _Part
     model: str = field(default_factory=gateway.primary_model)
     before_summary: Callable[[], None] | None = None
+    before_acting: Callable[[], bool] | None = None  # `may_act`
     context: builder.Settings = field(init=False)
     instructions: tuple[str, str] = field(init=False)
     think: bool | str = field(init=False)  # off for good once thinking ran over (L2)
@@ -755,6 +756,15 @@ class _Turn:
     @property
     def running(self) -> _Running:
         return self.part.running
+
+    def may_act(self) -> bool:
+        """Asked before every step that changes something, asks the person a question or
+        sends something out of the Mac: whether it may go on (`run_turn`'s
+        `before_acting`, which may wait). A turn told no is cancelled."""
+        if self.before_acting is None or self.before_acting():
+            return True
+        self.running.cancel()
+        return False
 
     # reading the record
     def entries(self) -> list[record.Entry]:
@@ -977,6 +987,7 @@ def run_turn(
     voice_input: bool | None = None,
     settings: Settings = DEFAULTS,
     before_summary: Callable[[], None] | None = None,
+    before_acting: Callable[[], bool] | None = None,
     requests: Sequence[dict] = (),
     attachments: Sequence[dict] = (),
     edit: bool = False,
@@ -1025,6 +1036,11 @@ def run_turn(
     events are the ``busy`` sentence and a ``done`` with ``stopped: "busy"``. Closing
     the generator before ``done`` stops the turn (see `_dropped`).
 
+    `before_acting` is called before every step that changes something, asks the person
+    a question, or sends something out of the Mac (a web search, a page); reading goes
+    on without it. It may wait; False ends the turn there as cancelled, with nothing of
+    that step done.
+
     `settings.tools` limits what the model may call in this turn (see `Settings`); it
     is recorded as a ``scope`` note after the user's message.
 
@@ -1059,6 +1075,7 @@ def run_turn(
         between_turns.settle_earlier(thread_id, db_path)
         turn = _Turn(thread_id, record.new_turn_id(), settings, db_path, part)
         turn.before_summary = before_summary
+        turn.before_acting = before_acting
         selection = screen if isinstance(screen, chat_context.Selection) else None
         shown = None if isinstance(screen, chat_context.Selection) else screen
         if isinstance(shown, snapshot.NoScreen):
@@ -1076,6 +1093,8 @@ def run_turn(
         )
         if settings.first_run:
             turn.note("scope", {"tools": []})
+            if not turn.may_act():  # what they say is noted as it is answered
+                return turn, _end(turn, "cancelled")
             return turn, _coded_answer(
                 turn,
                 getting_started.first_answer(
@@ -1148,6 +1167,8 @@ def _meeting_answer(turn: _Turn, message: record.Entry) -> str | None:
     text = message.payload["text"]
     if owner.declines(text):
         return NOTHING_NOTED
+    if not turn.may_act():  # from here on what they say is noted
+        return None
     previous_user, previous = getting_started.previous_exchange(
         turn.db_path, turn.thread_id, message.id
     )
@@ -2539,7 +2560,10 @@ def _resolve(
     A request asks for approval when its tool asks (`registry.asks`), when its tool
     is sensitive and the turn has read text written by others
     (`security.taint_warning`), or when it is a web request that would send something
-    of theirs they did not say in this chat (`_web_warning`)."""
+    of theirs they did not say in this chat (`_web_warning`).
+
+    A request of a tool that can change something, of one that looks on the web, and any
+    that asks, goes on only when the turn may act (`_Turn.may_act`)."""
     if allowed is None:
         allowed = turn.allowed()
     for index, request in enumerate(requests):
@@ -2606,6 +2630,11 @@ def _resolve(
         warning = security.taint_warning(tool, read=_read(read)) or _web_warning(
             turn, request
         )
+        if (
+            tool.asks or name in security.WEB or warning is not None
+        ) and not turn.may_act():
+            yield from _not_run(turn, requests[index:], NOT_RUN_CANCELLED)
+            return "cancelled"
         if registry.asks(name, args) or warning is not None:
             yield from _ask_approval(turn, request, warning)
             if turn.clarification:

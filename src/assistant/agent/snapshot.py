@@ -941,12 +941,23 @@ def kept(thread_id: str, key: str) -> Rendered | None:
         return memory.get((thread_id, key))
 
 
-def forget(thread_id: str) -> None:
-    """Drop every text kept of the chat `thread_id` (it was deleted)."""
+def forget(thread_id: str, keys: Collection[str] | None = None) -> None:
+    """Drop the texts kept of the chat `thread_id`: all of them (it was deleted), or
+    those of `keys` (`keys_of` the turn that was taken back)."""
     memory = _memory()
     with _texts_lock:
         for key in [key for key in memory if key[0] == thread_id]:
-            del memory[key]
+            if keys is None or key[1] in keys:
+                del memory[key]
+
+
+def keys_of(entries: Sequence[thread_record.Entry]) -> list[str]:
+    """The keys the texts put beside `entries` are kept under."""
+    return [
+        e.payload["data"]["id"] if _is(e, NOTE) else str(e.id)
+        for e in entries
+        if e.kind == "user" or _is(e, NOTE)
+    ]
 
 
 def keep_beside(thread_id: str, message_id: int, text: str, outside: str) -> None:
@@ -975,12 +986,7 @@ def keep_opened(
 def held(thread_id: str, entries: Sequence[thread_record.Entry]) -> list[str]:
     """Every text kept of what was put beside `entries` of the chat, in short form in
     its requests by now or not."""
-    keys = [
-        e.payload["data"]["id"] if _is(e, NOTE) else str(e.id)
-        for e in entries
-        if e.kind == "user" or _is(e, NOTE)
-    ]
-    found = (kept(thread_id, key) for key in keys)
+    found = (kept(thread_id, key) for key in keys_of(entries))
     return [rendered.text for rendered in found if rendered is not None]
 
 

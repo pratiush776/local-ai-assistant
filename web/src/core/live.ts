@@ -1,7 +1,7 @@
 import type { Api } from './api'
 import { BeatGate, type VoiceLane } from './beat'
 import { readEvents } from './sse'
-import type { Attachment, PictureIntent, Ref, MessageScreen, Show, ShowClosed, Turn, TurnEvent } from './types'
+import type { Attachment, Part, PictureIntent, Ref, MessageScreen, Show, ShowClosed, Turn, TurnEvent } from './types'
 import { pictureIntent } from './pictures'
 import { answerStart, applyEvent, joinStart, startTurn, withoutMail, type LiveTurn } from './turn'
 
@@ -9,6 +9,17 @@ import { answerStart, applyEvent, joinStart, startTurn, withoutMail, type LiveTu
 export interface LiveEntry {
   /** Which send, join or answer this is; a newer one in the same chat replaces it. */
   readonly key: number
+  /**
+   * Which element draws it: its own `key`, or that of the message it grew from. A spoken
+   * message the person goes on with is taken back and sent again with the rest, and stays
+   * where it is on the screen.
+   */
+  readonly place: number
+  /**
+   * The person goes on with this message (`OpenMessage.grow`): its words and those heard
+   * since, drawn in their place, with nothing of its answer. `null`: as it was sent.
+   */
+  readonly goesOn: string | null
   readonly turn: LiveTurn
   /** How many of the chat's recorded turns come before this one. */
   readonly base: number
@@ -50,6 +61,60 @@ export interface SendOptions extends PictureIntent {
    * change and words wait for its sound (`BeatGate`). Without it, the turn is not spoken.
    */
   lane?: VoiceLane
+  /**
+   * A message sent hands-free, without attachments: it can be taken back until its answer
+   * reaches the person (web/API.md). Given the message as it is sent.
+   */
+  open?: (message: OpenMessage) => void
+  /** The chat is an introduction, whose message stands once its turn has ended. */
+  introduction?: boolean
+}
+
+/** A message sent hands-free, for as long as it can be taken back. */
+export interface OpenMessage {
+  readonly text: string
+  /**
+   * Its answer has not reached the person: not a second of it has sounded (or, when it is
+   * not spoken, no word of it is drawn), and no question or list of it is drawn.
+   */
+  readonly open: boolean
+  /** Draws `text`, its words and those heard since, in its place, and nothing of its answer. */
+  grow(text: string): void
+  /** Asks the backend to forget it. True: it is as if never sent. False: it stands, drawn as it was. */
+  takeBack(): Promise<boolean>
+  /** Nobody listens for its rest any more: it stands. */
+  close(): void
+  /** Taken back, and nothing was added to it: it is sent as it was, its answer not spoken. */
+  sendAgain(): void
+  /** Taken back, and not wanted any more: it leaves the screen. */
+  letGo(): void
+}
+
+/** What of an open message has reached the person. */
+interface Opened {
+  open: boolean
+  /** Nothing of the answer will sound: its first words drawn are the answer. */
+  silent: boolean
+  introduction: boolean
+  /** Resolves once the message can not be taken back any more, or was. */
+  readonly over: Promise<void>
+  close(): void
+}
+
+function openedMessage(silent: boolean, introduction: boolean): Opened {
+  let resolve = () => {}
+  const over = new Promise<void>((done) => (resolve = done))
+  const opened: Opened = {
+    open: true,
+    silent,
+    introduction,
+    over,
+    close() {
+      opened.open = false
+      resolve()
+    },
+  }
+  return opened
 }
 
 /** What a turn is drawn from: the message, its attachments and the parts, jobs and steps recorded for it. */
@@ -76,6 +141,9 @@ export interface LiveHooks {
 const RETRIES = 5
 const RETRY_DELAY_MS = 1000
 
+/** How a turn ends whose message was taken back. */
+const TAKEN_BACK = 'taken_back'
+
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 /** The `error` of a refusal's body (`{"error": "busy" | "away" | "decided"}`), if it names one. */
@@ -93,6 +161,8 @@ export class LiveTurns {
   private readonly api: Api
   private readonly hooks: LiveHooks
   private readonly entries = new Map<string, LiveEntry>()
+  /** The messages sent `open`, by the key of their entry. */
+  private readonly opened = new Map<number, Opened>()
   private readonly listeners = new Set<() => void>()
   private lastKey = 0
 
@@ -103,6 +173,7 @@ export class LiveTurns {
 
   /** Drop private turn payloads and prevent reconnects once their transport closes. */
   dispose(): void {
+    for (const key of [...this.opened.keys()]) this.release(key)
     this.entries.clear()
     this.listeners.clear()
   }
@@ -120,7 +191,8 @@ export class LiveTurns {
    * Sends `text` as a new turn; it shows at once. Resolves when the backend has taken the
    * message ('started'), refused it because a turn already runs there ('busy') or Splash
    * is away making a video ('away'), or does not know the chat ('missing'). All but the
-   * first leave nothing on screen.
+   * first leave nothing on screen. A message taken back in this chat is replaced by it, in
+   * its place.
    */
   send(threadId: string, text: string, base: number, options: SendOptions = {}): Promise<SendResult> {
     const clientId = crypto.randomUUID()
@@ -135,12 +207,108 @@ export class LiveTurns {
     const ids = attachments.map((attachment) => attachment.id)
     const screen = options.screen ?? null
     // Sending the same client_id again joins the turn it already started (web/API.md).
-    const open = () => this.api.send(threadId, text, clientId, speak, ids, screen, { ...intent, voiceInput })
+    const canBeTaken = !!options.open && voiceInput && ids.length === 0
+    const open = () =>
+      this.api.send(threadId, text, clientId, speak, ids, screen, { ...intent, voiceInput, open: canBeTaken })
     const { onEvent, lane } = options
     const told = onEvent && ((event: TurnEvent) => onEvent(event, clientId))
-    return new Promise((resolve) => {
+    if (canBeTaken) this.watch(threadId, key, lane, options.introduction === true)
+    const sent = new Promise<SendResult>((resolve) => {
       void this.drive(threadId, key, open, resolve, told, lane)
     })
+    if (canBeTaken) options.open?.(this.message(threadId, key, clientId, text, sent, options))
+    return sent
+  }
+
+  /** Follows what of the answer to the open message `key` reaches the person. */
+  private watch(threadId: string, key: number, lane: VoiceLane | undefined, introduction: boolean): void {
+    const opened = openedMessage(!lane, introduction)
+    this.opened.set(key, opened)
+    lane?.subscribe((cue) => {
+      if (cue.kind !== 'heard' || !opened.open) return
+      if (cue.any) return opened.close()
+      opened.silent = true
+      this.reached(threadId, key)
+    })
+  }
+
+  /** Closes an open message once what is drawn of its answer has reached the person. */
+  private reached(threadId: string, key: number): void {
+    const opened = this.opened.get(key)
+    const turn = this.current(threadId, key)?.turn
+    if (!opened?.open || !turn) return
+    const drawn = (type: Part['type']) => turn.parts.some((part) => part.type === type)
+    if (
+      drawn('decision') ||
+      drawn('shown') ||
+      (opened.silent && (drawn('text') || turn.ended)) ||
+      (opened.introduction && turn.ended)
+    ) {
+      opened.close()
+    }
+  }
+
+  private message(
+    threadId: string,
+    key: number,
+    clientId: string,
+    text: string,
+    sent: Promise<SendResult>,
+    options: SendOptions,
+  ): OpenMessage {
+    const opened = this.opened.get(key)!
+    let taken: Promise<boolean> | undefined
+    // Neither has anything to do for a message that stands, or that another has replaced.
+    const once = (act: () => unknown) =>
+      void taken?.then((yes) => {
+        if (yes && this.current(threadId, key)) act()
+      })
+    return {
+      text,
+      get open() {
+        return opened.open
+      },
+      grow: (words) => {
+        const entry = this.current(threadId, key)
+        if (entry && entry.goesOn !== words) this.put(threadId, { ...entry, goesOn: words })
+      },
+      close: () => opened.close(),
+      takeBack: () => (taken ??= this.takeBack(threadId, key, clientId, sent)),
+      sendAgain: () =>
+        once(() =>
+          this.send(threadId, text, 0, {
+            ...options, speak: undefined, onEvent: undefined, lane: undefined, open: undefined,
+          }),
+        ),
+      letGo: () => once(() => this.reread(threadId, key)),
+    }
+  }
+
+  private async takeBack(threadId: string, key: number, clientId: string, sent: Promise<SendResult>): Promise<boolean> {
+    const opened = this.opened.get(key)!
+    opened.open = false
+    let taken = false
+    try {
+      // Asked before the backend has the message, it would know nothing to forget.
+      taken = (await sent) === 'started' && (await this.api.takeBack(threadId, clientId)).taken
+    } catch {
+      // Not answered: the turn's own stream may still have said it (below).
+    }
+    const entry = this.current(threadId, key)
+    if (entry) {
+      taken ||= entry.turn.stopped === TAKEN_BACK
+      this.put(threadId, taken
+        ? {
+            ...entry,
+            goesOn: entry.goesOn ?? entry.turn.user,
+            turn: { ...startTurn(entry.turn.user), voice_input: entry.turn.voice_input, ended: true, stopped: TAKEN_BACK },
+          }
+        : { ...entry, goesOn: null })
+      // What the person said since is a message of its own: this turn is recorded before it.
+      if (!taken && entry.turn.ended) await this.reread(threadId, key)
+    }
+    opened.close()
+    return taken
   }
 
   /**
@@ -200,14 +368,20 @@ export class LiveTurns {
 
   private begin(threadId: string, from: Recorded, base: number, answered: string | null = null): number {
     const key = ++this.lastKey
+    const before = this.entries.get(threadId)
+    // The message taken back is in no reading of the chat: its rest goes where it stood.
+    const grown = before !== undefined && before.goesOn !== null ? before : null
+    if (before) this.release(before.key)
     this.put(threadId, {
       key,
+      place: grown?.place ?? key,
+      goesOn: null,
       turn: {
         ...startTurn(from.user, from.parts, from.user_attachments, from.jobs, from.steps),
         voice_input: from.voice_input,
         ...pictureIntent(from),
       },
-      base,
+      base: grown?.base ?? base,
       seeded: from.parts.length,
       seededJobs: from.jobs.length,
       answered,
@@ -227,8 +401,15 @@ export class LiveTurns {
 
   private drop(threadId: string, key: number): void {
     if (!this.current(threadId, key)) return
+    this.release(key)
     this.entries.delete(threadId)
     this.emit()
+  }
+
+  /** The message `key` is not on the screen any more: nothing waits on whether it is taken back. */
+  private release(key: number): void {
+    this.opened.get(key)?.close()
+    this.opened.delete(key)
   }
 
   private emit(): void {
@@ -246,7 +427,7 @@ export class LiveTurns {
     let failures = 0
     for (;;) {
       const entry = this.current(threadId, key)
-      if (!entry) return
+      if (!entry || entry.turn.stopped === TAKEN_BACK) return
       const before = entry.turn.lastId
 
       let res: Response | null
@@ -337,6 +518,7 @@ export class LiveTurns {
       if (drawn.length === 0) return
       // One update for all of them: what was held lands in the same frame.
       this.put(threadId, { ...entry, turn })
+      this.reached(threadId, key)
       for (const event of drawn) {
         told?.(event)
         if (event.event === 'turn') this.hooks.turnStarted(threadId)
@@ -360,8 +542,18 @@ export class LiveTurns {
     return 'broken'
   }
 
-  /** The turn is over: read the chat again, then let the recorded turn take its place. */
+  /**
+   * The turn is over: once its message can not be taken back any more, the chat is read
+   * again and the recorded turn takes its place. One taken back stays for its rest.
+   */
   private async settle(threadId: string, key: number): Promise<void> {
+    await this.opened.get(key)?.over
+    const entry = this.current(threadId, key)
+    if (!entry || (entry.goesOn !== null && entry.turn.stopped === TAKEN_BACK)) return
+    await this.reread(threadId, key)
+  }
+
+  private async reread(threadId: string, key: number): Promise<void> {
     try {
       await this.hooks.turnEnded(threadId)
     } catch {
@@ -378,6 +570,7 @@ export class LiveTurns {
   private lose(threadId: string, key: number): void {
     const entry = this.current(threadId, key)
     if (!entry) return
+    this.opened.get(key)?.close()
     const turn = { ...entry.turn, label: null, ended: true, stopped: 'model_error' }
     this.put(threadId, { ...entry, turn })
     this.hooks.unreachable(threadId)

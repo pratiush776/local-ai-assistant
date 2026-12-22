@@ -30,7 +30,8 @@ export function FirstRun({ threadId }: { threadId: string }) {
   const history = useQuery(threadQuery(api, threadId))
   const thread = history.data
   const entry = useLiveTurn(threadId)
-  const running = entry ? !entry.turn.ended : !!thread?.running
+  const goesOn = !!entry && entry.goesOn !== null
+  const running = entry ? !entry.turn.ended && !goesOn : !!thread?.running
   // The draft advances before generation. Publish the new step only after the
   // final question is available. LiveTurns invalidates this query on completion.
   const meeting = useQuery({
@@ -106,12 +107,11 @@ export function FirstRun({ threadId }: { threadId: string }) {
           </div> : <>
             {!step && draft && <div className="mb-5 flex justify-center"><ReviewIntro guide={draft} threadId={threadId} busy={busy} setup /></div>}
             <Composer setup running={busy} saving={false} chat={() => Promise.resolve(threadId)}
-              recentWords={thread.turns.slice(-2).map(turn => turn.user).join(' ')}
               placeholder={step ? 'Type or speak' : 'Add or correct a detail'}
               onStop={() => void live.stop(threadId)}
               onSend={async (text, options) => {
                 const result = await live.send(threadId, text, thread.turns.length, {
-                  ...replyVoice(threadId, options?.voiceInput === true), screen: null,
+                  ...replyVoice(threadId, options?.voiceInput === true), screen: null, open: options?.open, introduction: true,
                 })
                 if (result === 'busy' || result === 'away' || result === 'missing') {
                   void history.refetch()
@@ -120,7 +120,7 @@ export function FirstRun({ threadId }: { threadId: string }) {
                 }
                 return true
               }} />
-            {entry?.turn.stopped && <p role="status" className="mt-3 text-center text-row">That reply stopped. You can try again.</p>}
+            {entry?.turn.stopped && !goesOn && <p role="status" className="mt-3 text-center text-row">That reply stopped. You can try again.</p>}
             {meeting.isError && <button type="button" onClick={() => void meeting.refetch()}>Try loading the question again</button>}
           </>}
         </div>

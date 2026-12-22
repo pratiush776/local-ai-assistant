@@ -121,7 +121,8 @@
 // may carry what is on the person's screen (`screen`); it is checked (422 `screen`), its
 // unknown refs dropped, and kept as the chat's latest list (Knowledge's is read as nothing
 // open, and not kept).
-// A turn outlives its reader: it can be joined (events?after=n) and stopped. A question is
+// A turn outlives its reader: it can be joined (events?after=n) and stopped. A message sent
+// `open` is taken back (`…/take-back`) until its answer asks or changes something. A question is
 // answered through its decisions call: a yes makes the change (a second), then the
 // assistant says it is done; a no says it will not. A message sent while a question waits
 // answers it (`left`), and a correction marks it `replaced`.
@@ -2604,6 +2605,10 @@ class Run {
     this.said = []
     this.speechReaders = new Set()
     this.speechTaken = false
+    /** Sent `open`: it can be taken back until its answer asks or changes something. */
+    this.open = false
+    /** The question the message left unanswered. */
+    this.answers = null
     /** As the backend's `Speech.hear`: the next text starts new words. */
     this.fresh = true
   }
@@ -2636,6 +2641,7 @@ class Run {
     if (this.ended) return
     const message = { id: this.events.length + 1, event, data }
     this.events.push(message)
+    if (event === 'decision' || event === 'changed' || event === 'job') this.open = false
     if (event === 'delta' && data.ending) {
       this.turn.ending = (this.turn.ending ?? '') + data.text
     } else if (event === 'delta') {
@@ -2689,6 +2695,19 @@ class Run {
     return true
   }
 
+  /** The message is as if never sent: its turn is gone, and a question it had answered waits again. */
+  takeBack() {
+    if (!this.open) return false
+    this.open = false
+    const { thread, turn } = this
+    this.push('done', { stopped: 'taken_back' })
+    for (const reader of [...this.speechReaders]) reader.stop()
+    thread.turns = thread.turns.filter((other) => other !== turn)
+    if (this.answers) this.answers.outcome = 'waiting'
+    thread.run = null
+    return true
+  }
+
   joinable() {
     return !this.ended || Date.now() - this.endedAt < JOINABLE_AFTER_END_MS
   }
@@ -2716,7 +2735,8 @@ function name(thread) {
   thread.naming = true
   setTimeout(() => {
     thread.naming = false
-    thread.title = nameOf(thread.turns[0].user) || thread.title
+    // Its first message may have been taken back since.
+    thread.title = nameOf(thread.turns[0]?.user ?? '') || thread.title
   }, NAMING_MS)
 }
 
@@ -4128,6 +4148,7 @@ async function handle(req, res) {
     }
     if (running(thread)) return json(res, 409, { error: 'busy' })
     if (away) return json(res, 409, { error: 'away' })
+    if (body.open === true && (body.voice_input !== true || ids.length > 0)) return json(res, 422, { error: 'open' })
     if (thread.turns.length === 0) thread.title = text ? titleOf(text) : '[picture]'
     thread.last_message_at = new Date().toISOString()
     thread.memory = 'pending'
@@ -4161,6 +4182,8 @@ async function handle(req, res) {
         : lastList(thread)
     thread.run = new Run(thread, turn, clientId, script(text, waiting, thread, attachments.length, seen))
     thread.run.speak = body.speak === true
+    thread.run.open = body.open === true
+    thread.run.answers = waiting
     thread.run.voiceMs = text.toLowerCase().includes('late voice') ? VOICE_LATE_MS : VOICE_READY_MS
     thread.run.start()
     return stream(res, thread.run, 0)
@@ -4194,6 +4217,12 @@ async function handle(req, res) {
       return res.end()
     }
     return stream(res, thread.run, Number.isFinite(after) ? after : 0)
+  }
+
+  if (action === 'take-back' && method === 'POST') {
+    const { client_id: clientId } = await readJson(req)
+    const { run } = thread
+    return json(res, 200, { taken: run !== null && run.clientId === clientId && run.takeBack() })
   }
 
   if (action === 'stop' && method === 'POST') {
@@ -4259,6 +4288,7 @@ function reset() {
   EVENTS.splice(0, EVENTS.length, ...EVENTS_AT_START.map((event) => ({ ...event })))
   drafts.splice(0, drafts.length, ...DRAFTS_AT_START.map(draftAtStart))
   asked.clear()
+  for (const key of Object.keys(settings)) delete settings[key]
   Object.assign(settings, structuredClone(SETTINGS_AT_START))
   for (const [name, feature] of Object.entries(structuredClone(FEATURES_AT_START))) Object.assign(features[name], feature)
   signInBefore = null

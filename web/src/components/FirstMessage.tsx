@@ -157,6 +157,8 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
           attachments: options?.attachments,
           ...pictureIntent(options),
           screen: onScreen,
+          open: options?.open,
+          introduction: meeting,
         })
         .then((result) => {
           if (result !== 'away') return

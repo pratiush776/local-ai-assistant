@@ -121,6 +121,15 @@ def erase_chat(thread_id: str, turn_ids: Collection[str]) -> None:
             )
 
 
+def erase_turns(turn_ids: Collection[str], since: date) -> None:
+    """Take the records of the turns `turn_ids`, which began on the day `since`, out of
+    the daily files. Raises OSError when a file can not be rewritten."""
+    with _lock:
+        for path in sorted(TRACE_DIR.glob("????-??-??.jsonl")):
+            if path.stem >= since.isoformat():
+                lines.drop(path, lambda record: record.get("turn_id") in turn_ids)
+
+
 def capture(
     user_msg: str, events: list[Event], *, thread_id: str | None = None
 ) -> dict:
@@ -129,7 +138,8 @@ def capture(
 
     Best-effort by contract: a trace is diagnostic, so nothing here may propagate and take
     down the turn — or, on a surface that saves chat history right after, the history itself.
-    Any failure is logged and swallowed; the caller still gets whatever record was folded.
+    Any failure is logged and swallowed; the caller still gets whatever record was folded
+    (its ``turn_id`` is what `erase_turns` finds it by).
 
     Memory is not written here — it is distilled from the whole conversation at thread
     retirement, not per turn."""

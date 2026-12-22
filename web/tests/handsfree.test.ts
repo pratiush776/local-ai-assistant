@@ -103,7 +103,7 @@ describe('the hands-free endpointer', () => {
 })
 
 function sessionRig(aec = true) {
-  let next: ListenResult = { hearing: false, candidate: false, pending: false, partial: '', final: null }
+  let next: ListenResult = { hearing: false, candidate: false, pending: false, partial: '', reopened: false, final: null }
   const close = vi.fn()
   const device = {
     start: vi.fn(async () => 'on'),
@@ -138,7 +138,7 @@ function sessionRig(aec = true) {
     voice, device, session, heard, interrupted, onBarge, playback, transport,
     start: () => session.start(voice, true),
     tick: async (result: Partial<ListenResult> = {}) => {
-      next = { hearing: false, candidate: false, pending: false, partial: '', final: null, ...result }
+      next = { hearing: false, candidate: false, pending: false, partial: '', reopened: false, final: null, ...result }
       device.receive?.(new Float32Array(1024).fill(0.2))
       await Promise.resolve()
     },
@@ -156,7 +156,7 @@ describe('idle hands-free input', () => {
 })
 
 describe('the hands-free session', () => {
-  const final = { text: 'Friday at four', ms: 22, error: null, review: null }
+  const final = { text: 'Friday at four', ms: 22, error: null }
 
   it('is on only after the device is ready, with instructions until speech begins', async () => {
     const rig = sessionRig()
@@ -350,14 +350,14 @@ describe('the hands-free session', () => {
     expect(heard).toHaveBeenCalledOnce()
   })
 
-  it('sends a short possible overlap to review instead of discarding a correction', async () => {
+  it('takes a short correction for the person’s even when Splash has just said the word', async () => {
     const { start, tick, playback, heard } = sessionRig()
     await start()
     playback.speaking = playback.playing = true
     playback.spokenWords = () => 'I found no appointments'
     await tick({ hearing: true })
     await tick({ final: { ...final, text: 'No.' } })
-    expect(heard).toHaveBeenCalledWith(expect.objectContaining({ text: 'No.', review: 'unclear' }))
+    expect(heard).toHaveBeenCalledWith(expect.objectContaining({ text: 'No.' }))
   })
 
   it('substitutes silence for matching playback or unsupported echo cancellation, tap interrupts immediately', async () => {

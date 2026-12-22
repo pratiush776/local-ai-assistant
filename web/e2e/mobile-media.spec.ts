@@ -130,7 +130,7 @@ test('hands-free follows the conversation screen until another tap turns it off'
     if (req.method() === 'DELETE') return route.fulfill({ status: 204 })
     const finish = new URL(req.url()).searchParams.get('finish') === 'true'
     const final = finish && !completed
-      ? { text: 'Show my reminders', ms: 20, review: null, error: null }
+      ? { text: 'Show my reminders', reopened: false, ms: 20, error: null }
       : null
     if (final) completed = true
     return route.fulfill({ json: {
@@ -165,11 +165,11 @@ test('hands-free follows the conversation screen until another tap turns it off'
 })
 
 for (const hidden of [false, true]) {
-  test(hidden ? 'hiding a review cancels the mic restart' : 'correcting a spoken name resumes hands-free in the new chat', async ({ page }) => {
+  test(hidden ? 'hiding a review cancels the mic restart' : 'a message read over first resumes hands-free in the new chat', async ({ page }) => {
     const phrases = [
-      { text: 'Uh.', ms: 8, review: null, error: null },
-      { text: 'Mm.', ms: 7, review: null, error: null },
-      { text: 'My name is Rain', suggestion: 'My name is Ray', ms: 11, review: 'name', error: null },
+      { text: 'Uh.', reopened: false, ms: 8, error: null },
+      { text: 'Mm.', reopened: false, ms: 7, error: null },
+      { text: 'My name is Rain', reopened: false, ms: 11, error: null },
     ]
     await page.route('**/v0/voice/listen/**', route => {
       const req = route.request()
@@ -177,13 +177,15 @@ for (const hidden of [false, true]) {
       const final = phrases.shift() ?? null
       return route.fulfill({ json: { candidate: false, hearing: false, partial: '', pending: false, final } })
     })
+    await page.request.put('/v0/settings', { data: { review_voice: true } })
     await phone(page, false, true)
     const sent: unknown[] = []
     page.on('request', req => {
       if (req.method() === 'POST' && req.url().endsWith('/messages')) sent.push(req.postDataJSON())
     })
     await mic(page).tap()
-    await expect(page.getByLabel('Did I hear the name right?')).toHaveValue('My name is Rain')
+    const review = page.getByLabel('Review your message')
+    await expect(review).toHaveValue('My name is Rain')
     await expect.poll(() => tracks(page)).toEqual(['ended'])
     const notice = page.getByText('Mic paused. Send to resume hands-free.')
     await expect(notice).toBeVisible()
@@ -191,7 +193,7 @@ for (const hidden of [false, true]) {
       await page.evaluate(() => window.dispatchEvent(new Event('splash-window-hidden')))
       await expect(notice).toBeHidden()
     }
-    await page.getByRole('button', { name: 'Use “Ray”' }).tap()
+    await review.fill('My name is Ray')
     expect(sent).toEqual([])
     await page.getByRole('button', { name: 'Send message' }).tap()
     await expect(page).toHaveURL(/\/c\/[^/]+$/)

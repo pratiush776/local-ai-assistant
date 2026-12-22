@@ -129,6 +129,7 @@ class Session:
                 base + "/messages",
                 base + "/attachments",
                 base + "/stop",
+                base + "/take-back",
                 base + "/speech/played",
             } or bool(
                 re.fullmatch(

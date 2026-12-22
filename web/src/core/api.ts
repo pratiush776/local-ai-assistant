@@ -33,6 +33,7 @@ import type {
   WaitingQuestion,
 } from './types'
 import type { Day, DayChange, FindingSource, MorningAction } from './day'
+import type { ListenResult, Patience } from './capture'
 import type { VoiceTimings } from './stopwatch'
 import { pictureIntent } from './pictures'
 import { PrivateSession } from './private'
@@ -285,8 +286,6 @@ export type SendResult =
  */
 export function createApi(base: string, session?: PrivateSession) {
   // Only the active composer supplies names. Discard them when it leaves.
-  let vocabulary = ''
-  let sentVocabulary = ''
   const fetch = (url: string, init?: RequestInit) =>
     session ? session.request(url, init) : globalThis.fetch(url, init)
   const url = (path: string) => base + path
@@ -599,7 +598,7 @@ export function createApi(base: string, session?: PrivateSession) {
       speak?: boolean,
       attachments: string[] = [],
       screen: MessageScreen | null = null,
-      options?: PictureIntent & { voiceInput?: boolean },
+      options?: PictureIntent & { voiceInput?: boolean; open?: boolean },
     ) =>
       fetch(url(`${thread(id)}/messages`), {
         method: 'POST',
@@ -609,6 +608,7 @@ export function createApi(base: string, session?: PrivateSession) {
           client_id: clientId,
           ...(speak ? { speak: true } : {}),
           voice_input: options?.voiceInput === true,
+          ...(options?.open ? { open: true } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
           ...(attachments.length > 0 && pictureIntent(options)),
           screen,
@@ -784,6 +784,14 @@ export function createApi(base: string, session?: PrivateSession) {
 
     stop: (id: string) => json<{ stopped: boolean }>(`${thread(id)}/stop`, { method: 'POST' }),
 
+    /** The message `clientId`, sent `open`, is to be forgotten: `taken` when it was, with all of its answer. */
+    takeBack: (id: string, clientId: string) =>
+      json<{ taken: boolean }>(`${thread(id)}/take-back`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ client_id: clientId }),
+      }),
+
     /**
      * A job as it stands. Throws an `ApiError` (404 for a job the backend does not know)
      * when it is not read, and an `Error` for a job the page can not draw.
@@ -799,19 +807,17 @@ export function createApi(base: string, session?: PrivateSession) {
       await fetch(url('/v0/prepare'), { method: 'POST' })
     },
 
-    voiceNames(names: string[]) {
-      vocabulary = encodeURIComponent(names.slice(0, 8).join('\n'))
-    },
-    async listen(id: string, seq: number, mode: 'hold' | 'handsfree', pcm: ArrayBuffer, finish: boolean, signal: AbortSignal): Promise<import('./capture').ListenResult> {
-      const path = '/v0/voice/listen/' + encodeURIComponent(id)
-      const namesChanged = seq === 0 ? !!vocabulary : sentVocabulary !== vocabulary
-      sentVocabulary = vocabulary
-      const res = await fetch(url(path + '?' + new URLSearchParams({ seq: String(seq), mode, finish: String(finish) })), {
+    /** The next packet of what the microphone hears. `turn`: how a hands-free turn ends, and whether the last one goes on. */
+    async listen(
+      id: string, seq: number, mode: 'hold' | 'handsfree', pcm: ArrayBuffer, finish: boolean, signal: AbortSignal,
+      turn: { patience?: Patience; reopen?: boolean } = {},
+    ): Promise<ListenResult> {
+      const query = new URLSearchParams({ seq: String(seq), mode, finish: String(finish) })
+      if (turn.patience) query.set('patience', turn.patience)
+      if (turn.reopen) query.set('reopen', 'true')
+      const res = await fetch(url('/v0/voice/listen/' + encodeURIComponent(id) + '?' + query), {
         method: 'POST', signal, body: pcm, cache: 'no-store',
-        headers: {
-          'content-type': 'application/octet-stream',
-          ...(namesChanged ? { 'X-Splash-Vocabulary': vocabulary } : {}),
-        },
+        headers: { 'content-type': 'application/octet-stream' },
       })
       if (!res.ok) {
         const err = await res.json().catch(() => null)
@@ -820,7 +826,6 @@ export function createApi(base: string, session?: PrivateSession) {
       return res.json()
     },
     async closeListen(id: string): Promise<void> {
-      sentVocabulary = ''
       await fetch(url('/v0/voice/listen/' + encodeURIComponent(id)), {
         method: 'DELETE', cache: 'no-store', keepalive: true,
       })

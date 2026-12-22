@@ -3,8 +3,12 @@ import type { TurnEvent } from './types'
 /** The longest a response's words wait for their sound. */
 export const SYNC_BOUND_MS = 1200
 
-/** What a spoken turn's voice says: the sound of a message's words starts at `at` (ms, `Date.now`), or no more sound is coming. */
-export type Cue = { kind: 'sound'; id: number; at: number } | { kind: 'off' }
+/**
+ * What a spoken turn's voice says: the sound of a message's words starts at `at` (ms,
+ * `Date.now`); no more sound is coming; or a second of the answer has been heard (all of a
+ * shorter one), with `any` false when none of it was or will be.
+ */
+export type Cue = { kind: 'sound'; id: number; at: number } | { kind: 'off' } | { kind: 'heard'; any: boolean }
 
 /**
  * The voice of one spoken turn, as the page plays it: when the first piece of each
@@ -16,6 +20,7 @@ export class VoiceLane {
   private readonly cues: Cue[] = []
   private readonly listeners = new Set<(cue: Cue) => void>()
   private over = false
+  private answered = false
 
   /** The first piece of the words of the message `id` starts to sound in `inMs`. */
   sound(id: number, inMs: number): void {
@@ -28,6 +33,19 @@ export class VoiceLane {
     if (this.over) return
     this.over = true
     this.tell({ kind: 'off' })
+  }
+
+  /** A second of the answer has been heard, or all there is of it; `any` false: nothing was or will be. Told once. */
+  heard(any: boolean): void {
+    if (this.answered) return
+    this.answered = true
+    this.tell({ kind: 'heard', any })
+  }
+
+  /** The answer is not played at all. */
+  silent(): void {
+    this.off()
+    this.heard(false)
   }
 
   subscribe(listener: (cue: Cue) => void): () => void {
@@ -176,9 +194,10 @@ export class BeatGate {
     this.release = release
     this.beat = openBeat(voice !== null)
     this.unsubscribe =
-      voice?.subscribe((cue) =>
-        this.take(cue.kind === 'off' ? silent(this.beat) : heard(this.beat, cue.id, cue.at, Date.now())),
-      ) ?? (() => {})
+      voice?.subscribe((cue) => {
+        if (cue.kind === 'off') this.take(silent(this.beat))
+        if (cue.kind === 'sound') this.take(heard(this.beat, cue.id, cue.at, Date.now()))
+      }) ?? (() => {})
   }
 
   admit(event: TurnEvent): void {

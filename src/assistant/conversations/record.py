@@ -1,6 +1,8 @@
 """The thread record: the one account of what happened in a conversation.
 
-A thread is a list of entries in the order they happened. Entries are only ever added.
+A thread is a list of entries in the order they happened. An entry is added and never
+changed, and leaves the record with its whole thread, or with its turn when the message
+is taken back before anything of its answer was heard, shown or done (`take_back`).
 What the model is shown is built from this list (see `assistant.context.builder`), so
 the list has to hold everything the assistant did, not only what it said: the tools it
 asked for and what each one returned. A history that keeps the sentences and drops the
@@ -746,11 +748,16 @@ def entries(
     """The thread's entries in the order they happened; with `after`, only those
     recorded after the entry with that id."""
     with store.connect(db_path) as db:
-        rows = db.execute(
-            "SELECT * FROM thread_entries WHERE thread_id = ? AND id > ? ORDER BY id",
-            (thread_id, after),
-        ).fetchall()
-        return [_entry(row) for row in rows]
+        return entries_in(db, thread_id, after=after)
+
+
+def entries_in(db: sqlite3.Connection, thread_id: str, *, after: int) -> list[Entry]:
+    """`entries`, on an open connection."""
+    rows = db.execute(
+        "SELECT * FROM thread_entries WHERE thread_id = ? AND id > ? ORDER BY id",
+        (thread_id, after),
+    ).fetchall()
+    return [_entry(row) for row in rows]
 
 
 def turn_entries(
@@ -884,15 +891,15 @@ def unanswered_requests(
         ]
 
 
-# ---------- removal: whole threads only ----------
+# ---------- removal ----------
 
 
 def delete_thread(thread_id: str, *, db_path: Path = APP_DB_PATH) -> int:
     """Remove every entry of one thread, and nothing else. Returns how many there
-    were. Entries leave the record only a whole thread at a time: here, when the
-    owner's delete rule expires a thread's text (`store.delete_thread_content`), and
-    when the user deletes a chat (`store.delete_chat`). A single entry can be neither
-    changed nor removed."""
+    were. A whole thread leaves the record here, when the owner's delete rule expires
+    a thread's text (`store.delete_thread_content`), and when the user deletes a chat
+    (`store.delete_chat`); a single turn when its message is taken back
+    (`take_back.erase`). An entry is never changed."""
     with store.connect(db_path) as db:
         cur = db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
         return cur.rowcount

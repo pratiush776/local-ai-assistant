@@ -17,6 +17,7 @@ const API_CODES = [
   'working_room',
   'needs_decision',
   'busy',
+  'taken_back',
   'unsupported',
 ]
 
@@ -47,8 +48,8 @@ describe('the endings table', () => {
     expect(endingFor(code)).toEqual({ line, retry })
   })
 
-  // A turn waiting on a question shows no line: its card says it.
-  it.each(['max_steps', 'working_room', 'needs_decision'])('`%s` shows no line', (code) => {
+  // A turn waiting on a question shows no line: its card says it. Of one taken back nothing is drawn.
+  it.each(['max_steps', 'working_room', 'needs_decision', 'taken_back'])('`%s` shows no line', (code) => {
     expect(endingFor(code)).toBeNull()
   })
 

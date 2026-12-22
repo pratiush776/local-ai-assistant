@@ -4,8 +4,8 @@ import { joinSamples } from './wav'
 
 export interface VoiceFinal {
   text: string
-  review: null | 'name' | 'number' | 'time' | 'negation' | 'unclear'
-  suggestion?: string | null
+  /** The words begin with those of the turn before, which was put back in front (`reopen`). */
+  reopened?: boolean
   ms: number
   error: null | 'silence' | 'failed'
   endpoint_ms?: number
@@ -19,8 +19,16 @@ export interface ListenResult {
   candidate: boolean
   pending: boolean
   partial: string
+  /** `partial` begins with the words of the turn before, put back in front (`reopen`). */
+  reopened: boolean
   final: VoiceFinal | null
 }
+
+/**
+ * How long a pause ends a hands-free turn (web/API.md): `open` while the message it makes
+ * can be taken back, so a short one does; `closed` when it can not.
+ */
+export type Patience = 'open' | 'closed'
 
 export type MicError = 'muted' | 'ended' | 'failed' | 'offline'
 type Opened = 'on' | 'denied' | 'failed' | 'stopped'
@@ -225,6 +233,8 @@ export class ListenStream {
   private readonly controller = new AbortController()
   private readonly result: (value: ListenResult) => void
   private readonly failed: (error: unknown) => void
+  private readonly patience?: () => Patience
+  private reopening = false
   private sequence = 0
   private pending: Int16Array = new Int16Array(0)
   private sending = false
@@ -238,12 +248,19 @@ export class ListenStream {
     rate: number,
     result: (value: ListenResult) => void,
     failed: (error: unknown) => void,
+    patience?: () => Patience,
   ) {
     this.api = api
     this.mode = mode
     this.resample = new SpeechResampler(rate)
     this.result = result
     this.failed = failed
+    this.patience = patience
+  }
+
+  /** The person goes on with the turn that ended last: told with the next packet. */
+  reopen(): void {
+    this.reopening = true
   }
 
   feed(samples: Float32Array): void {
@@ -274,9 +291,11 @@ export class ListenStream {
     this.pending = this.pending.slice(pcm.length)
     const last = this.flushing && !this.pending.length
     if (last) this.flushing = false
+    const turn = { patience: this.patience?.(), reopen: this.reopening }
+    this.reopening = false
     this.timeout = setTimeout(() => this.fail(new Error('No response')), 6000)
     try {
-      const update = await this.api.listen(this.id, this.sequence++, this.mode, pcm.buffer, last, signal)
+      const update = await this.api.listen(this.id, this.sequence++, this.mode, pcm.buffer, last, signal, turn)
       if (signal.aborted) return
       clearTimeout(this.timeout)
       this.sending = false
