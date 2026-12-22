@@ -106,13 +106,13 @@ def test_name_correction_stale_finish_subset_and_new_chat(
             "preference": "Keep replies short",
         }
         chat = webapp.new_thread(third)
-        assert "Sam" in turn(third, chat, "What’s my name?")
         answer = "Dawn reached the pier before the ferry did."
         model_server.script(webapp.reply(answer))
         assert (
             turn(third, chat, "Can you suggest a first line for a postcard?") == answer
         )
         prompt = str(model_server.chats[-1].json["messages"])
+        assert "Their name is Sam." in prompt
         assert "Keep replies short" in prompt and "ceramic lamps" not in prompt
         assert "Rory" not in prompt and "evenings" not in prompt
 

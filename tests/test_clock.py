@@ -29,16 +29,19 @@ def test_demo_wall_time_and_timestamps_agree_across_a_clock_step(monkeypatch):
         assert clock.now() == local
 
 
-def test_pinned_sets_the_day_for_a_block_and_puts_back_what_was_there(monkeypatch):
+def test_pinned_sets_the_clock_for_a_block_and_puts_back_what_was_there(monkeypatch):
     monkeypatch.setenv("ASSISTANT_TODAY", "2026-01-15")
+    monkeypatch.setenv("ASSISTANT_LOCAL_TIME", "21:00")
     with clock.pinned("2024-05-15"):
         assert clock.today() == "2024-05-15"
-    assert clock.today() == "2026-01-15"
+        assert f"{clock.local_now():%H:%M}" == "08:00"  # its day is still ahead
+    assert f"{clock.local_now():%Y-%m-%d %H:%M}" == "2026-01-15 21:00"
 
     monkeypatch.delenv("ASSISTANT_TODAY")
     with pytest.raises(RuntimeError), clock.pinned("2024-05-15"):
         raise RuntimeError("the block failed")
     assert "ASSISTANT_TODAY" not in os.environ  # nothing was pinned before: nothing is
+    assert os.environ["ASSISTANT_LOCAL_TIME"] == "21:00"
 
 
 def test_a_malformed_pin_is_rejected_loudly(monkeypatch):

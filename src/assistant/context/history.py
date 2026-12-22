@@ -1,7 +1,7 @@
 """When each message of the person was written, as the model is told it."""
 
 from collections.abc import Sequence
-from datetime import date, datetime
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from assistant import clock
@@ -15,11 +15,10 @@ def local_times(entries: Sequence["Entry"]) -> dict[int, datetime]:
     (`builder.build`'s `times`).
 
     The record keeps real UTC instants. Each is read with the local offset of its own
-    moment, across daylight saving changes too. With the day pinned
-    (``ASSISTANT_TODAY``) the dates slide together, so a message of today is of the
-    pinned day. A message whose record has no usable instant is left out: its time is
-    never guessed."""
-    slide = date.fromisoformat(clock.today()) - date.today()
+    moment, across daylight saving changes too. With the clock pinned they slide
+    together (`clock.slide`), so a message of today is of the pinned day. A message whose
+    record has no usable instant is left out: its time is never guessed."""
+    slide = clock.slide()
     times: dict[int, datetime] = {}
     for entry in entries:
         if entry.kind != "user":

@@ -98,9 +98,12 @@ def test_reused_upload_removed_from_every_turn_without_removing_text(client, db)
         assert turn["user_attachments"] == [images[1]]
 
 
-def test_generation_video_and_edit_survive_removal_of_the_parent(paired, db):
+def test_generation_video_and_edit_survive_removal_of_the_parent(
+    paired, db, model_server
+):
     tid = chat.new_thread(paired)
-    answer = chat.answered(paired, tid, sequence.preview(paired, tid), "yes")
+    request = sequence.preview(paired, tid, model_server)
+    answer = chat.answered(paired, tid, request, "yes")
     first, movie = [m["data"] for m in answer if m["event"] == "job"]
     source = chat.ended(paired, first["id"])["attachment"]["id"]
     film = chat.ended(paired, movie["id"])["attachment"]["id"]
@@ -192,9 +195,10 @@ def test_pending_sources_and_the_root_of_a_branch(paired, db):
     assert not jobs.of_thread(tid, db_path=db)[-1].attachment_id
 
 
-def test_unlink_failure_keeps_job_and_file(paired, db, monkeypatch):
+def test_unlink_failure_keeps_job_and_file(paired, db, monkeypatch, model_server):
     tid = chat.new_thread(paired)
-    answer = chat.answered(paired, tid, sequence.preview(paired, tid), "yes")
+    request = sequence.preview(paired, tid, model_server)
+    answer = chat.answered(paired, tid, request, "yes")
     first, movie = [m["data"] for m in answer if m["event"] == "job"]
     key = chat.ended(paired, first["id"])["attachment"]["id"]
     assert chat.ended(paired, movie["id"])["state"] == "done"

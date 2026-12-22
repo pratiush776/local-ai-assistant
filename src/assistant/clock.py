@@ -102,21 +102,27 @@ def today() -> str:
     return date.today().isoformat()
 
 
+MORNING = "08:00"  # the time of day of a pinned run: all of its day is still ahead
+
+
 @contextmanager
-def pinned(day: str) -> Iterator[None]:
-    """Today pinned to `day` for the block, then as it was. Everything reads the clock
-    at each call, so the tools, the messages' times and the persona's fixtures all follow.
-    An eval written against dated fixtures pins the date itself with this, so its
-    result does not depend on the day it is run or on the caller's environment."""
-    before = os.environ.get("ASSISTANT_TODAY")
-    os.environ["ASSISTANT_TODAY"] = day
+def pinned(day: str, at: str = MORNING) -> Iterator[None]:
+    """The clock pinned to `day` at `at` for the block, then as it was. Everything reads
+    it at each call, so the tools, the messages' times and the persona's fixtures all
+    follow. An eval written against dated fixtures pins the clock itself with this, so
+    its result does not depend on the day or the hour it is run, or on the caller's
+    environment."""
+    pins = {"ASSISTANT_TODAY": day, "ASSISTANT_LOCAL_TIME": at}
+    before = {name: os.environ.get(name) for name in pins}
+    os.environ.update(pins)
     try:
         yield
     finally:
-        if before is None:
-            del os.environ["ASSISTANT_TODAY"]
-        else:
-            os.environ["ASSISTANT_TODAY"] = before
+        for name, value in before.items():
+            if value is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = value
 
 
 def now() -> datetime:
@@ -138,8 +144,8 @@ def _wall_clock() -> datetime:
 def local_now() -> datetime:
     """The local moment now, in the machine's time zone. In a run with
     ``ASSISTANT_TODAY`` pinned it is the pinned day at the real local time of day, so a
-    pinned run's day is its pinned day and its time of day moves on as the clock does."""
-    # Only a stepped fictional clock pins both the date and the local time.
+    pinned run's day is its pinned day and its time of day moves on as the clock does.
+    With ``ASSISTANT_LOCAL_TIME`` pinned too it stands still at that time."""
     if os.environ.get("ASSISTANT_TODAY") and (
         at := os.environ.get("ASSISTANT_LOCAL_TIME")
     ):
@@ -148,6 +154,24 @@ def local_now() -> datetime:
     if not os.environ.get("ASSISTANT_TODAY"):
         return real
     return datetime.combine(date.fromisoformat(today()), real.timetz())
+
+
+def slide() -> timedelta:
+    """How far the pinned clock stands from the machine's own, for a moment the machine
+    recorded: whole days with the day alone pinned, to the time of day with that pinned
+    too; zero with no pin."""
+    if os.environ.get("ASSISTANT_TODAY") and (
+        at := os.environ.get("ASSISTANT_LOCAL_TIME")
+    ):
+        return _slide(today(), at)
+    return date.fromisoformat(today()) - _wall_clock().date()
+
+
+@functools.cache
+def _slide(day: str, at: str) -> timedelta:
+    """The slide to `at` on `day` as it was when first asked, so that a message keeps
+    its time while the machine's clock moves on."""
+    return datetime.fromisoformat(f"{day}T{at}") - _wall_clock().replace(tzinfo=None)
 
 
 def persona_shift() -> timedelta:

@@ -34,8 +34,8 @@ def test_asked_approved_and_stored_is_right(model_server):
 
     assert wrong(asked, model_server, final(tool_calls=[ADD]), reply("Set.")) == []
     # the conversation ran on the day the case names
-    first = model_server.chats[0].json["messages"][0]["content"]
-    assert "Today is Wednesday, 2024-05-15." in first
+    said = model_server.chats[0].json["messages"][-1]["content"]
+    assert said.startswith("[Wednesday, May 15, 2024, ")
 
 
 def test_the_clock_is_put_back(model_server, monkeypatch):

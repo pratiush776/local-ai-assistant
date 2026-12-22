@@ -1,11 +1,12 @@
 """When each message was written, on the person's clock (`context.history`)."""
 
 import time
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from assistant import clock
 from assistant.context.history import local_times
 
 
@@ -54,3 +55,21 @@ def test_with_the_day_pinned_a_message_of_today_is_of_the_pinned_day(monkeypatch
         at.date() for at in local_times([entry(1, before), entry(2, noon)]).values()
     ]
     assert days == [date(2024, 5, 14), date(2024, 5, 16)]
+
+
+def test_with_the_time_pinned_too_a_message_of_now_is_of_that_time(monkeypatch):
+    clock._slide.cache_clear()
+    monkeypatch.setenv("ASSISTANT_TODAY", "2024-07-16")  # summer, whatever today is
+    monkeypatch.setenv("ASSISTANT_LOCAL_TIME", "08:00")
+    now = datetime(2026, 1, 20, 23, 30).astimezone()
+    monkeypatch.setattr(clock, "_wall_clock", lambda: now)
+    entries = [entry(1, now.astimezone(UTC).isoformat())]
+    assert shown(local_times(entries)) == {1: "2024-07-16 08:00"}
+    # and it keeps that time while the machine's clock moves on
+    now += timedelta(minutes=10)
+    entries.append(entry(2, now.astimezone(UTC).isoformat()))
+    assert shown(local_times(entries)) == {
+        1: "2024-07-16 08:00",
+        2: "2024-07-16 08:10",
+    }
+    clock._slide.cache_clear()

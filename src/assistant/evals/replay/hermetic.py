@@ -38,6 +38,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from ... import clock
 from .driver import DRIVER, ApprovalPolicy, TurnResult
 
 SEED_NAME = "seed-20261129"
@@ -215,6 +216,7 @@ def worker_environment(scratch: Path, *, model_server_url: str, today: str) -> d
         ASSISTANT_DB_PATH=str(scratch / "data" / "assistant.db"),
         ASSISTANT_DEMO_CALENDAR="1",
         ASSISTANT_TODAY=today,
+        ASSISTANT_LOCAL_TIME=clock.MORNING,
         ASSISTANT_MODEL_SERVER_URL=model_server_url,
         RETRIEVAL_BACKEND="sqlite",
         HF_HUB_OFFLINE="1",

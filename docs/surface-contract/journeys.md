@@ -30,7 +30,7 @@ afterwards (`*.thread.json`: "what survived reload").
 | Keep a directory of people | **Yes, backend; the view is the frontend's** | Directory, profiles, notes with history, free-text links, one approved write path. Built and test-pinned (section 6.6); no HTTP for it yet, and no wider untrusted directory. |
 | Learn about people from chats | **Yes, against section 6.6** | A fact about a curated contact is saved silently only under a strict same-message rule, else an Inbox ask that shows its source, else kept as memory. Every silent save is in the next brief. |
 | Ask Claude | **Yes, untested live** | Explicit, per message; what is sent is fixed and small. |
-| Voice on the Mac | **Not yet** | Nothing listens or speaks. The loop already has what voice needs for interruption. |
+| Voice on the Mac | **Yes** | The app listens and speaks, and stops when spoken to ([`web/API.md`](../../web/API.md), Voice and Settings). |
 
 ---
 

@@ -4877,6 +4877,16 @@ def test_a_picture_is_kept_beside_the_database_and_read_back(
         (PNG, None, 415),  # no type named
         (PNG + b"\x00" * api.MAX_ATTACHMENT_BYTES, "image/png", 413),
     ],
+    ids=[
+        "a PNG named a JPEG",
+        "a JPEG named a WebP",
+        "an SVG",
+        "an SVG named a PNG",
+        "words",
+        "words named a PNG",
+        "no type named",
+        "too large",
+    ],
 )
 def test_an_upload_is_judged_by_its_own_bytes(client, db, data, media_type, code):
     thread_id = new_thread(client)
