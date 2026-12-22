@@ -1,12 +1,12 @@
 """Mail in a conversation, end to end: the rows Mail's provider (`mail_view.PROVIDER`)
 gives the page and the model, `find_emails` showing one batch however many the model
 asked for, a lone list ending its turn with the one line code writes (a search that
-matched nothing is answered by the model), the list read beside the next message and
-as one line once its turn has ended, an email opened by its number in a turn, a number
-not on the list refused with nothing fetched, a change by number asked about first and
-recorded by the email's number (never its subject), a later sensitive action carrying
-the email warning, and a question about the list answered from its rows and previews
-inside the untrusted-data fence.
+matched nothing is answered by the model), the list said in one line beside the next
+message and read in full there once it is in short form, an email opened by its number
+in a turn, a number not on the list refused with nothing fetched, a change by number
+asked about first and recorded by the email's number (never its subject), a later
+sensitive action carrying the email warning, and a question about the list answered
+from its rows and previews inside the untrusted-data fence.
 
 Against the Gmail double over a mailbox written per test (today pinned to 2026-11-28,
 local time UTC). The model is scripted; every test has its own database.
@@ -19,6 +19,7 @@ from contextlib import ExitStack
 
 import pytest
 from fake_model_server import final, reply, tool_call, untimed
+from test_snapshot import shorten
 
 from assistant import mail_copy, mail_view, mcp
 from assistant.agent import engine, security, snapshot
@@ -275,15 +276,23 @@ def test_the_model_answers_after_a_list_and_after_no_match(
     assert said(events) == "Nothing from them."
 
 
-def test_the_next_message_reads_the_list_beside_it_and_an_ended_list_reads_as_a_line(
+def test_the_next_message_says_the_list_in_a_line_and_reads_it_again_once_short(
     mail, model_server, thread, db
 ):
     listed(model_server, thread, db)
     model_server.script(reply("Sure."))
     turn(thread, db, "thanks")
 
-    # no screen sent: the chat's last list is the screen of the message, its rows
-    # inside the fence, between the lines around them
+    # no screen sent: the chat's last list is the screen of the message, and it is still
+    # as the turn before was shown it
+    same = snapshot.SAME_ROWS.format(count="3 emails")
+    assert newest_message(model_server) == f"{same}\n\nthanks"
+
+    # with that turn in short form its rows are read beside the message, inside the
+    # fence, between the lines around them
+    shorten(thread, db)
+    model_server.script(reply("Sure."))
+    turn(thread, db, "thanks")
     newest = newest_message(model_server)
     head = builder.ROWS_HEAD.format(count="3 emails")
     assert newest.startswith(f"{head}\n<untrusted_content source='find_emails'")
@@ -295,8 +304,9 @@ def test_the_next_message_reads_the_list_beside_it_and_an_ended_list_reads_as_a_
     turn(thread, db, "ok")
     line = snapshot.LINE.format(count="3 emails", what=" (newest emails)")
     earlier = [m["content"] for m in last_request(model_server)[:-1]]
-    assert any(line in content for content in earlier)  # ended: one line
-    assert ROWS in newest_message(model_server)  # still the screen of the message
+    assert any(line in content for content in earlier)  # in short form: one line
+    assert ROWS in earlier[-2]  # and where it was read in full since
+    assert newest_message(model_server) == f"{same}\n\nok"
 
 
 def test_read_by_number_in_a_turn_gives_the_model_the_emails_text(
@@ -427,7 +437,8 @@ def test_after_a_yes_a_number_still_names_the_row_the_message_was_sent_with(
         message_id("parcel"),
     ]
 
-    # a later turn reads the archive's result with its fact line after it
+    # in short form the archive's result has its fact line after it
+    shorten(thread, db)
     model_server.script(reply("Sure."))
     turn(thread, db, "thanks")
     [archived] = [

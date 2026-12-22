@@ -331,7 +331,7 @@ def test_screen_opens_knowledge_its_tabs_and_an_item(db, knowledge):
         "- From a chat that was deleted\n"
         "The user can see this item. Answer questions about it from this text."
     )
-    assert rendered.outside_text is False
+    assert rendered.outside_text == ()
 
 
 def rendered_day(db, mid) -> str:

@@ -182,6 +182,7 @@ class Session:
         self.privacy.media.clear()
         self.media.clear()
         self.privacy.failed_fetches.clear()
+        self.privacy.texts.clear()
         for delay in (0, 0.1, 0.5, 2, 10, 60):
             if delay:
                 time.sleep(delay)

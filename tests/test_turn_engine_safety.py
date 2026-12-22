@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fake_model_server import final, overflow, piece, reply, tool_call
+from test_snapshot import shorten
 
 from assistant import surface
 from assistant.agent import engine, security
@@ -457,6 +458,11 @@ def test_an_invitation_read_is_counted_by_the_floors(
     assert "untrusted content" in refused.data["result"]
     assert "create_calendar_event" not in [name for name, _ in ran.calls]
 
+    # the invitation is still in view: the next turn is refused as well
+    model_server.script(final(tool_calls=[send(STRANGER)]), reply("Not sent."))
+    assert blocked(turn(db, "invite them again"))
+
+    shorten(THREAD, db)
     ran.results["list_events"] = OWN_EVENTS
     model_server.script(
         final(tool_calls=[LIST_EVENTS]), final(tool_calls=[send(STRANGER)])

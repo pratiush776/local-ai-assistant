@@ -822,7 +822,7 @@ def test_outside_a_turn_a_change_to_an_invitation_is_outside_text(calendar):
 
 
 def test_an_event_written_in_a_turn_that_read_others_text_is_marked(calendar):
-    with in_turn("chat", "turn", read_outside=True):
+    with in_turn("chat", "turn", others=lambda title: True):
         added = registry.run(
             "add_event", {"title": "Call the clinic", "date": "2024-05-21"}
         )
@@ -855,7 +855,7 @@ def test_an_event_written_in_a_clean_turn_is_the_users_own(calendar):
 
 
 def test_a_new_title_in_a_turn_that_read_others_text_is_marked_and_stays(calendar):
-    with in_turn("chat", "turn", read_outside=True):
+    with in_turn("chat", "turn", others=lambda title: True):
         registry.run("update_event", {"event_id": 9, "time": "08:00"})
         registry.run("update_event", {"event_id": 10, "title": "Dentist (moved)"})
     assert written(calendar, "9") == ("", 0)  # a new time is not their words

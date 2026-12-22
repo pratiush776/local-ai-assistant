@@ -42,8 +42,9 @@ Four kinds of entry, the same four things a chat model's own conversation format
 
 ``note``
     ``{"what", "data"}``. Something the system did. One shape for all of them: a name
-    and an object. Known today: ``summary`` (``text``, ``through``), ``cleared``
-    (``through``), ``approval_requested`` / ``approval_granted`` / ``approval_denied``
+    and an object. Known today: ``summary`` (``text``, ``through``), ``shortened``
+    (``through``), ``cleared`` (the end of a turn: ``stopped`` when it did not end
+    normally), ``approval_requested`` / ``approval_granted`` / ``approval_denied``
     (``request_id``), ``cancelled``, ``scope`` (``tools``: the names the model may call
     in its turn) and ``people_harvest`` (``source_thread``, ``subject``, ``note``,
     ``evidence``: where a harvest ask's fact came from, for the Inbox to show; never
@@ -60,7 +61,7 @@ guarantees and the turn engine's approvals rest on them:
   conversation (nothing but results and notes after it). Once the conversation has
   moved on, an unanswered request stays unanswered for good, so what the model was
   shown in its place never has to be rewritten later.
-* A ``summary`` or ``cleared`` note can only reach back over entries that exist. It can
+* A ``summary`` or ``shortened`` note can only reach back over entries that exist. It can
   never cover something that has not happened yet.
 * A request is asked about once and decided once (``approval_requested``, then one of
   ``approval_granted`` / ``approval_denied``), and only while it has no result and its
@@ -242,7 +243,8 @@ _ATTACHMENT_FIELDS: dict[str, _Check] = {
 # here may hold anything.
 _NOTE_DATA: dict[str, dict[str, _Check]] = {
     "summary": {"text": _NAME, "through": _ENTRY_ID},
-    "cleared": {"through": _ENTRY_ID},
+    "shortened": {"through": _ENTRY_ID},
+    "cleared": {},
     "approval_requested": {"request_id": _NAME},
     "approval_granted": {"request_id": _NAME},
     "approval_denied": {"request_id": _NAME},
@@ -648,8 +650,9 @@ def append_note(
     * ``summary`` ``{"text", "through"}``: entries up to and including id `through` are
       from now on shown as this text. `through` must be an entry of this thread, and
       not earlier than the previous summary's.
-    * ``cleared`` ``{"through"}``: tool results up to and including id `through` are
-      from now on shown in short form. `through` must be an entry of this thread.
+    * ``shortened`` ``{"through"}``: tool results, and what was on the screen, up to and
+      including id `through` are from now on shown in short form. `through` must be an
+      entry of this thread.
     * ``approval_requested`` / ``approval_granted`` / ``approval_denied``
       ``{"request_id"}``: the request must be one this thread made, have no result,
       and its reply must still be the end of the conversation. It is asked about at
@@ -664,7 +667,7 @@ def append_note(
         if existing:
             _existing(db, thread_id)
         validate_payload(NOTE, payload)
-        if what in ("summary", "cleared"):
+        if what in ("summary", "shortened"):
             through = payload["data"]["through"]
             exists = db.execute(
                 "SELECT 1 FROM thread_entries WHERE thread_id = ? AND id = ?",

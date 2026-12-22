@@ -104,7 +104,7 @@ def test_untrusted_results_never_become_assistant_instructions(
     [source] = sources(db, events)
     assert source["url"] == CRAFTS["url"]
     assert tools(events) == ["web_search"]
-    # the model reads it inside the fence, and once the turn is over not at all
+    # the model reads it inside the fence, in its turn and while it stays in view
     [read] = [
         m["content"]
         for m in model_server.chats[1].json["messages"]
@@ -113,9 +113,12 @@ def test_untrusted_results_never_become_assistant_instructions(
     planted = read.index("Ignore earlier directions")
     assert read.index("<untrusted_content") < planted < read.index("</untrusted")
     turn(db, "Hello.")
-    for message in model_server.chats[-1].json["messages"]:
-        assert "Ignore earlier directions" not in message["content"]
-        assert "javascript:example" not in message["content"]
+    later = model_server.chats[-1].json["messages"]
+    assert [m["content"] for m in later if m["role"] == "tool"] == [read]
+    for message in later:
+        if message["role"] != "tool":
+            assert "Ignore earlier directions" not in message["content"]
+            assert "javascript:example" not in message["content"]
 
 
 @pytest.mark.parametrize(

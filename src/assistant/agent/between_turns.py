@@ -106,15 +106,11 @@ def settle_earlier(thread_id: str, db_path: Path) -> None:
     user's decision is given back in full with what to do about the new message
     (`NOT_DECIDED`): the message may be a correction of it. One that was approved has no
     result because the process stopped between the decision and the result: it may
-    have run, and its result says so (`UNCERTAIN_AFTER_APPROVAL`). If that left the
-    earlier turn without its ``cleared`` note, it gets one now, as if it had ended
-    normally, so none of its results (a stranger's text least of all) stays in full.
+    have run, and its result says so (`UNCERTAIN_AFTER_APPROVAL`).
 
-    The note stops before the results written here. They are written for the turn
-    that is starting, which has to read them whole (a short form keeps the first
-    characters only, and would cut the instruction off a longer request), and they
-    are closed with that turn, like its own results."""
-    reach = record.entries(thread_id, db_path=db_path)
+    The results written here are for the turn that is starting, which has to read them
+    whole (a short form keeps the first characters only, and would cut the instruction
+    off a longer request): `builder.plan_room` leaves them so while it runs."""
     for waiting in record.unanswered_requests(thread_id, db_path=db_path):
         if waiting.still_open:
             approved = any(
@@ -140,20 +136,3 @@ def settle_earlier(thread_id: str, db_path: Path) -> None:
                 is_error=True,
                 db_path=db_path,
             )
-    entries = record.entries(thread_id, db_path=db_path)
-    cleared = max(
-        (
-            e.payload["data"]["through"]
-            for e in entries
-            if e.kind == "note" and e.payload["what"] == "cleared"
-        ),
-        default=0,
-    )
-    if any(e.kind == "tool" and e.id > cleared for e in entries):
-        record.append_note(
-            thread_id,
-            entries[-1].turn_id,
-            "cleared",
-            {"through": reach[-1].id},
-            db_path=db_path,
-        )

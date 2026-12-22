@@ -14,6 +14,7 @@ model is scripted; every test has its own database.
 
 import pytest
 from fake_model_server import final, reply, tool_call, untimed
+from test_snapshot import shorten
 
 from assistant import reminders_view
 from assistant.agent import engine, snapshot
@@ -52,6 +53,7 @@ TODAY_LINE = (
     "[A list of 3 reminders was shown here (due today or overdue). Its numbers no "
     "longer apply.]"
 )
+TODAY_SAME = snapshot.SAME_ROWS.format(count="3 reminders")
 
 
 @pytest.fixture(autouse=True)
@@ -265,10 +267,10 @@ def test_the_next_turn_reads_the_list_beside_its_message_as_the_store_has_it_now
     listed(model_server, thread, db)
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
-    # after the list tool's result, the list reads as one line; the list is read in
-    # full beside the message, as the chat's last list
-    assert tool_contents(model_server) == [f"{SHOWN_TODAY}\n\n{TODAY_LINE}"]
-    assert user_contents(model_server)[-1] == f"{TODAY_SHOWN}\n\nthanks"
+    # the list is still there in full after the list tool's result; beside the message,
+    # whose screen it is as the chat's last list, one line says so
+    assert tool_contents(model_server) == [f"{SHOWN_TODAY}\n\n{TODAY_SHOWN}"]
+    assert user_contents(model_server)[-1] == f"{TODAY_SAME}\n\nthanks"
 
     # a reminder marked done by hand: its quiet line, and its row as it is now
     rent = str(seeded["Pay rent"])
@@ -308,9 +310,12 @@ def test_nothing_found_opens_the_empty_list_and_the_model_answers(
     kept = snapshot.last(thread, db_path=db)
     assert (kept.source, kept.rows, kept.open) == ("tool", (), None)
 
-    # on a later turn its result, and the empty list it showed
-    model_server.script(reply("Ok."))
+    # on a later turn the same; in short form, the empty list it showed too
+    model_server.script(reply("Ok."), reply("Bye."))
     turn(thread, db, "thanks")
+    assert tool_contents(model_server) == ["No reminders on 2026-12-04 (Friday)."]
+    shorten(thread, db)
+    turn(thread, db, "bye")
     assert tool_contents(model_server) == [
         f"No reminders on 2026-12-04 (Friday).\n\n{EMPTY_TODAY}"
     ]
@@ -794,9 +799,13 @@ def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
     assert SHOWN_TODAY in read and TODAY_ROWS in read
     assert "#" not in read
 
-    # from the next turn on the list is read as any list shown before: its one line
-    # where its result is, and in full beside the message
-    model_server.script(reply("Ok."))
+    # it stays there, and the next message is told in one line that it is still on the
+    # screen; in short form the list is one line there, and in full beside the message
+    model_server.script(reply("Ok."), reply("Ok."))
+    turn(thread, db, "thanks")
+    assert tool_contents(model_server) == [read]
+    assert user_contents(model_server)[-1] == f"{TODAY_SAME}\n\nthanks"
+    shorten(thread, db)
     turn(thread, db, "thanks")
     assert tool_contents(model_server) == [f"{SHOWN_TODAY}\n\n{TODAY_LINE}"]
     assert user_contents(model_server)[-1] == f"{TODAY_SHOWN}\n\nthanks"

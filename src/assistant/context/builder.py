@@ -26,25 +26,22 @@ reads both once for every chat, and a new summary changes only what follows them
 Four rules, each tested without a model (tests/test_context_builder.py):
 
 **Rule 1: each request extends the previous one.** How an entry is shown depends on the
-entry and on the ``summary`` and ``cleared`` notes recorded so far, and on nothing
+entry and on the ``summary`` and ``shortened`` notes recorded so far, and on nothing
 else. So until the next such note, a request is the previous request plus messages for
-the entries added since. The builder never shortens or summarises anything on its own
-initiative; only a recorded note does. (The exceptions: `Request.waiting_on`; the
-text passed in `snapshots`, what was on the screen and shown, whose full form becomes
-one line when its turn's ``cleared`` note is recorded, see `build`; and a result passed
-in `result_lines`, shown as its line, which follows the work it started until that work
-has ended.)
+the entries added since: what was read stays in view, across turns. The builder never
+shortens or summarises anything on its own initiative; only a recorded note does. (The
+exceptions: `Request.waiting_on`; the texts passed in `snapshots`, which are the
+caller's to keep the same; and a result passed in `result_lines`, shown as its line,
+which follows the work it started until that work has ended.)
 
-**Rule 2: old results in short form, by note.** A tool result covered by a ``cleared``
+**Rule 2: old results in short form, by note.** A tool result covered by a ``shortened``
 note is shown as a stub: tool, arguments, size, and for a trusted result its first
 characters (a stranger's text keeps none, see `_stub`); a change made after a yes in a
-turn whose reply after it was shown is followed by its fact line (`FACT_LINE`). The full
-result stays in the record. A result no note covers is shown as it is (up to the cap of
-rule 4), so the results of a turn stay in full for as long as the turn runs: the note
-that covers them is written when the turn is over, and a note can not reach past what
-exists when it is written. The builder itself has no notion of "the current turn"
-here: the record does not say when a turn has ended, and a rule tied to "the newest
-turn" would re-show old results differently the moment the next message arrives.
+turn whose reply after it was shown is followed by its fact line (`FACT_LINE`). What was
+on the screen up to there reads as one line (`Beside.short`). The full result stays in
+the record. A result no note covers is shown as it is (up to the cap of rule 4). The
+note is written when the room is needed, all at once, for turns that are over
+(`plan_room`): the end of a turn shortens nothing.
 
 **Rule 3: requests and results come in pairs.** Every tool request shown is followed by
 its result, in the order the requests were made. A request with no result is followed
@@ -55,8 +52,9 @@ either a `Request` whose size is at most the window minus the answer reserve, or
 `DoesNotFit` that names what is needed. It never returns something too large and never
 leaves an entry out to make room.
 
-`plan_summary` says which leading turns a summary should cover once the conversation
-has grown past its threshold. Writing the summary is a model call and not done here.
+`plan_room` says the next thing to do once the conversation has grown past its
+threshold, or a request does not fit: shorten up to an entry, or summarise the oldest
+turns. Recording the note, and the model call a summary is, are not done here.
 """
 
 import json
@@ -137,6 +135,11 @@ OPEN_EMAIL_TAIL = (
     "The user can see this email. Answer questions about it from this text."
 )
 
+# The note that puts results and screens in short form (``{"through": id}``): those up to
+# that entry, from the next request on. The notes that end the turns of older chats
+# (``cleared``) hold a ``through`` too, which changes nothing that is shown.
+SHORTENED = "shortened"
+
 # The one note that is shown to the model. The turn engine records it when a turn has
 # used up its steps or its working room, and the model then reads this message at that
 # place in the conversation, on that call and on every later one (it is record, like
@@ -182,10 +185,13 @@ class Settings:
     answer_reserve: int = 1_024  # kept free for the reply
     working_room: int = 6_000  # kept free for the current turn's requests and results
     result_cap: int = 1_500  # the most of one tool result the model is shown
-    summarise_above: int = 8_000  # plan a summary when the part before the current turn
-    summarise_down_to: int = 4_000  # passes the first, to bring it under the second
+    # room is made when the part before the next message is above the first; a summary
+    # brings it down to the second
+    make_room_above: int = 9_000
+    make_room_down_to: int = 6_500
+    whole_turns: int = 2  # the last turns, kept whole while the next has working room
     summary_allowance: int = 400  # size assumed for a summary that is not written yet
-    stub_chars: int = 200  # how much of a cleared result's beginning its stub keeps
+    stub_chars: int = 200  # how much of a shortened result's beginning its stub keeps
     chars_per_token: float = 3.5  # the estimate, where the server has not counted
     margin: float = 0.10  # added on top of every estimated (not counted) size
 
@@ -197,8 +203,10 @@ class Settings:
                 "the window must be larger than the answer reserve plus the working "
                 "room: nothing would be left for the conversation"
             )
-        if not 0 < self.summarise_down_to < self.summarise_above:
-            raise ValueError("summarise_down_to must be below summarise_above")
+        if not 0 < self.make_room_down_to < self.make_room_above:
+            raise ValueError("make_room_down_to must be below make_room_above")
+        if self.whole_turns < 1:
+            raise ValueError("whole_turns must be at least 1")
         if self.chars_per_token <= 0:
             raise ValueError("chars_per_token must be positive")
         if min(self.margin, self.stub_chars, self.summary_allowance) < 0:
@@ -263,10 +271,27 @@ class Sizes:
     def before_current_turn(self) -> int:
         return self.instructions + self.tools + self.summary + self.earlier_turns
 
+    def before_next_message(self, *, running: bool) -> int:
+        """The part before the next message: with a turn `running`, everything before
+        that turn; between turns, the whole conversation."""
+        return self.before_current_turn + (0 if running else self.current_turn)
+
     @property
     def room_left(self) -> int:
         """How much more the request could hold. Negative when it does not fit."""
         return self.limit - self.total
+
+
+@dataclass(frozen=True)
+class Beside:
+    """What is put beside a message or a result (`build`'s `snapshots`): the `text` it
+    reads as, the text it has in short form (`short`; the same once a ``shortened`` note
+    covers it), and the tools whose text written by others `text` holds
+    (`outside_text`, by the names their results have in the record)."""
+
+    text: str
+    short: str
+    outside_text: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -289,6 +314,10 @@ class Request:
     holds from every request sent. (Once the conversation moves on, the record accepts
     no late result, so a stand-in further back never changes.)
 
+    `outside_text` names the tools whose text written by others the request shows in
+    full, whatever turn read it: results that are not trusted, and what stands beside a
+    message or a result (`Beside`).
+
     The messages share the argument objects of the entries; treat them as read-only.
     """
 
@@ -298,11 +327,12 @@ class Request:
     entry_ids: tuple[int | None, ...]
     waiting_on: tuple[str, ...] = ()
     not_shown: tuple[tuple[int, str], ...] = ()
+    outside_text: tuple[str, ...] = ()
     fits: ClassVar[bool] = True
 
 
 # What a `DoesNotFit` can ask for.
-NEEDS_SUMMARY = "summary"  # the oldest turns have to be summarised (see plan_summary)
+NEEDS_ROOM = "room"  # the turns before the current one have to make room (`plan_room`)
 NEEDS_WORKING_ROOM = "working_room"  # the current turn has used up its working room
 NEEDS_WINDOW = "window"  # the fixed parts alone are too large for this window
 
@@ -319,6 +349,13 @@ class DoesNotFit:
 
 
 @dataclass(frozen=True)
+class Shorten:
+    """Record a ``shortened`` note through the entry `through`."""
+
+    through: int
+
+
+@dataclass(frozen=True)
 class SummaryPlan:
     """Which entries a new summary should cover.
 
@@ -326,9 +363,9 @@ class SummaryPlan:
     covered. It is always the last entry before a turn begins. `entries` are the
     entries the new summary takes in that no earlier summary covers, and
     `previous_summary` is the text of that earlier summary ("" if none): the new text
-    has to carry both. `before` and `after` are the size of the part before the current
-    turn now and as expected afterwards; `reaches_target` is False when even covering
-    every earlier turn does not bring it under `summarise_down_to`.
+    has to carry both. `before` and `after` are the size of the part before the next
+    message now and as expected afterwards; `reaches_target` is False when that does not
+    bring it under `make_room_down_to`.
     """
 
     through: int
@@ -391,6 +428,13 @@ def _cut_note(left_out: int, total: int) -> str:
     )
 
 
+def shown_whole(payload: dict, settings: Settings) -> bool:
+    """Whether a result no note covers is shown to its end (its fence counted), and not
+    cut at the cap."""
+    fence = "".join(payload["fence"] or ())
+    return len(fence) + len(payload["result"]) <= settings.result_cap_chars
+
+
 def _full_result(payload: dict, settings: Settings) -> str:
     """A result as the model reads it while no note covers it: inside its fence if it
     has one, and cut at the cap with a plain note of how much is missing. The cap
@@ -398,7 +442,7 @@ def _full_result(payload: dict, settings: Settings) -> str:
     text = payload["result"]
     opening, closing = payload["fence"] or ("", "")
     cap = settings.result_cap_chars
-    if len(opening) + len(text) + len(closing) <= cap:
+    if shown_whole(payload, settings):
         return f"{opening}{text}{closing}"
     longest_note = len(_cut_note(len(text), len(text)))
     keep = max(0, cap - len(opening) - len(closing) - longest_note)
@@ -413,13 +457,12 @@ def as_said(request: dict) -> tuple[str, dict]:
 
 
 def _stub(payload: dict, request: dict, settings: Settings) -> str:
-    """The short form of a result a ``cleared`` note covers: which tool, with what
+    """The short form of a result a ``shortened`` note covers: which tool, with what
     arguments, how large the result was, and, for a trusted result, how it began.
 
     A result that is not trusted (text written by somebody other than the user: a web
-    page, an email, a document) keeps no excerpt and so needs no fence: once its turn
-    is over, no stranger's text stays in the request. It saves the fence's own words on
-    every earlier result."""
+    page, an email, a document) keeps no excerpt and so needs no fence, and nothing of
+    it is named here: a subject or a sender is their words too."""
     text = payload["result"]
     name, asked = as_said(request)
     arguments = json.dumps(asked, ensure_ascii=False)
@@ -432,25 +475,44 @@ def _stub(payload: dict, request: dict, settings: Settings) -> str:
     return f"{STUB_OPENING}{called}. It began:]\n{text[: settings.stub_chars]}"
 
 
-def _shown_result(
+def _short_result(
     payload: dict,
     request: dict,
-    short: bool,
+    full: str,
     settings: Settings,
     facts: Mapping[str, str],
-) -> str:
-    """A result as the model reads it: in full, or in short form once a ``cleared``
-    note covers it. In short form, a change with a fact line (`facts`, by request id,
-    `FACT_LINE`) is followed by it."""
-    full = _full_result(payload, settings)
-    if not short:
-        return full
-    # A stub that would be no shorter than the result is pointless: "Saved." and
-    # "The user declined to run 'write_email'." stay exactly as they are.
+) -> tuple[str, bool]:
+    """The result shown as `full` as the model reads it once a ``shortened`` note covers
+    it, a change with a fact line (`facts`, by request id, `FACT_LINE`) followed by it;
+    and whether it still holds all of `full`: a stub that would be no shorter than the
+    result is pointless, so "Saved." and "The user declined to run 'write_email'." stay
+    exactly as they are."""
     stub = _stub(payload, request, settings)
-    shown = stub if len(stub) < len(full) else full
+    whole = len(stub) >= len(full)
+    shown = full if whole else stub
     line = facts.get(request["id"])
-    return shown if line is None else f"{shown}\n{line}"
+    return (shown if line is None else f"{shown}\n{line}"), whole
+
+
+def _others_text(payload: dict, request: dict) -> bool:
+    """Whether a result holds text written by others: it is not trusted, and its tool
+    ran, or it is a refusal that quotes such text. Any other result of a tool that did
+    not run is a sentence of code's."""
+    return not payload["trusted"] and (
+        payload["ms"] is not None or bool(request.get("outside_text"))
+    )
+
+
+def shortened_through(entries: Sequence["Entry"]) -> int:
+    """The id up to which results and screens read in short form (0: none does)."""
+    return max(
+        (
+            e.payload["data"]["through"]
+            for e in entries
+            if e.kind == "note" and e.payload["what"] == SHORTENED
+        ),
+        default=0,
+    )
 
 
 # ---------- laying the thread out as messages ----------
@@ -469,12 +531,20 @@ class _Layout:
     first_spoken: int = 0  # index of the first message that is not the system message
     turn_starts: list[int] = field(default_factory=list)  # message index, per turn
     turn_entry_starts: list[int] = field(default_factory=list)  # index in the entries
-    counted: list[tuple[int, int, int]] = field(default_factory=list)
-    # ^ (entry id, message index, tokens_read) of every reply the server counted
+    counted: list[tuple["Entry", int, int]] = field(default_factory=list)
+    # ^ (entry, message index, tokens_read) of every reply the server counted
     result_ids: list[int] = field(default_factory=list)  # ids of the results shown
     # ids of the messages shown with what was on the screen beside them (`snapshots`)
     beside_ids: list[int] = field(default_factory=list)
-    cleared: list[tuple[int, int]] = field(default_factory=list)  # (note id, through)
+    shortened: list[tuple[int, int]] = field(default_factory=list)  # (note, through)
+    # the same of the ``cleared`` notes of older chats, and the turns they ended: a
+    # reply of one of those turns was written from a request with the results up to the
+    # note before it in short form (`_counted_prefix`)
+    once_short: list[tuple[int, int]] = field(default_factory=list)
+    once_short_turns: set[str | None] = field(default_factory=set)
+    # ids of the messages that would be shorter in short form, and are not in it
+    shrinks: list[int] = field(default_factory=list)
+    outside_text: list[str] = field(default_factory=list)  # as `Request` has it
     summary: "Entry | None" = None
     covered: int = 0  # the summary's reach: entries up to this id are not shown
     waiting_on: list[str] = field(default_factory=list)
@@ -485,7 +555,7 @@ def _lay_out(
     entries: Sequence["Entry"],
     instructions: str,
     settings: Settings,
-    snapshots: Mapping[int, str],
+    snapshots: Mapping[int, Beside],
     times: "Mapping[int, datetime]",
     pictures: Pictures | None,
     result_lines: Mapping[int, str],
@@ -498,18 +568,22 @@ def _lay_out(
         out.chars.append(chars)
         out.extras.append(MESSAGE_OVERHEAD + extra)
 
+    def read(names: Sequence[str]) -> None:
+        out.outside_text.extend(n for n in names if n not in out.outside_text)
+
     # The notes that change how earlier entries are shown. Nothing else does.
-    cleared_through = 0
+    short_through = shortened_through(entries)
     facts: dict[str, str] = {}
     for entry in entries:
         if entry.kind == "note":
             what = entry.payload["what"]
             if what == "summary":
                 out.summary = entry  # the latest one wins
-            elif what == "cleared":
-                through = entry.payload["data"]["through"]
-                out.cleared.append((entry.id, through))
-                cleared_through = max(cleared_through, through)
+            elif what == SHORTENED:
+                out.shortened.append((entry.id, entry.payload["data"]["through"]))
+            elif what == "cleared" and "through" in entry.payload["data"]:
+                out.once_short.append((entry.id, entry.payload["data"]["through"]))
+                out.once_short_turns.add(entry.turn_id)
             elif what == FACT_LINE:
                 data = entry.payload["data"]
                 facts[data["request_id"]] = data["line"]
@@ -583,11 +657,15 @@ def _lay_out(
                 gone=gone,
             )
             before = at or before
-            if entry.id in snapshots:
-                content = f"{snapshots[entry.id]}\n\n{content}"
-                # its snapshot shrinks to one line once its turn is cleared, as a
-                # result goes short
+            beside = snapshots.get(entry.id)
+            if beside is not None:
+                if beside.text:
+                    content = f"{beside.text}\n\n{content}"
+                read(beside.outside_text)
+                # it shrinks once a note covers it, as a result does
                 out.beside_ids.append(entry.id)
+                if len(beside.short) < len(beside.text):
+                    out.shrinks.append(entry.id)
             chars = len(content)
             if len(out.messages) == out.first_spoken and summary:
                 content = f"{summary}\n\n{content}"
@@ -625,7 +703,7 @@ def _lay_out(
         requests = payload["requests"]
         if payload["tokens_read"]:
             # The server counted everything before this reply: all messages so far.
-            out.counted.append((entry.id, len(out.messages), payload["tokens_read"]))
+            out.counted.append((entry, len(out.messages), payload["tokens_read"]))
         if not content and not requests:
             # Nothing to show, and an empty assistant message would only teach the
             # model that answering with nothing is something it does.
@@ -648,12 +726,24 @@ def _lay_out(
         for request in requests:
             result = results.pop(request["id"], None)
             if result is not None:
-                short = result.id <= cleared_through
-                content = result_lines.get(result.id) or _shown_result(
-                    result.payload, request, short, settings, facts
-                )
-                if result.id in snapshots:
-                    content = f"{content}\n\n{snapshots[result.id]}"
+                short = result.id <= short_through
+                beside = snapshots.get(result.id) or Beside("", "")
+                if line := result_lines.get(result.id):
+                    content = brief = line
+                else:
+                    content = _full_result(result.payload, settings)
+                    brief, whole = _short_result(
+                        result.payload, request, content, settings, facts
+                    )
+                    if (whole or not short) and _others_text(result.payload, request):
+                        read([result.payload["tool_name"]])
+                read(beside.outside_text)
+                if short:
+                    content = brief
+                elif len(brief) + len(beside.short) < len(content) + len(beside.text):
+                    out.shrinks.append(result.id)
+                if beside.text:
+                    content = f"{content}\n\n{beside.text}"
                 out.result_ids.append(result.id)
                 shown_id: int | None = result.id
             else:
@@ -691,27 +781,27 @@ def _counted_prefix(layout: _Layout) -> tuple[int, int] | None:
     The server counted the request that produced that reply: everything before the
     reply, as it was shown then. The count still holds if nothing before the reply is
     shown differently now, that is, if no later note has changed it: the reply is newer
-    than the summary note, and no result before it has been turned into a stub, and no
-    message's snapshot (`build`'s `snapshots`, read in full until its turn's
-    ``cleared`` note) into its one line, by a ``cleared`` note recorded after it.
+    than the summary note, and what a ``shortened`` note put in short form before it (a
+    result, or what stands beside a message) was in short form when it was written. In a
+    chat from before those notes, the results up to a turn's end were short in every
+    later request, and are shown in full now: the counts taken of them so do not hold.
     """
-    shrunk = sorted(layout.result_ids + layout.beside_ids)
-    cleared_now = max((through for _, through in layout.cleared), default=0)
-    note_ids = [note_id for note_id, _ in layout.cleared]
-    reach_so_far: list[int] = []  # the furthest any cleared note reached, note by note
-    for _, through in layout.cleared:
-        reach_so_far.append(max(through, reach_so_far[-1] if reach_so_far else 0))
+    changing = sorted(layout.result_ids + layout.beside_ids)
     summary_id = layout.summary.id if layout.summary is not None else 0
 
-    for entry_id, message_index, tokens_read in reversed(layout.counted):
-        if entry_id < summary_id:
+    def covered(notes: list[tuple[int, int]], reply: int) -> int:
+        """How many of `changing` before the reply the `notes` cover."""
+        through = max((through for _, through in notes), default=0)
+        return bisect_right(changing, min(through, reply - 1))
+
+    for entry, message_index, tokens_read in reversed(layout.counted):
+        if entry.id < summary_id:
             return None  # this reply and every older one predate the summary
-        notes_before = bisect_right(note_ids, entry_id)
-        cleared_then = reach_so_far[notes_before - 1] if notes_before else 0
-        newly_stubbed = bisect_right(shrunk, min(cleared_now, entry_id - 1)) - (
-            bisect_right(shrunk, cleared_then)
-        )
-        if newly_stubbed <= 0:
+        notes = list(layout.shortened)
+        if entry.turn_id in layout.once_short_turns:
+            notes += layout.once_short
+        then = [note for note in notes if note[0] < entry.id]
+        if covered(then, entry.id) == covered(layout.shortened, entry.id):
             return message_index, tokens_read
     return None
 
@@ -807,10 +897,10 @@ def _why_not(layout: _Layout, sizes: Sizes, settings: Settings) -> DoesNotFit:
         )
     if len(layout.turn_starts) > 1:
         return DoesNotFit(
-            NEEDS_SUMMARY,
+            NEEDS_ROOM,
             f"{too_large} The part before the current turn takes "
-            f"{sizes.before_current_turn:,}; {held_free}. The oldest turns need a "
-            "summary.",
+            f"{sizes.before_current_turn:,}; {held_free}. The earlier turns have to "
+            "make room.",
             sizes,
         )
     return DoesNotFit(
@@ -822,7 +912,7 @@ def _why_not(layout: _Layout, sizes: Sizes, settings: Settings) -> DoesNotFit:
     )
 
 
-# ---------- the two public functions ----------
+# ---------- the request, and the room for it ----------
 
 
 def build(
@@ -831,7 +921,7 @@ def build(
     instructions: str,
     tools: list[dict] | None,
     settings: Settings,
-    snapshots: Mapping[int, str] | None = None,
+    snapshots: Mapping[int, Beside] | None = None,
     times: "Mapping[int, datetime] | None" = None,
     pictures: Pictures | None = None,
     result_lines: Mapping[int, str] | None = None,
@@ -842,13 +932,13 @@ def build(
     of them, or everything after the latest summary's reach (the result is the same).
     `instructions` is the one instruction text. `tools` is the menu, passed through
     untouched. `snapshots` holds, by entry id, what was on the screen and shown as the
-    model reads it (`agent.snapshot.texts`): before a user message, a blank line
-    between; after a result, in full or in short form, a blank line between. It is never
-    part of the stored entry.
+    model reads it (`Beside`, `agent.snapshot.texts`): before a user message, a blank
+    line between; after a result, in full or in short form, a blank line between. It is
+    never part of the stored entry.
 
     `times` holds, by entry id, the local time each user message was written
     (`context.history.local_times`), which the line in front of it says (`_written`).
-    Give `plan_summary` the same.
+    Give `plan_room` the same.
 
     `pictures` reads a picture a user message carries, as base64, by its attachment id,
     when the model the request is for sees pictures: each such message is sent with
@@ -890,6 +980,7 @@ def build(
         entry_ids=tuple(layout.entry_ids),
         waiting_on=tuple(layout.waiting_on),
         not_shown=tuple(layout.not_shown),
+        outside_text=tuple(layout.outside_text),
     )
 
 
@@ -907,31 +998,44 @@ def _splits_a_request(entries: Sequence["Entry"], cut: int) -> bool:
     )
 
 
-def plan_summary(
+def plan_room(
     entries: Sequence["Entry"],
     *,
+    running: bool,
     instructions: str,
     tools: list[dict] | None,
     settings: Settings,
-    snapshots: Mapping[int, str] | None = None,
+    snapshots: Mapping[int, Beside] | None = None,
     times: "Mapping[int, datetime] | None" = None,
     pictures: Pictures | None = None,
     result_lines: Mapping[int, str] | None = None,
-) -> SummaryPlan | None:
-    """Which leading turns a summary should cover, or None when none is due.
+) -> Shorten | SummaryPlan | None:
+    """The next thing to do to make room, or None when there is nothing (left) to do.
+    Record what it says (the ``shortened`` note, or the ``summary`` its text is written
+    for), then ask again: each step is judged by the size after the one before it.
 
-    A summary is due when the part before the current turn (instructions, menu, earlier
-    summary, earlier turns) is larger than `summarise_above`. The plan
-    covers as few of the oldest turns as bring that part down to `summarise_down_to`,
-    counting `summary_allowance` for the text still to be written; if no cut gets
-    there, it covers every turn before the current one.
+    The size meant is the part before the next message, instructions and menu included.
+    The steps:
 
-    The cut is always where a turn begins, so a request and its result are never on
-    opposite sides of it, and the current turn is never covered. None is also the
-    answer when there is no earlier turn to cover.
+    1. shorten through the end of the turn before the last `whole_turns`, all of it at
+       once;
+    2. summarise the oldest turns, as few as bring the size to `make_room_down_to`,
+       never one of the last `whole_turns`;
+    3. shorten through the last turn but one, then through the last.
 
-    This only chooses the range. Writing the text is a model call; recording it is
-    `record.append_note(thread, turn, "summary", {"text": ..., "through": plan.through})`.
+    Between turns (not `running`) nothing is done up to `make_room_above`, and step 3
+    only while the next turn would not have its working room. With a turn `running` (the
+    last one, which is never shortened or covered) something is done only when its
+    request does not fit; then a summary is a model call somebody waits for, so step 3
+    comes before step 2, and the last resort is a summary of every turn before it.
+
+    A step that would make nothing shorter is passed over. A turn that still waits for a
+    result (a question to the user) is not over, so step 3 leaves it whole; so does it,
+    with a turn `running`, the results written for that turn at the end of the one before
+    (`between_turns.settle_earlier`), which it has to read whole.
+
+    A summary's cut is always where a turn begins, so a request and its result are never
+    on opposite sides of it.
     """
     layout = _lay_out(
         entries,
@@ -943,17 +1047,82 @@ def plan_summary(
         result_lines or {},
     )
     sizes, sized = _measure(layout, tools, settings)
-    if sizes.before_current_turn <= settings.summarise_above:
+    size = sizes.before_next_message(running=running)
+    if running:
+        if sizes.total <= sizes.limit:
+            return None
+    elif size <= settings.make_room_above:
         return None
+
+    starts = layout.turn_entry_starts
+    over = len(starts) - running  # how many turns are over, the first ones shown
+    # A reply code adds to an older turn (`engine.add_said`) begins no turn of its own.
+    asked = [t for t in range(over) if entries[starts[t]].kind == "user"]
+
+    def shorten(cut: int) -> Shorten | None:
+        """Shorten the entries before the index `cut`, if that shortens anything."""
+        through = entries[cut - 1].id if cut else 0
+        some = any(entry_id <= through for entry_id in layout.shrinks)
+        return Shorten(through) if some else None
+
+    keep = settings.whole_turns
+    whole_from = asked[-keep] if len(asked) > keep else 0  # the first turn kept whole
+    first = shorten(starts[whole_from]) if whole_from else None
+    if first is not None:
+        return first
+
+    def summary(last: int, target: int) -> SummaryPlan | None:
+        return _summary_plan(
+            entries, layout, sizes, sized, settings, size, last, target
+        )
+
+    due = summary(whole_from, settings.make_room_down_to) if whole_from else None
+    if not running and due is not None:
+        return due
+    if running or size > settings.limit - settings.working_room:
+        end = starts[over] if running else len(entries)
+        while running and end and _settled(entries[end - 1]):
+            end -= 1
+        cuts = [starts[asked[-1]]] if asked else []
+        if not layout.waiting_on or running:
+            cuts.append(end)
+        for cut in cuts:
+            if (more := shorten(cut)) is not None:
+                return more
+    if not running:
+        return None
+    return due or (summary(over, 0) if over else None)
+
+
+def _settled(entry: "Entry") -> bool:
+    """Whether `entry`, the last before a message, is a result written for the turn that
+    message begins: of a request that did not run. A turn that ended has its ``cleared``
+    note after its results."""
+    return entry.kind == "tool" and entry.payload["ms"] is None
+
+
+def _summary_plan(
+    entries: Sequence["Entry"],
+    layout: _Layout,
+    sizes: Sizes,
+    sized: list[float],
+    settings: Settings,
+    size: int,
+    last: int,
+    target: int,
+) -> SummaryPlan | None:
+    """A summary of as few of the oldest turns as bring `size`, the part before the next
+    message, to `target`, counting `summary_allowance` for the text still to be written;
+    else of every turn before turn number `last`. None when no turn can be cut there."""
     starts = layout.turn_starts
+    kept = size - sizes.instructions - sizes.tools - sizes.summary
     fixed = sizes.instructions + sizes.tools + settings.summary_allowance
-    kept = sum(sized[starts[0] : starts[-1]]) if starts else 0.0
-    for turn in range(1, len(starts)):  # cut where turn number `turn` begins
+    for turn in range(1, last + 1):  # cut where turn number `turn` begins
         kept -= sum(sized[starts[turn - 1] : starts[turn]])
         cut = layout.turn_entry_starts[turn]
-        after = fixed + ceil(kept)
-        reaches = after <= settings.summarise_down_to
-        if (reaches or turn == len(starts) - 1) and not _splits_a_request(entries, cut):
+        after = fixed + ceil(max(kept, 0))
+        reaches = after <= target
+        if (reaches or turn == last) and not _splits_a_request(entries, cut):
             through = entries[cut - 1].id
             return SummaryPlan(
                 through=through,
@@ -961,8 +1130,8 @@ def plan_summary(
                 previous_summary=(
                     layout.summary.payload["data"]["text"] if layout.summary else ""
                 ),
-                before=sizes.before_current_turn,
+                before=size,
                 after=after,
-                reaches_target=reaches,
+                reaches_target=after <= settings.make_room_down_to,
             )
     return None

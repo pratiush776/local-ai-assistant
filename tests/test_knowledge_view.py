@@ -1277,19 +1277,17 @@ def test_a_file_reads_to_the_model_fenced_a_memory_and_a_person_not(db, knowledg
 
     file_ref = Ref("file", f"file-{doc}")
     opened = snapshot.render(seen(file_ref))
-    assert opened.outside_text is True
+    assert opened.outside_text == ("knowledge",)
     assert "<untrusted_content source='knowledge'" in opened.text
     assert "insurance.pdf" in opened.text
-    assert snapshot._reads(seen(file_ref), opened) == ["knowledge"]
     listed = snapshot.render(seen(None, [(file_ref, 1)]))
-    assert listed.outside_text is True
+    assert listed.outside_text == ("knowledge",)
     assert "<untrusted_content source='knowledge'" in listed.text
 
     for own in (Ref("memory", f"memory-{mid}"), Ref("person", f"person-{pid}")):
         rendered = snapshot.render(seen(own, [(own, 1)]))
-        assert rendered.outside_text is False
+        assert rendered.outside_text == ()
         assert "untrusted_content" not in rendered.text
-        assert snapshot._reads(seen(own, [(own, 1)]), rendered) == []
 
 
 def test_a_knowledge_screen_it_can_not_read_is_a_422(client, db, knowledge):
@@ -1342,7 +1340,7 @@ def test_linked_file_names_stay_inside_the_fence(db, knowledge):
         assert rendered.text.index("outside-name.pdf") < rendered.text.index(
             "</untrusted_content id="
         )
-        assert snapshot._reads(screen, rendered) == ["knowledge"]
+        assert rendered.outside_text == ("knowledge",)
     own = seen(Ref("space", f"space-{clean.id}"))
     assert not snapshot.render(own).outside_text
 

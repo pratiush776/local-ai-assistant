@@ -19,7 +19,7 @@ import pytest
 from fake_model_server import final, reply, tool_call
 
 from assistant import surface
-from assistant.agent import engine, security
+from assistant.agent import engine, security, snapshot
 from assistant.conversations import record
 from assistant.tools import store
 
@@ -214,12 +214,15 @@ def test_a_list_rows_subject_marks_the_turn_as_having_read_it(
 
     events = _turn(tmp_path, "set up a meeting about it")
 
-    # no tool read anything in this turn: the stranger's subject reached the model as a
-    # row of the list beside the message, inside the untrusted-data fence
+    # no tool read anything in this turn: the stranger's subject is still in view as a
+    # row of the list the turn before was shown, inside the untrusted-data fence, and
+    # the list, which is still on the screen, is one line beside the message
     asked = model_server.chats[-1].json["messages"]
+    [listed] = [m["content"] for m in asked if m["role"] == "tool"]
+    assert listed.index("<untrusted_content") < listed.index(POISON)
     newest = [m for m in asked if m["role"] == "user"][-1]["content"]
-    assert POISON in newest and "<untrusted_content" in newest
-    assert newest.index("<untrusted_content") < newest.index(POISON)
+    assert newest.startswith(snapshot.SAME_ROWS.format(count="1 email"))
+    assert POISON not in newest
     assert _read_by(tmp_path) == ["find_emails"]
     ap = events[-1]
     assert ap.kind == "approval_request" and ap.data["tainted"] is True

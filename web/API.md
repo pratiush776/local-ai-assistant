@@ -776,14 +776,15 @@ the saved draft, using the separate Send action in Mail.
 - `note`: one plain sentence about the consequence, or `null`: "This can't be undone." for
   a change that removes or overwrites for good; who receives something that is sent; whose
   mail an address will count as; the outside service a tool runs on.
-- `warning`: set when, earlier in the same turn, the assistant read text written by
-  someone else (an email, a web page, a file) and this change sends something, removes
-  something for good, or changes who is trusted: "Splash read an email before asking this.
-  Emails can carry hidden instructions, so check this is what you asked for." (the source
-  is named: an email, a web page, a file, or someone else's text). Set as well for a web
-  search, or a page to read, that would send something of the person's they have not said
-  in this chat: "This would send something to the web that you have not said in this
-  chat: “Lumen”, “Studio”." `null` otherwise.
+- `warning`: set when the assistant has text written by someone else in view (an email,
+  a web page, a file, read in this turn, or in an earlier one and still there in full)
+  and this change sends something, removes something for good, or changes who is
+  trusted: "Splash read an email before asking this. Emails can carry hidden
+  instructions, so check this is what you asked for." (the source is named: an email, a
+  web page, a file, or someone else's text). Set as well for a web search, or a page to
+  read, that would send something of the person's they have not said in this chat: "This
+  would send something to the web that you have not said in this chat: “Lumen”,
+  “Studio”." `null` otherwise.
 - `done`, `not_done`, `failed`: the words of the receipt (below).
 - `replaces`: the `request_id` of the question this one takes the place of (a correction),
   or `null`.
@@ -1553,12 +1554,12 @@ dana@northwind.example?").
   the person's own.
 - `{"action": "delete"}` deletes the event: `"line": "You deleted the event \"Dentist\"."`.
 
-A line names the person's own event by its title, as it is after an edit, as it was for a
-delete. An event whose text others wrote is never named by its title: an invitation is
-`"You changed an invitation."` / `"You deleted an invitation."`, and an event Splash
-wrote after reading someone else's text `"You changed an event."` / `"You deleted an
-event."`. A question Splash asks about an event waits on its ref, so it is not changed by
-hand meanwhile (`waiting`). Besides the refusals above:
+A line names the person's own event by its title, as it is after an edit, as it was for
+a delete. An event whose text others wrote is never named by its title: an invitation is
+`"You changed an invitation."` / `"You deleted an invitation."`, and an event whose
+title Splash may have taken from someone else's text `"You changed an event."` / `"You
+deleted an event."`. A question Splash asks about an event waits on its ref, so it is
+not changed by hand meanwhile (`waiting`). Besides the refusals above:
 
 | Case | Answer |
 |---|---|

@@ -1151,7 +1151,7 @@ def test_the_spaces_tab_and_a_space_read_to_the_model_as_the_page_shows_them(
         "1. space | Health | 1 thing · Doctor visits and running\n"
         "The user can see this list: do not read it out."
     )
-    assert listed.outside_text is False
+    assert listed.outside_text == ()
     assert opened.text.endswith(
         "This space is open on the screen. The user is reading it. Its full text:\n"
         "space | Health\n"

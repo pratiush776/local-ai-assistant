@@ -101,14 +101,17 @@ def test_the_reads_select_what_they_say(db):
     _reply(db, first, "first answer")
     second = _ask(db, text="second question")
     asked = _reply(db, second, requests=[_call("list_reminders")])
-    record.append_note("t-1", second, "cleared", {"through": asked.id}, db_path=db)
-    record.append_note("t-1", second, "cleared", {"through": asked.id}, db_path=db)
+    record.append_note("t-1", second, "cleared", db_path=db)
+    record.append_note("t-1", None, "shortened", {"through": asked.id}, db_path=db)
+    record.append_note("t-1", second, "cleared", db_path=db)
     everything = record.entries("t-1", db_path=db)
 
     assert record.entries("t-1", after=everything[1].id, db_path=db) == everything[2:]
     assert record.entries("t-1", after=everything[-1].id, db_path=db) == []
     assert record.turn_entries("t-1", first, db_path=db) == everything[:2]
-    assert record.turn_entries("t-1", second, db_path=db) == everything[2:]
+    assert record.turn_entries("t-1", second, db_path=db) == [
+        e for e in everything[2:] if e.turn_id is not None
+    ]
     assert record.latest_note("t-1", "cleared", db_path=db) == everything[-1]
     assert record.latest_note("t-1", "summary", db_path=db) is None
     assert record.entries("nobody", db_path=db) == []
@@ -163,8 +166,8 @@ BAD_APPENDS = {
     "a summary without its text": lambda db, turn: record.append_note(
         "t-1", turn, "summary", {"through": 1}, db_path=db
     ),
-    "a cleared note without its reach": lambda db, turn: record.append_note(
-        "t-1", turn, "cleared", {}, db_path=db
+    "a shortened note without its reach": lambda db, turn: record.append_note(
+        "t-1", None, "shortened", {}, db_path=db
     ),
     "an approval note without a request": lambda db, turn: record.append_note(
         "t-1", turn, "approval_requested", {}, db_path=db
@@ -482,16 +485,16 @@ def test_a_note_nobody_knows_is_stored_as_it_is(db):
     assert cancelled.payload["data"] == {"by": "user"}
 
 
-def test_a_summary_or_cleared_note_reaches_only_over_what_exists(db):
+def test_a_summary_or_shortened_note_reaches_only_over_what_exists(db):
     turn = _ask(db)
     answer = _reply(db, turn, "an answer")
     other = _ask(db, thread="t-2")
 
     for what, data in (
-        ("cleared", {"through": answer.id + 50}),  # the future
+        ("shortened", {"through": answer.id + 50}),  # the future
         ("summary", {"text": "we talked", "through": answer.id + 50}),
-        ("cleared", {"through": 0}),
-        ("cleared", {"through": "2"}),
+        ("shortened", {"through": 0}),
+        ("shortened", {"through": "2"}),
     ):
         with pytest.raises(record.RecordError):
             record.append_note("t-1", turn, what, data, db_path=db)
@@ -499,7 +502,7 @@ def test_a_summary_or_cleared_note_reaches_only_over_what_exists(db):
     newest_elsewhere = record.entries("t-2", db_path=db)[-1].id
     with pytest.raises(record.RecordError, match="entry of its thread"):
         record.append_note(
-            "t-1", turn, "cleared", {"through": newest_elsewhere}, db_path=db
+            "t-1", turn, "shortened", {"through": newest_elsewhere}, db_path=db
         )
     assert other
 

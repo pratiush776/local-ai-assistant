@@ -433,8 +433,15 @@ def _drop_meeting(db_path: Path, thread_id: str) -> None:
         db.execute("DELETE FROM meeting_threads WHERE thread_id=?", (thread_id,))
 
 
+def _forget_texts(thread_id: str) -> None:
+    from ..agent import snapshot  # it imports this module: not at import
+
+    snapshot.forget(thread_id)
+
+
 def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool:
-    """Once a delete's transaction is in, the rest of the thread erased: its picture
+    """Once a delete's transaction is in, the rest of the thread erased: what its screens
+    were read as, kept in memory (`agent.snapshot.forget`), its picture
     jobs (`jobs.forget`: one waiting is never taken, one working is stopped), the files
     its messages carried and the pictures made for it (`attachments`), the turn records
     of it (`recorder.erase_chat`) and the records of its turns' model calls
@@ -446,6 +453,7 @@ def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool
     Each step is tried even when one before it failed. The delete stands when one
     fails: that is logged as an error, and False is returned."""
     steps = (
+        ("the texts of the screens", lambda: _forget_texts(thread_id)),
         ("the introductory notes", lambda: _drop_meeting(db_path, thread_id)),
         ("the picture jobs", lambda: jobs.forget(thread_id, db_path=db_path)),
         ("the files", lambda: attachments.remove(thread_id, db_path=db_path)),

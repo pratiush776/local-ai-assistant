@@ -458,7 +458,7 @@ def test_running_is_true_only_while_a_turn_runs(client, model_server):
 # ---------- 3. a plain turn ----------
 
 
-def test_product_demo_binds_only_the_current_turn_to_the_open_item(
+def test_product_demo_binds_the_message_to_the_item_open_in_today(
     db, start, names, model_server, monkeypatch
 ):
     from assistant.today import chat_context
@@ -495,7 +495,9 @@ def test_product_demo_binds_only_the_current_turn_to_the_open_item(
         [only] = read_thread(client, thread)["turns"]
         assert only["user"] == text and "red key" not in str(only)
         whole_turn(client, thread, "Thanks", "next")
-        assert "red key" not in str(model_server.chats[-1].json["messages"])
+        # it stays beside the message it was sent with, and stands beside no other
+        later = model_server.chats[-1].json["messages"]
+        assert sent in later and "red key" not in str(later[later.index(sent) + 1 :])
 
         monkeypatch.setattr(chat_context, "selected", lambda path, ref: None)
         with client.stream(

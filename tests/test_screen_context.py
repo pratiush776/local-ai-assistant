@@ -160,10 +160,14 @@ def test_a_surface_with_no_screen_reads_the_chats_last_list_and_its_numbers_name
     words = apps.APPS["reminders"]
     asked = untimed(model_server.chats[1].json["messages"])
     newest = [m for m in asked if m["role"] == "user"][-1]["content"]
-    assert newest == (
+    # the list the first message was sent with is still the screen: said in one line
+    same = snapshot.SAME_ROWS.format(count="2 reminders")
+    assert newest == f"{same}\n\ntick the second one"
+    first = next(m for m in asked if m["role"] == "user")["content"]
+    assert first == (
         f"{words.rows_head.format(count='2 reminders')}\n"
         "1. Call the bank\n2. Pay rent\n"
-        f"{words.rows_tail}\n\ntick the second one"
+        f"{words.rows_tail}\n\nwhat is on today?"
     )
 
 

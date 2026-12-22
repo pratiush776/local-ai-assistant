@@ -29,7 +29,16 @@ import pytest
 
 from assistant.agent import security
 from assistant.context import builder
-from assistant.context.builder import DoesNotFit, Request, Settings, build, plan_summary
+from assistant.context.builder import (
+    Beside,
+    DoesNotFit,
+    Request,
+    Settings,
+    Shorten,
+    SummaryPlan,
+    build,
+    plan_room,
+)
 from assistant.conversations import record
 from assistant.tools import registry
 
@@ -101,8 +110,8 @@ def settings_for(window: int) -> Settings:
         window=window,
         answer_reserve=window // 16,
         working_room=window * 3 // 8,
-        summarise_above=window // 2,
-        summarise_down_to=window // 4,
+        make_room_above=window // 2,
+        make_room_down_to=window // 4,
         summary_allowance=min(400, window // 20),
     )
 
@@ -434,7 +443,7 @@ def write_conversation(
             thread.note(turn, "something_new", {"n": rng.randint(0, 9)})
         last = thread.entries[-1].id
         if clear == "always" or (clear == "sometimes" and rng.random() < 0.5):
-            last = thread.note(turn, "cleared", {"through": last}).id
+            last = thread.note(turn, builder.SHORTENED, {"through": last}).id
         turn_ends.append(last)
         open_to_summary = [end for end in turn_ends[:-1] if end > summarised_through]
         if summaries and open_to_summary and rng.random() < 0.12:
@@ -472,7 +481,10 @@ def cases():
 
 
 def is_view_note(entry):
-    return entry.kind == "note" and entry.payload["what"] in ("summary", "cleared")
+    return entry.kind == "note" and entry.payload["what"] in (
+        "summary",
+        builder.SHORTENED,
+    )
 
 
 def reach(entries, what):
@@ -598,10 +610,9 @@ def test_building_touches_no_database_clock_environment_randomness_or_file(
         return trip
 
     sample = cases[:25]
-    planning = replace(ROOMY, summarise_above=900, summarise_down_to=500)
+    planning = replace(ROOMY, make_room_above=900, make_room_down_to=500)
     expected = [
-        (make(case.entries), plan_summary_for(case.entries, planning))
-        for case in sample
+        (make(case.entries), plan_room_for(case.entries, planning)) for case in sample
     ]
 
     with monkeypatch.context() as patch:
@@ -620,7 +631,7 @@ def test_building_touches_no_database_clock_environment_randomness_or_file(
         patch.setattr(os, "getenv", never("the environment"))
         patch.setattr(os, "environ", Tripwire())
         got = [
-            (make(case.entries), plan_summary_for(case.entries, planning))
+            (make(case.entries), plan_room_for(case.entries, planning))
             for case in sample
         ]
 
@@ -650,7 +661,7 @@ def extends(later, earlier):
 
 def test_every_request_the_engine_sends_extends_the_one_before(cases):
     """The literal rule: between two requests sent to the model, with no summary or
-    cleared note recorded in between, the earlier messages are a prefix of the later
+    shortened note recorded in between, the earlier messages are a prefix of the later
     ones, element for element."""
     compared = with_notes = 0
     for case in cases:
@@ -670,7 +681,7 @@ def test_every_build_extends_the_last_settled_one_at_every_point_of_the_record(c
     """Stronger than what an engine does: build after EVERY entry. Whatever was added
     (a result, a note nobody knows, an interrupted reply, the next user message), the
     build extends the latest build that was not waiting on a result, until a summary
-    or cleared note is recorded."""
+    or shortened note is recorded."""
     compared = unsettled = 0
     for case in cases:
         settled = case.at(0)
@@ -690,7 +701,7 @@ def test_every_build_extends_the_last_settled_one_at_every_point_of_the_record(c
 
 
 def test_a_long_run_without_notes_never_rewrites_a_message():
-    """Twenty-five turns and no summary or cleared note at all: the request after the
+    """Twenty-five turns and no summary or shortened note at all: the request after the
     last turn still starts with the request before the first reply, unchanged."""
     for seed in (5001, 5002, 5003):
         case = generate(seed, turns=25, clear="never", summaries=False)
@@ -700,19 +711,21 @@ def test_a_long_run_without_notes_never_rewrites_a_message():
         assert len(sent) > 30 and len(sent[-1].messages) > 2 * len(sent)
 
 
-# ---------- acceptance 5: what a cleared note and a summary note change ----------
+# ---------- acceptance 5: what a shortened note and a summary note change ----------
 
 
-def test_a_cleared_note_changes_exactly_the_results_it_covers(cases):
+def test_a_shortened_note_changes_exactly_the_results_it_covers(cases):
     notes = changed_some = 0
     for case in cases:
         for index, entry in enumerate(case.entries):
-            if not (entry.kind == "note" and entry.payload["what"] == "cleared"):
+            if not (
+                entry.kind == "note" and entry.payload["what"] == builder.SHORTENED
+            ):
                 continue
             notes += 1
             before, after = case.at(index), case.at(index + 1)
             newly = range(
-                reach(case.entries[:index], "cleared") + 1,
+                reach(case.entries[:index], builder.SHORTENED) + 1,
                 entry.payload["data"]["through"] + 1,
             )
             kinds = {e.id: e.kind for e in case.entries}
@@ -873,9 +886,9 @@ def test_a_request_fits_or_says_why_not_and_never_loses_an_entry(cases):
                         for e in entries
                         if e.kind == "user" and e.id > reach(entries, "summary")
                     )
-                    if result.needs == builder.NEEDS_SUMMARY:
+                    if result.needs == builder.NEEDS_ROOM:
                         assert sizes.before_current_turn > allowance and turns > 1
-                        assert "summary" in result.reason
+                        assert "have to make room" in result.reason
                     elif result.needs == builder.NEEDS_WORKING_ROOM:
                         assert sizes.before_current_turn <= allowance, where
                         assert (
@@ -910,7 +923,7 @@ def test_a_request_fits_or_says_why_not_and_never_loses_an_entry(cases):
                         )
     assert fitted > 2_000 and refused > 500
     assert needs_seen == {
-        builder.NEEDS_SUMMARY,
+        builder.NEEDS_ROOM,
         builder.NEEDS_WORKING_ROOM,
         builder.NEEDS_WINDOW,
     }
@@ -970,10 +983,13 @@ def test_the_size_reported_is_never_below_what_the_server_would_count(cases):
     assert counted > 1_000 and uncounted > 50
 
 
-# ---------- acceptance 8: the summary planner ----------
+# ---------- acceptance 8: making room ----------
 
 PLANNING = Settings(
-    window=16_384, summarise_above=3_000, summarise_down_to=1_800, summary_allowance=200
+    window=16_384,
+    make_room_above=3_000,
+    make_room_down_to=1_800,
+    summary_allowance=200,
 )
 
 
@@ -982,109 +998,117 @@ PLANNING = Settings(
 DAY = 12
 
 
-def plan_summary_for(entries, settings=PLANNING):
-    return plan_summary(
-        entries,
-        instructions=INSTRUCTIONS,
-        tools=TOOLS,
-        times={e.id: written_at(e.id) for e in entries if e.kind == "user"},
-        settings=settings,
+def plan_room_for(entries, settings=PLANNING, *, running=False, **changes):
+    given = {
+        "instructions": INSTRUCTIONS,
+        "tools": TOOLS,
+        "times": {e.id: written_at(e.id) for e in entries if e.kind == "user"},
+    }
+    return plan_room(
+        entries, running=running, settings=settings, **{**given, **changes}
     )
 
 
-def with_summary(entries, through, chars):
-    """The entries plus a summary note reaching `through`, its text `chars` long."""
+def with_note(entries, what, data):
+    """The entries plus one note that belongs to no turn."""
     note = record.Entry(
         id=entries[-1].id + 1,
         thread_id="thread",
         turn_id=None,
         kind="note",
-        payload={"what": "summary", "data": {"text": "s" * chars, "through": through}},
+        payload={"what": what, "data": data},
         created_at=STAMP,
     )
     record.validate_payload(note.kind, note.payload)
     return [*entries, note]
 
 
-def test_the_planner_cuts_only_where_a_turn_begins_and_never_splits_a_request():
+def with_summary(entries, through, chars):
+    """The entries plus a summary note reaching `through`, its text `chars` long."""
+    return with_note(entries, "summary", {"text": "s" * chars, "through": through})
+
+
+def shortened(entries, plan):
+    assert isinstance(plan, Shorten)
+    return with_note(entries, builder.SHORTENED, {"through": plan.through})
+
+
+def test_a_summary_cuts_only_where_a_turn_begins_and_never_splits_a_request():
+    planning = replace(PLANNING, make_room_down_to=2_600)
     planned = reached = several = 0
     full_summary = (
-        int(PLANNING.summary_allowance * PLANNING.chars_per_token)
+        int(planning.summary_allowance * planning.chars_per_token)
         - len(builder.SUMMARY_HEADING)
         - 3
     )
     for seed in range(300, 340):
+        # every result is in short form already: only a summary makes room
         case = generate(seed, turns=18, clear="always", summaries=False, counted=False)
         entries = case.entries
         turn_starts = [i for i, e in enumerate(entries) if e.kind == "user"]
-        for start in [*turn_starts[1:], len(entries)]:
-            # at the end of a turn, and again just after the next user message
-            for upto in {start, min(start + 1, len(entries))}:
-                so_far = entries[:upto]
-                plan = plan_summary_for(so_far)
-                sizes = make(so_far, PLANNING).sizes
-                if sizes.before_current_turn <= PLANNING.summarise_above:
-                    assert plan is None
-                    continue
-                assert plan is not None, (seed, upto)
-                planned += 1
-                where = (seed, upto, plan.through)
-                cut = next(i for i, e in enumerate(so_far) if e.id == plan.through) + 1
-                # 1. the cut is where a turn begins...
-                assert so_far[cut].kind == "user", where
-                # 2. ...the current turn is on the kept side...
-                current_turn = max(i for i, e in enumerate(so_far) if e.kind == "user")
-                assert cut <= current_turn, where
-                # 3. ...and no result is separated from its request
-                asked_before = {
-                    r["id"]
-                    for e in so_far[:cut]
-                    if e.kind == "assistant"
-                    for r in e.payload["requests"]
-                }
-                assert not any(
-                    e.kind == "tool" and e.payload["request_id"] in asked_before
-                    for e in so_far[cut:]
-                ), where
-                assert (
-                    list(plan.entries) == so_far[:cut] and plan.previous_summary == ""
-                )
-                assert plan.before == sizes.before_current_turn
-                assert plan.reaches_target == (plan.after <= PLANNING.summarise_down_to)
+        for upto in [*turn_starts[1:], len(entries)]:  # at the end of each turn
+            so_far = entries[:upto]
+            plan = plan_room_for(so_far, planning)
+            size = make(so_far, planning).sizes.before_next_message(running=False)
+            begun = [i for i in turn_starts if i < upto]
+            if size <= planning.make_room_above or len(begun) <= planning.whole_turns:
+                assert plan is None
+                continue
+            assert isinstance(plan, SummaryPlan), (seed, upto)
+            planned += 1
+            where = (seed, upto, plan.through)
+            cut = next(i for i, e in enumerate(so_far) if e.id == plan.through) + 1
+            # 1. the cut is where a turn begins...
+            assert so_far[cut].kind == "user", where
+            # 2. ...the last two turns are on the kept side...
+            assert cut <= begun[-2], where
+            # 3. ...and no result is separated from its request
+            asked_before = {
+                r["id"]
+                for e in so_far[:cut]
+                if e.kind == "assistant"
+                for r in e.payload["requests"]
+            }
+            assert not any(
+                e.kind == "tool" and e.payload["request_id"] in asked_before
+                for e in so_far[cut:]
+            ), where
+            assert list(plan.entries) == so_far[:cut] and plan.previous_summary == ""
+            assert plan.before == size
+            assert plan.reaches_target == (plan.after <= planning.make_room_down_to)
 
-                # 4. carrying the plan out does what the plan says...
-                done = make(with_summary(so_far, plan.through, full_summary), PLANNING)
-                assert abs(done.sizes.before_current_turn - plan.after) <= DAY, where
-                assert_paired(done.messages, where)
-                if not plan.reaches_target:
-                    assert cut == current_turn, where  # every earlier turn is covered
-                    continue
-                reached += 1
-                # 5. ...and it covers no more turns than it has to
-                earlier_start = max((i for i in turn_starts if i < cut), default=0)
-                if earlier_start > 0:
-                    several += 1
-                    less = with_summary(
-                        so_far, so_far[earlier_start - 1].id, full_summary
-                    )
-                    left = make(less, PLANNING).sizes.before_current_turn
-                    assert left > PLANNING.summarise_down_to - DAY, where
-    assert planned > 200 and reached > 150 and several > 50
+            # 4. carrying the plan out does what the plan says...
+            done = make(with_summary(so_far, plan.through, full_summary), planning)
+            left = done.sizes.before_next_message(running=False)
+            assert abs(left - plan.after) <= DAY, where
+            assert_paired(done.messages, where)
+            if not plan.reaches_target:
+                assert cut == begun[-2], where  # every turn that may be is covered
+                continue
+            reached += 1
+            # 5. ...and it covers no more turns than it has to
+            earlier_start = max((i for i in turn_starts if i < cut), default=0)
+            if earlier_start > 0:
+                several += 1
+                less = with_summary(so_far, so_far[earlier_start - 1].id, full_summary)
+                left = make(less, planning).sizes.before_next_message(running=False)
+                assert left > planning.make_room_down_to - DAY, where
+    assert planned > 200 and reached > 80 and several > 50
 
 
-def test_the_planner_builds_on_an_earlier_summary_and_plans_none_too_early():
+def test_a_summary_builds_on_the_one_before_it_and_none_comes_too_early():
     thread = MemoryThread()
     for number in range(6):
         turn = f"t{number}"
         thread.user(turn, f"question {number} " + "pebble " * 150)
         thread.reply(turn, f"answer {number} " + "anchor " * 150)
     entries = thread.entries
-    small = replace(PLANNING, summarise_above=1_900, summarise_down_to=1_500)
+    small = replace(PLANNING, make_room_above=1_900, make_room_down_to=1_500)
 
-    assert plan_summary_for(entries[:2], small) is None  # one turn: nothing before it
-    assert plan_summary_for(entries, replace(PLANNING, summarise_above=9_000)) is None
+    assert plan_room_for(entries[:4], small) is None  # two turns: both stay whole
+    assert plan_room_for(entries, replace(PLANNING, make_room_above=9_000)) is None
 
-    first = plan_summary_for(entries, small)
+    first = plan_room_for(entries, small)
     assert first.entries and first.entries[0].id == 1 and first.previous_summary == ""
     summarised = with_summary(entries, first.through, 300)
     thread.entries = summarised
@@ -1093,7 +1117,7 @@ def test_the_planner_builds_on_an_earlier_summary_and_plans_none_too_early():
         thread.user(turn, f"question {number} " + "pebble " * 150)
         thread.reply(turn, f"answer {number} " + "anchor " * 150)
 
-    second = plan_summary_for(thread.entries, small)
+    second = plan_room_for(thread.entries, small)
 
     assert second.through > first.through
     assert second.previous_summary == "s" * 300
@@ -1102,20 +1126,283 @@ def test_the_planner_builds_on_an_earlier_summary_and_plans_none_too_early():
     assert all(first.through < e.id <= second.through for e in second.entries)
 
 
-def test_the_planner_covers_every_earlier_turn_when_nothing_less_is_enough():
+def test_a_summary_covers_all_but_the_whole_turns_when_nothing_less_is_enough():
     thread = MemoryThread()
-    for number in range(4):
+    for number in range(5):
         thread.user(f"t{number}", f"question {number}")
         thread.reply(f"t{number}", f"answer {number}")
-    thread.user("t4", "the current question")
     # the fixed parts alone are over the target: no cut can reach it
-    tight = replace(PLANNING, summarise_above=600, summarise_down_to=500)
+    tight = replace(PLANNING, make_room_above=600, make_room_down_to=500)
 
-    plan = plan_summary_for(thread.entries, tight)
+    plan = plan_room_for(thread.entries, tight)
 
     assert plan.reaches_target is False
-    assert plan.through == thread.entries[-2].id  # everything but the current turn
-    assert [e.id for e in plan.entries] == [e.id for e in thread.entries[:-1]]
+    assert [e.id for e in plan.entries] == [e.id for e in thread.entries[:-4]]
+
+
+def reading_thread(turns, chars=3_400, thread=None):
+    """`turns` turns that each read a page of `chars` characters: about 1,000 tokens a
+    turn with the default pages."""
+    thread = thread or MemoryThread()
+    for number in range(turns):
+        turn = f"t{number}"
+        thread.user(turn, f"read page {number}")
+        asked = thread.reply(turn, "", [call("web_fetch", url=f"p{number}")])
+        page = f"page {number}: " + "x" * chars
+        thread.result(ids_of(asked)[0], page, trusted=False, ms=5)
+        thread.reply(turn, f"That was page {number}.")
+        thread.note(turn, "cleared")
+    return thread
+
+
+def last_id(thread, turn):
+    return max(e.id for e in thread.entries if e.turn_id == turn)
+
+
+def pages(entries, settings=ROOMY):
+    """The pages a request over `entries` still shows in full."""
+    shown = json.dumps(make(entries, settings).messages)
+    return [n for n in range(40) if f"page {n}: xxx" in shown]
+
+
+# About 1,050 for the instructions and the menu, and 1,150 a turn that read a page.
+ROOM = Settings(
+    window=12_000, working_room=4_000, make_room_above=6_000, make_room_down_to=4_500
+)
+
+
+def test_below_the_threshold_nothing_makes_room():
+    thread = reading_thread(4)
+    size = make(thread.entries, ROOM).sizes.before_next_message(running=False)
+    assert plan_room_for(thread.entries, replace(ROOM, make_room_above=size)) is None
+    assert plan_room_for(thread.entries, replace(ROOM, make_room_above=size - 1))
+    assert pages(thread.entries) == [0, 1, 2, 3]  # the end of a turn shortens nothing
+
+
+def test_room_is_made_first_by_shortening_all_but_the_last_two_turns_at_once():
+    thread = reading_thread(6)
+
+    plan = plan_room_for(thread.entries, ROOM)
+
+    assert plan == Shorten(last_id(thread, "t3"))
+    after = shortened(thread.entries, plan)
+    assert pages(after) == [4, 5]
+    # that was enough: nothing more is due
+    assert plan_room_for(after, ROOM) is None
+
+
+def test_a_summary_comes_when_shortening_is_not_enough():
+    # turns of words alone: nothing gets shorter
+    thread = long_thread(12, chars=3_400)
+    plan = plan_room_for(thread.entries, ROOM)
+    assert isinstance(plan, SummaryPlan) and plan.through <= last_id(thread, "t9")
+    # and after pages were shortened, with the words of the turns still too many
+    thread = long_thread(8, chars=3_400)
+    reading_thread(3, thread=thread)
+    first = plan_room_for(thread.entries, ROOM)
+    after = shortened(thread.entries, first)
+    second = plan_room_for(after, ROOM)
+    assert isinstance(second, SummaryPlan)
+    assert pages(after) == [1, 2]
+
+
+def test_the_last_turns_are_shortened_only_when_the_next_has_no_working_room():
+    # two turns, each with three pages: nothing before them to shorten or summarise
+    thread = MemoryThread()
+    for turn in ("t0", "t1"):
+        thread.user(turn, "read three pages")
+        asked = thread.reply(turn, "", [call("web_fetch", url="p")] * 3)
+        for request_id in ids_of(asked):
+            thread.result(request_id, f"{turn} " + "x" * 3_400, trusted=False, ms=5)
+        thread.reply(turn, "Read.")
+        thread.note(turn, "cleared")
+    size = make(thread.entries, ROOM).sizes.before_next_message(running=False)
+    assert size > ROOM.make_room_above
+
+    fits_the_next = replace(ROOM, window=size + 1_024 + 4_000)
+    assert plan_room_for(thread.entries, fits_the_next) is None
+
+    tight = replace(fits_the_next, window=fits_the_next.window - 1)
+    first = plan_room_for(thread.entries, tight)
+    assert first == Shorten(last_id(thread, "t0"))  # the last turn but one
+    after = shortened(thread.entries, first)
+    assert plan_room_for(after, tight) is None  # and that is enough
+
+    tighter = Settings(
+        window=5_024 + 1_500,
+        working_room=4_000,
+        make_room_above=1_501,
+        make_room_down_to=1_500,
+    )
+    assert plan_room_for(after, tighter) == Shorten(after[-1].id)  # and the last
+    # a turn that still waits for a result is not over: it stays whole
+    waiting = replace(after[-1], id=after[-1].id + 1)
+    thread.entries = [*after]
+    thread.user("t2", "read one more and add it")
+    asked = thread.reply("t2", "", [call("web_fetch", url="p"), call("list_events")])
+    thread.result(ids_of(asked)[0], "t2 " + "x" * 3_400, trusted=False, ms=5)
+    assert waiting and plan_room_for(thread.entries, tighter).through < asked.id
+
+
+def test_a_running_turn_makes_room_in_its_own_order_and_keeps_what_it_read():
+    thread = long_thread(6, chars=5_000)
+    reading_thread(4, thread=thread)
+    thread.user("now", "and one more page")
+    asked = thread.reply("now", "", [call("web_fetch", url="p9")])
+    thread.result(ids_of(asked)[0], "page 9: " + "x" * 3_400, trusted=False, ms=5)
+    settings = Settings(
+        window=9_000,
+        answer_reserve=500,
+        working_room=3_000,
+        make_room_above=5_000,
+        make_room_down_to=4_000,
+    )
+    entries, steps = thread.entries, []
+    while (plan := plan_room_for(entries, settings, running=True)) is not None:
+        steps.append(plan)
+        entries = (
+            shortened(entries, plan)
+            if isinstance(plan, Shorten)
+            else with_summary(entries, plan.through, 300)
+        )
+    assert steps[:3] == [
+        Shorten(last_id(thread, "t1")),
+        Shorten(last_id(thread, "t2")),
+        Shorten(last_id(thread, "t3")),
+    ]
+    assert len(steps) > 3 and all(isinstance(s, SummaryPlan) for s in steps[3:])
+    assert make(entries, settings).fits
+    assert pages(entries) == [9]  # the running turn's own, in full
+    # a request that fits asks for nothing, however long the conversation is
+    assert plan_room_for(thread.entries, ROOMY, running=True) is None
+
+
+def test_the_last_resort_of_a_running_turn_is_a_summary_of_every_turn_before_it():
+    thread = long_thread(2, chars=12_000)
+    thread.user("now", "and now?")
+    settings = settings_for(8_000)
+    assert make(thread.entries, settings).needs == builder.NEEDS_ROOM
+
+    plan = plan_room_for(thread.entries, settings, running=True)
+
+    assert plan.through == thread.entries[-2].id  # everything but the running turn
+
+
+def test_a_result_written_for_the_running_turn_stays_whole_while_it_runs():
+    thread = reading_thread(1, chars=5_000)
+    thread.user("t1", "read it and remind me")
+    asked = thread.reply(
+        "t1", "", [call("web_fetch", url="p1"), call("create_reminder", text="x")]
+    )
+    page, reminder = ids_of(asked)
+    thread.result(page, "page 1: " + "x" * 5_000, trusted=False, ms=5)
+    thread.note("t1", "approval_requested", {"request_id": reminder})
+    # the next message comes instead of an answer: this is for its turn to read
+    told = "Not run. If the message corrects the request, ask again. " * 10
+    thread.result(reminder, told, is_error=True)
+    thread.user("now", "make it five")
+    settings = Settings(window=4_000, answer_reserve=300, working_room=1_000)
+
+    entries = thread.entries
+    while isinstance(plan := plan_room_for(entries, settings, running=True), Shorten):
+        entries = shortened(entries, plan)
+
+    assert pages(entries) == []
+    assert told in json.dumps(make(entries).messages)
+
+
+def test_a_reply_added_to_an_older_turn_is_not_counted_as_a_turn():
+    thread = reading_thread(4)
+    thread.reply("t0", "Your picture is ready.")  # code's, once its job ended
+    plan = plan_room_for(thread.entries, replace(ROOM, make_room_above=4_600))
+    # the last two turns are t2 and t3, not t3 and the reply
+    assert plan.through < next(e.id for e in thread.entries if e.turn_id == "t2")
+
+
+def test_a_note_that_shortens_nothing_is_never_asked_for():
+    thread = long_thread(1, chars=60_000)
+    assert make(thread.entries, ROOM).sizes.total > ROOM.make_room_above
+    assert plan_room_for(thread.entries, ROOM) is None
+    # a screen that reads as short as it can counts as nothing to gain either
+    ids = [e.id for e in thread.entries if e.kind == "user"]
+    same = {ids[0]: Beside("[One line.]", "[One line.]")}
+    assert plan_room_for(thread.entries, ROOM, snapshots=same) is None
+    longer = {ids[0]: Beside("[One line.]" * 9, "[One line.]")}
+    assert isinstance(plan_room_for(thread.entries, ROOM, snapshots=longer), Shorten)
+
+
+def test_the_request_names_whose_text_it_still_shows():
+    thread = reading_thread(2)
+    thread.user("t2", "and now?")
+    asked = thread.reply("t2", "", [call("find_emails"), call("web_search")])
+    mail, search = ids_of(asked)
+    thread.result(mail, "The user declined to run 'find_emails'.", trusted=False)
+    thread.result(search, "found", trusted=False, ms=3)
+    thread.user("t3", "well?")
+
+    def named(entries, **changes):
+        return make(entries, **changes).outside_text
+
+    # a result of a tool that did not run is code's sentence
+    assert named(thread.entries) == ("web_fetch", "web_search")
+    screen = {thread.entries[-1].id: Beside("a list", "[A list]", ("find_emails",))}
+    assert named(thread.entries, snapshots=screen) == (
+        "web_fetch",
+        "web_search",
+        "find_emails",
+    )
+    gone = with_note(
+        thread.entries, builder.SHORTENED, {"through": last_id(thread, "t2")}
+    )
+    assert named(gone) == ()
+    assert named(thread.entries[:5]) == ("web_fetch",)
+
+
+def old_chat(turns, chars=3_400):
+    """A chat from before results stayed in view: every turn ended with a note that put
+    its results in short form, and each count was taken of a request like that."""
+    thread, sent = MemoryThread(), []
+    for number in range(turns):
+        turn = f"t{number}"
+        thread.user(turn, f"read page {number}")
+
+        def counted():
+            view = with_note(
+                thread.entries,
+                builder.SHORTENED,
+                {"through": max(sent, default=thread.entries[0].id)},
+            )
+            return server_count(make(view).messages, TOOLS, 3.5)
+
+        asked = thread.reply(
+            turn, "", [call("web_fetch", url="p")], tokens_read=counted()
+        )
+        page = f"page {number}: " + "x" * chars
+        thread.result(ids_of(asked)[0], page, trusted=False, ms=5)
+        # long answers: what such a count leaves out is less than half of the request
+        end = thread.reply(turn, "It says. " * 700, tokens_read=counted())
+        thread.note(turn, "cleared", {"through": end.id})
+        sent.append(end.id)
+    return thread
+
+
+def test_a_chat_with_the_old_end_of_turn_notes_is_read_and_sized_as_any_other():
+    thread = old_chat(6)
+    assert pages(thread.entries) == list(range(6))  # as if the notes had no reach
+    thread.user("now", "and now?")
+
+    # its counts were taken of requests whose results were short: the size is not
+    # theirs, so a request too large for the window is never taken for one that fits
+    request = make(thread.entries)
+    truth = server_count(request.messages, TOOLS, 3.5)
+    assert request.sizes.total >= truth
+    assert make(thread.entries, ROOM).needs == builder.NEEDS_ROOM
+    plan = plan_room_for(thread.entries, ROOM, running=True)
+    assert plan == Shorten(last_id(thread, "t3"))
+
+    # a count taken since is used
+    thread.reply("now", "Well.", tokens_read=truth)
+    assert make(thread.entries).sizes.measured == truth
 
 
 def test_the_planner_refuses_a_cut_that_would_split_a_request_from_its_result():
@@ -1132,13 +1419,14 @@ def test_the_planner_refuses_a_cut_that_would_split_a_request_from_its_result():
     late = replace(stray, id=len(thread.entries) + 1, turn_id="t1")
     thread.entries.append(late)
     thread.user("t2", "the current question")
-    small = replace(PLANNING, summarise_above=3_200, summarise_down_to=3_100)
+    small = replace(PLANNING, make_room_above=3_200, make_room_down_to=3_100)
+    small = replace(small, whole_turns=1)
 
-    plan = plan_summary_for(thread.entries, small)
+    plan = plan_room_for(thread.entries, small)
 
     # covering t0 alone would be enough, but that cut strands the result in t1...
     without_the_stray = [e for e in thread.entries if e is not late]
-    enough = plan_summary_for(without_the_stray, small)
+    enough = plan_room_for(without_the_stray, small)
     assert enough.reaches_target and enough.through == asked.id
     # ...so the plan cuts where nothing is split: before the current turn
     assert plan.through == late.id and plan.reaches_target
@@ -1349,7 +1637,7 @@ def test_what_was_on_the_screen_comes_before_the_line_and_after_the_summary():
     thread.note("t0", "summary", {"text": "Ferries.", "through": old.id})
     asked = thread.user("t1", "this one?")
 
-    request = make(thread.entries, snapshots={asked.id: "Mail is open."})
+    request = make(thread.entries, snapshots={asked.id: Beside("Mail is open.", "")})
 
     assert request.messages[1]["content"] == (
         f"{builder.SUMMARY_HEADING}\nFerries.\n\nMail is open.\n\n"
@@ -1489,7 +1777,7 @@ def test_a_summary_that_covers_a_request_hides_its_result_too():
     assert request.not_shown == ((stranded.id, builder.RESULT_WITHOUT_REQUEST),)
 
 
-def cleared_thread(monkeypatch):
+def inbox_thread(monkeypatch):
     monkeypatch.setattr(secrets, "token_hex", lambda nbytes=4: "ab12cd34")
     thread = MemoryThread()
     thread.user("t0", "what is in my inbox, and remind me to reply")
@@ -1506,12 +1794,12 @@ def cleared_thread(monkeypatch):
     return thread, mail, final
 
 
-def test_a_cleared_result_is_shown_as_a_stub_with_tool_arguments_size_and_start(
+def test_a_shortened_result_is_shown_as_a_stub_with_tool_arguments_size_and_start(
     monkeypatch,
 ):
-    thread, mail, final = cleared_thread(monkeypatch)
+    thread, mail, final = inbox_thread(monkeypatch)
     before = make(thread.entries)
-    thread.note("t0", "cleared", {"through": final.id})
+    thread.note("t0", builder.SHORTENED, {"through": final.id})
 
     after = make(thread.entries)
 
@@ -1547,9 +1835,9 @@ def test_a_cleared_result_is_shown_as_a_stub_with_tool_arguments_size_and_start(
     assert thread.entries[2].payload["result"] == mail
 
 
-def test_clearing_reaches_only_as_far_as_the_note_says(monkeypatch):
-    thread, _mail, final = cleared_thread(monkeypatch)
-    thread.note("t0", "cleared", {"through": final.id})
+def test_shortening_reaches_only_as_far_as_the_note_says(monkeypatch):
+    thread, _mail, final = inbox_thread(monkeypatch)
+    thread.note("t0", builder.SHORTENED, {"through": final.id})
     thread.user("t1", "show me the harbour page")
     asked = thread.reply("t1", "", [call("web_fetch", url="https://example.org")])
     page = "Harbour notices. " * 200
@@ -1567,12 +1855,12 @@ def test_clearing_reaches_only_as_far_as_the_note_says(monkeypatch):
         "characters, no longer shown.]"
     )
     # long arguments are not repeated in full
-    thread.note("t1", "cleared", {"through": thread.entries[-1].id})
+    thread.note("t1", builder.SHORTENED, {"through": thread.entries[-1].id})
     wordy = MemoryThread()
     wordy.user("t0", "save this")
     asked = wordy.reply("t0", "", [call("web_search", query="q" * 500)])
     last = wordy.result(ids_of(asked)[0], "found " * 300, trusted=False)
-    wordy.note("t0", "cleared", {"through": last.id})
+    wordy.note("t0", builder.SHORTENED, {"through": last.id})
     stub = make(wordy.entries).messages[-1]["content"]
     assert '{"query": "' + "q" * 149 + "…) returned 1,800 characters" in stub
 
@@ -1661,7 +1949,7 @@ def test_a_count_shows_when_the_text_is_denser_than_assumed():
 
 
 def test_a_count_taken_before_a_note_changed_the_view_is_not_used(monkeypatch):
-    thread, _mail, final = cleared_thread(monkeypatch)
+    thread, _mail, final = inbox_thread(monkeypatch)
     entries = thread.entries
     # replies counted at 1,500 (before the step) and 2,400 (after its results)
     entries[1] = replace(
@@ -1673,9 +1961,9 @@ def test_a_count_taken_before_a_note_changed_the_view_is_not_used(monkeypatch):
 
     assert make(entries).sizes.measured == 2_400
 
-    # clearing turns the inbox into a stub: the 2,400 no longer describes what is
+    # shortening turns the inbox into a stub: the 2,400 no longer describes what is
     # shown before the final reply, the 1,500 (taken before the results) still does
-    thread.note("t0", "cleared", {"through": final.id})
+    thread.note("t0", builder.SHORTENED, {"through": final.id})
     assert make(thread.entries).sizes.measured == 1_500
 
     # a summary rewrites the top of the request: no older count holds
@@ -1697,25 +1985,28 @@ def long_thread(turns, chars=900):
     return thread
 
 
-def test_does_not_fit_names_a_summary_when_the_earlier_turns_are_too_large():
+def test_does_not_fit_asks_for_room_when_the_earlier_turns_are_too_large():
     thread = long_thread(30)
     thread.user("now", "and one more question")
     settings = settings_for(8_000)
 
     result = make(thread.entries, settings)
 
-    assert isinstance(result, DoesNotFit) and result.needs == "summary"
+    assert isinstance(result, DoesNotFit) and result.needs == "room"
     assert result.sizes.total > result.sizes.limit == 7_500
-    assert "The oldest turns need a summary." in result.reason
+    assert "The earlier turns have to make room." in result.reason
     assert f"{result.sizes.before_current_turn:,}" in result.reason
     # doing what it asks makes the same thread fit, with nothing else changed
-    plan = plan_summary_for(thread.entries, settings)
+    plan = plan_room_for(thread.entries, settings, running=True)
     summarised = with_summary(thread.entries, plan.through, 300)
     fitted = make(summarised, settings)
     assert isinstance(fitted, Request)
-    asked = typed(thread.entries[-1].id, "and one more question", day=True)
-    assert fitted.messages[-1]["content"].endswith(f"\n\n{asked}")
-    assert fitted.sizes.before_current_turn <= settings.summarise_down_to
+    # the last two turns stay as they are, whatever the size after
+    kept = [e.id for e in thread.entries if e.id > plan.through]
+    assert plan.through == last_id(thread, "t27") and not plan.reaches_target
+    assert fitted.entry_ids[1:] == tuple(kept)
+    asked = typed(thread.entries[-1].id, "and one more question")
+    assert fitted.messages[-1]["content"] == asked
 
 
 def test_does_not_fit_names_the_working_room_when_the_current_turn_is_too_large():
@@ -1758,7 +2049,8 @@ def test_settings_that_can_not_work_are_refused():
     for wrong in (
         {"window": 4_096},  # the default working room does not fit in it
         {"window": 16_384, "answer_reserve": 0},
-        {"window": 16_384, "summarise_down_to": 9_000},
+        {"window": 16_384, "make_room_down_to": 9_000},
+        {"window": 16_384, "whole_turns": 0},
         {"window": 16_384, "result_cap": 100},
         {"window": 16_384, "chars_per_token": 0},
         {"window": 16_384, "margin": -0.1},
@@ -1793,7 +2085,7 @@ def test_a_wrap_up_note_is_one_message_where_it_was_recorded_on_every_later_buil
 
     # every later build shows it the same way, at the same place
     thread.reply("t0", "You have the dentist at ten; I could not read the news.")
-    thread.note("t0", "cleared", {"through": thread.entries[-1].id})
+    thread.note("t0", builder.SHORTENED, {"through": thread.entries[-1].id})
     thread.user("t1", "thanks")
     later = make(thread.entries)
     assert extends(later, wrapping)
@@ -1876,7 +2168,7 @@ def test_a_strangers_text_leaves_no_excerpt_in_its_short_form_a_trusted_one_does
     thread.result(notes_id, notes, trusted=False, ms=40)
     thread.result(events_id, agenda, ms=3)
     answer = thread.reply("t0", "The office opens at eight.")
-    thread.note("t0", "cleared", {"through": answer.id})
+    thread.note("t0", builder.SHORTENED, {"through": answer.id})
 
     request = make(thread.entries)
 

@@ -17,6 +17,7 @@ is scripted; every test has its own database.
 
 import pytest
 from fake_model_server import final, reply, tool_call, untimed
+from test_snapshot import shorten
 
 from assistant.agent import engine, security, snapshot
 from assistant.conversations import record
@@ -324,9 +325,12 @@ def test_nothing_found_opens_the_empty_list_and_the_model_answers(
     kept = snapshot.last(thread, db_path=db)
     assert (kept.source, kept.rows, kept.open) == ("tool", (), None)
 
-    # on a later turn its result, and the empty list it showed
-    model_server.script(reply("Ok."))
+    # on a later turn the same; in short form, the empty list it showed too
+    model_server.script(reply("Ok."), reply("Bye."))
     turn(thread, db, "thanks")
+    assert tool_contents(model_server) == ["No events on 2026-12-05 (Saturday)."]
+    shorten(thread, db)
+    turn(thread, db, "bye")
     empty = "[An empty list of events was shown here (tomorrow).]"
     assert tool_contents(model_server) == [
         f"No events on 2026-12-05 (Saturday).\n\n{empty}"
@@ -498,10 +502,13 @@ def test_move_the_second_one_reads_the_rows_asks_about_it_and_code_says_it(
     assert fact_line(after) == (
         'Changed: "Team sync", now Saturday, December 5, 3:00–3:30 PM.'
     )
-    # the model wrote the number reading the rows beside the message, with no ids
+    # the model wrote the number reading the rows the turn before showed, with no ids:
+    # beside the message one line says that list is still on the screen
+    assert TOMORROW_SHOWN in next(m["content"] for m in sent if m["role"] == "tool")
+    same = snapshot.SAME_ROWS.format(count="2 events")
     assert untimed(sent)[-1] == {
         "role": "user",
-        "content": f"{TOMORROW_SHOWN}\n\nmove the second one to 3pm",
+        "content": f"{same}\n\nmove the second one to 3pm",
     }
 
 
@@ -814,8 +821,15 @@ def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
     assert PRESENTATION in read
     assert "#" not in read  # no ids
 
-    # from the next turn on the rows are read beside the message
-    model_server.script(reply("Ok."))
+    # the next message is told in one line that the list is still on the screen; once
+    # the turn that showed it is in short form, the rows are read beside the message
+    model_server.script(reply("Ok."), reply("Ok."))
+    turn(thread, db, "thanks")
+    assert user_contents(model_server)[-1] == (
+        snapshot.SAME_ROWS.format(count="3 events") + "\n\nthanks"
+    )
+    assert PRESENTATION in tool_contents(model_server)[-1]
+    shorten(thread, db)
     turn(thread, db, "thanks")
     assert user_contents(model_server)[-1] == (
         "Calendar is open on the screen. The user is looking at this list "
@@ -1093,7 +1107,9 @@ def test_an_event_added_after_an_invitation_was_read_is_read_back_as_others_text
 
     [found] = results(later)
     assert found.data["untrusted"] is True
-    assert engine._read_by(own_entries(thread, db)) == ["find_event"]
+    # beside what the turn before read and wrote, which is still in view
+    read = engine._read_by(own_entries(thread, db))
+    assert sorted(read) == ["add_event", "find_event", "list_events"]
 
 
 def test_an_event_added_in_a_clean_turn_stays_the_users_own(

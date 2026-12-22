@@ -10,12 +10,15 @@ Either is a `Snapshot`: references and positions, never content, kept as a
 ``snapshot`` note with its turn (`record`); a close is one with no app, after which
 nothing is on the screen.
 
-The model reads a snapshot in full only in its own turn: beside the person's message,
-or after the result of the tool that made it (`render`, the one place its wording
-lives, the rows read from the app's provider). From the end of its turn on (its turn's
-``cleared`` note) it reads as one line (`line`), so what comes before the newest
-message stays as the model server read it. `texts` lays both out for the request
-builder. A number in a request names a row of the snapshot its reply was written from
+The model reads a snapshot beside the person's message, or after the result of the tool
+that made it (`render`, the one place its wording lives, the rows read from the app's
+provider). It is rendered once, in its own turn, and that text is kept in memory (`keep`)
+for as long as the app runs, so every later request, in later turns too, begins with
+what the model server has read. A list or an open item that is still as the model last
+read it in full is one line (`SAME_ROWS`, `SAME_OPEN`). Once a ``shortened`` note covers
+a snapshot, or its text is no longer in memory (the app was started again), it reads as
+one line of the past (`line`). `texts` lays all of it out for the request builder. A
+number in a request names a row of the snapshot its reply was written from
 (`written_from`, `resolve`): a tool asks for it through `number`, and reads that
 snapshot through `seen` (and the rows of a list as the chat was last shown it through
 `listed_before`), under the request the turn engine runs (`request`); with
@@ -31,13 +34,14 @@ across chats (`waiting`, `is_waiting`).
 import json
 import logging
 import secrets
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+import threading
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from assistant import apps
+from assistant import apps, volatile
 from assistant.agent import between_turns
 from assistant.app_view import (
     KINDS,
@@ -53,6 +57,7 @@ from assistant.app_view import (
     opened_page,
     plain,
 )
+from assistant.context import builder
 from assistant.conversations import record as thread_record
 from assistant.conversations import store as conversations
 from assistant.events import Event
@@ -64,9 +69,8 @@ MOST_ROWS = 20  # rows a message's screen may name at most
 NOTE = "snapshot"  # the note that keeps a snapshot with its turn
 HAND = "hand_change"  # the note that keeps the quiet line of a change by hand
 # The note that keeps, for a turn, the tools whose text written by others its requests
-# carried (the rows and open item of a snapshot of outside text, a picture, earlier web
-# sentences in a reply hint): read as part of what the turn has read, across a pause at
-# a question.
+# carried (results and snapshots still in full from earlier turns, a picture): read as
+# part of what the turn has read, across a pause at a question.
 READ = "outside_text"
 PICTURE = "picture"  # what a picture sent to the model is called among them
 
@@ -79,6 +83,11 @@ UNREADABLE = "[{title} is open on the screen, but its {nouns} could not be read 
 ROWS_NOT_KNOWN = (
     "[{title} is open on the screen ({what}), but which {nouns} it shows is not known.]"
 )
+# In place of a list or an open item that is still as the model last read it in full.
+SAME_ROWS = (
+    "[The same list of {count} is still on the screen. Its numbers still apply.]"
+)
+SAME_OPEN = "[The same {noun} is still open on the screen.]"
 LINE = "[A list of {count} was shown here{what}. Its numbers no longer apply.]"
 LINE_OPEN = "[One {noun} was shown here. Its number no longer applies.]"
 LINE_EMPTY = "[An empty list of {nouns} was shown here{what}.]"
@@ -212,19 +221,37 @@ class Snapshot:
 
 
 @dataclass(frozen=True)
-class Rendered:
-    """A snapshot as the model reads it in full (`render`): its `text`; whether that
-    carries outside words in the list or open item, and the refs that are gone.
-    Keep both sources so the approval warning matches what the model read."""
+class Part:
+    """One part of a snapshot, its list or its open item, as the model reads it in full
+    (`text`); its `words` without the fence's marks, by which two are the same; the
+    line that can stand for it while it is (`same`, "" when none can); and the tool whose
+    text written by others it holds, None for the user's own (`outside`: the app's list
+    or open tool, as their results are named, else the app's name, as its fence is)."""
 
     text: str
-    rows_outside: bool
-    open_outside: bool
-    gone: tuple[Ref, ...]
+    words: str
+    same: str = ""
+    outside: str | None = None
+
+
+@dataclass(frozen=True)
+class Rendered:
+    """A snapshot as the model reads it in full (`render`): its list and its open item,
+    each None when it has none, and the refs that are gone."""
+
+    rows: Part | None
+    opened: Part | None
+    gone: tuple[Ref, ...] = ()
 
     @property
-    def outside_text(self) -> bool:
-        return self.rows_outside or self.open_outside
+    def text(self) -> str:
+        return "\n\n".join(part.text for part in (self.rows, self.opened) if part)
+
+    @property
+    def outside_text(self) -> tuple[str, ...]:
+        """The tools whose text written by others it holds."""
+        read = (part.outside for part in (self.rows, self.opened) if part)
+        return tuple(dict.fromkeys(name for name in read if name))
 
 
 class NoScreen:
@@ -388,8 +415,8 @@ def _is(entry: thread_record.Entry, what: str) -> bool:
 
 def written_from(thread_id: str, request_id: str, *, db_path: Path) -> Snapshot | None:
     """The snapshot the reply holding `request_id` was written from: the newest one
-    recorded in its turn before it (the one it read in full); None when its turn had
-    none (an older turn's reads as one line, and names nothing)."""
+    recorded in its turn before it; None when its turn had none (an older turn's names
+    nothing)."""
     entries = thread_record.entries(thread_id, db_path=db_path)
     reply = next(
         (
@@ -673,7 +700,7 @@ def _fence(tool: str | None) -> tuple[str, str]:
 
 
 def render(snapshot: Snapshot) -> Rendered:
-    """The snapshot in full, as the model reads it in its own turn: its rows with their
+    """The snapshot in full, as the model reads it: its rows with their
     list positions between its app's lines (inside the untrusted-data fence for a kind
     of `OUTSIDE_KINDS`, and when one row shown is others' text: `Item.outside_text`),
     a line for each ref that is gone, then the open item's text as its provider gives
@@ -691,7 +718,7 @@ def render(snapshot: Snapshot) -> Rendered:
     except (Unreachable, NotConnected) as exc:
         log.warning("the rows of a %s snapshot could not be read: %r", words.name, exc)
         text = UNREADABLE.format(title=words.title, nouns=words.nouns)
-        return Rendered(text, False, False, ())
+        return Rendered(Part(text, text), None)
     shown: list[tuple[int, Item]] = []
     gone: list[Ref] = []
     gone_lines: list[str] = []
@@ -704,44 +731,64 @@ def render(snapshot: Snapshot) -> Rendered:
             shown.append((pos, item))
     # rows of a kind of others' text, or one row that is (an invitation): fenced whole
     outside = any(item.has_outside_text for _, item in shown)
-    parts: list[str] = []
+    source = words.list_tool or words.name
+    listed = unfenced = None
     if words.face is not None and not snapshot.rows and snapshot.open is None:
         # an app whose screen draws no list (Clock): its one line
-        parts.append(words.face)
+        listed = words.face
     elif not snapshot.rows and snapshot.open is None and not _empty(provider, snapshot):
         # no rows given, and the list is not known to be empty: still loading, say
         label = snapshot.what.label if snapshot.what is not None else words.nouns
-        parts.append(
-            ROWS_NOT_KNOWN.format(title=words.title, what=label, nouns=words.nouns)
-        )
+        listed = ROWS_NOT_KNOWN.format(title=words.title, what=label, nouns=words.nouns)
     elif shown or snapshot.open is None:
         if not shown and words.empty is not None and snapshot.what is not None:
-            parts.append(words.empty.format(what=snapshot.what.label))
+            listed = words.empty.format(what=snapshot.what.label)
         else:
             head = words.rows_head.format(count=words.count(len(shown)))
-            fence = words.list_tool or words.name
-            opening, closing = _fence(fence) if outside else ("", "")
+            opening, closing = _fence(source) if outside else ("", "")
             lines = "\n".join(f"{pos}. {item.line}{item.more}" for pos, item in shown)
-            parts.append(f"{head}\n{opening}{lines}{closing}\n{words.rows_tail}")
-    parts += gone_lines
-    open_outside = False
+            listed = f"{head}\n{opening}{lines}{closing}\n{words.rows_tail}"
+            unfenced = f"{head}\n{lines}\n{words.rows_tail}"
+    rows = None
+    if listed is not None or gone_lines:
+        rows = Part(
+            text="\n\n".join([*([listed] if listed else []), *gone_lines]),
+            words="\n\n".join(filter(None, [unfenced or listed, *gone_lines])),
+            # only a list with rows to number is "the same list" in a later line
+            same=SAME_ROWS.format(count=words.count(len(shown))) if shown else "",
+            outside=source if outside else None,
+        )
+    opened = None
     if snapshot.open is not None:
-        opened = _opened_text(provider, snapshot.open)
+        opened = _open_part(snapshot, words, provider)
         if opened is None:
             gone.append(snapshot.open)
-            parts.append(GONE_OPEN.format(noun=words.noun))
-        else:
-            pos = next((p for r, p in snapshot.rows if r == snapshot.open), None)
-            head = (
-                words.open_head.format(n=pos)
-                if pos is not None and words.open_head
-                else OPEN_ALONE.format(noun=words.noun)
-            )
-            opened_text, open_outside = opened
-            fence = words.open_tool or words.name
-            opening, closing = _fence(fence) if open_outside else ("", "")
-            parts.append(f"{head}\n{opening}{opened_text}{closing}\n{words.open_tail}")
-    return Rendered("\n\n".join(parts), outside, open_outside, tuple(gone))
+            text = GONE_OPEN.format(noun=words.noun)
+            opened = Part(text, text)
+    return Rendered(rows, opened, tuple(gone))
+
+
+def _open_part(snapshot: Snapshot, words: App, provider) -> Part | None:
+    """The open item of `snapshot` between its app's lines, its `words` the item's text
+    alone; None when it is gone (or can not be read, which is logged)."""
+    found = _opened_text(provider, snapshot.open)
+    if found is None:
+        return None
+    text, outside = found
+    pos = next((p for r, p in snapshot.rows if r == snapshot.open), None)
+    head = (
+        words.open_head.format(n=pos)
+        if pos is not None and words.open_head
+        else OPEN_ALONE.format(noun=words.noun)
+    )
+    source = words.open_tool or words.name
+    opening, closing = _fence(source) if outside else ("", "")
+    return Part(
+        text=f"{head}\n{opening}{text}{closing}\n{words.open_tail}",
+        words=text,
+        same=SAME_OPEN.format(noun=words.noun),
+        outside=source if outside else None,
+    )
 
 
 def _empty(provider, snapshot: Snapshot) -> bool:
@@ -780,7 +827,7 @@ def _opened_text(provider, ref: Ref) -> tuple[str, bool] | None:
 
 
 def line(snapshot: Snapshot) -> str:
-    """The one-line form of a snapshot whose turn has ended: "[A list of 8 emails was
+    """The one-line form of a snapshot shown earlier: "[A list of 8 emails was
     shown here (unread). Its numbers no longer apply.]"; a list with no rows and
     nothing open is said to be empty (`LINE_EMPTY`). Read from the snapshot alone, so
     it is the same on every later request."""
@@ -796,99 +843,247 @@ def line(snapshot: Snapshot) -> str:
     return LINE.format(count=count, what=f" ({label})" if label else "")
 
 
-def _reads(snapshot: Snapshot, rendered: Rendered) -> list[str]:
-    """The tools whose text written by others `rendered` carries: the app's list tool
-    for its rows, its open tool for its open item (as their results are named); the
-    app's name for an app with no such tool (Knowledge), as its fence is."""
-    words = _words_of(snapshot)
-    if not rendered.outside_text or words is None:
-        return []
-    read = []
-    if rendered.rows_outside:
-        read.append(words.list_tool or words.name)
-    if rendered.open_outside:
-        name = words.open_tool or words.name
-        if name not in read:
-            read.append(name)
-    return read
+# ---------- the texts kept in memory ----------
+
+# What was rendered, by chat and by the snapshot's id (or, for the item open in Today,
+# the id of the message it stood beside), oldest first. It holds others' text, so it is
+# never written anywhere; a private chat keeps its own on its `volatile.Privacy`.
+_texts: dict[tuple[str, str], Rendered] = {}
+_texts_lock = threading.Lock()
+MOST_KEPT = 400  # texts, the oldest dropped first
+
+
+def _memory() -> dict[tuple[str, str], Rendered]:
+    privacy = volatile.current.get()
+    return _texts if privacy is None else privacy.texts
+
+
+def keep(thread_id: str, key: str, rendered: Rendered) -> Rendered:
+    """Keep `rendered` as the text of `key` (a snapshot's id) in the chat `thread_id`,
+    and give back the one kept: the first, which every request reads from then on."""
+    memory = _memory()
+    with _texts_lock:
+        kept = memory.setdefault((thread_id, key), rendered)
+        while len(memory) > MOST_KEPT:
+            del memory[next(iter(memory))]
+    return kept
+
+
+def kept(thread_id: str, key: str) -> Rendered | None:
+    """The text kept of `key` in the chat `thread_id`, or None."""
+    memory = _memory()
+    with _texts_lock:
+        return memory.get((thread_id, key))
+
+
+def forget(thread_id: str) -> None:
+    """Drop every text kept of the chat `thread_id` (it was deleted)."""
+    memory = _memory()
+    with _texts_lock:
+        for key in [key for key in memory if key[0] == thread_id]:
+            del memory[key]
+
+
+def keep_beside(thread_id: str, message_id: int, text: str, outside: str) -> None:
+    """Keep `text`, written by others and called `outside`, to stand beside the message
+    `message_id` until it goes short (the item open in Today)."""
+    part = Part(text, text, outside=outside)
+    keep(thread_id, str(message_id), Rendered(None, part))
+
+
+def keep_opened(
+    thread_id: str, shown: Snapshot, name: str, arguments: dict[str, object]
+) -> None:
+    """Keep the text of the item the tool `name` just opened (`shown`), as its provider
+    gives it now, when the tool's result holds that text (`_holds_item`): what the model
+    has read of the item. Not when the result is only the passages about some words
+    (`read_email`'s ``find``)."""
+    if shown.open is None or not _holds_item(name) or arguments.get("find"):
+        return
+    words, provider = _words_of(shown), apps.PROVIDERS.get(shown.app)
+    if words is None or provider is None:
+        return
+    part = _open_part(shown, words, provider)
+    if part is not None:
+        keep(thread_id, shown.id, Rendered(None, part))
+
+
+def held(thread_id: str, entries: Sequence[thread_record.Entry]) -> list[str]:
+    """Every text kept of what was put beside `entries` of the chat, in short form in
+    its requests by now or not."""
+    keys = [
+        e.payload["data"]["id"] if _is(e, NOTE) else str(e.id)
+        for e in entries
+        if e.kind == "user" or _is(e, NOTE)
+    ]
+    found = (kept(thread_id, key) for key in keys)
+    return [rendered.text for rendered in found if rendered is not None]
+
+
+def _every_words() -> list[App]:
+    return [words for app in apps.APPS.values() for words in (app, *app.lists.values())]
+
+
+def _holds_item(name: str) -> bool:
+    """Whether the result of the tool `name` holds the text of what it shows."""
+    return any(name == w.open_tool or name in w.opened_by for w in _every_words())
 
 
 def texts(
-    entries: Sequence[thread_record.Entry], rendered: Callable[[Snapshot], Rendered]
-) -> tuple[dict[int, str], list[str]]:
+    thread_id: str,
+    entries: Sequence[thread_record.Entry],
+    settings: builder.Settings,
+    *,
+    running: str | None,
+) -> dict[int, builder.Beside]:
     """What the model reads, by entry id, of what was on the screen and shown
     (`builder.build`'s `snapshots`): before a message, the quiet lines of the changes
-    by hand made since the message before it, then its screen's snapshot; after a
-    result, the snapshot of the list or item it showed. A snapshot is read in full
-    (`rendered`, the caller's `render` kept for the turn) until its turn's ``cleared``
-    note, as one line (`line`) from then on. Nothing is added in its turn by the item
-    an app's open tool opened (Mail's `read_email`), or a tool whose result holds its text
-    (`App.opened_by`: Mail's `draft_email`), beside the list it was opened from: its
-    result already holds the one, and its turn already read the other. Neither do
-    a close and the empty list of an app's list tool: their results say it. Also: the
-    tools whose text written by others the full ones carry (`_reads`)."""
-    ended = {e.turn_id for e in entries if _is(e, "cleared")}
+    by hand made since the message before it, then its screen's snapshot, or the item
+    open in Today; after a result, the snapshot of the list or item it showed.
+
+    A snapshot reads as the text kept of it (`kept`). Only one of the turn `running`
+    (None between turns) is rendered (`render`), the first time it is needed; one of an
+    earlier turn with no text in memory, and one a ``shortened`` note or a summary
+    covers, reads as one line (`line`).
+
+    Each of its two parts is written in full only when it is not what the model last
+    read in full of such a part in this chat and still has in view; else the part's one
+    line stands for it (`Part.same`), when that is shorter. Two lists are the same when
+    the app, the list, its rows with their positions and their words are; two open items
+    when the item and its text are.
+
+    Nothing is added by a tool whose result holds the text of what it showed
+    (`_holds_item`: Mail's `read_email`, `draft_email`, Calendar's `day`): its result
+    already does, and an item it opened (`keep_opened`) counts as read in full there,
+    as long as that result is in full and was not cut. Neither do a close and the empty
+    list of an app's list tool: their results say it."""
+    through = max(builder.shortened_through(entries), _summarised(entries))
     tools = {
         request["id"]: request["name"]
         for e in entries
         if e.kind == "assistant"
         for request in e.payload["requests"]
     }
-    every = [
-        words for app in apps.APPS.values() for words in (app, *app.lists.values())
-    ]
-    opened = {
-        request_id
-        for request_id, name in tools.items()
-        if any(name == words.open_tool or name in words.opened_by for words in every)
-    }
     listing = {
         request_id
         for request_id, name in tools.items()
-        if any(name == words.list_tool for words in every)
+        if any(name == words.list_tool for words in _every_words())
     }
     messages: dict[str, int] = {}
-    results: dict[str, int] = {}
+    results: dict[str, thread_record.Entry] = {}
     for e in entries:
         if e.kind == "user" and e.turn_id not in messages:
             messages[e.turn_id] = e.id
         elif e.kind == "tool":
-            results[e.payload["request_id"]] = e.id
+            results[e.payload["request_id"]] = e
     users = [e.id for e in entries if e.kind == "user"]
-    beside: dict[int, list[str]] = {}
-    reads: list[str] = []
+    beside: dict[int, _Laid] = {}
+    rows_read: tuple | None = None  # the list, and the open item, last read in full
+    open_read: tuple | None = None
+
     for e in entries:
         if _is(e, HAND):
             after = next((u for u in users if u > e.id), None)
             if after is not None:
                 seen = HAND_SEEN.format(line=e.payload["data"]["line"])
-                beside.setdefault(after, []).append(seen)
+                beside.setdefault(after, _Laid()).add([seen], [seen])
             continue
         if not _is(e, NOTE):
             continue
         snapshot = Snapshot.of(e.payload["data"])
         if snapshot.app is None:
             continue
+        result = None
         if snapshot.source == "screen":
             target = messages.get(e.turn_id)
         else:
-            target = results.get(snapshot.request_id)
+            result = results.get(snapshot.request_id)
+            target = None if result is None else result.id
         if target is None:
             continue
-        found_none = (
+        laid = beside.setdefault(target, _Laid())
+        short = [line(snapshot)]
+        if target <= through:
+            laid.add(short, short)
+            continue
+        text = kept(thread_id, snapshot.id)
+        if result is not None and _holds_item(tools.get(snapshot.request_id, "")):
+            if text is not None and builder.shown_whole(result.payload, settings):
+                open_read = (snapshot.open, text.opened.words)
+            laid.add([], short)
+            continue
+        if (
             snapshot.request_id in listing
             and not snapshot.rows
             and snapshot.open is None
-        )
-        if e.turn_id in ended:
-            beside.setdefault(target, []).append(line(snapshot))
-        elif snapshot.source == "screen" or not (
-            snapshot.request_id in opened or found_none
         ):
-            full = rendered(snapshot)
-            beside.setdefault(target, []).append(full.text)
-            reads += [name for name in _reads(snapshot, full) if name not in reads]
-    return {target: "\n\n".join(lines) for target, lines in beside.items()}, reads
+            laid.add([], short)
+            continue
+        if text is None and e.turn_id == running:
+            text = keep(thread_id, snapshot.id, render(snapshot))
+        if text is None:
+            laid.add(short, short)
+            continue
+        full: list[str] = []
+        outside: list[str] = []
+        if text.rows is not None:
+            now = (snapshot.app, snapshot.what, snapshot.rows, text.rows.words)
+            _lay_part(text.rows, now == rows_read, full, outside)
+            rows_read = now
+        if text.opened is not None:
+            now = (snapshot.open, text.opened.words)
+            _lay_part(text.opened, now == open_read, full, outside)
+            open_read = now
+        laid.add(full, short, outside)
+
+    for user in users:  # the item open in Today
+        text = kept(thread_id, str(user))
+        if text is not None and user > through:
+            laid = beside.setdefault(user, _Laid())
+            laid.add([text.text], [], text.outside_text)
+    return {target: laid.beside() for target, laid in beside.items()}
+
+
+@dataclass
+class _Laid:
+    """What stands beside one entry, as it is gathered (`builder.Beside`)."""
+
+    full: list[str] = field(default_factory=list)
+    short: list[str] = field(default_factory=list)
+    outside: list[str] = field(default_factory=list)
+
+    def add(
+        self, full: Iterable[str], short: Iterable[str], outside: Iterable[str] = ()
+    ) -> None:
+        self.full += full
+        self.short += short
+        self.outside += outside
+
+    def beside(self) -> builder.Beside:
+        return builder.Beside(
+            text="\n\n".join(self.full),
+            short="\n\n".join(self.short),
+            outside_text=tuple(dict.fromkeys(self.outside)),
+        )
+
+
+def _lay_part(part: Part, same: bool, full: list[str], outside: list[str]) -> None:
+    """Add `part` as it is read: its line when it is the `same` as the one last read in
+    full, and the line is shorter; else in full."""
+    if same and 0 < len(part.same) < len(part.text):
+        full.append(part.same)
+        return
+    full.append(part.text)
+    if part.outside is not None:
+        outside.append(part.outside)
+
+
+def _summarised(entries: Sequence[thread_record.Entry]) -> int:
+    """The id up to which a summary covers `entries`: those are not in view."""
+    return next(
+        (e.payload["data"]["through"] for e in reversed(entries) if _is(e, "summary")),
+        0,
+    )
 
 
 # ---------- what the page is sent ----------
@@ -970,9 +1165,9 @@ def changed(refs: Sequence[Ref | dict]) -> Event | None:
 
 def named(item: Item) -> str | None:
     """What `item` is called in a quiet line (`NAMED_BY`, `NAMED`), or None."""
-    for field in NAMED_BY.get(item.ref.kind, NAMED):
-        if isinstance(item.fields.get(field), str):
-            return item.fields[field]
+    for key in NAMED_BY.get(item.ref.kind, NAMED):
+        if isinstance(item.fields.get(key), str):
+            return item.fields[key]
     return None
 
 

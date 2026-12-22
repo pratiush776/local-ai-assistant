@@ -136,8 +136,9 @@ On 1 December, 2 of 258 scripted turns ended with a `stopped` value (both `repea
 
 Anything that changes something waits for the user: adding or deleting a reminder, adding a
 calendar entry, deleting a draft or a file. Writing a draft does not wait (nothing is sent).
-So does an outbound or destructive action in a turn that has read text written by others —
-including changing a draft after reading mail. **Works.**
+So does an outbound or destructive action in a turn that has read text written by others,
+in that turn or in an earlier one whose text is still in view, including changing a draft
+after reading mail. **Works.**
 
 `approval_request.data`, and the same object when the thread is read back later:
 
@@ -148,7 +149,7 @@ including changing a draft after reading mail. **Works.**
 | `args` | **Exactly what will run.** Show every argument as it is. This view is the authorisation. |
 | `preview` | A read-only look-up of what the action touches, when the arguments alone do not say (for "delete reminder 12": its date and text). Shown beside the arguments, never in place of them. May be null. |
 | `warnings` | Sentences the backend wants above the card (for example that this turn read outside text before proposing an email). Show them first. |
-| `tainted` | True when the turn read text written by others before proposing this. Show that on the card even when `warnings` is empty. |
+| `tainted` | True when the turn had read text written by others before proposing this, itself or in an earlier turn whose text is still in view. Show that on the card even when `warnings` is empty. |
 | `replaces` | Set when this proposal takes the place of one the user answered with a new message instead of deciding, and it asks for the same action: `{"request_id", "args", "changes"}`, the earlier proposal's id and arguments and what differs, `changes` being argument → `{"from", "to"}` (null where the argument was not given). Null otherwise. Show the difference on the card ("time 16:00 → 17:00"), so the user sees that a correction changed what they meant and nothing else. An empty `changes` means the same request was proposed again. |
 
 What the backend guarantees about a decision, all **Works**:
@@ -219,7 +220,7 @@ gives "Requested entity was not found."
 | G3 | **Stop works and is honest.** Stopping a turn ends it with `done`, `stopped: "cancelled"`. What had reached the user is kept as that turn's answer, every open request is recorded as not run, and the next message is answered normally. | Works |
 | G4 | **A dropped stream is a stop.** If the surface closes a stream before its end, the turn is recorded as stopped by the surface, with what was shown. (The HTTP interface keeps a turn running through a reconnect instead: section 7.4.) | Works |
 | G5 | **An action is not claimed unless it happened.** The model is told never to say something was done unless a tool result shows it. On 1 December: 0 of 162 turns that needed a tool announced an action without doing it or invented one (was 54 of 324). **A detail can still be misstated**: in the recorded example `12c` the closing sentence says "at four" about a reminder that holds no time. So show the tool's own result beside the sentence for anything that changed something (A2). | Works, with that caveat |
-| G6 | **A long conversation is never cut silently.** When a thread grows past what the model can read, its oldest part is summarised, after the answer and in the background. If even that does not fit, the turn ends saying so. In the 40-turn test conversation every early fact was recalled (16 of 16). | Works |
+| G6 | **A long conversation is never cut silently.** What was read stays in view. When a thread has grown long, the results and screens of its older turns are put in short form and then, if that is not enough, its oldest part is summarised, after the answer and in the background. If even that does not fit, the turn ends saying so. In the 40-turn test conversation every early fact was recalled (16 of 16). | Works |
 | G7 | **Outside text is fenced.** Emails, web pages and documents are passed to the model as data, with the instruction not to follow what they say. An outbound or destructive action after such a read is forced to a decision with a warning. An email to an address that is not a known contact is refused. | Works |
 | G8 | **A decision is taken once, and survives a restart** (section 3.3). | Works |
 | G9 | **The local model is the default.** Nothing goes to a paid model unless the user asks for it for that one message (section 6.4). The web tools reach the network. The mail tools reach a local process today, the stand-in for Gmail (section 3.4), and Google's server over the network once a real account is connected. | Works |

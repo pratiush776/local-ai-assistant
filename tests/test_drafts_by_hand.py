@@ -16,7 +16,7 @@ from fake_model_server import final, reply, tool_call
 from test_api_app import new_thread, read_thread, whole_turn
 
 from assistant import app_view, clock, mail_copy, mail_view
-from assistant.agent import snapshot
+from assistant.agent import engine, snapshot
 from assistant.app_view import Ref, What
 from assistant.conversations import record
 from assistant.conversations import store as conversations
@@ -306,7 +306,7 @@ def test_the_drafts_tab_on_the_screen_reads_as_the_users_own_list():
         "The user can see this list: do not read it out. A draft can be opened, "
         "changed or thrown away by its number."
     )
-    assert rendered.outside_text is False  # the person's own text: no fence
+    assert rendered.outside_text == ()  # the person's own text: no fence
     assert snapshot.line(screen_of(first, second)) == (
         "[A list of 2 drafts was shown here (drafts). Its numbers no longer apply.]"
     )
@@ -405,8 +405,8 @@ def test_an_edit_and_a_delete_by_hand_write_their_quiet_lines(client, db):
         thread_id, record.new_turn_id(), "and?", surface="web", db_path=db
     )
     entries = record.entries(thread_id, db_path=db)
-    beside, _ = snapshot.texts(entries, snapshot.render)
-    assert beside[entries[-1].id] == (
+    beside = snapshot.texts(thread_id, entries, engine.context_settings(), running=None)
+    assert beside[entries[-1].id].text == (
         "[On the user's screen, by hand: You edited the draft to sam@example.org.]\n\n"
         "[On the user's screen, by hand: You deleted the draft to "
         "person1@example.org.]"

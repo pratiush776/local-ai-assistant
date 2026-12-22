@@ -1,7 +1,8 @@
 """What Splash was shown, kept with the conversation (`agent.snapshot`): a message's
 screen read and kept, its rows rendered beside the message from the app's provider (an
-item gone said so), the one line it becomes when its turn ends, and the one-time
-clean-up of the screen state an older version kept with each chat.
+item gone said so), the text of it kept in memory, the lines it becomes, and the one-time
+clean-up of the screen state an older version kept with each chat. What a chat of several
+turns reads of it: `test_stays_in_view`.
 
 The apps' providers are fakes (`Shelf`), the model is scripted; no model server, no
 network, every test on a database of its own.
@@ -18,6 +19,7 @@ from test_context_builder import MemoryThread, make
 from assistant import app_view, apps
 from assistant.agent import engine, snapshot
 from assistant.app_view import Item, Listed, NotFound, Ref
+from assistant.context.builder import SHORTENED, Beside
 from assistant.conversations import record
 from assistant.conversations import store as conversations
 
@@ -142,6 +144,12 @@ def turn(db, text, on_screen=None):
     return list(engine.run_turn(THREAD, text, surface="web", screen=kept, db_path=db))
 
 
+def shorten(thread, db):
+    """Put everything of the chat so far in short form, as making room does."""
+    through = {"through": record.entries(thread, db_path=db)[-1].id}
+    record.append_note(thread, None, SHORTENED, through, db_path=db)
+
+
 def first_user_message(seen):
     return next(m for m in untimed(seen.json["messages"]) if m["role"] == "user")[
         "content"
@@ -154,10 +162,12 @@ def first_user_message(seen):
 def test_a_screen_is_kept_with_its_turn_and_read_beside_the_message(
     model_server, db, shelves
 ):
-    model_server.script(reply("Call the bank is first."), reply("Sure."))
+    model_server.script(reply("Call the bank is first."), reply("Sure."), reply("Ok."))
 
     turn(db, "which is first?", screen())
-    turn(db, "thanks")
+    turn(db, "thanks", screen())
+    shorten(THREAD, db)
+    turn(db, "ok")
 
     entries = record.entries(THREAD, db_path=db)
     assert [(e.kind, e.payload.get("what")) for e in entries[:2]] == [
@@ -168,15 +178,20 @@ def test_a_screen_is_kept_with_its_turn_and_read_beside_the_message(
     assert kept["source"] == "screen"
     assert kept["what"] == {"tab": "today", "q": None, "label": "today"}
     assert kept["rows"] == rows("reminder", "r1", "r2")
-    first, second = model_server.chats
+    first, second, third = model_server.chats
     words = apps.APPS["reminders"]
-    assert first_user_message(first) == (
-        f"{words.rows_head.format(count='2 reminders')}\n"
-        "1. Call the bank\n2. Pay rent\n"
-        f"{words.rows_tail}\n\nwhich is first?"
+    # it stays as it was read
+    assert (
+        first_user_message(second)
+        == first_user_message(first)
+        == (
+            f"{words.rows_head.format(count='2 reminders')}\n"
+            "1. Call the bank\n2. Pay rent\n"
+            f"{words.rows_tail}\n\nwhich is first?"
+        )
     )
-    # its turn has ended: from then on it is one line, the same on every request
-    assert first_user_message(second) == (
+    # in short form it is one line
+    assert first_user_message(third) == (
         "[A list of 2 reminders was shown here (today). Its numbers no longer apply.]"
         "\n\nwhich is first?"
     )
@@ -186,17 +201,22 @@ def test_a_count_taken_while_a_screen_was_read_in_full_is_not_used_after_it_shra
     thread = MemoryThread()
     asked = thread.user("t0", "which is first?")
     counted = thread.reply("t0", "Call the bank.", tokens_read=1_500)
-    rows_beside = {asked.id: "2 reminders:\n1. Call the bank\n2. Pay rent"}
-    assert make(thread.entries, snapshots=rows_beside).sizes.measured == 1_500
+    line = "[A list of 2 reminders was shown here (today).]"
+    beside = {
+        asked.id: Beside("2 reminders:\n1. Call the bank\n2. Pay rent is due", line)
+    }
+    assert make(thread.entries, snapshots=beside).sizes.measured == 1_500
 
-    thread.note("t0", "cleared", {"through": counted.id})
+    thread.note("t0", "cleared")
     thread.user("t1", "thanks")
-    one_line = {asked.id: "[A list of 2 reminders was shown here (today).]"}
+    # the end of the turn changed nothing the model reads
+    assert make(thread.entries, snapshots=beside).sizes.measured == 1_500
 
+    thread.note(None, SHORTENED, {"through": counted.id})
     # the 1,500 was counted with the rows in full: it no longer describes the request
-    assert make(thread.entries, snapshots=one_line).sizes.measured == 0
+    assert make(thread.entries, snapshots=beside).sizes.measured == 0
     thread.reply("t1", "You are welcome.", tokens_read=1_200)
-    assert make(thread.entries, snapshots=one_line).sizes.measured == 1_200
+    assert make(thread.entries, snapshots=beside).sizes.measured == 1_200
 
 
 def test_an_item_that_is_gone_is_left_out_and_said(model_server, db, shelves):
@@ -263,7 +283,7 @@ def test_a_list_with_no_rows_is_said_empty_only_when_its_own_list_is(db, shelves
     assert empty == apps.APPS["reminders"].empty.format(what="today")
 
 
-def test_an_email_opened_is_read_once_in_its_turn_and_from_its_screen_after(
+def test_an_email_a_tool_opened_is_read_once_and_known_as_the_one_on_the_screen(
     db, shelves
 ):
     body = shelves["mail"].bodies["m1"]
@@ -294,30 +314,33 @@ def test_an_email_opened_is_read_once_in_its_turn_and_from_its_screen_after(
         },
     )
     snapshot.record(THREAD, "t1", opened, db_path=db)
+    snapshot.keep_opened(THREAD, opened, "read_email", {"number": 1})
 
-    def read() -> str:
+    def beside(running) -> dict:
         entries = record.entries(THREAD, db_path=db)
-        beside, _ = snapshot.texts(entries, snapshot.render)
-        texts = {e.id: e.payload.get("result", "") for e in entries if e.kind == "tool"}
-        return "\n".join([*beside.values(), *texts.values()])
+        settings = engine.context_settings()
+        return snapshot.texts(THREAD, entries, settings, running=running)
 
-    # in its turn: the email's text once (its result's), the list once (the screen's)
-    assert read().count(body) == 1
-    assert read().count("Lily | Lunch on Friday?") == 1
-    assert (
-        result.id
-        not in snapshot.texts(record.entries(THREAD, db_path=db), snapshot.render)[0]
-    )
+    # in its turn: the email's text is its result's alone, the list's the screen's
+    [message, *_] = record.entries(THREAD, db_path=db)
+    assert "Lily | Lunch on Friday?" in beside("t1")[message.id].text
+    assert not any(body in said.text for said in beside("t1").values())
+    gone_short = "[One email was shown here. Its number no longer applies.]"
+    assert beside("t1")[result.id] == Beside("", gone_short)
+    record.append_note(THREAD, "t1", "cleared", db_path=db)
 
-    record.append_note(THREAD, "t1", "cleared", {"through": result.id}, db_path=db)
-    # the next message, from a surface with no screen: the email open, read beside it
+    # the next message, from a surface with no screen: the list and the email are the
+    # ones the turn before read
     after = snapshot.as_screen(THREAD, db_path=db)
     assert (after.open, after.rows) == (Ref("mail", "m1"), on_screen.rows)
-    assert body in snapshot.render(after).text
-    assert (
-        snapshot.line(opened)
-        == "[One email was shown here. Its number no longer applies.]"
-    )
+    asked = record.append_user(THREAD, "t2", "and?", surface="web", db_path=db)
+    snapshot.record(THREAD, "t2", after, db_path=db)
+    same = [
+        snapshot.SAME_ROWS.format(count="2 emails"),
+        snapshot.SAME_OPEN.format(noun="email"),
+    ]
+    assert beside("t2")[asked.id].text == "\n\n".join(same)
+    assert beside("t2")[asked.id].outside_text == ()
 
 
 # ---------- the one-time clean-up ----------

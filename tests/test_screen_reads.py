@@ -102,7 +102,7 @@ def test_an_ordinary_turn_in_a_chat_that_was_shown_nothing(
     kept = until_the_first_call(model_server, reads)
     turn(thread, db, "hello")
     [counted] = kept
-    assert sum(counted.values()) == 8, counted
+    assert sum(counted.values()) == 6, counted
 
 
 def test_a_turn_in_a_chat_with_a_list_on_its_screen(model_server, thread, db, reads):
@@ -111,7 +111,7 @@ def test_a_turn_in_a_chat_with_a_list_on_its_screen(model_server, thread, db, re
     kept = until_the_first_call(model_server, reads)
     turn(thread, db, "thanks")
     [counted] = kept
-    assert sum(counted.values()) == 8, counted
+    assert sum(counted.values()) == 6, counted
 
 
 def test_a_turn_whose_first_reply_asks_for_a_list(model_server, thread, db, reads):
@@ -119,4 +119,4 @@ def test_a_turn_whose_first_reply_asks_for_a_list(model_server, thread, db, read
     # two answering calls: the one that asks for the list, and the one after it; one read
     # of what its request is settled against; and two for the turn's sources (the numbers
     # the chat has given, and what it kept)
-    assert sum(reads.values()) == 25, reads
+    assert sum(reads.values()) == 23, reads

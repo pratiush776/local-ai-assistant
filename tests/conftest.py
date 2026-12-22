@@ -272,6 +272,15 @@ class PaceClock:
 
 
 @pytest.fixture(autouse=True)
+def _no_texts_kept(monkeypatch):
+    """Every test starts as the app does: with no text of a screen kept in memory
+    (`agent.snapshot.keep`), since tests share the ids of their chats and messages."""
+    from assistant.agent import snapshot
+
+    monkeypatch.setattr(snapshot, "_texts", {})
+
+
+@pytest.fixture(autouse=True)
 def _empty_mail_copy(monkeypatch):
     """Every test starts with the copy of the mailbox empty (`mail_copy.erase`): it
     lives in the session's scratch database, so a test would otherwise read the mail

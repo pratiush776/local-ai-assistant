@@ -14,8 +14,8 @@ card's ``refs``). Every change says which event it changed (its result's ``chang
 and in a chat turn names its event by its title, not its id, and brings the fact line
 code writes for the model once the user said yes (`calendar_view.said`).
 
-An invitation someone else wrote, and an event Splash wrote in a turn that had read
-someone else's text (`tool.read_outside`, kept as the event's ``quotes``), is others'
+An invitation someone else wrote, and an event whose title Splash wrote in words that may
+be someone else's (`tool.may_be_others`, kept as the event's ``quotes``), is others'
 text (`calendar_view.written_by_others`): a result that names one holds text written by
 others (`ToolResult.outside_text`: recorded untrusted and fenced, as an email's), its
 listing names who invited and marks the inviter's note line by line as their words. A
@@ -37,8 +37,8 @@ from assistant.tools.tool import (
     Row,
     Tool,
     ToolResult,
+    may_be_others,
     not_shown,
-    read_outside,
     turn,
 )
 
@@ -174,9 +174,8 @@ def _insert(
     title: str, start: dt.datetime, end: dt.datetime, participants: str | None
 ) -> str:
     """Store a new event and give back its id, one no event had before
-    (`store.new_event_id`): '1' in a calendar that never had one. Written in a turn
-    that had read someone else's text (`read_outside`), its words may be theirs: it is
-    kept as others' text (``quotes``)."""
+    (`store.new_event_id`): '1' in a calendar that never had one. One whose title may be
+    someone else's words (`may_be_others`) is kept as others' text (``quotes``)."""
     with store.connect() as conn:
         new_id = store.new_event_id(conn)
         conn.execute(
@@ -189,7 +188,7 @@ def _insert(
                 end.isoformat(timespec="minutes"),
                 "",
                 participants,
-                int(read_outside()),
+                int(may_be_others(title)),
             ),
         )
     return new_id
@@ -429,13 +428,13 @@ def _update_event(
     number: int | None = None,
 ) -> str | ToolResult:
     """Change it; the result names the event (`changed`), said in a chat turn as
-    `calendar_view.said` says it. A new title written in a turn that had read someone
-    else's text (`read_outside`) may be theirs: the event is then kept as others' text
-    (``quotes``), and stays so; who invited is never changed."""
+    `calendar_view.said` says it. With a new title that may be someone else's words
+    (`may_be_others`) the event is kept as others' text (``quotes``), and stays so; who
+    invited is never changed."""
     row, start, end, new_title, changes = _planned_change(
         event_id, title, date, time, duration_min, number
     )
-    quotes = row["quotes"] or (new_title != row["title"] and read_outside())
+    quotes = row["quotes"] or (new_title != row["title"] and may_be_others(new_title))
     with store.connect() as conn:
         conn.execute(
             "UPDATE events SET title=?, start=?, end=?, quotes=? WHERE id=?",

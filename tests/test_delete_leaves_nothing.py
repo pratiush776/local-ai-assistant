@@ -213,8 +213,8 @@ def summary_due_after_each_turn(monkeypatch):
         "context_settings",
         lambda: replace(
             real(),
-            summarise_above=fixed + 500,
-            summarise_down_to=fixed + 150,
+            make_room_above=fixed + 500,
+            make_room_down_to=fixed + 150,
             summary_allowance=60,
         ),
     )

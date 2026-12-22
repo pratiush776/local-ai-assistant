@@ -15,7 +15,7 @@ from fake_model_server import final, tool_call
 from test_api_app import new_thread, read_thread, whole_turn
 
 from assistant import calendar_view
-from assistant.agent import snapshot
+from assistant.agent import engine, snapshot
 from assistant.api import runs
 from assistant.app_view import BadRequest, Conflict, NotFound, Ref
 from assistant.conversations import record
@@ -269,10 +269,10 @@ def hand_lines(client, db, thread_id) -> tuple[list[str], str]:
         thread_id, record.new_turn_id(), "and?", surface="web", db_path=db
     )
     entries = record.entries(thread_id, db_path=db)
-    beside, _ = snapshot.texts(entries, snapshot.render)
+    beside = snapshot.texts(thread_id, entries, engine.context_settings(), running=None)
     turn = read_thread(client, thread_id)["turns"][0]
     lines = [part["line"] for part in turn["parts"] if part["type"] == "hand"]
-    return lines, beside[entries[-1].id]
+    return lines, beside[entries[-1].id].text
 
 
 def test_an_edit_and_a_delete_by_hand_write_their_quiet_lines(client, db):

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from assistant.agent.snapshot import Rendered
     from assistant.tools.tool import Tool
 
 
@@ -26,6 +27,8 @@ class Privacy:
     thread_lock: threading.Lock = field(default_factory=threading.Lock)
     failed_fetches: dict[str, tuple[str, int]] = field(default_factory=dict)
     media: dict[str, "Tool"] = field(default_factory=dict)
+    # what the chat's screens were read as (`agent.snapshot.keep`)
+    texts: dict[tuple[str, str], "Rendered"] = field(default_factory=dict)
 
 
 current: ContextVar[Privacy | None] = ContextVar("private_chat", default=None)

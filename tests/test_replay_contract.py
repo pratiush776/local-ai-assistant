@@ -392,8 +392,8 @@ def summary_settings() -> builder.Settings:
     return builder.Settings(
         window=16_384,
         chars_per_token=engine.CHARS_PER_TOKEN,
-        summarise_above=fixed + 500,
-        summarise_down_to=fixed + 150,
+        make_room_above=fixed + 500,
+        make_room_down_to=fixed + 150,
         summary_allowance=60,
     )
 

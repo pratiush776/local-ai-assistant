@@ -1,8 +1,8 @@
 """What a tool is (`Tool`), what it gives back (`ToolResult`), how its body says it
 could not do what was asked (`Failure`), how a long list is given back (`listing`), the
 question the user is asked before it changes something (`Card`), and the chat and turn
-a tool runs in (`in_turn`, `turn`, whether that turn had read text written by others:
-`read_outside`, and the number the chat gives a passage it reads: `number`, `tag`)."""
+a tool runs in (`in_turn`, `turn`, whether a text it writes may be someone else's words:
+`may_be_others`, and the number the chat gives a passage it reads: `number`, `tag`)."""
 
 import json
 from collections.abc import Callable, Iterator, Sequence
@@ -16,8 +16,9 @@ if TYPE_CHECKING:
 
 # The chat and the turn the engine runs a tool in (`in_turn`); None outside a turn.
 _turn: ContextVar[tuple[str, str] | None] = ContextVar("turn", default=None)
-# Whether that turn had read text written by others before the tool ran (`read_outside`).
-_read_outside: ContextVar[bool] = ContextVar("read_outside", default=False)
+# How that turn tells whether a text may be someone else's words (`may_be_others`); None
+# outside a turn, and in one that had read none of theirs before the tool ran.
+_others: ContextVar[Callable[[str], bool] | None] = ContextVar("others", default=None)
 # How that turn numbers a passage by its evidence id (`number`); None outside a turn.
 _number: ContextVar[Callable[[str], int] | None] = ContextVar("number", default=None)
 
@@ -27,21 +28,21 @@ def in_turn(
     thread_id: str,
     turn_id: str,
     *,
-    read_outside: bool = False,
+    others: Callable[[str], bool] | None = None,
     number: Callable[[str], int] | None = None,
 ) -> Iterator[None]:
     """For the block: the tools that run in it run in the turn `turn_id` of the chat
-    `thread_id` (`turn`), which had read text written by others before them when
-    `read_outside` (`read_outside`), and which numbers the passages they give with
+    `thread_id` (`turn`), which tells with `others` whether a text they write may be
+    someone else's words (`may_be_others`), and which numbers the passages they give with
     `number` (`number`)."""
     token = _turn.set((thread_id, turn_id))
-    read = _read_outside.set(read_outside)
+    asking = _others.set(others)
     numbering = _number.set(number)
     try:
         yield
     finally:
         _number.reset(numbering)
-        _read_outside.reset(read)
+        _others.reset(asking)
         _turn.reset(token)
 
 
@@ -73,11 +74,12 @@ def numbering() -> bool:
     return _number.get() is not None
 
 
-def read_outside() -> bool:
-    """Whether the turn the tool running now runs in had read text written by others
-    before it ran: what the tool writes may then carry their words. False outside a
-    turn."""
-    return _read_outside.get()
+def may_be_others(text: str) -> bool:
+    """Whether the words of `text`, which the tool running now is about to store, may be
+    someone else's, as the turn it runs in tells (`agent.engine._others_words`). False
+    outside a turn."""
+    others = _others.get()
+    return others is not None and others(text)
 
 
 @dataclass(frozen=True)
