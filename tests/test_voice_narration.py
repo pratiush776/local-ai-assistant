@@ -253,10 +253,10 @@ def test_silence_until_a_verified_receipt_then_no_duplicate():
     assert not speech.speaker._queue
     receipt = "Reminder added: cat food, 17:00."
     speech.hear("outcome", {"outcome": "done", "spoken": receipt}, 4)
-    assert list(speech.speaker._queue) == ["Reminder added: cat food, 5 p.m."]
+    assert list(speech.speaker._queue) == ["Reminder added."]
     speech.hear("done", {}, 5)
     speech.hear("done", {}, 5)
-    assert list(speech.speaker._queue) == ["Reminder added: cat food, 5 p.m."]
+    assert list(speech.speaker._queue) == ["Reminder added."]
 
 
 def test_an_unsupported_claim_doesnt_play_before_a_pending_decision():

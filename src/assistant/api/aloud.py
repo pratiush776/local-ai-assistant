@@ -4,7 +4,8 @@ starting.
 
 Each row of `LINES` holds the lines for one kind of work, so that the same work is not
 always announced alike (`pick`). `ENDINGS` says why a turn ended without its answer, or
-with a part of it.
+with a part of it. `question` is how a change is asked about, and `receipt` how it is
+confirmed once made.
 """
 
 import random
@@ -66,6 +67,29 @@ ENDINGS = {
     "and ask again.",
     "busy": "I'm still finishing something else in this chat.",
 }
+# What is asked about with its day and time, which a person should hear before they say
+# yes, and the most words of one value that are said: the rest is on the screen.
+_WITH_FACTS = ("reminder", "event")
+_MOST_WORDS = 12
+
+
+def question(decision: dict) -> list[str]:
+    """The sentences a question is asked in: for a reminder or an event what it is and
+    when (its first two rows), then the title every question has."""
+    rows = decision.get("rows", [])[:2] if decision.get("kind") in _WITH_FACTS else []
+    facts = [row["value"] for row in rows if len(row["value"].split()) <= _MOST_WORDS]
+    about = ", ".join(facts).rstrip(".")
+    return [f"{about}.", decision["title"]] if about else [decision["title"]]
+
+
+def receipt(line: str) -> str:
+    """What is said of a change once it is made: that it is. `line` is the whole receipt
+    ("Added: Pay rent, Sunday at 3:00 PM."), and what follows its colon was in the
+    question and stands on the screen."""
+    done, colon, _ = line.partition(": ")
+    return f"{done}." if colon else line
+
+
 # The changes with little to write: the question that follows says what they do.
 _CHANGES = (
     "add_event",

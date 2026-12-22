@@ -2002,7 +2002,10 @@ the turn's text:
   it.", when the voice has been silent for three seconds.
 - When the same work goes on after its line (an email being written, a long page read), five
   seconds of silence are filled with "Just a moment." or "Still on it.", each once.
-- A change made after a yes is confirmed with its `outcome` (`spoken`).
+- A question is asked at the end of the turn: for a reminder or an event with what it is and
+  when (its first two `rows`), then its `title`.
+- A change made after a yes is confirmed at once with the beginning of its `outcome`'s
+  `spoken`, up to the colon: "Added.". The rest is on the card.
 
 No line is said twice in a turn, nor after a `decision`, `done` or a stop.
 

@@ -12,6 +12,7 @@ from dataclasses import replace
 
 from assistant import voice
 from assistant.agent import engine, honesty
+from assistant.api import aloud
 
 _FENCE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
 _LINK = re.compile(r"!?\[([^\]]+)\]\([^)]*(?:\)|$)")
@@ -245,7 +246,8 @@ class Narration:
         self.last = ""
         self.suppressed = False
         self.outcome: str | None = None
-        self.pending = ""
+        # the question the turn stops at (`aloud.question`)
+        self.pending: list[str] = []
         self.receipt = ""
         self.confirmed = False  # the receipt was said when the change was made
         self.tools: list[str] = []
@@ -339,18 +341,18 @@ class Narration:
         return sentence
 
     def confirm(self) -> list[str]:
-        """The receipt of the change just made, to be said now."""
-        line = voice.clean_for_speech(self.segment(self.receipt))
+        """The receipt of the change just made, to be said now (`aloud.receipt`)."""
+        line = voice.clean_for_speech(self.segment(aloud.receipt(self.receipt)))
         self.confirmed = bool(line)
         return voice.sentences(line) if line else []
 
     def closing(self) -> list[str]:
         """Only a verified successful outcome can speak an affirmative receipt."""
         if self.pending:
-            if self.last.casefold() == self.pending.casefold():
+            if self.last.casefold() == self.pending[-1].casefold():
                 return []
-            title = voice.clean_for_speech(self.segment(self.pending))
-            return [title] if title else []
+            asked = (voice.clean_for_speech(self.segment(s)) for s in self.pending)
+            return [sentence for sentence in asked if sentence]
         if self.outcome == "done" and self.receipt:
             return [] if self.confirmed or self.said else self.confirm()
         # A one-line joke has no second sentence for the usual punchline cue.

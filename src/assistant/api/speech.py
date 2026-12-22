@@ -315,7 +315,7 @@ class Speech:
                 self.speaker.later(aloud.READING)
         elif event == "decision" and self.speaker.narration:
             self.speaker.no_more_lines()
-            self.speaker.narration.pending = data["title"]
+            self.speaker.narration.pending = aloud.question(data)
             self.speaker.narration.playful = False
             self.speaker.narration.cue = None
         elif event == "outcome" and self.speaker.narration:

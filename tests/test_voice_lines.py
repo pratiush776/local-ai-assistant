@@ -28,7 +28,7 @@ SOUNDS = 1.0  # how long every item sounds
 CALENDAR = ("find", "events")
 FIRST, SECOND = aloud.LINES["find events"]
 MOMENT, STILL_ON_IT = aloud.LINES[aloud.STILL]
-RECEIPT = "Reminder added: cat food, 5 p.m."
+RECEIPT = "Reminder added."
 
 
 class Stage:
@@ -433,6 +433,53 @@ def test_after_a_receipt_a_dropped_claim_needs_no_word(stage):
     assert said(heard) == [(0.2, RECEIPT)]
 
 
+CARD = {
+    "kind": "reminder",
+    "title": "Add this reminder?",
+    "rows": [
+        {"label": "Reminder", "value": "Call the clinic", "was": None},
+        {"label": "When", "value": "Thursday, December 17 at 10:00 AM", "was": None},
+        {"label": "Note", "value": "Ask for the blood test", "was": None},
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "card, heard",
+    [
+        (CARD, ["Call the clinic, Thursday, December 17 at 10:00 AM."]),
+        ({**CARD, "rows": CARD["rows"][:1]}, ["Call the clinic."]),
+        ({**CARD, "kind": "draft"}, []),  # an email is read on the screen
+        ({"title": CARD["title"]}, []),
+        (
+            {**CARD, "rows": [{"value": "a long note " * 9}, CARD["rows"][1]]},
+            ["Thursday, December 17 at 10:00 AM."],
+        ),
+    ],
+)
+def test_a_reminder_or_an_event_is_asked_about_with_what_it_is_and_when(card, heard):
+    assert aloud.question(card) == [*heard, CARD["title"]]
+
+
+def test_the_question_comes_after_what_it_is_about(stage):
+    heard = stage.play(message(2, "decision", CARD), done(2, stopped="needs_decision"))
+    words = [text for _, text in said(heard)]
+    assert words == aloud.question(CARD)
+
+
+@pytest.mark.parametrize(
+    "line, heard",
+    [
+        ('Added: "Pay rent", Sunday, December 6 at 3:00 PM.', "Added."),
+        ("Reminder added: cat food, 17:00.", "Reminder added."),
+        ("Marked 3 emails as read.", "Marked 3 emails as read."),
+        ("Moved to 9:30.", "Moved to 9:30."),
+    ],
+)
+def test_a_receipt_says_what_was_done_and_not_again_to_what(line, heard):
+    assert aloud.receipt(line) == heard
+
+
 def test_two_changes_in_a_row_are_each_confirmed_before_the_next_question(stage):
     heard = stage.play(
         step(0.1, "add_reminder"),
@@ -478,7 +525,7 @@ def test_a_look_up_after_a_yes_says_its_answer_not_its_receipt(stage):
         done(4),
         request="",
     )
-    assert said(silent)[-1] == (4, looked)  # nothing else was said of it
+    assert said(silent)[-1] == (4, "Searched.")  # nothing else was said of it
 
 
 # ---------- the table ----------
