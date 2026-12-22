@@ -70,12 +70,30 @@ def test_today_is_what_is_on_it_with_the_free_time_from_now_on():
         "Tuesday, December 22:\n"
         "Any time  Post the parcel (reminder)\n"
         "10:00 to 11:00 AM  Portfolio review with Priya (over)\n"
-        "1:00 PM  Call the bank (reminder)\n"
+        "1:00 PM  Call the bank (reminder) (next, in about an hour and a half)\n"
         "   note: Ask about the fee\n"
         "4:30 to 5:00 PM  Dentist, 12 King Street\n"
         "Free: now until 4:30 PM, after 5:00 PM."
     )
     assert result.outside_text is False
+
+
+def test_what_runs_now_and_what_comes_next_say_so_today_only():
+    event("1", "Breakfast", "08:00", "09:00")
+    event("2", "Workshop", "11:00", "12:15")
+    event("3", "Lunch with Sam", "12:15", "13:00")
+    event("4", "Dentist", "16:30", "17:00")
+    event("5", "Yoga", "11:45", "12:30", day="2026-12-23")
+
+    today = str(told()).splitlines()
+
+    assert today[1:5] == [
+        "8:00 to 9:00 AM  Breakfast (over)",
+        "11:00 AM to 12:15 PM  Workshop (now, until 12:15 PM)",
+        "12:15 to 1:00 PM  Lunch with Sam (next, in 45 minutes)",
+        "4:30 to 5:00 PM  Dentist",
+    ]
+    assert "Yoga\n" in str(told(date="2026-12-23"))
 
 
 def test_an_overdue_reminder_is_todays_and_no_other_days():
@@ -146,7 +164,7 @@ def test_an_invitations_words_are_others_text_named_and_quoted():
     result = told()
     assert result.outside_text is True
     assert (
-        "1:00 to 2:00 PM  Sync, invited by ann@x.org\n"
+        "1:00 to 2:00 PM  Sync, invited by ann@x.org (next, in about an hour and a half)\n"
         "   with: Ann, Ben\n"
         "   note:\n"
         "   > Bring the deck\n"
@@ -183,10 +201,12 @@ def test_the_plan_they_accepted_and_the_idea_for_now(monkeypatch):
 
     today, tomorrow = told(), told(date="2026-12-23")
 
-    block = (
-        "2:00 to 2:45 PM  Sketch the cover (their plan)\n   first step: Open the file"
+    block, step = (
+        "2:00 to 2:45 PM  Sketch the cover (their plan)",
+        "\n   first step: Open the file",
     )
-    assert block in str(today) and block in str(tomorrow)
+    assert f"{block} (next, in about 2 and a half hours){step}" in str(today)
+    assert f"{block}{step}" in str(tomorrow)
     assert "Free: now until 2:00 PM, after 2:45 PM." in str(today)
     suggested = (
         "Today suggests for now: A walk (20 minutes). Why: Three hours are free."

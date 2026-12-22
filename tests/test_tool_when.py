@@ -1,6 +1,6 @@
 """Days and times of day as the tools read and write them (`tools/when.py`)."""
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 import pytest
 
@@ -239,3 +239,23 @@ def test_a_24_hour_clock_writes_a_day_without_its_weekday_day_first(twenty_four_
     with clock.pinned("2026-12-04"):
         assert when.month_day(date(2026, 11, 18)) == "18 November"
         assert when.month_day(date(2025, 12, 10)) == "10 December 2025"
+
+
+@pytest.mark.parametrize(
+    "minutes, said",
+    [
+        (1, "in a minute"),
+        (24, "in 24 minutes"),
+        (52, "in 52 minutes"),
+        (53, "in about an hour"),
+        (75, "in about an hour and a quarter"),
+        (91, "in about an hour and a half"),
+        (118, "in about 2 hours"),
+        (150, "in about 2 and a half hours"),
+        (173, "in about 3 hours"),
+        (500, "in about 8 and a half hours"),
+    ],
+)
+def test_how_far_away_something_is_is_said_as_people_say_it(minutes, said):
+    now = datetime(2026, 12, 16, 8, 54)
+    assert when.from_now(now, now + timedelta(minutes=minutes)) == said

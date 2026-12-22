@@ -188,11 +188,28 @@ def _free(day: Day, busy: list[tuple[dt.datetime, dt.datetime]]) -> str:
     return f"Free: {', '.join(said)}." if said else "Free: nothing."
 
 
+def _now_and_next(entries: list[_Entry]) -> list[str]:
+    """The lines of today, where what runs now and what comes next say so, and how far
+    away the next is: the model is not left to work a time out."""
+    now, lines, told = _now(), [], False
+    for entry in entries:
+        mark = ""
+        if entry.busy and entry.busy[0] <= now < entry.busy[1]:
+            mark = f" (now, until {when.clock_time(entry.busy[1])})"
+        elif not told and entry.at > now:
+            mark, told = f" (next, {when.from_now(now, entry.at)})", True
+        first, *under = entry.text.split("\n", 1)
+        lines.append("\n".join([first + mark, *under]))
+    return lines
+
+
 def _one_day(day: Day) -> tuple[str, bool]:
     """The lines of one day, and whether they hold others' text."""
     entries = [*_events(day, day), *_reminders(day, day), *_today_plan(day)]
     entries.sort(key=lambda entry: entry.at)
-    lines = [f"{when.in_words(day)}:", *(entry.text for entry in entries)]
+    today = day == _now().date()
+    said = _now_and_next(entries) if today else [entry.text for entry in entries]
+    lines = [f"{when.in_words(day)}:", *said]
     if not entries:
         lines = [f"{when.in_words(day)}: nothing on it."]
     lines.append(_free(day, [entry.busy for entry in entries if entry.busy]))

@@ -67,6 +67,20 @@ def clock_span(start: time | datetime, end: time | datetime) -> str:
     return f"{first}–{last}"
 
 
+def from_now(now: datetime, at: datetime) -> str:
+    """How far away the later moment `at` is, as one says it: 'in 25 minutes', 'in
+    about an hour and a half', 'in about 4 hours'."""
+    minutes = round((at - now).total_seconds() / 60)
+    if minutes < 53:
+        return "in a minute" if minutes <= 1 else f"in {minutes} minutes"
+    step = 15 if minutes < 173 else 30
+    hours, rest = divmod(round(minutes / step) * step, 60)
+    part = {0: "", 15: " and a quarter", 30: " and a half", 45: " and three quarters"}
+    if hours == 1:
+        return f"in about an hour{part[rest]}"
+    return f"in about {hours}{part[rest]} hours"
+
+
 def _stored(at: str) -> str:
     """A time as stored ('HH:MM') as the clock writes it."""
     return clock_time(time.fromisoformat(at))
