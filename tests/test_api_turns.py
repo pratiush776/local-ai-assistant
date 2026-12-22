@@ -435,9 +435,10 @@ def test_a_read_ahead_with_limited_tools_leads_a_turn_with_the_same_limit(
     """A surface whose turns are limited to some tools reads ahead with the same
     limit: both send the menu of every turn, so what was read ahead serves the turn."""
     web = engine.Settings(tools=("list_events", "calculate", "list_reminders"))
-    model_server.script(reply("Hello."), reply("Ok", done_reason="length"), reply("4."))
-    if thread_id:
-        list(engine.run_turn(THREAD, "hi", surface="web", settings=web, db_path=db))
+    model_server.script(*[reply("Hello.")] * 3)
+    if thread_id:  # and another chat after it, so the model no longer holds this one
+        for chat, text in [(THREAD, "hi"), ("another", "hello")]:
+            list(engine.run_turn(chat, text, surface="web", settings=web, db_path=db))
 
     assert engine.read_ahead(thread_id, settings=web, db_path=db) is True
 

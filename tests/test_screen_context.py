@@ -291,7 +291,7 @@ def test_mail_rows_rendered_count_as_read_and_reminders_do_not(
     model_server.script(reply("Two emails."))
     turn(db, "anything new?", screen("mail", "mail", ("m1", "m2"), tab="all"))
     assert read_in(db) == ["find_emails"]
-    said = model_server.chats[0].json["messages"][1]["content"]
+    said = model_server.chats[0].json["messages"][2]["content"]
     assert "<untrusted_content" in said  # inside the fence, as find_emails' result
 
     other = db.parent / "other.db"
@@ -317,7 +317,7 @@ def test_a_picture_sent_to_the_model_counts_as_read(
         )
     )
 
-    assert model_server.chats[0].json["messages"][1]["images"] == ["QUJD"]
+    assert model_server.chats[0].json["messages"][2]["images"] == ["QUJD"]
     assert read_in(db) == [snapshot.PICTURE]
 
 

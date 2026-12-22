@@ -119,7 +119,7 @@ def settings_for(window: int) -> Settings:
 def make(entries, settings=ROOMY, **changes):
     """build() with this file's instructions and menu, and a time for every message."""
     given = {
-        "instructions": INSTRUCTIONS,
+        "instructions": (INSTRUCTIONS,),
         "tools": TOOLS,
         "times": {e.id: written_at(e.id) for e in entries if e.kind == "user"},
     }
@@ -1000,7 +1000,7 @@ DAY = 12
 
 def plan_room_for(entries, settings=PLANNING, *, running=False, **changes):
     given = {
-        "instructions": INSTRUCTIONS,
+        "instructions": (INSTRUCTIONS,),
         "tools": TOOLS,
         "times": {e.id: written_at(e.id) for e in entries if e.kind == "user"},
     }
@@ -1520,7 +1520,9 @@ def test_the_request_is_laid_out_from_most_stable_to_least():
     ]
     assert request.entry_ids == (None, 4, 5, 6)
     # nothing to say at all: no system message
-    assert make(thread.entries[3:], instructions=" ").messages[0]["role"] == "user"
+    assert (
+        make(thread.entries[3:], instructions=(" ", "")).messages[0]["role"] == "user"
+    )
     assert make([], tools=None).messages == [
         {"role": "system", "content": INSTRUCTIONS}
     ]
@@ -2037,7 +2039,7 @@ def test_does_not_fit_names_the_window_when_the_fixed_parts_alone_are_too_large(
     thread = MemoryThread()
     thread.user("t0", "hello")
 
-    result = make(thread.entries, settings_for(3_000), instructions="likes " * 2_000)
+    result = make(thread.entries, settings_for(3_000), instructions=("likes " * 2_000,))
 
     assert isinstance(result, DoesNotFit) and result.needs == "window"
     assert "too large for this window" in result.reason

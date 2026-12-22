@@ -3,14 +3,18 @@
 Every request the application makes to a model goes through this module — generation
 (streamed or not; with tools, a `format_schema`, thinking) and embeddings, and starting,
 stopping and putting away the model servers (`server.py`, which runs them; `wire.py`
-speaks their language). Nothing else under `src/assistant/` knows an address or a path
-of theirs (tests/test_gateway.py scans for that).
+speaks their language; `kept.py` knows what the chat's place has read). Nothing else
+under `src/assistant/` knows an address or a path of theirs (tests/test_gateway.py scans
+for that).
 
 Why one door:
 
 * There is one model and it holds two conversations at a time (`PLACES`): the chat, and
   whatever small job of Splash's own runs beside it. A job never pushes the chat out, so
   the chat goes on without being read again. A caller says which it is (`place`).
+* What every chat begins with is read once and kept in a file, which is loaded when the
+  chat's place holds something else (`kept.py`). `read` has the place read a request
+  ahead of the message that will need it.
 * A prompt larger than the window is refused by the server and the caller gets
   `ContextOverflow`; a reply that reaches the end of the window stops with `length`
   (recorded as `cut_off`). Nothing is trimmed without a word.
@@ -42,7 +46,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Generator, Iterator
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
@@ -53,6 +57,7 @@ import httpx
 from assistant import volatile
 from assistant.trace import lines
 
+from . import kept as files
 from . import server, wire
 from .wire import Chunk, ModelServerError
 
@@ -117,6 +122,10 @@ def model_files() -> list[Path]:
 def takes() -> tuple[str, ...]:
     """The kinds of attachment the model takes (``"image"``, ``"audio"``)."""
     return server.TAKES
+
+
+# What the chat's place holds, and the files of what every chat begins with.
+_chat_place = files.Place(PLACES.index("chat"))
 
 
 def server_url() -> str:
@@ -189,6 +198,11 @@ class CallRecord:
     stop_reason: str | None = None
     queue_ms: int = 0  # waiting for this process's lane gate
     load_ms: int | None = None  # starting the server, when it did not run
+    # Before the request was sent, in the chat's place (`kept.py`): how many of its
+    # messages were loaded from a file, and how long everything done there took, from
+    # the open connection to the sending of the request.
+    loaded_messages: int = 0
+    prepare_ms: int = 0
     read_ms: int | None = None  # server: reading the prompt (prompt-eval duration)
     write_ms: int | None = None  # server: writing the reply (eval duration)
     # Client clock, from the moment the request is sent: to the first chunk carrying
@@ -268,7 +282,7 @@ def _client(
     which: Callable[[], server.Server] = lambda: server.chat,
     given_up: Callable[[], bool] = lambda: False,
 ) -> httpx.Client:
-    """A client for ONE request to the server `which`, which is started when it does not
+    """A client for ONE call to the server `which`, which is started when it does not
     run (`server.NotRunning` when it can not, or once the caller has `given_up`). Each
     request opens its own connection, which costs nothing on this Mac and buys two
     things: opening it is the moment httpx tells us the socket (see _Call._on_trace),
@@ -281,6 +295,22 @@ def _client(
             _tls = httpx.create_ssl_context()  # nearly all a client costs: built once
         return httpx.Client(verify=_tls)
     return httpx.Client(transport=server.transport(which().address(given_up=given_up)))
+
+
+def _run() -> object:
+    """What tells this run of the chat's server from the one before and the one after
+    it: None when it does not run."""
+    if _transport is not None:
+        return _transport
+    if os.environ.get(SERVER_URL_ENV):
+        return server_url()
+    return server.chat.socket()
+
+
+def _folder() -> Path | None:
+    """Where the chat's server keeps files of what it has read; None when that is not
+    known, as with a server somebody else runs."""
+    return None if os.environ.get(SERVER_URL_ENV) else server.chat.reading
 
 
 _PURPOSE = re.compile(r"[a-z][a-z0-9_]*")
@@ -557,6 +587,10 @@ class _Call:
         body: dict,
         timeout: float,
         total_timeout: float | None,
+        place: Place = "side",
+        kept: Collection[int] = (),
+        thread_id: str | None = None,
+        only_reads: bool = False,
     ) -> None:
         self.id = uuid.uuid4().hex[:12]
         self.model = model
@@ -568,6 +602,10 @@ class _Call:
         self.headers = _labels(self.id, purpose, lane, turn_id)
         self.timeout = timeout
         self.total_timeout = total_timeout
+        self.place = place
+        self.kept = kept
+        self.thread_id = thread_id
+        self.only_reads = only_reads  # `read`: no reply is written
         self.cancelled = False
         self.preempted = False  # stopped for a foreground call (`preempt`)
         self.result: ChatResult | None = None
@@ -667,6 +705,88 @@ class _Call:
                     owned.close()
 
 
+class _Stopped(Exception):
+    """The call was stopped between two of its requests."""
+
+
+class _Line:
+    """The way to the server a call has (`kept.Line`): each request goes over the client
+    the call alone owns, on a connection of its own, so a stop reaches all of them."""
+
+    def __init__(self, call: _Call, client: httpx.Client) -> None:
+        self._call = call
+        self._client = client
+
+    @contextlib.contextmanager
+    def sent(self, path: str, body: dict) -> Generator[httpx.Response]:
+        """The answer to one request, once its status is there. Raises for any status
+        but 200, and `_Stopped` when the call was stopped before."""
+        if self._call.cancelled:
+            raise _Stopped
+        request = self._client.build_request(
+            "POST",
+            server_url() + path,
+            json=body,
+            headers={**self._call.headers, "Connection": "close"},
+            timeout=self._call.timeout,
+            extensions={"trace": self._call._on_trace},
+        )
+        response = self._client.send(request, stream=True)
+        try:
+            if not self._call._attach(response):
+                raise _Stopped
+            if response.status_code != 200:
+                raise _status_error(response, _said(response))
+            yield response
+        finally:
+            response.close()
+
+    def ask(self, path: str, body: dict) -> dict:
+        with self.sent(path, body) as response:
+            response.read()
+            return response.json()
+
+    def read(self, text: str, begun: Callable[[], None]) -> wire.End:
+        place = PLACES.index(self._call.place)
+        with self.sent(wire.READ, wire.reading(text, place)) as response:
+            begun()
+            return wire.read_to_end(response.iter_lines())
+
+
+def _bring(
+    call: _Call, client: httpx.Client, run: object, record: CallRecord
+) -> files.Brought:
+    """Bring the chat's place to where the call's request goes on (`kept.Place.bring`),
+    and say in the record what that took."""
+    began = time.perf_counter()
+    done = _chat_place.bring(
+        _Line(call, client),
+        run=run,
+        body=call.body,
+        kept=call.kept,
+        folder=_folder(),
+        made_of=server.chat.made_of() if call.kept else "",
+        stopped=lambda: call.cancelled,
+    )
+    record.loaded_messages = done.loaded
+    record.prepare_ms = _ms(time.perf_counter() - began)
+    return done
+
+
+def _read_on(
+    call: _Call, client: httpx.Client, run: object, done: files.Brought
+) -> wire.End:
+    """The rest of a `read`: the messages the place has not read yet. Its end counts
+    what was read for the call as a whole."""
+    reading = files.Reading.of(call.body)
+    if not _chat_place.holds(run, reading):
+        number = len(reading.messages)
+        line = _Line(call, client)
+        _chat_place.read_on(line, run, call.body, number, call.thread_id, done)
+    known = None if done.tokens is None else done.tokens - done.read
+    return wire.End("stop", done.tokens, known, 0, done.read_ms, 0)
+
+
 def _generate(call: _Call) -> Iterator[Chunk]:
     """The body of every generation call: wait for the lane gate, stream the reply, and
     — however it ends — close the connection, release the gate and leave a record. A
@@ -701,8 +821,19 @@ def _generate(call: _Call) -> Iterator[Chunk]:
         if entered and not call.cancelled:
             asked = time.perf_counter()
             client = call._open()
+            # the server's start, when it had to
+            record.load_ms = _ms(time.perf_counter() - asked)
+            run = _run()
+            in_chat = call.place == "chat"
+            if in_chat:
+                reading = files.Reading.of(call.body)
+                done = _bring(call, client, run, record)
+                if call.only_reads:
+                    final = _read_on(call, client, run, done)
+        if entered and not call.cancelled and final is None:
+            if in_chat:
+                _chat_place.sent(run, call.thread_id)
             sent = time.perf_counter()
-            record.load_ms = _ms(sent - asked)  # the server's start, when it had to
             request = client.build_request(
                 "POST",
                 server_url() + wire.CHAT,
@@ -722,11 +853,17 @@ def _generate(call: _Call) -> Iterator[Chunk]:
                         call.model, record.prompt_tokens, record.window
                     )
                 raise _status_error(response, said)
+            if in_chat:
+                _chat_place.begun(reading, call.thread_id)
             for piece in wire.read(lines):
+                wrote = isinstance(piece, wire.End) or (
+                    piece.content or piece.thinking or piece.calling
+                )
+                if wrote and in_chat:
+                    _chat_place.read()
                 if isinstance(piece, wire.End):
                     final = piece
                     break
-                wrote = piece.content or piece.thinking or piece.calling
                 if wrote and record.first_token_ms is None:
                     record.first_token_ms = _ms(time.perf_counter() - sent)
                 visible = strip.feed(piece.content) if piece.content else ""
@@ -856,6 +993,9 @@ def _start(
     format_schema: dict | None,
     timeout: float,
     total_timeout: float | None,
+    kept: Collection[int] = (),
+    thread_id: str | None = None,
+    only_reads: bool = False,
 ) -> ChatStream:
     body = wire.request(
         messages,
@@ -875,6 +1015,10 @@ def _start(
             body=body,
             timeout=timeout,
             total_timeout=total_timeout,
+            place=place,
+            kept=kept,
+            thread_id=thread_id,
+            only_reads=only_reads,
         )
     )
 
@@ -891,6 +1035,8 @@ def stream_chat(
     options: dict | None = None,
     format_schema: dict | None = None,
     timeout: float = 120.0,
+    kept: Collection[int] = (),
+    thread_id: str | None = None,
 ) -> ChatStream:
     """Start a streamed generation call; see `ChatStream`.
 
@@ -898,7 +1044,12 @@ def stream_chat(
     "summary", ...), and `place` which conversation it belongs to: "chat" only for the
     person's chat, so that no job of Splash's own pushes it out of the server's memory.
     `options` are sampling options only. `timeout` bounds the wait for the gate, and
-    then each silence — the wait for the next piece — rather than the whole reply."""
+    then each silence — the wait for the next piece — rather than the whole reply.
+
+    For the chat's place, `kept` names the beginnings of the request that are the same
+    in every chat, by their number of messages: they are loaded from a file when the
+    place holds something else, and put in one when there is none (`kept.py`).
+    `thread_id` is the chat the messages are of (`has_read`)."""
     return _start(
         messages,
         purpose=purpose,
@@ -911,7 +1062,105 @@ def stream_chat(
         format_schema=format_schema,
         timeout=timeout,
         total_timeout=None,
+        kept=kept,
+        thread_id=thread_id,
     )
+
+
+def read(
+    messages: list[dict],
+    tools: list[dict] | None,
+    *,
+    think: bool | str,
+    kept: Collection[int],
+    thread_id: str | None = None,
+    timeout: float = 120.0,
+) -> ChatStream:
+    """Have the chat's place read a request to the end of `messages`, ahead of the
+    message that will go on from there. Nothing is written: the stream has no `Chunk`,
+    and its record says what was read. On the background lane, so a person's call stops
+    it (`Preempted`), and what was read up to there still serves. `kept`, `thread_id`
+    and `timeout` as in `stream_chat`."""
+    return _start(
+        messages,
+        purpose="read_ahead",
+        place="chat",
+        lane="background",
+        turn_id=None,
+        tools=tools,
+        think=think,
+        options=None,
+        format_schema=None,
+        timeout=timeout,
+        total_timeout=None,
+        kept=kept,
+        thread_id=thread_id,
+        only_reads=True,
+    )
+
+
+def _reading(
+    messages: list[dict], tools: list[dict] | None, think: bool | str
+) -> files.Reading:
+    """What a request of these reads (a reading is of no place)."""
+    body = wire.request(
+        messages, tools=tools, think=think, options={}, schema=None, place=0
+    )
+    return files.Reading.of(body)
+
+
+def holds(
+    messages: list[dict],
+    tools: list[dict] | None,
+    *,
+    think: bool | str,
+    kept: Collection[int],
+) -> bool:
+    """Whether a `read` of these has nothing to do: the chat's place has read them all,
+    and when they are one of the beginnings `kept`, its file is there. A reply at the
+    end counts as read: the place wrote it."""
+    run, reading = _run(), _reading(messages, tools, think)
+    if _chat_place.holds(run, reading):
+        folder = _folder()
+        return (
+            folder is None
+            or len(messages) not in kept
+            or (folder / reading.file(server.chat.made_of())).is_file()
+        )
+    return messages[-1]["role"] == "assistant" and _chat_place.holds(
+        run, reading.first(len(messages) - 1)
+    )
+
+
+def has_read(thread_id: str) -> bool:
+    """Whether words of the chat `thread_id` may still be in the chat's place."""
+    return _chat_place.has_words_of(_run(), thread_id)
+
+
+def keep_only(
+    messages: list[dict],
+    tools: list[dict] | None,
+    *,
+    think: bool | str,
+    kept: Collection[int],
+) -> tuple[str, ...]:
+    """The files of what every chat begins with are those of the beginnings `kept` of
+    this request, and no other: the rest are deleted when this returns, and a reading
+    under way keeps none. Nothing is sent. Returns the names of those that are not there
+    yet."""
+    folder = _folder()
+    if folder is None:
+        return ()
+    whole, made_of = _reading(messages, tools, think), server.chat.made_of()
+    names = [whole.first(number).file(made_of) for number in kept]
+    return _chat_place.only(folder, names)
+
+
+def forget_files() -> None:
+    """Delete every file of what the model has read, and keep none that is being
+    written: what every chat begins with could not be worked out (`keep_only`)."""
+    if (folder := _folder()) is not None:
+        _chat_place.only(folder, ())
 
 
 def chat(

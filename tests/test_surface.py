@@ -1,5 +1,5 @@
 """What every surface shares (src/assistant/surface.py): the thinking setting, starting
-up, reading ahead, finishing a turn in the background, the paid-model command, and the
+up, finishing a turn in the background, the paid-model command, and the
 text of the decision card.
 
 Against the scripted model server and a scratch database; the paid model's client is
@@ -17,7 +17,7 @@ import pytest
 from fake_claude import Answer, FakeClaude
 
 from assistant import surface
-from assistant.agent import between_turns, engine
+from assistant.agent import between_turns, engine, reading
 from assistant.conversations import record
 from assistant.conversations import store as conversations
 from assistant.events import MODEL_BUSY_TAIL, Event
@@ -37,10 +37,6 @@ def eventually(check, what: str, seconds: float = 5) -> None:
             return
         time.sleep(0.01)
     raise AssertionError(f"{what} did not happen within {seconds} s")
-
-
-def read_aheads(model_server):
-    return [r for r in model_server.requests if r.purpose == "read_ahead"]
 
 
 def seed(db, thread_id, pairs):
@@ -64,7 +60,7 @@ def test_the_settings_carry_the_thinking_value_of_now(monkeypatch):
 # ---------- starting ----------
 
 
-def test_start_says_where_and_reads_ahead_at_every_start(model_server, db, caplog):
+def test_start_says_where_and_reads_the_chat_ahead(model_server, db, caplog):
     earlier = conversations.create_thread(db_path=db)
     seed(db, earlier, [("hello", "Hi.")])  # a new chat has one before it either way
     thread_id = conversations.create_thread(db_path=db)
@@ -73,30 +69,30 @@ def test_start_says_where_and_reads_ahead_at_every_start(model_server, db, caplo
     caplog.set_level(logging.INFO, logger="assistant.surface")
 
     surface.start(thread_id, db_path=db)
-    eventually(lambda: len(read_aheads(model_server)) == 2, "the start's two readings")
-    surface.start(thread_id, db_path=db)
-    eventually(lambda: len(read_aheads(model_server)) == 4, "the second start's two")
-
-    said = [r.getMessage() for r in caplog.records]
-    assert sum(s == f"conversations in {db}" for s in said) == 2
-    assert record.entries(thread_id, db_path=db) == before  # starting adds nothing
-    # each start read ahead twice, in this order, with the thinking of now: the part
-    # every request begins with (a new chat starts from there), then that thread
-    common, thread = read_aheads(model_server)[:2]
-    assert common.lane == thread.lane == "background"
-    assert common.json["think"] is thread.json["think"] is False
-    assert [m["role"] for m in common.json["messages"]] == ["system"]
-    assert "Tuesday at nine." in str(thread.json["messages"])
-    assert thread.json["messages"][0] == common.json["messages"][0]
-
-
-def test_start_with_no_thread_reads_only_the_common_part_ahead(model_server, db):
-    surface.start(db_path=db)
-    eventually(lambda: read_aheads(model_server), "the read-ahead")
+    eventually(lambda: model_server.reads, "the read-ahead")
     time.sleep(0.2)  # nothing else follows
 
-    [common] = read_aheads(model_server)
-    assert [m["role"] for m in common.json["messages"]] == ["system"]
+    said = [r.getMessage() for r in caplog.records]
+    assert f"conversations in {db}" in said
+    assert record.entries(thread_id, db_path=db) == before  # starting adds nothing
+    [ahead] = model_server.chats
+    assert (ahead.purpose, ahead.lane) == ("read_ahead", "background")
+    assert ahead.json["think"] is False  # the thinking of now
+    assert [m["role"] for m in ahead.json["messages"]] == [
+        *["system"] * 2,
+        "user",
+        "assistant",
+    ]
+    assert "Tuesday at nine." in str(ahead.json["messages"])
+
+
+def test_start_with_no_thread_reads_what_a_new_chat_begins_with(model_server, db):
+    surface.start(db_path=db)
+    eventually(lambda: model_server.reads, "the read-ahead")
+    time.sleep(0.2)  # nothing else follows
+
+    [new] = model_server.chats
+    assert [m["role"] for m in new.json["messages"]] == ["system"] * 2
 
 
 def test_start_returns_when_the_model_server_refuses_the_connection(db, monkeypatch):
@@ -119,17 +115,17 @@ def test_start_returns_when_the_model_server_refuses_the_connection(db, monkeypa
     assert outcome == [False]  # failed quietly, on its own thread
 
 
-def test_read_ahead_soon_reads_the_thread_ahead_with_the_thinking_of_now(
-    model_server, db, monkeypatch
-):
+def test_the_model_reads_ahead_with_the_thinking_of_now(model_server, db, monkeypatch):
     thread_id = conversations.create_thread(db_path=db)
     seed(db, thread_id, [("when is the dentist?", "Tuesday at nine.")])
+    surface.start(db_path=db)
+    eventually(lambda: model_server.reads, "the start's reading")
     monkeypatch.setattr(surface, "thinking", "high")
 
-    surface.read_ahead_soon(thread_id, db_path=db)
+    reading.ready(thread_id)
 
-    eventually(lambda: read_aheads(model_server), "the read-ahead")
-    [ahead] = read_aheads(model_server)
+    eventually(lambda: len(model_server.reads) == 2, "the read-ahead")
+    ahead = model_server.chats[-1]
     assert ahead.json["think"] == "high"
     assert "Tuesday at nine." in str(ahead.json["messages"])
 
@@ -144,7 +140,7 @@ def test_finish_in_background_reads_the_stream_to_its_end():
         yield Event("compaction", "summarised")
         ended.set()
 
-    surface.finish_in_background(stream())
+    surface.finish_in_background(stream(), "a-chat")
 
     assert ended.wait(5)
 
@@ -156,7 +152,7 @@ def test_finish_in_background_survives_a_stream_that_raises(caplog):
         yield Event("compaction", "summarised")
         raise RuntimeError("the summary broke")
 
-    surface.finish_in_background(stream())
+    surface.finish_in_background(stream(), "a-chat")
 
     eventually(
         lambda: any("after the answer" in r.getMessage() for r in caplog.records),

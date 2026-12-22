@@ -1,17 +1,21 @@
-"""What the model reads first: the one instruction text of every turn.
+"""What the model reads first: the two instruction texts of every turn.
 
-The text is the same for every message of a chat, and it holds no date, no tool name and
-nothing that depends on what the person wrote. The model server goes on from what it has
-already read, so a text that changed would be read again from there. When a message was written, and whether it was spoken, is said in front of the
-message itself (`assistant.context.builder`).
+They are the same for every message of a chat, and hold no date, no tool name and nothing
+that depends on what the person wrote. The model server goes on from what it has already
+read, so a text that changed would be read again from there. When a message was written,
+and whether it was spoken, is said in front of the message itself
+(`assistant.context.builder`).
 
-Two sections depend on facts, written by code. Where things are in the app (`PLACES`)
-names what this app has: whether their Gmail is connected, the pages of Settings, whether
-the chat is kept and whether reminders are shown as notifications. It changes when they
-connect Gmail or sign out, and is another in a private chat. The last section is what
-Splash knows about the person, from what they said yes to being kept
-(`assistant.owner`). It changes when they do, and in a private chat it says that nothing
-is known.
+The first text is the same in every chat of everyone who has the same Settings pages:
+who Splash is (`TEXT`) and where things are in the app (`PLACES`). What the model server
+read of it is kept in a file and serves them all (`assistant.models.kept`), so nothing
+that depends on the person or on the chat may be in it.
+
+The second holds what does. How things are now: whether the chat is kept, whether their
+Gmail is connected, whether reminders are shown as notifications. It changes when they
+connect Gmail or sign out, and is another in a private chat. Then what Splash knows about
+the person, from what they said yes to being kept (`assistant.owner`). It changes when
+they do, and in a private chat it says that nothing is known.
 """
 
 from pathlib import Path
@@ -57,11 +61,10 @@ Where things are in the app
 - Knowledge: Memories, People, Files (PDFs and texts they add), Spaces, and About me, which holds the notes about them. There they can correct or erase a memory or a note about them. What is saved about someone else, you change when they ask.
 - Settings: {settings}. You cannot change a setting yourself.
 - When they ask where something is, or for something only they can do, say the way in one sentence. If it is not listed here, say you don't think the app has it. Do not bring any of this up yourself.
-{chat}
-{gmail}- The calendar is Splash's own. Google Calendar and Apple Calendar are not connected to it.
-{alerts}
+- The calendar is Splash's own. Google Calendar and Apple Calendar are not connected to it.
 - You see only what is in Splash: not their other apps, not how long they look at a screen. You can read their files, not change them. You write emails, only they send them.
 - A web search sends its words to a search service on the internet. Leave out names and private details, unless those are what they asked you to look up."""
+NOW_HEADING = "How things are now"
 # The pages of Settings, as the page lists them (its own "About", the version, left out).
 # Voice and Pictures are named where the machine file has them (`_settings`), Connections
 # where there is an account to connect.
@@ -103,26 +106,23 @@ FACT_CHARS = 300  # the most of one fact the model is shown
 FACTS_CHARS = 2_400  # ...and of all of them: the oldest are left out first
 
 
-def instructions(db_path: Path, thread_id: str | None) -> str:
-    """The instruction text of the chat `thread_id` (None: of a chat still to begin),
-    for the person whose Splash keeps its record in `db_path`."""
-    known = f"{KNOWN_HEADING}\n{_known(db_path, thread_id)}"
-    return f"{TEXT}\n\n{_places()}\n\n{known}"
-
-
-def _places() -> str:
-    """Where things are in the app, as it is set up now: whether their mail is
-    connected, what Settings holds, what becomes of this chat, and whether a reminder
-    is shown as a notification."""
+def instructions(db_path: Path, thread_id: str | None) -> tuple[str, str]:
+    """The two instruction texts of the chat `thread_id` (None: of a chat still to
+    begin), for the person whose Splash keeps its record in `db_path`: what is the same
+    in every chat, and how things are now with what is known about them."""
     door = mail_copy.door()
     mark = None if door is None else door.sign_in()  # None: they are not signed in
     sample = mark == ""  # a mailbox that needs no sign-in
-    gmail = "" if sample else f"{NO_GMAIL if mark is None else GMAIL}\n"
-    return PLACES.format(
-        settings=_settings(sample=sample),
-        chat=CHAT if volatile.current.get() is None else PRIVATE_CHAT,
-        gmail=gmail,
-        alerts=ALERTS if reminder_alerts.enabled() else NO_ALERTS,
+    now = [
+        NOW_HEADING,
+        CHAT if volatile.current.get() is None else PRIVATE_CHAT,
+        *([] if sample else [NO_GMAIL if mark is None else GMAIL]),
+        ALERTS if reminder_alerts.enabled() else NO_ALERTS,
+    ]
+    known = [KNOWN_HEADING, _known(db_path, thread_id)]
+    return (
+        f"{TEXT}\n\n{PLACES.format(settings=_settings(sample=sample))}",
+        "\n".join([*now, "", *known]),
     )
 
 

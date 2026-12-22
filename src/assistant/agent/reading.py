@@ -1,0 +1,299 @@
+"""When the model reads ahead, while nobody waits.
+
+What a chat has read is in one place at the model server, and what every chat begins
+with is in files (`assistant.models.kept`). Here is decided when the place reads on, and
+when the files no longer hold what a new chat begins with. A surface says what happened:
+
+* `ready`: a chat was opened, or the app has started. Its next request is read, so its
+  next message waits only for itself. An opened chat waits `OPENED_SECONDS` for another
+  one first: clicking through chats reads nothing.
+* `refresh`: something was changed, so what every chat begins with may be another text.
+  The files that no longer fit are deleted before it returns: what the person erased must
+  not stay in one. If one is missing then, the chat served or opened last is read again,
+  or what a new chat begins with.
+* `turn_ended`: the same after a turn. The chat was served.
+* `gone`: a chat was deleted, or a private one has ended. If the place holds words of it,
+  it reads what a new chat begins with, and they leave the server's memory.
+
+One worker thread reads, and there is one wish, the newest: it stops the reading of an
+older one. A turn that begins drops it, since the turn reads the chat itself. Nothing is
+read while the models are put away. A private chat is read in its own context
+(`volatile.current`).
+
+One surface runs in a process: it calls `start` and `stop`. Before and after, every call
+here does nothing."""
+
+import contextvars
+import logging
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from assistant import volatile
+from assistant.agent import engine
+from assistant.conversations import store as conversations
+from assistant.models import gateway
+
+log = logging.getLogger(__name__)
+log.addFilter(volatile.public_record)
+
+OPENED_SECONDS = 1.0  # how long an opened chat waits for another one to be opened
+_LOOK_SECONDS = 0.1  # how often a wish that waits for a turn to end looks again
+# How often, and how many seconds apart, it is tried to get a deleted chat's words out.
+_LEAVE_TRIES, _LEAVE_SECONDS = 5, 1.0
+
+
+@dataclass(frozen=True)
+class _Chat:
+    """What is to be read: a chat, or with no `thread_id` what a new one begins with."""
+
+    thread_id: str | None
+    db_path: Path
+    context: contextvars.Context
+
+
+@dataclass(frozen=True)
+class _Wish:
+    chat: _Chat
+    due: float  # by the monotonic clock
+    since: int  # the count of parts of turns started when it was made
+
+
+class _Reader:
+    def __init__(
+        self,
+        settings: Callable[[], engine.Settings],
+        db_path: Path,
+        away: Callable[[], bool],
+    ) -> None:
+        self.settings = settings
+        self.away = away
+        self.new = _Chat(None, db_path, contextvars.copy_context())
+        self._refreshing = threading.Lock()
+        self._changed = threading.Condition()
+        # All under `_changed`.
+        self._closed = False
+        self._wish: _Wish | None = None
+        self._reading: _Chat | None = None  # what the worker reads now
+        self._stop: engine.Stop | None = None
+        self._last: _Chat | None = None  # the chat served or opened last
+        self._missing: tuple[str, ...] = ()  # the files last asked for (`refresh`)
+        self._leaving: dict[str, int] = {}  # chats whose words must go, and tries left
+        self._leave_at = 0.0
+        self._worker = threading.Thread(target=self._work, name="reading", daemon=True)
+        self._worker.start()
+
+    # ---------- what happened ----------
+
+    def ready(self, thread_id: str | None, opened: bool, db_path: Path | None) -> None:
+        chat = self.new
+        if thread_id is not None:
+            context = contextvars.copy_context()
+            chat = _Chat(thread_id, db_path or self.new.db_path, context)
+        with self._changed:
+            if thread_id is not None:
+                self._last = chat
+            due = time.monotonic()
+            if opened:
+                for same in (self._reading, self._wish and self._wish.chat):
+                    if same is not None and same.thread_id == thread_id:
+                        return  # it is being read, or about to be
+                due += OPENED_SECONDS
+            self._ask(chat, due)
+
+    def _ask(self, chat: _Chat, due: float) -> None:
+        self._wish = _Wish(chat, due, engine.parts_started())
+        if self._stop is not None:
+            self._stop.cancel()
+        self._changed.notify_all()
+
+    def refresh(self, *, read: bool) -> bool:
+        if volatile.current.get() is not None:
+            return False  # nothing of a private chat is in what every chat begins with
+        with self._refreshing:
+            try:
+                missing = engine.keep_only_the_top(
+                    settings=self.settings(), db_path=self.new.db_path
+                )
+            except Exception:
+                log.exception("what a new chat begins with could not be worked out")
+                gateway.forget_files()
+                return False
+        if missing and read:
+            with self._changed:
+                under_way = self._wish is not None or self._reading is not None
+                if missing != self._missing or not under_way:
+                    self._missing = missing
+                    self._ask(self._last or self.new, time.monotonic())
+        return bool(missing)
+
+    def served(self, thread_id: str, db_path: Path | None) -> None:
+        context = contextvars.copy_context()
+        with self._changed:
+            self._last = _Chat(thread_id, db_path or self.new.db_path, context)
+
+    def gone(self, thread_id: str) -> None:
+        with self._changed:
+            if self._last is not None and self._last.thread_id == thread_id:
+                self._last = None
+            if self._wish is not None and self._wish.chat.thread_id == thread_id:
+                self._wish = None
+            if self._reading is not None and self._reading.thread_id == thread_id:
+                self._stop.cancel()
+            self._leaving[thread_id] = _LEAVE_TRIES
+            self._leave_at = 0.0
+            self._changed.notify_all()
+
+    def close(self) -> None:
+        with self._changed:
+            self._closed = True
+            if self._stop is not None:
+                self._stop.cancel()
+            self._changed.notify_all()
+        self._worker.join(5)
+
+    # ---------- the worker ----------
+
+    def _work(self) -> None:
+        while (found := self._next()) is not None:
+            wish, stop, leaving = found
+            read = self._read(wish, stop)
+            with self._changed:
+                self._reading = self._stop = None
+                if read or stop.cancelled:
+                    continue
+                if leaving:
+                    self._leaving = {
+                        chat: tries - 1
+                        for chat, tries in self._leaving.items()
+                        if tries > 1
+                    }
+                    self._leave_at = time.monotonic() + _LEAVE_SECONDS
+                elif self._wish is None and gateway.wanted():
+                    self._wish = wish  # a person's call has the model: after it
+
+    def _next(self) -> tuple[_Wish, engine.Stop, bool] | None:
+        """What to read next, once it is due and nobody needs the model, and whether it
+        is read for a chat that is gone. None once closed."""
+        with self._changed:
+            while not self._closed:
+                wish, leaving = self._wish, False
+                if wish is None:
+                    wish, leaving = self._leave(), True
+                if wish is None:
+                    self._changed.wait()
+                    continue
+                left = wish.due - time.monotonic()
+                if left > 0:
+                    self._changed.wait(left)
+                elif self.away() or wish.since != engine.parts_started():
+                    self._wish = None
+                    if leaving:
+                        self._changed.wait(_LOOK_SECONDS)
+                elif engine.busy() or gateway.wanted():
+                    self._changed.wait(_LOOK_SECONDS)
+                else:
+                    self._wish = None
+                    self._reading, self._stop = wish.chat, engine.Stop()
+                    return wish, self._stop, leaving
+        return None
+
+    def _leave(self) -> _Wish | None:
+        """What a new chat begins with, while words of a chat that is gone are still in
+        the place."""
+        self._leaving = {
+            chat: tries
+            for chat, tries in self._leaving.items()
+            if gateway.has_read(chat)
+        }
+        if not self._leaving:
+            return None
+        return _Wish(self.new, self._leave_at, engine.parts_started())
+
+    def _read(self, wish: _Wish, stop: engine.Stop) -> bool:
+        """Read it; whether the place has read it to the end. A failure is logged."""
+        chat = wish.chat
+
+        def read() -> bool:
+            if chat.thread_id is not None:
+                thread = conversations.get_thread(chat.thread_id, db_path=chat.db_path)
+                # The first conversation is added to by its own turns alone.
+                if thread is None or thread.status == "deleted" or thread.meeting:
+                    return True
+            return engine.read_ahead(
+                chat.thread_id,
+                settings=self.settings(),
+                db_path=chat.db_path,
+                since=wish.since,
+                stop=stop,
+            )
+
+        def logged() -> bool:
+            try:
+                return read()
+            except Exception:
+                log.exception("reading ahead failed")
+                return False
+
+        return chat.context.run(logged)
+
+
+_reader: _Reader | None = None
+
+
+def start(
+    *,
+    settings: Callable[[], engine.Settings],
+    db_path: Path,
+    away: Callable[[], bool] = gateway.away,
+) -> None:
+    """From now on the model reads ahead, with the settings `settings()` gives at that
+    moment (those the next turn will have), for the person whose Splash keeps its record
+    in `db_path`. Not while `away()`: the models are put away, or about to be."""
+    global _reader
+    stop()
+    _reader = _Reader(settings, db_path, away)
+
+
+def stop() -> None:
+    """Read nothing more, and stop what is being read."""
+    global _reader
+    reader, _reader = _reader, None
+    if reader is not None:
+        reader.close()
+
+
+def ready(
+    thread_id: str | None = None, *, opened: bool = False, db_path: Path | None = None
+) -> None:
+    """Have the model read the next request of the chat `thread_id` (None: what a new
+    chat begins with), unless it has. `opened`: a person opened it, and may open another
+    in a moment. `db_path` is a private chat's own record."""
+    if (reader := _reader) is not None:
+        reader.ready(thread_id, opened, db_path)
+
+
+def refresh() -> None:
+    """What every chat begins with may have changed: delete the files that no longer fit
+    before this returns, and have the model read again what is missing."""
+    if (reader := _reader) is not None:
+        reader.refresh(read=True)
+
+
+def turn_ended(thread_id: str, *, db_path: Path | None = None) -> bool:
+    """A turn of the chat `thread_id` ended: as `refresh`, but the caller asks for the
+    reading (`ready`) when the work after the turn is done too. Whether it has to. For
+    a private chat nothing is refreshed."""
+    if (reader := _reader) is None:
+        return False
+    reader.served(thread_id, db_path)
+    return reader.refresh(read=False)
+
+
+def gone(thread_id: str) -> None:
+    """The chat `thread_id` was deleted, or was private and has ended: nothing of it is
+    read any more, and its words leave the server's memory."""
+    if (reader := _reader) is not None:
+        reader.gone(thread_id)

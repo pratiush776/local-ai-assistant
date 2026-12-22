@@ -65,7 +65,7 @@ from fake_model_server import FakeModelServer
 from assistant import clock, ingest, mcp, storage
 from assistant.ingest import blobs
 from assistant.mcp import demo
-from assistant.models import gateway, server
+from assistant.models import gateway, kept, server
 from assistant.retrieval import sqlite as retrieval_sqlite
 from assistant.trace import recorder
 
@@ -299,9 +299,20 @@ def _empty_mail_copy(monkeypatch):
 @pytest.fixture(autouse=True)
 def _fresh_gateway(monkeypatch):
     """Every test starts with the gateway's process-wide state as a new process has it:
-    no call holding the gate, the models not put away."""
+    no call holding the gate, the models not put away, nothing known of what the chat's
+    place has read."""
     monkeypatch.setattr(gateway, "_gate", gateway._Gate())
     monkeypatch.setattr(gateway, "_away", False)
+    monkeypatch.setattr(gateway, "_chat_place", kept.Place())
+
+
+@pytest.fixture(autouse=True)
+def _nothing_reads_on():
+    """No test leaves the worker that reads ahead running (`agent.reading`)."""
+    yield
+    from assistant.agent import reading
+
+    reading.stop()
 
 
 @pytest.fixture
@@ -310,6 +321,18 @@ def model_server():
     server = FakeModelServer()
     gateway.use_transport(httpx.MockTransport(server.handle))
     yield server
+    gateway.use_transport(_OFFLINE)
+
+
+@pytest.fixture
+def keeping(tmp_path, monkeypatch):
+    """A scripted model server that keeps what its places have read in files, as
+    Splash's own does: its `folder` is this test's."""
+    fake = FakeModelServer(tmp_path / "reading")
+    fake.folder.mkdir()
+    monkeypatch.setattr(server.chat, "reading", fake.folder)
+    gateway.use_transport(httpx.MockTransport(fake.handle))
+    yield fake
     gateway.use_transport(_OFFLINE)
 
 

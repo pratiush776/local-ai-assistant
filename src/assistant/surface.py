@@ -3,12 +3,13 @@
 The turn loop (`agent/engine.py`) answers every message, and holds the conversation in
 the thread record. Around it: the loop's thinking setting for this process (`thinking`,
 `settings`), what a surface does when it starts (`start`: the door to the outside
-servers, then the start-up reading), reading ahead while nobody
-waits (`read_ahead_soon`), letting the loop finish its work after the answer without
-anybody waiting on it (`finish_in_background`), reading a turn's events so that Ctrl-C
-never lands inside the loop (`follow`), the text of the decision card a surface shows
-when a turn waits for approval (`format_approval`), and the paid-model command, which
-asks Claude directly and records the exchange in the thread (`ask_paid_model`).
+servers, then the start-up reading; from then on the model reads ahead when
+`agent/reading.py` is told what happened), letting the loop finish its work after the
+answer without anybody waiting on it (`finish_in_background`), reading a turn's events
+so that Ctrl-C never lands inside the loop (`follow`), the text of the decision card a
+surface shows when a turn waits for approval (`format_approval`), and the paid-model
+command, which asks Claude directly and records the exchange in the thread
+(`ask_paid_model`).
 """
 
 import contextlib
@@ -24,7 +25,7 @@ import anthropic
 import httpx
 
 from . import mcp
-from .agent import engine
+from .agent import engine, reading
 from .events import MODEL_BUSY_TAIL, Event
 from .models import claude
 from .storage import APP_DB_PATH
@@ -60,65 +61,37 @@ def _in_background(target: Callable, *args) -> None:
 def start(thread_id: str | None = None, *, db_path: Path = APP_DB_PATH) -> None:
     """Called once when a surface starts. Says where the conversations live, starts
     the door to the outside servers (`mcp.start`; each problem of its settings is
-    logged), and then has the model read the part every request begins with and then
-    `thread_id`'s next request (`_read_ahead_at_start`) while the surface comes up: the
-    door comes first, so the menu read ahead holds its tools. It never raises: the
-    door returns at once and reports what is wrong, and the reading runs on its own
-    thread and fails quietly."""
+    logged), and then has the model read `thread_id`'s next request, or what a new chat
+    begins with (`reading.ready`), while the surface comes up: the door comes first, so
+    the menu read ahead holds its tools. It never raises: the door returns at once and
+    reports what is wrong, and the reading runs on its own thread and fails quietly."""
     log.info("conversations in %s", db_path)
     try:
         for problem in mcp.start():
             log.warning("%s", problem)
     except Exception:
         log.exception("the door to the outside servers could not start")
-    _in_background(_read_ahead_at_start, thread_id, settings(), db_path)
+    reading.start(settings=settings, db_path=db_path)
+    reading.ready(thread_id)
 
 
-def _read_ahead(thread_id: str | None, chosen: engine.Settings, db_path: Path) -> None:
-    try:
-        engine.read_ahead(thread_id, settings=chosen, db_path=db_path)
-    except Exception:
-        log.exception("reading ahead failed")
-
-
-def _read_ahead_at_start(
-    thread_id: str | None, chosen: engine.Settings, db_path: Path
-) -> None:
-    """Start-up reading, one after the other: first the part every request begins with
-    (the instruction text and the tool menu), then `thread_id`'s next request. Both are
-    needed. The model server can take a request up again only from a point where an
-    earlier one ended; a new chat's first request ends right after the common part,
-    long before the point a long conversation's read-ahead leaves behind, so without
-    the first read a new chat would read everything from the top (measured: 6.8 s
-    against about 1 s)."""
-    _read_ahead(None, chosen, db_path)
-    if thread_id is not None:
-        _read_ahead(thread_id, chosen, db_path)
-
-
-def read_ahead_soon(
-    thread_id: str | None = None, *, db_path: Path = APP_DB_PATH
-) -> None:
-    """Have the model read `thread_id`'s next request now, on a thread of its own, with
-    the thinking setting of now (the one the next turn will use: a read-ahead with
-    another one is wasted). For the moments a surface knows what comes next: a thread
-    resumed, or a setting changed that makes the model read the whole request again."""
-    _in_background(_read_ahead, thread_id, settings(), db_path)
-
-
-def _drain(stream: Iterator[Event]) -> None:
+def _drain(stream: Iterator[Event], thread_id: str) -> None:
     try:
         for _ in stream:
             pass
     except Exception:
         log.exception("the loop failed after the answer")
+    if reading.turn_ended(thread_id):
+        reading.ready(thread_id)
 
 
-def finish_in_background(stream: Iterator[Event]) -> None:
+def finish_in_background(stream: Iterator[Event], thread_id: str) -> None:
     """Read the rest of a loop's event stream to its end on a thread of its own (the
-    summary of the oldest turns, reading ahead). A surface calls it at ``done``: it
-    never waits on what the loop does after the answer. A failure is logged."""
-    _in_background(_drain, stream)
+    summary of the oldest turns, reading ahead), then what the turn changed for every
+    chat (`reading.turn_ended`). A surface calls it at ``done`` of a turn in the chat
+    `thread_id`: it never waits on what the loop does after the answer. A failure is
+    logged."""
+    _in_background(_drain, stream, thread_id)
 
 
 _END = object()
@@ -143,7 +116,7 @@ def follow(stream: Iterator[Event], thread_id: str) -> Iterator[Event]:
             for event in stream:
                 events.put(event)
                 if event.kind == "done":
-                    finish_in_background(stream)
+                    finish_in_background(stream, thread_id)
                     break
         except Exception as exc:  # noqa: BLE001 — raised again by the reader below
             events.put(exc)

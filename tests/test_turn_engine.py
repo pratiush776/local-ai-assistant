@@ -39,7 +39,7 @@ from assistant.context import builder
 from assistant.conversations import record
 from assistant.knowledge import evidence as knowledge_evidence
 from assistant.knowledge.evidence import Evidence
-from assistant.models import gateway, local
+from assistant.models import gateway, local, wire
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 from assistant.trace import recorder
@@ -163,6 +163,13 @@ def messages(seen):
     return untimed(seen.json["messages"])
 
 
+def instructed(db, thread=THREAD):
+    """The messages every request of the chat begins with: a text each."""
+    return [
+        {"role": "system", "content": text} for text in top.instructions(db, thread)
+    ]
+
+
 def tool_messages(seen):
     return [m for m in messages(seen) if m["role"] == "tool"]
 
@@ -218,19 +225,16 @@ def test_a_turn_with_one_tool_records_and_emits_it_in_order(model_server, db, ra
     first, second = [e for e in entries(db) if e.kind == "assistant"]
     assert (first.payload["tokens_read"], first.payload["tokens_written"]) == (1200, 18)
     assert second.payload["stop_reason"] == "stop"
-    # on the wire: the one instruction text, the whole menu
+    # on the wire: the instruction texts, the whole menu
     for sent in model_server.chats:
         assert (sent.purpose, sent.lane) == ("agent_step", "foreground")
         assert sent.turn == first.turn_id
         assert sent.json["tools"] == registry.menu()
         assert sent.json["think"] is False
-        assert messages(sent)[0] == {
-            "role": "system",
-            "content": top.instructions(db, THREAD),
-        }
+        assert messages(sent)[:2] == instructed(db)
     stored = results(db)[0]
     opening, closing = stored["fence"]  # a stranger's text, fenced when recorded
-    assert messages(model_server.chats[1])[1:] == [
+    assert messages(model_server.chats[1])[2:] == [
         {"role": "user", "content": "what is my copay?"},
         {
             "role": "assistant",
@@ -2175,8 +2179,8 @@ def test_a_long_conversation_is_summarised_after_a_turn_and_keeps_what_the_user_
     model_server.script(reply("4471."))
     turn(db, "what is my gate code?", context=context)
     answering = [s for s in model_server.chats if s.purpose == "agent_step"]
-    top_text, first = messages(answering[-1])[:2]
-    assert top_text["content"] == top.instructions(db, THREAD)
+    *instructions, first = messages(answering[-1])[:3]
+    assert instructions == instructed(db)
     assert first["role"] == "user"
     assert first["content"].startswith(builder.SUMMARY_HEADING)
     assert "my gate code is 4471" in first["content"]
@@ -2261,7 +2265,7 @@ def test_a_request_that_needs_a_summary_gets_one_before_the_call(model_server, d
     assert answer.purpose == "agent_step"
     assert kinds(events).index("compaction") < kinds(events).index("done")
     assert done(events).text == "Short answer."
-    assert messages(answer)[1]["content"].startswith(builder.SUMMARY_HEADING)
+    assert messages(answer)[2]["content"].startswith(builder.SUMMARY_HEADING)
 
 
 # ---------- W3b-3: the loop survives its surfaces ----------
@@ -2389,7 +2393,7 @@ def test_h1_cancel_then_run_turn_interrupts_and_the_turns_stay_in_order(
         ("assistant", []),
         ("note", "cleared"),
     ]
-    assert messages(model_server.chats[1])[1:] == [
+    assert messages(model_server.chats[1])[2:] == [
         {"role": "user", "content": "what's the weather today?"},
         {"role": "assistant", "content": "Rain until noon, "},
         {"role": "user", "content": "actually, tomorrow?"},
@@ -2570,7 +2574,7 @@ def test_h3_a_turn_dropped_mid_answer_keeps_what_reached_the_user(
     after = turn(db, "thanks", turn_seconds=0.5)  # the thread is free at once
 
     assert done(after).text == "You're welcome."
-    assert messages(model_server.chats[1])[1:] == [
+    assert messages(model_server.chats[1])[2:] == [
         {"role": "user", "content": "what's the forecast?"},
         {"role": "assistant", "content": "The forecast is rain "},
         {"role": "user", "content": "thanks"},
@@ -2692,20 +2696,13 @@ def summary_due(db):
     return summary_settings(db)
 
 
-READ_AHEAD_REPLY = reply("Ok", done_reason="length", output_tokens=1)
-
-
 def by_purpose(answers, summaries, seen_at=None):
-    """A script entry that answers by the call's purpose, from two queues. The
-    read-ahead that follows a summary (W3c-E) is answered with its one token and
-    takes nothing from either queue."""
+    """A script entry that answers by the call's purpose, from two queues."""
     answers, summaries = deque(answers), deque(summaries)
 
     def respond(seen):
         if seen_at is not None:
             seen_at.append((seen.purpose, time.monotonic()))
-        if seen.purpose == "read_ahead":
-            return READ_AHEAD_REPLY
         return (summaries if seen.purpose == "summary" else answers).popleft()
 
     return respond
@@ -3709,7 +3706,7 @@ def test_e4_the_next_request_shows_it_as_plain_messages_note_or_not(
     with_note, without = sent
     assert messages(with_note) == messages(without)
     assert with_note.json["tools"] == without.json["tools"] == registry.menu()
-    assert messages(with_note)[1:] == [
+    assert messages(with_note)[2:] == [
         {"role": "user", "content": "what is a haiku?"},
         {"role": "assistant", "content": "Three lines: 5, 7, 5."},
         {"role": "user", "content": "write me one"},
@@ -3794,51 +3791,47 @@ def read_aheads(model_server):
 
 
 def assert_is_a_read_ahead(sent, think=False):
-    """The call: background lane, one token, an answering call's sampling and
-    thinking setting otherwise (`think`: what the settings in use send), and no turn."""
+    """The call: background lane, nothing written, an answering call's thinking setting
+    (`think`: what the settings in use send), and no turn."""
     assert (sent.purpose, sent.lane, sent.turn) == ("read_ahead", "background", None)
     assert sent.json["think"] == think and type(sent.json["think"]) is type(think)
-    options = sent.json["options"]
-    assert options["num_predict"] == 1
-    assert local.sampling().items() <= options.items()
+    assert sent.path == wire.READ and sent.json["options"] == {"num_predict": 0}
 
 
 def assert_read_ahead_leads(ahead, answering):
-    """What must hold for the read-ahead to be worth anything: the same system message
+    """What must hold for the read-ahead to be worth anything: the same instructions
     and menu (and thinking setting: the model's prompt begins with it), in the chat's
     own place on the server, and the answering request's messages begin with the
     read-ahead's, unchanged."""
     assert answering.purpose == "agent_step"
     assert ahead.json["think"] == answering.json["think"]
     read, answer = messages(ahead), messages(answering)
-    assert read[0]["role"] == "system" and read[0] == answer[0]
+    assert [m["role"] for m in read[:2]] == ["system"] * 2
     assert ahead.json["tools"] == answering.json["tools"] == registry.menu()
     assert ahead.body["id_slot"] == answering.body["id_slot"]
     assert len(answer) > len(read) and answer[: len(read)] == read
 
 
 def test_e5_reading_ahead_for_no_thread_leads_a_first_turn(model_server, db, ran):
-    model_server.script(READ_AHEAD_REPLY, reply("Hello!"))
+    model_server.script(reply("Hello!"))
 
     assert engine.read_ahead(db_path=db) is True
 
     [ahead] = model_server.chats
     assert_is_a_read_ahead(ahead)
-    assert messages(ahead) == [
-        {"role": "system", "content": top.instructions(db, THREAD)}
-    ]
+    assert messages(ahead) == instructed(db)
     assert entries(db) == []  # nothing recorded
     turn(db, "hello")
     answering = model_server.chats[-1]
     assert_read_ahead_leads(ahead, answering)
-    assert messages(answering)[1:] == [{"role": "user", "content": "hello"}]
+    assert messages(answering)[2:] == [{"role": "user", "content": "hello"}]
 
 
 def test_a_read_ahead_leads_the_first_conversation_as_any_other(model_server, db):
     from assistant.conversations import store
 
     settings = engine.Settings(personal=True)
-    model_server.script(READ_AHEAD_REPLY, reply("What do you grow?"))
+    model_server.script(reply("What do you grow?"))
     assert engine.read_ahead(settings=settings, db_path=db)
     first = store.create_thread(meeting=True, db_path=db)
     list(
@@ -3864,7 +3857,11 @@ def test_e5_reading_ahead_for_a_thread_leads_its_next_turn(model_server, db, ran
     for text in ("when are the ferries?", "and 2+2?", "thanks"):
         turn(db, text)
     before = entries(db)
-    model_server.script(READ_AHEAD_REPLY, reply("Bye!"))
+    assert engine.read_ahead(THREAD, db_path=db) is True
+    assert read_aheads(model_server) == []  # the model holds the chat as it is
+    model_server.script(reply("Hi."), reply("Bye!"))
+    other = {"surface": "gui", "settings": engine.Settings(), "db_path": db}
+    list(engine.run_turn("thread-2", "hello", **other))
 
     assert engine.read_ahead(THREAD, db_path=db) is True
 
@@ -3888,7 +3885,7 @@ def test_e5_reading_ahead_for_a_thread_leads_its_next_turn(model_server, db, ran
 def test_e5_a_failing_read_ahead_returns_false(model_server, db, failure):
     seed(db, [("hello", "Hi!")])
     before = entries(db)
-    model_server.script(failure)
+    model_server.script_reading(failure)
 
     assert engine.read_ahead(THREAD, db_path=db) is False
 
@@ -3902,7 +3899,7 @@ def test_e5_a_read_ahead_that_gave_the_model_to_a_person_returns_false(
     seed(db, [("hello", "Hi!")])
     before = entries(db)
     silent = Stalled()  # the model is reading the request
-    model_server.script(silent)
+    model_server.script_reading(silent)
     box: dict = {}
 
     def ahead():
@@ -3986,7 +3983,8 @@ def test_e5_a_new_turn_stops_a_read_ahead_that_is_still_reading(
         seen_at.append(time.monotonic())
         return reply("Sure.")
 
-    model_server.script(stalled, answer)
+    model_server.script_reading(stalled)
+    model_server.script(answer)
     reading = read_ahead_in_background(THREAD, db)
     wait_for(stalled.stalled, "the read-ahead call")
 
@@ -4002,7 +4000,7 @@ def test_e5_a_new_turn_stops_a_read_ahead_that_is_still_reading(
 def test_e5_cancel_stops_the_threads_read_ahead(model_server, db):
     seed(db, [("hello", "Hi!")])
     stalled = Stalled()
-    model_server.script(stalled)
+    model_server.script_reading(stalled)
     reading = read_ahead_in_background(THREAD, db)
     wait_for(stalled.stalled, "the read-ahead call")
 
@@ -4044,7 +4042,7 @@ def test_e5_one_read_ahead_follows_a_summary_and_carries_it(model_server, db, ra
     [ahead] = read_aheads(model_server)
     assert_is_a_read_ahead(ahead)
     latest = summary_notes(db)[-1]["text"]
-    first = messages(ahead)[1]["content"]
+    first = messages(ahead)[2]["content"]
     assert first.startswith(builder.SUMMARY_HEADING) and latest in first
     turn(db, "second", context=context)
     assert_read_ahead_leads(ahead, model_server.chats[-1])
@@ -4110,7 +4108,7 @@ def test_e5_a_read_ahead_thinks_as_the_turns_that_follow_it(
     # This model's prompt begins with the thinking instruction, before the menu and
     # the instruction text. A read-ahead sent with another setting than the turn's
     # would share nothing with the turn's request: it has to be sent with the same.
-    model_server.script(READ_AHEAD_REPLY, reply("Hello!"))
+    model_server.script(reply("Hello!"))
     settings = engine.Settings(thinking=thinking)
 
     assert engine.read_ahead(settings=settings, db_path=db) is True
@@ -4192,8 +4190,8 @@ def test_e2_the_turn_after_a_half_shown_failure_reads_what_was_shown(
     turn(db, "try again")
 
     sent = messages(model_server.chats[-1])
-    assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
-    assert sent[2]["content"].startswith("Half of the ans")
+    assert [m["role"] for m in sent] == ["system"] * 2 + ["user", "assistant", "user"]
+    assert sent[3]["content"].startswith("Half of the ans")
 
 
 def test_e2_history_shows_a_stopped_reply_only_as_far_as_it_reached_the_user(db):
@@ -4334,7 +4332,7 @@ def test_e5_reading_ahead_for_a_long_thread_writes_its_summary_first(
         for e in written
     )
     ahead = sent[-1]
-    assert summary_notes(db)[-1]["text"] in messages(ahead)[1]["content"]
+    assert summary_notes(db)[-1]["text"] in messages(ahead)[2]["content"]
     # the next message finds the work done: one answering call, read ahead exactly
     events = turn(db, "hello again", context=context)
     after = model_server.chats[len(sent) :]
@@ -4373,7 +4371,6 @@ def test_e5_a_new_turn_stops_the_summary_a_read_ahead_is_writing(model_server, d
 
 def test_e5_reading_ahead_for_no_thread_writes_no_summary(model_server, db, ran):
     summary_due(db)  # another thread's summary is nobody's business here
-    model_server.script(READ_AHEAD_REPLY)
 
     assert engine.read_ahead(db_path=db) is True
 
@@ -4572,7 +4569,7 @@ def test_the_callers_first_step_is_recorded_and_run_before_the_first_model_call(
     assert done(events).data["steps"] == 2  # the step counts as one
     # the one model call reads the calls and their results
     [sent] = model_server.chats
-    assert messages(sent)[1:3] == [
+    assert messages(sent)[2:4] == [
         {"role": "user", "content": "brief me"},
         {
             "role": "assistant",
@@ -5338,7 +5335,7 @@ def test_the_sources_kept_change_nothing_the_model_reads(model_server, db, ran):
     def sent(these):
         built = builder.build(
             these,
-            instructions=top.TEXT,
+            instructions=(top.TEXT,),
             tools=registry.menu(),
             settings=settings,
         )
@@ -5362,7 +5359,7 @@ def test_the_sources_kept_change_nothing_the_model_reads(model_server, db, ran):
         plan = builder.plan_room(
             [*these, whole],
             running=False,
-            instructions=top.TEXT,
+            instructions=(top.TEXT,),
             tools=registry.menu(),
             settings=small,
         )

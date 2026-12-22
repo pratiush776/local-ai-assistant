@@ -700,18 +700,14 @@ def test_a_turn_stops_the_read_ahead_of_a_shortened_chat(mail, chat):
     chat.ask("thanks", reply("Sure. " * 60), screen=None)
     little_room(chat, 600)
     silent = Stalled()
-
-    def respond(seen):
-        return silent if seen.purpose == "read_ahead" else reply("First. " * 40)
-
-    chat.respond = respond
-    chat.script()
+    chat.server.script_reading(silent)
+    chat.script(reply("First. " * 40))
     first = Background(lambda: chat.turn("one", screen=None))
     wait_for(silent.stalled, "the read-ahead")
     assert len(chat.notes(builder.SHORTENED)) == 1
 
     chat.settings = engine.Settings()
-    chat.ask("two", screen=None)
+    chat.ask("two", reply("Second."), screen=None)
 
     first.join()
     assert silent.closed.is_set() and chat.events[-1].kind == "done"

@@ -139,7 +139,7 @@ def decide(
                 return {"busy": True}
             if event.kind == "tool_result":
                 # the decided request is the first one resolved
-                surface.finish_in_background(stream)
+                surface.finish_in_background(stream, thread_id)
                 handed_on = True
                 result = next(
                     e.payload

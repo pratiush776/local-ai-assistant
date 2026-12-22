@@ -4,8 +4,8 @@ itself.
 `create_app` makes the app; `python -m assistant.api` serves it. At start-up it starts
 the model, which the status call follows (`ModelStatus`), starts the door to the outside
 servers (mail is read through it), brings the copy of the mail up to date
-in the background (`_sync_mail`), has the model read ahead the part every request
-begins with, and starts the two sweeps that save chats to memory: idle chats are
+in the background (`_sync_mail`), has the model read what every chat begins with
+(`agent.reading`), and starts the two sweeps that save chats to memory: idle chats are
 retired, retired chats are harvested (`_sweeps`). The same scheduler checks for
 timed reminders independently of open browser windows. At shutdown it stops the
 sweeps and the turns still running, so each turn is recorded as stopped. Scheduled
@@ -115,11 +115,20 @@ from pydantic import BaseModel, ConfigDict, StrictBool, StrictFloat
 from starlette.datastructures import FormData, Headers, UploadFile
 from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from assistant import app_view, apps, clock, ingest, knowledge_view, mail_copy, mcp
+from assistant import (
+    app_view,
+    apps,
+    clock,
+    ingest,
+    knowledge_view,
+    mail_copy,
+    mcp,
+    volatile,
+)
 from assistant import voice as speech_engines
-from assistant.agent import engine, snapshot
+from assistant.agent import engine, reading, snapshot
 from assistant.api import (
     labels,
     listen,
@@ -298,6 +307,51 @@ class LocalOnly:
             await refused(scope, receive, send)
             return
         await self.app(scope, receive, send)
+
+
+class KeepsTheTop:
+    """After a request that may have changed something, and before its answer goes out:
+    the files of what every chat begins with are made to fit (`reading.refresh`), so
+    what the person erased is in none of them once they are told it is gone.
+
+    Not after a ``GET``, which changes nothing; not after the voice's requests, which
+    come many a second and change no text; not in a private chat, of which nothing is in
+    those files."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope["method"] in ("GET", "HEAD")
+            or volatile.current.get() is not None
+            or _of_the_voice(scope["path"])
+        ):
+            await self.app(scope, receive, send)
+            return
+        done = False
+
+        async def refresh() -> None:
+            nonlocal done
+            if not done:
+                done = True
+                await asyncio.to_thread(reading.refresh)
+
+        async def answer(message: Message) -> None:
+            await refresh()
+            await send(message)
+
+        try:
+            await self.app(scope, receive, answer)
+        finally:  # it raised: something may have been changed all the same
+            await refresh()
+
+
+def _of_the_voice(path: str) -> bool:
+    return path.startswith(f"{API}/voice/") or path.endswith(
+        ("/speech", "/speech/played")
+    )
 
 
 def _local(headers: Headers) -> bool:
@@ -619,11 +673,13 @@ class Connections:
             mcp.reconnect(name, then)
 
         if self._turns.when_idle(again):
+            reading.refresh()  # it says whether their mail is connected
             return
 
         def later() -> None:
             while not self._turns.when_idle(again):
                 time.sleep(TAKE_UP_SECONDS)
+            reading.refresh()
 
         threading.Thread(target=later, name=f"take-up-{name}", daemon=True).start()
 
@@ -774,27 +830,6 @@ def _save_settings(chosen: dict, db_path: Path) -> None:
     except BaseException:
         written.unlink(missing_ok=True)
         raise
-
-
-def _read_ahead(
-    thread_id: str | None,
-    db_path: Path,
-    keeper: Keeper,
-    settings: engine.Settings,
-) -> None:
-    """Have the model read ahead, on a thread of its own, with a web turn's settings:
-    the part every request begins with (`thread_id` None), or that thread's next
-    request. Nothing while Splash is away (`keeper`). A failure is logged."""
-    if keeper.away() is not None:
-        return
-
-    def read() -> None:
-        try:
-            engine.read_ahead(thread_id, settings=settings, db_path=db_path)
-        except Exception:
-            log.exception("reading ahead failed")
-
-    threading.Thread(target=read, name="read-ahead", daemon=True).start()
 
 
 def _retire_idle(db_path: Path, keeper: Keeper) -> None:
@@ -1556,7 +1591,8 @@ def create_app(
                 registry.install(video_tools.SOURCE, video_tools.tools(drawing))
             # the copy of the mail brought up to date: never waited on
             _behind(lambda: _sync_mail(keeper))
-            _read_ahead(None, db_path, keeper, turn_settings())
+            reading.start(settings=turn_settings, db_path=db_path, away=away)
+            reading.ready()
             app.state.sweeps = _sweeps(db_path, distill, live, harvesting, keeper)
             app.state.sweeps.add_job(
                 worker.run,
@@ -1588,6 +1624,7 @@ def create_app(
             app.state.sweeps.shutdown(wait=False)
             await asyncio.to_thread(live.stop_all)
         finally:
+            await asyncio.to_thread(reading.stop)
             listeners.clear()
             if intro_review:
                 intro_review.close()
@@ -1610,6 +1647,7 @@ def create_app(
     app = FastAPI(title="assistant", version=VERSION, lifespan=lifespan)
     listeners = listen.install(app, prefix=API, ready=listen_ready)
 
+    app.add_middleware(KeepsTheTop)  # the innermost: it sees which chat is private
     if sessions is not None:
         storage_management.install(app, db_path, machine, live)
         sessions.install(app, clear_voice=listeners.clear)
@@ -1908,9 +1946,6 @@ def create_app(
 
             if not live.when_idle(change):
                 return JSONResponse({"error": "busy"}, status_code=409)
-        if name == "pictures":
-            # the menu changed: what a new chat begins with
-            _read_ahead(None, db_path, keeper, turn_settings())
         return get_features()
 
     @app.put(f"{API}/features/{{name}}")
@@ -2011,15 +2046,13 @@ def create_app(
             return _not_found()
         running = live.running(thread_id)
         if (
-            not scoped_chat
-            and not running
+            not running
             and not live.deleting(thread_id)
-            and private_chat.current() is None
             and not thread.meeting
             and not live.naming(thread_id)
             and live.speech_over(thread_id)
         ):
-            _read_ahead(thread_id, db_path, keeper, turn_settings())
+            reading.ready(thread_id, opened=True, db_path=db_path)
         stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
         return {
             "thread_id": thread_id,
@@ -2678,10 +2711,8 @@ def create_app(
 
     @app.post(f"{API}/prepare", status_code=204)
     def prepare() -> None:
-        """When Today opens, have the model read ahead for a new chat.
-        Skip this while the model is already answering."""
-        if not scoped_chat and not live.any_running():
-            _read_ahead(None, db_path, keeper, turn_settings())
+        """Today opens: what a new chat begins with is made ready, as after every request
+        that may have changed it (`KeepsTheTop`). There is nothing else to do."""
 
     @app.post(f"{API}/threads/{{thread_id}}/stop")
     def stop(thread_id: str) -> dict:

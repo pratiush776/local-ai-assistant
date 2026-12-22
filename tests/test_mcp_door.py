@@ -503,7 +503,7 @@ def test_the_app_start_path_returns_with_mail_on_the_menu_when_the_double_is_wro
     monkeypatch.setattr(demo, "gmail", wrong)
     monkeypatch.setattr(settings, "CONNECTIONS_PATH", tmp_path / "none.json")
     monkeypatch.setattr(door, "LOG_DIR", tmp_path / "logs")
-    monkeypatch.setattr(surface, "_in_background", lambda target, *args: None)
+    monkeypatch.setattr(surface.reading, "ready", lambda thread_id: None)
     surface.start(db_path=tmp_path / "app.db")
     _settled()
     assert {"find_emails", "read_email"} <= registry.names()
@@ -520,11 +520,9 @@ def test_surface_start_starts_the_door_before_the_read_ahead(monkeypatch, caplog
         "start",
         lambda: happened.append("door") or ["The server 'x' was skipped."],
     )
-    monkeypatch.setattr(
-        surface, "_in_background", lambda target, *args: happened.append(target)
-    )
-    surface.start()
-    assert happened == ["door", surface._read_ahead_at_start]
+    monkeypatch.setattr(surface.reading, "ready", happened.append)
+    surface.start("a-chat")
+    assert happened == ["door", "a-chat"]
     assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
         "The server 'x' was skipped."
     ]
@@ -536,11 +534,9 @@ def test_surface_start_never_raises_when_the_door_does(monkeypatch, caplog):
 
     happened = []
     monkeypatch.setattr(door, "start", breaks)
-    monkeypatch.setattr(
-        surface, "_in_background", lambda target, *args: happened.append(target)
-    )
-    surface.start()
-    assert happened == [surface._read_ahead_at_start]
+    monkeypatch.setattr(surface.reading, "ready", happened.append)
+    surface.start("a-chat")
+    assert happened == ["a-chat"]
     assert any("could not start" in r.getMessage() for r in caplog.records)
 
 

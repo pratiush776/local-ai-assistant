@@ -770,18 +770,13 @@ def test_a_migrated_thread_carries_on_in_the_record(db):
 def test_the_turn_loop_continues_a_migrated_thread(db, model_server):
     thread = _migrated_thread(db)
 
-    def answer(seen):
-        if seen.purpose == "read_ahead":
-            return reply("Ok", done_reason="length", output_tokens=1)
-        return reply("In June, once it is warm.")
-
-    model_server.script(*[answer] * 4)
+    model_server.script(*[reply("In June, once it is warm.")] * 4)
 
     events = list(engine.run_turn(thread, "And peppers?", surface="gui", db_path=db))
 
     assert [e.text for e in events if e.kind == "done"] == ["In June, once it is warm."]
     [sent] = [r for r in model_server.chats if r.purpose == "agent_step"]
-    shown = [(m["role"], m["content"]) for m in untimed(sent.json["messages"])[1:]]
+    shown = [(m["role"], m["content"]) for m in untimed(sent.json["messages"])[2:]]
     assert shown == [*MIGRATED_SAID, ("user", "And peppers?")]
     assert engine.history(thread, db_path=db)[-2:] == [
         {"role": "user", "content": "And peppers?"},

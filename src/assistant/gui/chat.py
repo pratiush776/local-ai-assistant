@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 import gradio as gr
 
 from .. import surface
-from ..agent import engine
+from ..agent import engine, reading
 from ..conversations import store as conversations
 from ..storage import APP_DB_PATH
 from ..trace import capture
@@ -151,11 +151,10 @@ def _cleared() -> list:
 
 def new_chat():
     """Both New chat buttons: start a new thread and clear the view. The view and the
-    thread can not be allowed to differ. The model reads the part every request begins
-    with again now if it has to (after a long sitting it may no longer hold it), so the
-    new chat's first message starts fast."""
+    thread can not be allowed to differ. The model reads what every chat begins with
+    now, so the new chat's first message starts fast."""
     conversations.start_new(db_path=DB_PATH)
-    surface.read_ahead_soon(None, db_path=DB_PATH)
+    reading.ready(None)
     return tuple(_cleared())
 
 
@@ -168,7 +167,7 @@ def resume_chat(thread_id):
         return tuple(frame)
     conversations.set_current(thread_id, db_path=DB_PATH)
     frame[1], frame[8] = thread_view(thread_id)
-    surface.read_ahead_soon(thread_id, db_path=DB_PATH)
+    reading.ready(thread_id, opened=True)
     return tuple(frame)
 
 
@@ -346,7 +345,7 @@ def _drive(stream: Iterator, ctx: dict, turn_cites):
         if "done" in ctx:
             # diagnostic trace; never fatal
             capture(ctx["text"], ctx["events"], thread_id=thread_id)
-            surface.finish_in_background(stream)
+            surface.finish_in_background(stream, thread_id)
         else:
             # Before `done` the loop records the turn as stopped, with what was shown.
             # After a pause, or a stream that raised or was closed, it changes nothing.

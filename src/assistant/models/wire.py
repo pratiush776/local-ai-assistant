@@ -1,12 +1,16 @@
 """The model server's language: `request` writes a generation call down as the body
 `llama-server` takes, and `read` turns the reply it streams back into `Chunk`s and, at
-its end, the `End` that says how it went. Only the gateway calls them; everything else
-in Splash speaks the gateway's plain shapes."""
+its end, the `End` that says how it went. The rest is for reading without a reply:
+`beginning` asks for the text of a request's first messages, `reading` has a place read
+it, `read_to_end` follows that, and `slot` keeps or loads what a place has read. Only
+the gateway and `kept.py` call them; everything else in Splash speaks the gateway's
+plain shapes."""
 
 import json
 import logging
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from typing import Literal
 
 import httpx
 
@@ -15,6 +19,8 @@ log = logging.getLogger(__name__)
 CHAT = "/v1/chat/completions"
 EMBEDDINGS = "/v1/embeddings"
 HEALTH = "/health"
+TEXT = "/apply-template"  # a request's text as the model reads it
+READ = "/completion"  # that text, read by a place
 
 
 class ModelServerError(httpx.HTTPError):
@@ -125,27 +131,60 @@ def _messages(messages: list[dict]) -> list[dict]:
     return written
 
 
-def read(lines: Iterable[str]) -> Iterator[Chunk | End]:
-    """The reply in the server's stream `lines`, piece by piece, then its `End`. A line
-    that adds nothing to be shown is an empty `Chunk`, so the caller can look at the
-    clock. A stream that stops early yields no `End`. Raises `ModelServerError`."""
-    calls: dict[int, dict] = {}  # the tool calls so far, by their place in the reply
-    stop, usage, timings = "stop", {}, {}
+def beginning(body: dict, number: int) -> dict:
+    """The body that asks for the text of the first `number` messages of the request
+    `body`, with its menu, ending where the next message begins."""
+    return {
+        "messages": body["messages"][:number],
+        **({"tools": body["tools"]} if "tools" in body else {}),
+        "chat_template_kwargs": body["chat_template_kwargs"],
+        "add_generation_prompt": False,
+    }
+
+
+def reading(text: str, place: int) -> dict:
+    """The body that has `place` read `text` and write nothing. Streamed: the server
+    then answers when it begins, and a caller that leaves stops it."""
+    return {
+        "prompt": text,
+        "n_predict": 0,
+        "cache_prompt": True,
+        "id_slot": place,
+        "stream": True,
+    }
+
+
+def slot(place: int, action: Literal["save", "restore"]) -> str:
+    """The path that writes what `place` has read to a file, or loads it."""
+    return f"/slots/{place}?action={action}"
+
+
+def read_to_end(lines: Iterable[str]) -> End:
+    """The end of a `reading`, from the server's stream `lines`. Raises
+    `ModelServerError`, also when the stream stops early."""
+    for event in _events(lines):
+        if event.get("stop"):
+            timings = event.get("timings") or {}
+            return End(
+                stop_reason="stop",
+                prompt_tokens=event.get("tokens_evaluated"),
+                cached_tokens=timings.get("cache_n"),
+                output_tokens=0,
+                read_ms=_rounded(timings.get("prompt_ms")),
+                write_ms=0,
+            )
+    raise ModelServerError("the model server stopped before it had read everything")
+
+
+def _events(lines: Iterable[str]) -> Iterator[dict]:
+    """The events of a stream, up to its end. Raises `ModelServerError` for one that
+    says the server failed."""
     for line in lines:
         if not line.startswith("data:"):  # between two events, or a sign of life
             continue
         said = line.removeprefix("data:").strip()
         if said == "[DONE]":
-            if whole := [call for call in map(_call, calls.values()) if call]:
-                yield Chunk(tool_calls=whole)
-            yield End(
-                stop_reason="length" if stop == "length" else "stop",
-                prompt_tokens=usage.get("prompt_tokens"),
-                cached_tokens=timings.get("cache_n"),
-                output_tokens=usage.get("completion_tokens"),
-                read_ms=_rounded(timings.get("prompt_ms")),
-                write_ms=_rounded(timings.get("predicted_ms")),
-            )
+            yield {"done": True}
             return
         try:
             event = json.loads(said)
@@ -157,6 +196,28 @@ def read(lines: Iterable[str]) -> Iterator[Chunk | End]:
             raise ModelServerError(
                 f"the model server failed mid-reply: {str(event['error'])[:300]}"
             )
+        yield event
+
+
+def read(lines: Iterable[str]) -> Iterator[Chunk | End]:
+    """The reply in the server's stream `lines`, piece by piece, then its `End`. A line
+    that adds nothing to be shown is an empty `Chunk`, so the caller can look at the
+    clock. A stream that stops early yields no `End`. Raises `ModelServerError`."""
+    calls: dict[int, dict] = {}  # the tool calls so far, by their place in the reply
+    stop, usage, timings = "stop", {}, {}
+    for event in _events(lines):
+        if event.get("done"):
+            if whole := [call for call in map(_call, calls.values()) if call]:
+                yield Chunk(tool_calls=whole)
+            yield End(
+                stop_reason="length" if stop == "length" else "stop",
+                prompt_tokens=usage.get("prompt_tokens"),
+                cached_tokens=timings.get("cache_n"),
+                output_tokens=usage.get("completion_tokens"),
+                read_ms=_rounded(timings.get("prompt_ms")),
+                write_ms=_rounded(timings.get("predicted_ms")),
+            )
+            return
         usage = event.get("usage") or usage
         timings = event.get("timings") or timings
         for choice in event.get("choices") or []:

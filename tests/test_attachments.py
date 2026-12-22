@@ -269,7 +269,7 @@ def test_a_model_that_sees_gets_the_pictures_in_order(thread, db):
     attached = [picture(thread, db, PNG), picture(thread, db, JPEG)]
     built = builder.build(
         entries_with(thread, db, "which is nicer?", attached),
-        instructions="Be brief.",
+        instructions=("Be brief.",),
         tools=None,
         settings=ROOMY,
         pictures=lambda found: f"<{found}>",
@@ -299,7 +299,7 @@ def test_a_model_that_does_not_see_is_told_in_one_line(
     attached = [picture(thread, db) for _ in range(count)]
     built = builder.build(
         entries_with(thread, db, text, attached),
-        instructions="Be brief.",
+        instructions=("Be brief.",),
         tools=None,
         settings=ROOMY,
     )
@@ -320,7 +320,7 @@ def test_a_spoken_message_with_a_picture_says_how_it_came_and_then_the_picture(
     )
     built = builder.build(
         record.entries(thread, db_path=db),
-        instructions="Be brief.",
+        instructions=("Be brief.",),
         tools=None,
         settings=ROOMY,
     )
@@ -344,7 +344,7 @@ def test_a_picture_whose_file_is_gone_is_left_out_and_said(thread, db, caplog):
     with caplog.at_level("WARNING", logger=engine.__name__):
         built = builder.build(
             entries,
-            instructions="Be brief.",
+            instructions=("Be brief.",),
             tools=None,
             settings=ROOMY,
             pictures=seen(thread, db, entries),
@@ -371,7 +371,7 @@ def test_lost_files_across_a_chat_are_warned_of_once(thread, db, caplog):
     with caplog.at_level("WARNING", logger=engine.__name__):
         built = builder.build(
             entries,
-            instructions="Be brief.",
+            instructions=("Be brief.",),
             tools=None,
             settings=ROOMY,
             pictures=seen(thread, db, entries),
@@ -417,12 +417,14 @@ def turn(thread, db, text, attached=()):
 
 def test_a_read_ahead_sends_the_pictures_as_the_turn_does(sight, thread, db):
     attached = [picture(thread, db)]
-    sight.script(reply("A cat."), reply("ok"))
+    sight.script(reply("Hello."), reply("A cat."), reply("Hello."))
+    turn("another", db, "hello")
     turn(thread, db, "what is this?", attached)
+    turn("another", db, "hello")  # so the model no longer holds the chat
 
     assert engine.read_ahead(thread, settings=engine.Settings(), db_path=db)
 
-    answered, read = sight.chats
+    _, answered, _, read = sight.chats
     assert read.purpose == "read_ahead"
     assert (
         read.json["messages"][: len(answered.json["messages"])]

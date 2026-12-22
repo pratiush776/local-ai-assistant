@@ -4,6 +4,12 @@ The `model_server` fixture (conftest.py) installs one as the gateway's transport
 scripts the replies it wants and then reads back what the gateway put on the wire: the
 headers, the body as it was sent (`Seen.body`), and the same request in the shapes the
 rest of Splash speaks (`Seen.json`), which is what nearly every test asks about.
+
+It reads as the engine does: each of its places holds a text, a request goes on from
+there only when it begins with all of it, and otherwise is read from its first
+character (`Read`). Given a folder, it also keeps what a place holds in files there and
+loads them; a test that wants the gateway to ask for that says so (`keeping` in
+conftest.py), and the others see none of it.
 """
 
 import json
@@ -12,6 +18,7 @@ import threading
 from collections import deque
 from dataclasses import dataclass
 from functools import cached_property
+from pathlib import Path
 
 import httpx
 
@@ -43,22 +50,28 @@ class Seen:
     @cached_property
     def json(self) -> dict | None:
         """The request as a caller of the gateway wrote it: `messages`, `think`,
-        `options`, and `tools` and `format` when it had them."""
-        if self.path != wire.CHAT:
+        `options`, and `tools` and `format` when it had them. Of a reading, the request
+        whose text it is."""
+        if self.path not in (wire.CHAT, wire.READ):
             return self.body
-        options = {k: v for k, v in self.body.items() if k not in _NOT_OPTIONS}
-        if "max_tokens" in self.body:
-            options["num_predict"] = self.body["max_tokens"]
-        template = self.body["chat_template_kwargs"]
+        if self.path == wire.READ:
+            body = _asked(self.body["prompt"])
+            options = {"num_predict": self.body["n_predict"]}
+        else:
+            body = self.body
+            options = {k: v for k, v in body.items() if k not in _NOT_OPTIONS}
+            if "max_tokens" in body:
+                options["num_predict"] = body["max_tokens"]
+        template = body["chat_template_kwargs"]
         asked = {
-            "messages": _plain(self.body["messages"]),
+            "messages": _plain(body["messages"]),
             "think": template.get("reasoning_effort", template["enable_thinking"]),
             "options": options,
         }
-        if "tools" in self.body:
-            asked["tools"] = self.body["tools"]
-        if "response_format" in self.body:
-            asked["format"] = self.body["response_format"]["json_schema"]["schema"]
+        if "tools" in body:
+            asked["tools"] = body["tools"]
+        if "response_format" in body:
+            asked["format"] = body["response_format"]["json_schema"]["schema"]
         return asked
 
     @property
@@ -72,6 +85,30 @@ class Seen:
     @property
     def turn(self) -> str | None:
         return self.headers.get("x-assistant-turn")
+
+
+def text_of(body: dict) -> str:
+    """The text a request is read as here: a line for the menu and the settings, and one
+    for each message. So the text of its first messages is the beginning of it."""
+    top = [body.get("tools"), body["chat_template_kwargs"]]
+    return "".join(json.dumps(part) + "\n" for part in (top, *body["messages"]))
+
+
+def _asked(text: str) -> dict:
+    """The request whose text this is."""
+    (tools, template), *messages = map(json.loads, text.splitlines())
+    asked = {"messages": messages, "chat_template_kwargs": template}
+    return asked if tools is None else {**asked, "tools": tools}
+
+
+@dataclass
+class Read:
+    """What a place read for one request: how many characters were new to it, of all."""
+
+    purpose: str | None
+    place: int
+    new: int
+    whole: int
 
 
 def _plain(sent: list[dict]) -> list[dict]:
@@ -202,6 +239,19 @@ def final(
     )
 
 
+def read_to_end(new: int = 0, whole: int = 10) -> bytes:
+    """The end of a reading without a reply."""
+    return _event(
+        {
+            "content": "",
+            "stop": True,
+            "tokens_evaluated": whole,
+            "tokens_predicted": 0,
+            "timings": {"cache_n": whole - new, "prompt_n": new, "prompt_ms": 20},
+        }
+    )
+
+
 def reply(content: str = "", *, pieces: list[str] | None = None, **end) -> bytes:
     """A whole streamed reply: `content` as one chunk (or `pieces` as several), then its
     end built from `end` (see `final`)."""
@@ -263,11 +313,18 @@ class Stalled(httpx.SyncByteStream):
 
 
 class FakeModelServer:
-    """Answers the gateway's requests from a script and remembers each one."""
+    """Answers the gateway's requests from a script and remembers each one, and what each
+    of its places had to read (`reads`). With a `folder` it keeps files of that."""
 
-    def __init__(self) -> None:
+    def __init__(self, folder: Path | None = None) -> None:
+        self.folder = folder
         self.requests: list[Seen] = []
+        self.reads: list[Read] = []
+        self.refuses: set[str] = set()  # "save", "restore": answered with an error
+        self._held: dict[int, str] = {0: "", 1: ""}
+        self._wrote: set[int] = set()  # places that hold a reply after that text
         self._script: deque = deque()
+        self._readings: deque = deque()
         self._lock = threading.Lock()
 
     def script(self, *responses) -> None:
@@ -277,10 +334,66 @@ class FakeModelServer:
         with self._lock:
             self._script.extend(responses)
 
+    def script_reading(self, *responses) -> None:
+        """The same for the next readings without a reply (`wire.READ`). One that is not
+        scripted is read to its end; one that stalls has read half of what is new."""
+        with self._lock:
+            self._readings.extend(responses)
+
     @property
     def chats(self) -> list[Seen]:
-        """The generation requests (not the starts, nor the embeddings)."""
-        return [r for r in self.requests if r.path == wire.CHAT]
+        """The generation requests and the readings (not the starts, the embeddings, or
+        what has to do with files)."""
+        return [r for r in self.requests if r.path in (wire.CHAT, wire.READ)]
+
+    @property
+    def files(self) -> list[tuple[str, str]]:
+        """What was asked about files, in order: ("save" or "restore", the file)."""
+        return [
+            (r.url.partition("action=")[2], r.body["filename"])
+            for r in self.requests
+            if r.path.startswith("/slots/")
+        ]
+
+    def holds(self, place: int = 0) -> str:
+        """The text the place holds."""
+        return self._held[place]
+
+    def _read(self, seen: Seen, place: int, text: str, *, half: bool) -> Read:
+        """The place reads `text` (`half`: is stopped half-way through what is new)."""
+        held = self._held[place]
+        known = len(held) if text.startswith(held) else 0
+        if known and place in self._wrote:
+            reply, _, _ = text[known:].partition("\n")
+            if reply and json.loads(reply)["role"] == "assistant":
+                known += len(reply) + 1  # it wrote that itself
+        new = len(text) - known
+        self._held[place] = text[: known + new // 2] if half else text
+        self._wrote.discard(place)
+        read = Read(seen.purpose, place, new, len(text))
+        self.reads.append(read)
+        return read
+
+    def _slot(self, seen: Seen, place: int) -> httpx.Response:
+        action = seen.url.partition("action=")[2]
+        refused = httpx.Response(400, json={"error": f"unable to {action} the slot"})
+        if self.folder is None:
+            return httpx.Response(501, json={"error": "no folder for this"})
+        file = self.folder / seen.body["filename"]
+        if action == "save":
+            if "save" in self.refuses or not self.folder.is_dir():
+                return refused
+            file.write_text(self._held[place])
+            return httpx.Response(200, json={"n_saved": len(self._held[place])})
+        self._wrote.discard(place)
+        self._held[place] = ""  # as the engine's: a refused load leaves nothing
+        if "restore" in self.refuses or not file.is_file():
+            return refused
+        text = file.read_text()
+        if not text.endswith("\n"):
+            return refused
+        self._held[place] = text
+        return httpx.Response(200, json={"n_restored": len(text)})
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
@@ -290,7 +403,21 @@ class FakeModelServer:
         with self._lock:
             self.requests.append(seen)
             is_chat = seen.path == wire.CHAT
+            is_reading = seen.path == wire.READ
             scripted = self._script.popleft() if is_chat and self._script else None
+            if is_reading and self._readings:
+                scripted = self._readings.popleft()
+            if seen.path.startswith("/slots/"):
+                return self._slot(seen, int(seen.path.rpartition("/")[2]))
+            if is_reading:
+                half = scripted is not None
+                read = self._read(seen, body["id_slot"], body["prompt"], half=half)
+            if is_chat:
+                self._read(seen, body["id_slot"], text_of(body), half=False)
+                self._wrote.add(body["id_slot"])
+        if seen.path == wire.TEXT:
+            assert body["add_generation_prompt"] is False
+            return httpx.Response(200, json={"prompt": text_of(body)})
         if seen.path == wire.HEALTH:
             return httpx.Response(200, json={"status": "ok"})
         if seen.path == wire.EMBEDDINGS:
@@ -304,8 +431,10 @@ class FakeModelServer:
                     "usage": {"prompt_tokens": 3 * len(body["input"])},
                 },
             )
-        assert is_chat, f"no such path on the model server: {seen.path}"
-        answer = scripted if scripted is not None else reply("ok")
+        assert is_chat or is_reading, f"no such path on the model server: {seen.path}"
+        answer = scripted
+        if answer is None:
+            answer = reply("ok") if is_chat else read_to_end(read.new, read.whole)
         if callable(answer) and not isinstance(answer, Stalled):
             answer = answer(seen)
         if isinstance(answer, BaseException):

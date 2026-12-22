@@ -7,7 +7,7 @@ import pytest
 import test_api_app as web
 from fastapi.testclient import TestClient
 
-from assistant.agent import engine
+from assistant.agent import engine, reading
 from assistant.api import app
 from assistant.conversations import harvest, titles
 from assistant.models import gateway
@@ -24,7 +24,7 @@ def trial(tmp_path, monkeypatch):
         raise AssertionError("outside the study decision")
 
     for module, name in (
-        (app, "_read_ahead"),
+        (reading, "start"),
         (app, "_open_door"),
         (app, "_sweeps"),
         (engine, "run_turn"),

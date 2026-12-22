@@ -12,16 +12,17 @@ The request is laid out from what changes least to what changes most, because th
 server can skip re-reading only what is identical to the previous request from the very
 first character:
 
-1. the instructions, the one system message;
+1. the instructions, a system message for each of their texts: what is the same in every
+   chat, then what holds for this person and this chat;
 2. the tool menu, passed through untouched as the `tools` field;
 3. the latest summary, if the record has one, in front of the first message shown;
 4. the entries after that summary, in the order they happened (a ``wrap_up`` note is
    the one note shown as a message of its own, `WRAP_UP_MESSAGE`);
 5. the current turn, last.
 
-Where the menu is printed relative to the system message is the chat template's choice,
-not ours. Nothing that belongs to one chat or one message is in either, so the server
-reads both once for every chat, and a new summary changes only what follows them.
+Where the menu is printed relative to the system messages is the chat template's choice,
+not ours. Nothing that belongs to one message is in either, so the server reads both once
+for every chat, and a new summary changes only what follows them.
 
 Four rules, each tested without a model (tests/test_context_builder.py):
 
@@ -299,7 +300,7 @@ class Request:
     """A request that fits. `messages` and `tools` are what goes to the gateway.
 
     `entry_ids` runs parallel to `messages`: the id of the entry each message shows
-    (None for the system message, for a stand-in and for a summary with no message of
+    (None for a system message, for a stand-in and for a summary with no message of
     the person's to stand in front of).
 
     `not_shown` lists, with the reason, every entry that no note covers and that still
@@ -528,7 +529,7 @@ class _Layout:
     extras: list[int] = field(default_factory=list)  # ...and its fixed token overhead
     head_chars: list[int] = field(default_factory=list)  # instructions, summary
     head_extra: int = TEMPLATE_OVERHEAD  # overhead counted with the instructions
-    first_spoken: int = 0  # index of the first message that is not the system message
+    first_spoken: int = 0  # index of the first message that is not a system message
     turn_starts: list[int] = field(default_factory=list)  # message index, per turn
     turn_entry_starts: list[int] = field(default_factory=list)  # index in the entries
     counted: list[tuple["Entry", int, int]] = field(default_factory=list)
@@ -553,7 +554,7 @@ class _Layout:
 
 def _lay_out(
     entries: Sequence["Entry"],
-    instructions: str,
+    instructions: Sequence[str],
     settings: Settings,
     snapshots: Mapping[int, Beside],
     times: "Mapping[int, datetime]",
@@ -593,16 +594,19 @@ def _lay_out(
         if text := out.summary.payload["data"]["text"].strip():
             summary = f"{SUMMARY_HEADING}\n{text}"
 
-    instructions = instructions.strip()
     # Both are counted as the head, part by part, and not with a message.
-    out.head_chars = [len(part) + 2 if part else 0 for part in (instructions, summary)]
-    if instructions:
-        out.messages.append({"role": "system", "content": instructions})
+    texts = [text for each in instructions if (text := each.strip())]
+    out.head_chars = [
+        sum(len(text) + 2 for text in texts),
+        len(summary) + 2 if summary else 0,
+    ]
+    for text in texts:
+        out.messages.append({"role": "system", "content": text})
         out.entry_ids.append(None)
         out.chars.append(0)
         out.extras.append(0)
         out.head_extra += MESSAGE_OVERHEAD
-        out.first_spoken = 1
+        out.first_spoken += 1
 
     def summary_alone() -> None:
         """The summary as a message of its own, when what would follow it first is not
@@ -918,7 +922,7 @@ def _why_not(layout: _Layout, sizes: Sizes, settings: Settings) -> DoesNotFit:
 def build(
     entries: Sequence["Entry"],
     *,
-    instructions: str,
+    instructions: Sequence[str],
     tools: list[dict] | None,
     settings: Settings,
     snapshots: Mapping[int, Beside] | None = None,
@@ -930,11 +934,11 @@ def build(
 
     `entries` are the thread's entries in order, as `record.entries` returns them: all
     of them, or everything after the latest summary's reach (the result is the same).
-    `instructions` is the one instruction text. `tools` is the menu, passed through
-    untouched. `snapshots` holds, by entry id, what was on the screen and shown as the
-    model reads it (`Beside`, `agent.snapshot.texts`): before a user message, a blank
-    line between; after a result, in full or in short form, a blank line between. It is
-    never part of the stored entry.
+    `instructions` are the instruction texts, a system message each. `tools` is the
+    menu, passed through untouched. `snapshots` holds, by entry id, what was on the
+    screen and shown as the model reads it (`Beside`, `agent.snapshot.texts`): before a
+    user message, a blank line between; after a result, in full or in short form, a
+    blank line between. It is never part of the stored entry.
 
     `times` holds, by entry id, the local time each user message was written
     (`context.history.local_times`), which the line in front of it says (`_written`).
@@ -1002,7 +1006,7 @@ def plan_room(
     entries: Sequence["Entry"],
     *,
     running: bool,
-    instructions: str,
+    instructions: Sequence[str],
     tools: list[dict] | None,
     settings: Settings,
     snapshots: Mapping[int, Beside] | None = None,

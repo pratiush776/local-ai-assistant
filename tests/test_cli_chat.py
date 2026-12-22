@@ -25,7 +25,6 @@ from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 
 REMIND = tool_call("add_reminder", {"text": "call Dana", "date": "2024-05-16"})
-READ_AHEAD_REPLY = reply("Ok", done_reason="length", output_tokens=1)
 
 
 @pytest.fixture
@@ -89,16 +88,6 @@ def cli(db, monkeypatch):
         thread.join(5)
 
 
-def by_purpose(answers):
-    """The turn's calls answered from `answers`; a read-ahead with its one token."""
-    answers = deque(answers)
-
-    def answer(seen):
-        return READ_AHEAD_REPLY if seen.purpose == "read_ahead" else answers.popleft()
-
-    return answer
-
-
 def cli_threads(db):
     return [
         t.thread_id
@@ -115,16 +104,9 @@ def test_a_turn_with_a_tool_and_an_approved_write_then_quit(
 ):
     window_thread = conversations.start_new(db_path=db)
     model_server.script(
-        *[
-            by_purpose(
-                [
-                    final(tool_calls=[tool_call("list_reminders", {})]),
-                    final(tool_calls=[REMIND]),
-                    reply("Dana is on your list."),  # after the yes: dropped
-                ]
-            )
-        ]
-        * 6
+        final(tool_calls=[tool_call("list_reminders", {})]),
+        final(tool_calls=[REMIND]),
+        reply("Dana is on your list."),  # after the yes: dropped
     )
     cli["typed"] += ["remind me to call Dana", "y", "/quit"]
 
@@ -158,7 +140,7 @@ def test_ctrl_c_mid_answer_records_the_turn_as_stopped_and_the_prompt_returns(
     model_server, db, cli, capsys
 ):
     stalled = Stalled(before=piece("The forecast is "))
-    model_server.script(*[by_purpose([stalled, reply("Hello again.")])] * 6)
+    model_server.script(stalled, reply("Hello again."))
 
     def press_ctrl_c():
         if stalled.stalled.wait(5):
@@ -194,7 +176,7 @@ def test_escalate_sends_the_next_message_through_the_paid_command(
 ):
     monkeypatch.setattr(claude, "MODEL", "claude-x")
     cli["paid"].script(Answer(["Tides follow ", "the moon."]))
-    model_server.script(*[by_purpose([reply("Hello."), reply("Still the moon.")])] * 8)
+    model_server.script(reply("Hello."), reply("Still the moon."))
     cli["typed"] += ["hi", "/escalate", "why tides?", "and again?", "/quit"]
 
     assistant.chat()

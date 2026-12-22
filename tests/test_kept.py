@@ -1,0 +1,423 @@
+"""What every chat begins with is read once and kept in files, and nothing is read a
+second time (`assistant.models.kept`).
+
+The turns run through the real engine and gateway against the scripted model server,
+which reads as the engine does and counts what was new to it, and keeps its files in the
+test's folder. No model, no network.
+"""
+
+import json
+import threading
+
+import httpx
+import pytest
+from fake_model_server import Stalled, final, reply, text_of, tool_call
+
+from assistant import volatile
+from assistant.agent import engine, security, top
+from assistant.context import builder
+from assistant.conversations import record, store
+from assistant.models import gateway, kept, server
+from assistant.tools import registry
+from assistant.tools.tool import ToolResult
+
+DANA = {"text": "call Dana", "date": "2024-05-16"}
+
+
+@pytest.fixture
+def db(tmp_path):
+    """Somebody who has talked before, so every chat begins with the same."""
+    path = tmp_path / "app.db"
+    record.append_user(
+        "an-earlier-chat", record.new_turn_id(), "hello", surface="web", db_path=path
+    )
+    return path
+
+
+@pytest.fixture(autouse=True)
+def ran(monkeypatch):
+    monkeypatch.setattr(registry, "run", lambda name, args: ToolResult(f"{name} ok"))
+    monkeypatch.setattr(security, "known_contacts", lambda: frozenset())
+
+
+@pytest.fixture
+def chat(db):
+    return store.create_thread(db_path=db)
+
+
+@pytest.fixture
+def folder(keeping):
+    return keeping.folder
+
+
+def turn(db, thread, text, **settings):
+    return list(
+        engine.run_turn(
+            thread,
+            text,
+            surface="web",
+            settings=engine.Settings(**settings),
+            db_path=db,
+        )
+    )
+
+
+def answers(events):
+    return events[-1].text
+
+
+def names(folder):
+    """The files there, each by its number, in order."""
+    return sorted(file.name for file in folder.iterdir())
+
+
+def numbers(folder):
+    return [name.partition("-")[0] for name in names(folder) if name.endswith(".bin")]
+
+
+def loads(fake):
+    return [name.partition("-")[0] for action, name in fake.files if action != "save"]
+
+
+def last(fake, messages=None):
+    """What the model had to read new for its last request, and how much the last
+    `messages` of that request are (None: all but the two instruction messages)."""
+    sent = fake.chats[-1].body["messages"]
+    asked = sent[2:] if messages is None else sent[-messages:]
+    return fake.reads[-1].new, sum(len(json.dumps(m)) + 1 for m in asked)
+
+
+def restarted(fake):
+    """The same server started again: nothing read, its files still there."""
+    fake._held = {0: "", 1: ""}
+    gateway.use_transport(httpx.MockTransport(fake.handle))
+
+
+# ---------- what is read ----------
+
+
+def test_the_next_request_of_a_chat_is_read_from_its_last_message_on(
+    keeping, db, chat, model_calls
+):
+    look = tool_call("list_events", {"date": "2024-05-16"})
+    add = tool_call("add_reminder", DANA)
+    keeping.script(reply("Hi."), final(tool_calls=[look]), reply("One thing."))
+    turn(db, chat, "good morning")
+    before = len(keeping.files)
+
+    turn(db, chat, "what's on?")
+
+    first, second = keeping.chats[-2:]
+    new = keeping.reads[-2].new
+    assert new == len(json.dumps(first.body["messages"][-1])) + 1  # the message alone
+    assert last(keeping, 1)[0] == last(keeping, 1)[1]  # the result alone
+    assert second.body["messages"][-1]["role"] == "tool"
+
+    keeping.script(final(tool_calls=[add]), reply("Done."))
+    pause = turn(db, chat, "remind me to call Dana")[-1]
+    list(engine.resolve_approval(chat, pause.data["request_id"], True, db_path=db))
+    new, message = last(keeping, 1)
+    assert new == message  # and after a yes
+    assert len(keeping.files) == before  # no file inside a running chat
+    assert [r["loaded_messages"] for r in model_calls][1:] == [0] * 4
+
+
+def test_a_new_chat_after_a_long_one_begins_from_the_file(
+    keeping, db, chat, model_calls
+):
+    keeping.script(*[reply("A long story. " * 50)] * 5)
+    for n in range(4):
+        turn(db, chat, f"tell me more, {n}")
+
+    turn(db, store.create_thread(db_path=db), "hello there")
+
+    assert loads(keeping) == ["2"]
+    new, own = last(keeping)
+    assert new == own
+    assert model_calls[-1]["loaded_messages"] == 2
+    assert model_calls[-1]["prepare_ms"] is not None
+
+
+@pytest.mark.parametrize("made", ["summary", builder.SHORTENED])
+def test_a_chat_that_was_made_shorter_begins_from_the_file(
+    keeping, db, chat, made, monkeypatch
+):
+    long = ToolResult("One thing at nine. " * 200)
+    monkeypatch.setattr(registry, "run", lambda name, args: long)
+    look = tool_call("list_events", {"date": "2024-05-16"})
+    keeping.script(final(tool_calls=[look]), *[reply("Sure.")] * 3)
+    turn(db, chat, "what's on?")
+    turn(db, chat, "thanks")
+    note = {"through": record.entries(chat, db_path=db)[-1].id}
+    if made == "summary":
+        note["text"] = "They asked what is on."
+    record.append_note(chat, None, made, note, db_path=db)
+
+    turn(db, chat, "and now?")
+
+    assert loads(keeping) == ["2"]
+    new, own = last(keeping)
+    assert new == own
+
+
+def test_after_a_start_the_first_message_waits_for_no_reading(keeping, db, chat):
+    keeping.script(reply("Hi."), reply("Fine."))
+    turn(db, chat, "hello")
+    restarted(keeping)
+
+    turn(db, chat, "how are you?")
+
+    assert loads(keeping) == ["2"]
+    new, own = last(keeping)
+    assert new == own
+
+
+def test_a_request_stopped_while_it_is_read_does_not_count_as_read(keeping, db, chat):
+    silent = Stalled()
+    keeping.script(silent)
+    asking = threading.Thread(target=turn, args=(db, chat, "hello"))
+    asking.start()
+    assert silent.stalled.wait(5)
+    engine.cancel(chat)
+    asking.join(5)
+
+    asked = kept.Reading.of(keeping.chats[-1].body)
+    run = gateway._run()
+    assert gateway._chat_place.held(run) == asked  # it goes on from there
+    assert not gateway._chat_place.holds(run, asked)  # and has to be read on
+
+
+# ---------- the files are written ----------
+
+
+def test_the_first_call_ever_writes_both_files_and_is_answered(keeping, db, chat):
+    keeping.script(reply("Hello."))
+
+    assert answers(turn(db, chat, "hi")) == "Hello."
+
+    assert [action for action, _ in keeping.files] == ["save", "save"]
+    assert numbers(keeping.folder) == ["1", "2"]
+    assert len(names(keeping.folder)) == 2  # nothing half-written is left
+    first, second = (
+        (keeping.folder / name).read_text() for name in names(keeping.folder)
+    )
+    whole = keeping.chats[-1].body
+    assert first == text_of({**whole, "messages": whole["messages"][:1]})
+    assert second == text_of({**whole, "messages": whole["messages"][:2]})
+    # each part was read once: the first text, the second, the message
+    assert sum(read.new for read in keeping.reads) == keeping.reads[-1].whole
+
+    restarted(keeping)
+    before = names(keeping.folder)
+    turn(db, store.create_thread(db_path=db), "hello")
+    assert keeping.files[2:] == [("restore", before[1])]
+    assert names(keeping.folder) == before
+
+
+def test_what_a_person_interrupts_is_not_read_twice(keeping, db, chat):
+    half = Stalled()
+    keeping.script_reading(half)
+    keeping.script(reply("Hello."))
+    done = []
+    ahead = threading.Thread(
+        target=lambda: done.append(engine.read_ahead(None, db_path=db))
+    )
+    ahead.start()
+    assert half.stalled.wait(5)
+    begun = keeping.reads[0]
+
+    assert answers(turn(db, chat, "hi")) == "Hello."
+
+    ahead.join(5)
+    assert done == [False]
+    assert half.closed.is_set()
+    assert keeping.reads[1].new == begun.new - begun.new // 2  # the other half
+    assert numbers(keeping.folder) == ["1", "2"]
+
+
+def test_a_request_without_the_menu_uses_no_file(keeping, db):
+    """Nothing begins as it does: the menu is written down first."""
+    list(gateway.stream_chat([{"role": "user", "content": "hi"}], **ALONE))
+    assert keeping.files == []
+    assert names(keeping.folder) == []
+
+
+ALONE = {
+    "purpose": "agent_step",
+    "place": "chat",
+    "lane": "foreground",
+    "turn_id": None,
+    "tools": None,
+    "think": False,
+}
+
+
+# ---------- the name of a file ----------
+
+
+def test_the_name_changes_with_what_shapes_the_reading_and_with_nothing_else(
+    keeping, db, chat, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(server.chat, "model", tmp_path / "model.gguf")
+    monkeypatch.setattr(server.chat, "engine", tmp_path / "llama-server")
+
+    def now(**settings):
+        found = engine.keep_only_the_top(
+            settings=engine.Settings(**settings), db_path=db
+        )
+        assert len(found) == 2
+        return found
+
+    base = now()
+    turn(db, chat, "hello")
+    assert names(keeping.folder) == sorted(base)  # the chat, its message and the time
+    turn(db, store.create_thread(db_path=db), "something else")
+    assert names(keeping.folder) == sorted(base)
+    for file in keeping.folder.iterdir():
+        file.unlink()
+
+    seen = set(base)
+
+    def another(**settings):
+        found = now(**settings)
+        assert seen.isdisjoint(found)  # both have another name
+        seen.update(found)
+
+    another(thinking="low")
+    (tmp_path / "model.gguf").write_text("a model")
+    another()
+    (tmp_path / "PINNED").write_text("b1")
+    another()
+    monkeypatch.setattr(server.chat, "flags", ("-c", "64"))
+    another()
+    menu = registry.menu()
+    monkeypatch.setattr(registry, "menu", lambda: menu[:-1])
+    another()
+    monkeypatch.setattr(top, "TEXT", top.TEXT + "\n- One more.")
+    another()
+
+    # what is known of the person is in the second text alone
+    before = now()
+    monkeypatch.setattr(top, "KNOWN_HEADING", "What you know")
+    after = now()
+    assert after[0] == before[0] and after[1] != before[1]
+
+
+# ---------- a private chat ----------
+
+
+def test_a_private_chat_uses_the_first_file_and_leaves_none(
+    keeping, db, chat, tmp_path
+):
+    keeping.script(*[reply("Hello.")] * 3)
+    turn(db, chat, "hi")
+    before = {f.name: f.read_text() for f in keeping.folder.iterdir()}
+    asked = len(keeping.files)
+    token = volatile.current.set(volatile.Privacy(tmp_path / "private"))
+    try:
+        for text in ("a private marker", "and another"):
+            turn(tmp_path / "private.db", "private-1", text)
+    finally:
+        volatile.current.reset(token)
+
+    assert keeping.files[asked:] == [("restore", names(keeping.folder)[0])]
+    assert {f.name: f.read_text() for f in keeping.folder.iterdir()} == before
+    assert "private marker" not in str(before)
+
+
+def test_the_first_chat_of_all_may_be_private_and_only_the_first_text_is_kept(
+    keeping, db, tmp_path
+):
+    token = volatile.current.set(volatile.Privacy(tmp_path / "private"))
+    try:
+        turn(tmp_path / "private.db", "private-1", "a private marker")
+    finally:
+        volatile.current.reset(token)
+
+    assert numbers(keeping.folder) == ["1"]
+    [file] = keeping.folder.iterdir()
+    assert file.read_text() == text_of(
+        {
+            **keeping.chats[-1].body,
+            "messages": keeping.chats[-1].body["messages"][:1],
+        }
+    )
+
+
+# ---------- something goes wrong ----------
+
+
+def test_a_damaged_file_is_deleted_and_the_reply_comes(keeping, db, chat, caplog):
+    turn(db, chat, "hi")
+    damaged = keeping.folder / names(keeping.folder)[1]
+    damaged.write_text("half of it")
+    keeping.script(reply("Hello."))
+    restarted(keeping)
+
+    events = turn(db, store.create_thread(db_path=db), "hello")
+
+    assert answers(events) == "Hello."
+    assert loads(keeping) == ["2", "1"]  # the shorter one instead
+    assert keeping.holds(0).startswith(damaged.read_text())  # and it is written again
+    assert "is no good" in caplog.text
+
+
+def test_a_server_that_loads_nothing_gives_up_the_files(keeping, db, chat):
+    turn(db, chat, "hi")
+    old = {f.name: f.stat().st_ino for f in keeping.folder.iterdir()}
+    keeping.refuses.add("restore")
+    restarted(keeping)
+    keeping.script(reply("Hello."))
+
+    assert answers(turn(db, store.create_thread(db_path=db), "hello")) == "Hello."
+
+    assert loads(keeping) == ["2", "1"]
+    now = {f.name: f.stat().st_ino for f in keeping.folder.iterdir()}
+    assert now.keys() == old.keys()  # both read and written again
+    assert set(now.values()).isdisjoint(old.values())
+
+
+def test_a_server_that_writes_nothing_answers_all_the_same(keeping, db, chat):
+    keeping.refuses.add("save")
+    keeping.script(reply("Hello."), reply("Fine."))
+    assert answers(turn(db, chat, "hi")) == "Hello."
+    assert answers(turn(db, chat, "how are you?")) == "Fine."
+    assert names(keeping.folder) == []
+    assert last(keeping, 1)[0] == last(keeping, 1)[1]
+
+
+def test_without_a_folder_no_file_is_asked_for(keeping, db, chat):
+    keeping.folder.rmdir()
+    keeping.script(reply("Hello."))
+    assert answers(turn(db, chat, "hi")) == "Hello."
+    assert keeping.files == []
+    assert len(keeping.chats) == 1
+
+
+def test_a_reading_that_fails_does_not_fail_the_reply(keeping, db, chat, caplog):
+    keeping.script_reading(httpx.ReadError("gone"))
+    keeping.script(reply("Hello."))
+    assert answers(turn(db, chat, "hi")) == "Hello."
+    assert "was not read ahead" in caplog.text
+
+
+def test_a_file_that_was_erased_while_it_is_written_is_not_kept(keeping, db, chat):
+    """The person erases something before the server is done with the file."""
+    asked = keeping._slot
+
+    def erased_meanwhile(seen, place):
+        gateway.forget_files()
+        return asked(seen, place)
+
+    keeping._slot = erased_meanwhile
+    keeping.script(reply("Hello."))
+    assert answers(turn(db, chat, "hi")) == "Hello."
+    assert names(keeping.folder) == []
+
+
+def test_there_is_one_file_for_each_number_of_messages(keeping, db, chat):
+    turn(db, chat, "hi")
+    old = names(keeping.folder)
+    turn(db, chat, "think about it", thinking="low")
+    assert numbers(keeping.folder) == ["1", "2"]
+    assert set(names(keeping.folder)).isdisjoint(old)

@@ -495,6 +495,10 @@ Measured on 1 December on the target laptop, model loaded, default settings.
 | First message after the app starts, when the next request was read ahead | 0.5 to 0.9 s | | |
 | First message when the model had to be loaded or re-read everything | 3 to 10 s | | |
 
+The last two rows are of an app that read everything again after a start. What every chat
+begins with is kept in a file: on 22 December, with the built-in model, the first word of a
+new chat, also right after a start, came after 1.6 to 2.4 s.
+
 The target is 0.7 s typical and 1.5 s for the slow end; the backend is close and not there.
 
 What that asks of the screen:

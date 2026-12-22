@@ -11,7 +11,15 @@ import time
 
 import httpx
 import pytest
-from fake_model_server import calling, final, overflow, piece, reply, tool_call
+from fake_model_server import (
+    calling,
+    final,
+    overflow,
+    piece,
+    read_to_end,
+    reply,
+    tool_call,
+)
 from replay_fakes import FakeModelServer, embedded, spoken
 
 from assistant.evals.replay.wiretap import WireTap, stable_hash
@@ -294,6 +302,27 @@ def test_classifier_and_embedding_calls_are_recorded(client):
     assert second["input_chars"] == len("search_query: a") + len("search_query: bb")
     assert second["prompt_eval_count"] == 6
     assert second["n_messages"] == 0
+
+
+def test_a_reading_is_recorded_with_what_it_read(client):
+    with (
+        FakeModelServer(lambda path, payload: read_to_end(200, 3_600)) as upstream,
+        tapped(upstream) as tap,
+    ):
+        client.post(
+            tap.url + wire.READ, json=wire.reading("What a chat begins with", 0)
+        )
+        (call,) = wait_for_calls(tap, 1)
+
+    assert call["endpoint"] == wire.READ and call["place"] == "chat"
+    assert call["model"] == server.MODEL
+    assert call["options"] == {"num_ctx": server.WINDOW, "num_predict": 0}
+    assert (call["prompt_eval_count"], call["prompt_eval_cached_count"]) == (
+        3_600,
+        3_400,
+    )
+    assert call["eval_count"] == 0 and call["done_reason"] == "stop"
+    assert call["t_first_content"] is None
 
 
 def test_concurrent_calls_are_kept_apart(client):

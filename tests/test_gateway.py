@@ -37,6 +37,8 @@ FIELDS = {
     "stop_reason",
     "queue_ms",
     "load_ms",
+    "loaded_messages",
+    "prepare_ms",
     "read_ms",
     "write_ms",
     "first_token_ms",

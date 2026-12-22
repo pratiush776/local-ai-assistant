@@ -37,7 +37,7 @@ of the recording; only the persona's own date is pinned.
 
 | File | Shows | Worth noticing |
 |---|---|---|
-| `00-first-message-nothing-read-ahead` | The first message when the model has not yet read the instructions and the tool menu. Kept from the recording made earlier the same evening: the later run found the model already warm. | 9.7 s before the first sign. The app reads ahead at start-up to avoid this; it still happens after the model was unloaded. |
+| `00-first-message-nothing-read-ahead` | The first message when the model has not yet read the instructions and the tool menu. Kept from the recording made earlier the same evening: the later run found the model already warm. | 9.7 s before the first sign. The app avoids this: what every chat begins with is read once and kept in a file, which is loaded in a moment. It still happens with the first message ever, and when the model, its instructions or its menu have changed. |
 | `01-plain-answer` | A reply with no tool. | First word after 0.2 s. Only `delta`s and `done`. |
 | `02-lookup-calendar` | One read tool, then the answer. | `tool_call` at 0.76 s is the first sign; the first word at 1.5 s. The result names the day with its weekday and gives each event its number (`#6`). `ok` true, `untrusted` false. |
 | `03-answer-with-sources` | A library search that misses, a search through everything that hits, an answer, sources. | Ten sources for an answer that used one file. The `.thread.json` has the text and no sources. |

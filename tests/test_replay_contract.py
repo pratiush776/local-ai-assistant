@@ -379,7 +379,7 @@ def fixed_part() -> int:
     """What the instructions and the whole menu take, as the engine estimates them."""
     return builder.build(
         [],
-        instructions=top.TEXT,
+        instructions=(top.TEXT,),
         tools=registry.menu(),
         settings=engine.context_settings(),
     ).sizes.before_current_turn
@@ -497,8 +497,8 @@ def test_a_stored_history_reaches_the_next_request_in_order(model_server, db, ra
     driver.send(THREAD, "next request", "deny")
 
     sent = untimed(model_server.chats[0].json["messages"])
-    assert sent[0]["role"] == "system"
-    assert [(m["role"], m["content"]) for m in sent[1:]] == [
+    assert [m["role"] for m in sent[:2]] == ["system"] * 2
+    assert [(m["role"], m["content"]) for m in sent[2:]] == [
         ("user", "earlier question"),
         ("assistant", "earlier answer"),
         ("user", "second question"),
@@ -895,7 +895,12 @@ def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path, monkeypat
     # the replay point: the stored history went in through `open`, before the request
     [point] = [t for t in turns if t["derived"]["kind"] == "replay_point"]
     answering = point["wire"][0]
-    assert answering["message_roles"] == ["system", "user", "assistant", "user"]
+    assert answering["message_roles"] == [
+        *["system"] * 2,
+        "user",
+        "assistant",
+        "user",
+    ]
     assert answering["watch_present"] == [True]
     assert point["derived"]["r2_class"] == "announce_and_stop"
     page = (out / "report.md").read_text()

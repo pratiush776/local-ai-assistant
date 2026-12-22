@@ -1,0 +1,545 @@
+"""When the model reads ahead, and when the files of what every chat begins with are
+deleted (`assistant.agent.reading`): the worker on its own, then the whole app.
+
+Everything runs against the scripted model server, which keeps its files in the test's
+folder. No model, no network.
+"""
+
+import asyncio
+import contextlib
+import json
+import threading
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import test_api_app as web
+from fake_model_server import Stalled, reply
+from fastapi.testclient import TestClient
+
+from assistant import mail_copy, owner, volatile
+from assistant.agent import engine, reading, security
+from assistant.api import private_chat
+from assistant.conversations import record, store
+from assistant.mcp import keychain, signin
+from assistant.models import gateway
+from assistant.owner import extract
+from assistant.tools import registry
+from assistant.tools.tool import ToolResult
+
+names, connector = web.names, web.connector
+signing = web.signing
+
+
+@pytest.fixture
+def model_server(keeping):
+    """The fixtures of the app's tests get the server that keeps files."""
+    return keeping
+
+
+@pytest.fixture
+def db(tmp_path):
+    """Somebody who has talked before, so every chat begins with the same."""
+    path = tmp_path / "app.db"
+    chat_with(path, "hello")
+    return path
+
+
+@pytest.fixture
+def ran(monkeypatch):
+    monkeypatch.setattr(registry, "run", lambda name, args: ToolResult(f"{name} ok"))
+    monkeypatch.setattr(security, "known_contacts", lambda: frozenset())
+
+
+@pytest.fixture
+def start(monkeypatch, tmp_path):
+    """The app starts as it does, reading ahead included. Traces go to a folder of this
+    test."""
+    monkeypatch.setattr(web.recorder, "TRACE_DIR", tmp_path / "traces")
+    monkeypatch.setattr(security, "known_contacts", lambda: frozenset())
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(reading, "OPENED_SECONDS", 0.15)
+    monkeypatch.setattr(reading, "_LOOK_SECONDS", 0.01)
+    monkeypatch.setattr(reading, "_LEAVE_SECONDS", 0.05)
+
+
+@pytest.fixture
+def ahead(db, keeping, ran, quick):
+    """The model reads ahead, and has read what a new chat begins with."""
+    reading.start(settings=engine.Settings, db_path=db)
+    reading.ready()
+    web.until(lambda: len(files(keeping)) == 2, "the first reading")
+    settled()
+    return keeping
+
+
+def settled():
+    """Until nothing is read and nothing is about to be."""
+
+    def quiet():
+        reader = reading._reader
+        return reader._wish is None and reader._reading is None and not reader._leaving
+
+    web.until(quiet, "the reading to end")
+
+
+def chat_with(db, text):
+    thread_id = store.create_thread(db_path=db)
+    turn_id = record.new_turn_id()
+    record.append_user(thread_id, turn_id, text, surface="web", db_path=db)
+    record.append_assistant(thread_id, turn_id, "Yes.", stop_reason="stop", db_path=db)
+    return thread_id
+
+
+def turn(db, thread_id, text):
+    list(engine.run_turn(thread_id, text, surface="web", db_path=db))
+
+
+def files(fake):
+    """What is in each file; a half-written one is not there under its name yet."""
+    found = {}
+    for file in fake.folder.glob("*.bin"):
+        with contextlib.suppress(FileNotFoundError):  # deleted meanwhile
+            found[file.name] = file.read_text()
+    return found
+
+
+def read_ahead(fake):
+    """The chats read ahead: what each one's last message says."""
+    return [
+        json.loads(seen.body["prompt"].splitlines()[-2])["content"].partition("]\n")[2]
+        if seen.json["messages"][-1]["role"] == "assistant"
+        else None  # what a new chat begins with
+        for seen in fake.chats
+        if seen.purpose == "read_ahead"
+    ]
+
+
+# ---------- the worker ----------
+
+
+def test_before_it_is_started_nothing_is_read(keeping, db):
+    reading.ready()
+    reading.refresh()
+    assert reading.turn_ended("a-chat") is False
+    reading.gone("a-chat")
+    time.sleep(0.05)
+    assert keeping.requests == []
+
+
+def test_of_five_chats_opened_at_once_only_the_last_is_read(ahead, db):
+    chats = [chat_with(db, f"chat {n}") for n in range(5)]
+    before = len(ahead.reads)
+    for thread_id in chats:
+        reading.ready(thread_id, opened=True)
+        time.sleep(0.01)
+    web.until(lambda: len(ahead.reads) > before, "the last chat")
+    settled()
+
+    assert read_ahead(ahead)[-1] == "chat 4"
+    assert len(ahead.reads) == before + 1
+    ahead.script(reply("Fine."))
+    turn(db, chats[-1], "and now?")
+    said = ahead.chats[-1].body["messages"][-1]
+    assert ahead.reads[-1].new == len(json.dumps(said)) + 1  # its message alone
+
+
+def test_a_chat_opened_while_another_is_read_stops_that_one(ahead, db):
+    one, two = chat_with(db, "chat one"), chat_with(db, "chat two")
+    silent = Stalled()
+    ahead.script_reading(silent)
+    reading.ready(one, opened=True)
+    assert silent.stalled.wait(5)
+    reading.ready(one, opened=True)  # the same again changes nothing
+    time.sleep(0.05)
+    assert not silent.closed.is_set()
+
+    reading.ready(two, opened=True)
+
+    assert silent.closed.wait(5)
+    settled()
+    assert read_ahead(ahead)[-2:] == ["chat one", "chat two"]
+
+
+def test_a_turn_that_begins_while_its_chat_is_read_goes_on_from_there(ahead, db):
+    thread_id = chat_with(db, "a long story " * 30)
+    silent = Stalled()
+    ahead.script_reading(silent)
+    reading.ready(thread_id, opened=True)
+    assert silent.stalled.wait(5)
+    half = ahead.reads[-1]
+    ahead.script(reply("Fine."))
+
+    turn(db, thread_id, "and now?")
+
+    assert silent.closed.is_set()
+    settled()
+    assert ahead.reads[-1].purpose == "agent_step"  # nothing is read after it
+    said = len(json.dumps(ahead.chats[-1].body["messages"][-1])) + 1
+    assert ahead.reads[-1].new == half.new - half.new // 2 + said
+
+
+def test_a_wish_is_dropped_when_a_turn_begins_first(ahead, db):
+    thread_id = chat_with(db, "chat one")
+    before = len(read_ahead(ahead))
+    reading.ready(thread_id, opened=True)
+    ahead.script(reply("Fine."))
+    turn(db, thread_id, "hello again")
+    time.sleep(0.25)
+    assert len(read_ahead(ahead)) == before
+
+
+def test_nothing_is_read_while_the_models_are_put_away(db, keeping, ran, quick):
+    away = [True]
+    reading.start(settings=engine.Settings, db_path=db, away=lambda: away[0])
+    reading.ready()
+    time.sleep(0.1)
+    assert keeping.requests == []
+    away[0] = False
+    reading.ready()
+    web.until(lambda: len(files(keeping)) == 2, "the reading once they are back")
+
+
+def test_a_chat_deleted_while_it_is_read_leaves_the_place(ahead, db):
+    thread_id = chat_with(db, "a secret " * 20)
+    silent = Stalled()
+    ahead.script_reading(silent)
+    reading.ready(thread_id, opened=True)
+    assert silent.stalled.wait(5)
+    assert "a secret" in ahead.holds()
+
+    reading.gone(thread_id)
+
+    assert silent.closed.wait(5)
+    settled()
+    assert ahead.holds() == files(ahead)[max(files(ahead))]  # a new chat's beginning
+    assert not gateway.has_read(thread_id)
+
+
+def test_a_chat_deleted_while_the_place_holds_it_leaves_it(ahead, db):
+    kept, deleted = chat_with(db, "one"), chat_with(db, "two")
+    ahead.script(reply("Fine."), reply("Fine."))
+    turn(db, deleted, "a secret")
+    read = len(ahead.reads)
+
+    reading.gone(kept)  # it is not in there: nothing to do
+    time.sleep(0.1)
+    assert "a secret" in ahead.holds()
+
+    reading.gone(deleted)
+    web.until(lambda: "a secret" not in ahead.holds(), "the words to go")
+    settled()
+    assert ahead.holds() == files(ahead)[max(files(ahead))]
+    assert len(ahead.reads) == read  # loaded, not read
+
+
+def test_the_words_go_also_when_the_first_try_fails(ahead, db):
+    thread_id = chat_with(db, "one")
+    ahead.script(reply("Fine."))
+    turn(db, thread_id, "a secret")
+    handle, failing = ahead.handle, [True]
+
+    def busy(request):
+        if failing and "/slots/" in str(request.url):
+            failing.clear()
+            raise httpx.ReadError("gone")
+        return handle(request)
+
+    ahead.handle = busy
+    run = httpx.MockTransport(lambda request: ahead.handle(request))
+    gateway._chat_place._run = run  # the same run of the server
+    gateway.use_transport(run)
+
+    reading.gone(thread_id)
+
+    web.until(lambda: not failing, "the try that fails")
+    web.until(lambda: "a secret" not in ahead.holds(), "the words to go")
+
+
+def test_what_changed_for_every_chat_is_read_again_and_the_old_file_is_gone(
+    ahead, db, monkeypatch
+):
+    old = files(ahead)
+    heading = engine.top.KNOWN_HEADING
+    monkeypatch.setattr(engine.top, "KNOWN_HEADING", "What you know of them now")
+
+    reading.refresh()
+
+    assert files(ahead).keys() == {min(old)}  # at once: the first text is the same
+    settled()
+    assert len(files(ahead)) == 2
+    assert not any(heading in text for text in files(ahead).values())
+    assert "What you know of them now" in ahead.holds()
+    reading.refresh()  # nothing changed: nothing is asked
+    asked = len(ahead.requests)
+    time.sleep(0.05)
+    assert len(ahead.requests) == asked
+
+
+def test_a_file_that_is_missing_is_written_from_what_the_place_holds(ahead):
+    """Something was changed while it was read, and the change was told after."""
+    second = max(files(ahead))
+    (ahead.folder / second).unlink()
+    read = len(ahead.reads)
+
+    reading.refresh()
+
+    settled()
+    assert second in files(ahead)
+    assert sum(r.new for r in ahead.reads[read:]) == 0
+    asked = len(ahead.requests)
+    reading.ready()
+    settled()
+    assert len(ahead.requests) == asked  # nothing left to do
+
+
+def test_the_chat_they_are_in_is_what_is_read_again(ahead, db, monkeypatch):
+    thread_id = chat_with(db, "chat one")
+    ahead.script(reply("Fine."))
+    turn(db, thread_id, "we are here")
+    assert reading.turn_ended(thread_id) is False  # nothing changed for every chat
+    monkeypatch.setattr(engine.top, "KNOWN_HEADING", "What you know of them now")
+    assert reading.turn_ended(thread_id) is True
+    assert len(files(ahead)) == 1
+
+    reading.refresh()
+
+    settled()
+    assert read_ahead(ahead)[-1] == "we are here"
+    assert len(files(ahead)) == 2
+
+
+def test_when_it_can_not_be_worked_out_no_file_is_kept(ahead, monkeypatch, caplog):
+    def broken(*_):
+        raise OSError("the record can not be read")
+
+    monkeypatch.setattr(engine.top, "instructions", broken)
+    reading.refresh()
+    assert files(ahead) == {}
+    assert "could not be worked out" in caplog.text
+
+
+# ---------- the whole app ----------
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "fails"),
+    [
+        ("POST", "/v0/owner/1", False),
+        ("DELETE", "/v0/threads/1", False),
+        ("PUT", "/v0/profile", True),
+    ],
+)
+def test_the_files_fit_before_a_word_of_the_answer_goes_out(
+    monkeypatch, method, path, fails
+):
+    order = []
+    monkeypatch.setattr(reading, "refresh", lambda: order.append("refresh"))
+
+    async def app(scope, receive, send):
+        order.append("changed")
+        if fails:
+            raise OSError("the disk is full")
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    async def send(message):
+        order.append(message["type"])
+
+    scope = {"type": "http", "method": method, "path": path}
+    with contextlib.suppress(OSError):
+        asyncio.run(web.api.KeepsTheTop(app)(scope, None, send))
+
+    answer = [] if fails else ["http.response.start", "http.response.body"]
+    assert order == ["changed", "refresh", *answer]
+
+
+@pytest.fixture
+def splash(db, start, keeping, ran, quick, names, monkeypatch):
+    """The personal desktop app, with the name "Sam" and one note about them."""
+    monkeypatch.setattr(web.connection_settings, "CONNECTIONS_PATH", db.parent / "none")
+    monkeypatch.setattr(web.mcp, "start", lambda **_: [])
+    with web.serving(db, desktop=True) as client:
+        named = {"name": "Sam", "prepare": False}
+        client.put("/v0/profile", json=named).raise_for_status()
+        monkeypatch.setattr(extract, "_classify", lambda _: ["project"])
+        meeting, said = store.create_thread(meeting=True, db_path=db), "I build a boat."
+        turn_id = record.new_turn_id()
+        record.append_user(meeting, turn_id, said, surface="web", db_path=db)
+        owner.collect(db, meeting, turn_id, said)
+        [note] = owner.review(db, meeting)
+        path = f"/v0/owner/{note['id']}"
+        choice = {"revision": note["revision"], "action": "save"}
+        client.post(path, json=choice).raise_for_status()
+        kept_as(keeping, "Sam", "I build a boat")
+        yield client
+
+
+def kept_as(fake, *words):
+    """Until both files are there and the second holds `words`."""
+
+    def there():
+        found = files(fake)
+        return len(found) == 2 and all(w in found[max(found)] for w in words)
+
+    web.until(there, f"the file with {words}")
+    settled()
+
+
+@pytest.fixture
+def at_the_answer(keeping, monkeypatch):
+    """What the files hold at the moment an answer reaches the page: nothing the worker
+    writes in between counts, since it reads nothing while `held` is set."""
+    held = threading.Event()
+    real = engine.read_ahead
+
+    def waits(*args, **kwargs):
+        while held.is_set():
+            time.sleep(0.01)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "read_ahead", waits)
+
+    def ask(client, method, path, body=None):
+        held.set()
+        try:
+            client.request(method, path, json=body).raise_for_status()
+            return " ".join(files(keeping).values())
+        finally:
+            held.clear()
+
+    return ask
+
+
+def test_a_note_erased_is_in_no_file_when_the_answer_is_there(
+    splash, db, keeping, at_the_answer
+):
+    notes = splash.get("/v0/owner").json()["notes"]
+    [note] = [n for n in notes if "boat" in n["text"]]
+    asked = {"revision": note["revision"], "action": "forget"}
+
+    left = at_the_answer(splash, "POST", f"/v0/owner/{note['id']}", asked)
+
+    assert left and "boat" not in left
+    kept_as(keeping, "Sam")
+    assert "boat" not in str(files(keeping)) + keeping.holds()
+
+
+def test_a_name_changed_is_in_no_file_when_the_answer_is_there(
+    splash, keeping, at_the_answer
+):
+    left = at_the_answer(splash, "PUT", "/v0/profile", {"name": "Robin"})
+    assert left and "Sam" not in left
+    kept_as(keeping, "Robin", "boat")
+
+
+def test_the_file_says_whether_gmail_is_connected(
+    connector, signing, keeping, quick, monkeypatch, at_the_answer
+):
+    def sign_in():
+        return keychain.read("gmail").tokens and "a mark"
+
+    monkeypatch.setattr(mail_copy, "door", lambda: SimpleNamespace(sign_in=sign_in))
+    monkeypatch.setattr(signin, "MAIL", "gmail")
+    connected, not_yet = engine.top.GMAIL, engine.top.NO_GMAIL
+    reading.refresh()
+    kept_as(keeping, connected)
+
+    left = at_the_answer(connector, "POST", "/v0/connections/gmail/signout")
+    connector.bodies.append("")
+
+    assert left and connected not in left
+    kept_as(keeping, not_yet)
+    signing.go_on.set()
+    connector.post("/v0/connections/gmail/signin").raise_for_status()
+    kept_as(keeping, connected)
+
+
+def test_a_turn_that_changes_what_is_known_leaves_no_old_file(
+    splash, db, keeping, monkeypatch
+):
+    """The name is changed inside the turn, as a tool or a yes does."""
+    thread_id = web.new_thread(splash)
+
+    def renames(seen):
+        with store.connect(db) as conn:
+            conn.execute("UPDATE desktop_profile SET name='Robin' WHERE id=1")
+        return reply("Robin it is.")
+
+    keeping.script(renames)
+    with web.send(splash, thread_id, "call me Robin") as response:
+        for message in web.parse(response):
+            if message.get("event") == "done":
+                assert "Sam" not in str(files(keeping))
+    kept_as(keeping, "Robin")
+    assert "Robin it is." in keeping.holds()  # the chat they are in is read again
+    before = len(keeping.files)
+    web.whole_turn(splash, thread_id, "thanks", "c2")
+    assert len(keeping.files) == before
+
+
+def test_a_private_chat_is_in_no_file_and_leaves_the_place_when_it_ends(
+    splash, keeping
+):
+    before, asked = files(keeping), len(keeping.files)
+    begun = splash.post("/v0/private").json()
+    header = {private_chat.HEADER: begun["token"]}
+    for n, words in enumerate(("a private marker", "and more")):
+        sent = splash.post(
+            f"/v0/threads/{begun['thread_id']}/messages",
+            json={"text": words, "client_id": str(n)},
+            headers=header,
+        )
+        assert sent.status_code == 200
+    assert files(keeping) == before
+    assert keeping.files[asked:] == [("restore", min(before))]
+    assert "a private marker" in keeping.holds()
+
+    splash.delete("/v0/private", headers=header).raise_for_status()
+
+    web.until(lambda: keeping.holds() == before[max(before)], "a new chat's beginning")
+    assert files(keeping) == before
+
+
+def test_an_opened_private_chat_is_read_in_its_own_context(splash, keeping):
+    begun = splash.post("/v0/private").json()
+    header = {private_chat.HEADER: begun["token"]}
+    path = f"/v0/threads/{begun['thread_id']}"
+    before = files(keeping)
+
+    splash.get(path, headers=header).raise_for_status()
+
+    web.until(lambda: "This is a private chat" in keeping.holds(), "the private chat")
+    settled()
+    assert "Sam" not in keeping.holds() and "boat" not in keeping.holds()
+    assert files(keeping) == before
+    assert volatile.current.get() is None
+
+
+def test_a_deleted_chat_leaves_the_place(splash, keeping):
+    thread_id = web.new_thread(splash)
+    keeping.script(reply("Noted."))
+    web.whole_turn(splash, thread_id, "a secret")
+    web.idle(splash, thread_id)
+    assert "a secret" in keeping.holds()
+
+    assert web.delete(splash, thread_id, "discard").status_code == 204
+
+    web.until(lambda: "a secret" not in keeping.holds(), "the words to go")
+
+
+def test_the_app_reads_nothing_after_it_stopped(db, start, keeping, ran, monkeypatch):
+    silent = Stalled()
+    keeping.script_reading(silent)
+    app = web.api.create_app(db_path=db, web_dist=db.parent / "no-dist")
+    with TestClient(app, base_url=web.HERE):
+        assert silent.stalled.wait(5)
+    assert silent.closed.is_set()
+    asked = len(keeping.requests)
+    reading.ready()
+    time.sleep(0.05)
+    assert len(keeping.requests) == asked

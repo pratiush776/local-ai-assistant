@@ -3,8 +3,8 @@
 Everything here is computed from two kinds of record and nothing else:
   - a turn result   what the surface received (driver.TurnResult, as plain data)
   - call records    what crossed the wire during that turn (wiretap)
-plus the turn's labels from the thread file. No backend module is imported, so the same
-code scores today's backend and the rebuilt one.
+plus the turn's labels from the thread file. Of the backend only the server's paths are
+imported, so the same code scores today's backend and the rebuilt one.
 
 Every grader is deterministic. The only thing that varies between two runs of the same
 thread is the model, which samples; so every number is reported with n and an interval:
@@ -29,6 +29,7 @@ import random
 import statistics
 from collections import Counter, defaultdict
 
+from ...models import wire
 from ..stats import wilson
 from .classify import announces, claims_done, classify_reply, has_think_tag
 from .threads import matches
@@ -53,8 +54,9 @@ GENERATION_KINDS = ("agent", "structured", "plain")  # the calls that answer the
 # The labels the model gateway puts on every call (the tap keeps them under `labels`).
 SUMMARY_PURPOSE = "summary"  # a summary of the oldest turns: never the answer
 ANSWERING_PURPOSE = "agent_step"  # every answering call of the new loop, menu or not
-# The new loop's reading of a request ahead of time, its one-token reply thrown away:
-# by shape a classifier (one token), but it asks for no label and answers nothing.
+# The new loop's reading of a request ahead of time. In a stored run its reply was one
+# token, thrown away: by shape a classifier, but it asks for no label and answers
+# nothing. Today it writes nothing and has an endpoint of its own.
 READ_AHEAD_PURPOSE = "read_ahead"
 # Runs of these drivers keep the classification by shape alone, so that every run of
 # today's backend, stored or new, is read by one rule (see `reads_purpose`).
@@ -145,12 +147,16 @@ def call_kind(call: dict, *, by_purpose: bool = True) -> str:
     """What a call was for, read from its shape (so it needs no cooperation from the
     backend): classifier = asks for a label, not text (a token or two); agent = a
     generation with a tool menu; structured = a generation held to a schema; plain = any
-    other generation; embed = an embedding. With `by_purpose`, a call the gateway
+    other generation; read_ahead = a text read with no reply written; embed = an
+    embedding; other = the rest, as writing a request's text down, or keeping what was
+    read in a file and loading it. With `by_purpose`, a call the gateway
     labelled `summary` is a summary and one labelled `read_ahead` is a read-ahead:
     neither writes an answer, and a read-ahead is no classifier for its one token."""
     endpoint = call.get("endpoint") or ""
     if endpoint.endswith(("/embed", "/embeddings")):
         return "embed"
+    if endpoint == wire.READ:
+        return READ_AHEAD_PURPOSE
     if not endpoint.endswith(("/chat/completions", "/chat", "/generate")):
         return "other"
     if by_purpose and purpose(call) in (SUMMARY_PURPOSE, READ_AHEAD_PURPOSE):

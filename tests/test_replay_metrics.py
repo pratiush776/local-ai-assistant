@@ -8,6 +8,7 @@ import pytest
 
 from assistant.evals.replay import metrics
 from assistant.evals.replay.wiretap import blank_record
+from assistant.models import wire
 
 
 # ------------------------------- builders -------------------------------
@@ -137,6 +138,17 @@ def test_call_kind_is_read_from_the_shape_of_the_request():
     # a capped answer is still an answer, not a label
     capped = call("agent", options={"num_ctx": 8192, "num_predict": 700})
     assert metrics.call_kind(capped) == "agent"
+
+
+@pytest.mark.parametrize("by_purpose", [True, False])
+def test_a_reading_is_a_read_ahead_and_a_file_is_no_generation(by_purpose):
+    def kind(endpoint):
+        said = call("plain", endpoint=endpoint, labels={"purpose": "agent_step"})
+        return metrics.call_kind(said, by_purpose=by_purpose)
+
+    assert kind(wire.READ) == "read_ahead"
+    for path in (wire.TEXT, wire.slot(0, "save"), wire.slot(0, "restore")):
+        assert kind(path) == "other"
 
 
 # ------------------------------- R1 -------------------------------

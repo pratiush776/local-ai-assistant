@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 import gradio as gr
 
 from .. import surface
+from ..agent import reading
 from ..conversations import harvest as conv_harvest
 from ..conversations import retirement as conv_retirement
 from ..conversations import store as conversations
@@ -121,6 +122,8 @@ def _run_thread_delete():
         return
     try:
         cleared = conv_harvest.run_delete()
+        for thread_id in cleared:
+            reading.gone(thread_id)
         if cleared:
             logging.getLogger(__name__).info(
                 "cleared %d expired thread(s)", len(cleared)
@@ -201,8 +204,8 @@ def apply_settings(escalate, top_k, rrf_k, thr, sysp, thinking):
     """Apply Settings; each takes effect on the next message. The paid model and its
     system prompt are the paid-model command's (`models/claude.py`); the retrieval
     values are read by the look-up tools. The thinking setting changes the start of
-    every request the model reads, so when it changes the model reads the current
-    thread's next request again now, not during the next message."""
+    every request the model reads, so when it changes the model reads what every chat
+    begins with, and the chat, again now, not during the next message."""
     before = surface.thinking
     surface.thinking = thinking.lower()
     claude.MODEL = escalate.strip()
@@ -211,7 +214,8 @@ def apply_settings(escalate, top_k, rrf_k, thr, sysp, thinking):
     rag.RRF_K = int(rrf_k)
     rag.RERANK_THRESHOLD = float(thr)
     if surface.thinking != before:
-        surface.read_ahead_soon(chat.current_thread(), db_path=chat.DB_PATH)
+        reading.refresh()
+        reading.ready(chat.current_thread())
     return "✅ Applied — effective on the next message."
 
 

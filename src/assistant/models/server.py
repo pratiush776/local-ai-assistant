@@ -6,6 +6,8 @@ model, started when the model is first needed.
 * It ends with Splash, however Splash ends (`guard.py`).
 * One copy of a big model at a time on this Mac: a second Splash open at the same time
   would load the model again, which the memory can not hold. It gets `NotRunning`.
+* What the chat's server has read can be kept in files beside the app's database
+  (`Server.reading`, `kept.py`), which only this user can open.
 * What the server prints is read here and kept in memory only: its last lines go to the
   log when it fails. It prints nothing of a conversation.
 
@@ -13,6 +15,7 @@ The engine and the small embedding model are in `ENGINE`'s folder, where
 `macos/model_engine.py` puts them. The model that answers, 29 GB, is in `MODELS`."""
 
 import contextlib
+import json
 import logging
 import os
 import pwd
@@ -30,6 +33,8 @@ from types import MappingProxyType
 from typing import Literal
 
 import httpx
+
+from assistant.storage import APP_DB_PATH
 
 from . import guard
 
@@ -74,6 +79,24 @@ class NotRunning(httpx.HTTPError):
         super().__init__(message)
 
 
+def _leave_out_of_backups(folder: Path) -> None:
+    """Have Time Machine leave `folder` out, on a thread of its own: a start does not
+    wait for it, and a Mac that refuses changes nothing."""
+
+    def mark() -> None:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                ["/usr/bin/tmutil", "addexclusion", str(folder)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=60,
+                check=False,
+            )
+
+    threading.Thread(target=mark, name="no-backup", daemon=True).start()
+
+
 def transport(socket: Path) -> httpx.HTTPTransport:
     """The way to the server listening on the file `socket`. Nothing is encrypted on it
     (it never leaves this Mac), so no certificates are loaded."""
@@ -82,8 +105,9 @@ def transport(socket: Path) -> httpx.HTTPTransport:
 
 class Server:
     """One model in a server process of its own: `engine` run with the file `model` and
-    `flags`. With `lock`, a file, only one such server runs on this Mac. Any thread may
-    call it."""
+    `flags`. With `lock`, a file, only one such server runs on this Mac. With `reading`,
+    a folder, the server can write what it has read to files there and load it again.
+    Any thread may call it."""
 
     def __init__(
         self,
@@ -91,11 +115,13 @@ class Server:
         flags: Sequence[str],
         *,
         lock: Path | None = None,
+        reading: Path | None = None,
         engine: Path = ENGINE,
     ) -> None:
         self.model = model
         self.flags = tuple(flags)
         self.lock = lock
+        self.reading = None if reading is None else reading.absolute()
         self.engine = engine
         self._changing = threading.Lock()
         self._run: _Run | None = None
@@ -134,6 +160,31 @@ class Server:
         files = (self.engine, *self.model_files())
         return next((file.name for file in files if not file.is_file()), None)
 
+    def made_of(self) -> str:
+        """What it reads with, in one text: the model's files, the engine and the flags.
+        A file of something it has read is good for as long as this stays the same."""
+
+        def size(file: Path) -> int | None:
+            try:
+                return file.stat().st_size
+            except OSError:
+                return None
+
+        try:
+            pinned = self.engine.with_name("PINNED").read_text()
+        except OSError:
+            pinned = ""
+        files = [(file.name, size(file)) for file in self.model_files()]
+        return json.dumps([files, pinned, self.flags])
+
+    def socket(self) -> Path | None:
+        """The socket file of the server as it runs now, None when it does not. Each
+        start has another one, so it also tells one run from the next."""
+        with self._changing:
+            if self._run is None or self._run.over():
+                return None
+            return self._run.socket
+
     def running(self) -> bool:
         """Whether the server's process runs, answering or still starting."""
         with self._changing:
@@ -151,7 +202,24 @@ class Server:
         if name := self.missing():
             raise NotRunning("missing", f"{name} is not on this Mac")
         command = (str(self.engine), "-m", str(self.model), *self.flags, *_ALWAYS)
-        return _Run(command, self.lock)
+        return _Run((*command, *self._files()), self.lock)
+
+    def _files(self) -> tuple[str, ...]:
+        """The flag that names the folder `reading`, which is made first. The server
+        does not start with a folder that is not there, so it gets no flag then."""
+        if self.reading is None:
+            return ()
+        try:
+            self.reading.mkdir(mode=0o700, parents=True)
+        except FileExistsError:
+            pass
+        except OSError as error:
+            log.warning("what the model reads is not kept in files: %s", error)
+        else:
+            _leave_out_of_backups(self.reading)
+        if not self.reading.is_dir():
+            return ()
+        return ("--slot-save-path", f"{self.reading}/")
 
 
 class _Run:
@@ -260,18 +328,25 @@ WINDOW = 16384  # tokens, each place's own
 PLACES = 2
 
 # Its experts stay on the disk and in ordinary memory, and the graphics chip keeps the
-# 3,500 MiB of them used most. Long texts are read 2,048 tokens at a time. `-ctxcp`,
-# `-cms` and `--cache-ram` bound what the server remembers besides the two
-# conversations; without them its memory grows with every call.
+# 3,500 MiB of them used most. Long texts are read 2,048 tokens at a time.
+#
+# Besides the end of what a place has read, the server can go on from a bookmark it set
+# on the way. Each costs 65 MB and one more pass while it reads. Splash needs only the
+# one just before the end of the last request, for a reply that was cut off or replaced:
+# what every chat begins with comes from a file (`kept.py`), and a conversation is only
+# added to. So: at most three (`-ctxcp`), and none on the way through a long text
+# (`-cms`, in tokens, is the whole window). `--cache-ram 0`: no other memory of earlier
+# conversations, which would grow with every call.
 chat = Server(
     MODELS / "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
     (
         *("-c", str(WINDOW * PLACES), "-np", str(PLACES), "--jinja"),
         *("-ngl", "99", "--cpu-moe", "--moe-cache-mib", "3500"),
         *("-ub", "2048", "-b", "2048"),
-        *("-ctxcp", "8", "-cms", "512", "--cache-ram", "0"),
+        *("-ctxcp", "3", "-cms", str(WINDOW), "--cache-ram", "0"),
     ),
     lock=MODELS / ".in-use",
+    reading=APP_DB_PATH.with_name("reading"),
 )
 
 # The small model that turns a text into 768 numbers, so that saved things are found by

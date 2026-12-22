@@ -250,6 +250,89 @@ def test_the_engine_gets_nothing_from_the_environment(make, monkeypatch):
     assert seen == [{"LLAMA_MOE_CACHE_DIRECT_IO": "1"}]
 
 
+# ---------- the folder for what it has read ----------
+
+
+@pytest.fixture
+def no_backup(monkeypatch):
+    """The folders Time Machine was asked to leave out (it is not asked)."""
+    asked = []
+    monkeypatch.setattr(server, "_leave_out_of_backups", asked.append)
+    return asked
+
+
+def test_what_it_has_read_only_this_user_can_open(make, tmp_path, no_backup):
+    folder = tmp_path / "profile" / "reading"
+    one = make("writes", reading=folder)
+    one.address()
+    assert folder.stat().st_mode & 0o777 == 0o700
+    assert (folder / "1-a.bin").stat().st_mode & 0o777 == 0o600
+    assert no_backup == [folder]
+    one.stop()
+    one.address()
+    assert no_backup == [folder]  # once, when it is made
+
+
+def test_without_a_folder_it_starts_all_the_same(make, tmp_path, no_backup, caplog):
+    (tmp_path / "file").write_text("in the way")
+    one = make(reading=tmp_path / "file" / "reading")
+    assert pid(one.address())
+    assert "is not kept in files" in caplog.text
+    assert make(reading=tmp_path / "file")._files() == ()
+    assert make()._files() == ()
+    assert no_backup == []
+
+
+def test_the_folder_is_left_out_of_backups_in_the_background(tmp_path, monkeypatch):
+    asked, told = [], threading.Event()
+
+    def refuses(command, **options):
+        asked.append(command)
+        told.set()
+        raise OSError("no such program")
+
+    monkeypatch.setattr(server.subprocess, "run", refuses)
+    server._leave_out_of_backups(tmp_path)
+    assert told.wait(5)
+    assert asked == [["/usr/bin/tmutil", "addexclusion", str(tmp_path)]]
+
+
+def test_the_chats_server_keeps_its_files_beside_the_record(tmp_path):
+    """The real one, which the suite never holds: asked in a process of its own."""
+    asked = """
+import sys, types
+sys.modules["assistant"] = package = types.ModuleType("assistant")
+package.__path__ = [sys.argv[1]]  # without its start, which imports the whole app
+from assistant.models import server
+print(server.chat.reading, server.embeddings.reading, *server.chat.flags)
+"""
+    package = str(Path(assistant.__file__).parent)
+    said = subprocess.run(
+        [sys.executable, "-c", asked, package],
+        env={"ASSISTANT_DB_PATH": str(tmp_path / "data" / "assistant.db")},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert said[:2] == [str(tmp_path / "data" / "reading"), "None"]
+    assert " -ctxcp 3 -cms 16384 " in " ".join(said)
+    assert not (tmp_path / "data").exists()  # made at the first start
+
+
+def test_a_run_is_known_by_its_socket_and_a_file_by_what_it_was_made_with(make):
+    one = make()
+    assert one.socket() is None
+    first = one.address()
+    assert one.socket() == first
+    one.stop()
+    assert one.socket() is None
+    assert one.address() != first
+    made = one.made_of()
+    assert made == one.made_of()
+    one.model.write_text("another model of another size")
+    assert one.made_of() != made
+
+
 # ---------- the gateway's calls to it ----------
 
 MSG = [{"role": "user", "content": "hi"}]

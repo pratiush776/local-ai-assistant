@@ -176,9 +176,15 @@ def describe_request(payload: dict, watch: tuple[str, ...] = ()) -> dict:
         fields["think"] = template.get(
             "reasoning_effort", template.get("enable_thinking")
         )
-        slot = payload.get("id_slot")
-        if slot in range(len(gateway.PLACES)):
-            fields["place"] = gateway.PLACES[slot]
+    elif "prompt" in payload:  # a text read with no reply written
+        options = {
+            "num_ctx": server.WINDOW,
+            "num_predict": payload.get("n_predict"),
+        }
+        fields.update(model=server.MODEL, options=options, truncate=False, shift=False)
+    slot = payload.get("id_slot")
+    if slot in range(len(gateway.PLACES)):
+        fields["place"] = gateway.PLACES[slot]
 
     tools = payload.get("tools")
     if tools:
@@ -289,6 +295,10 @@ class ResponseReader:
         if usage := item.get("usage"):
             record["prompt_eval_count"] = usage.get("prompt_tokens")
             record["eval_count"] = usage.get("completion_tokens")
+        if item.get("stop") is True:  # the end of a reading
+            record["done_reason"] = "stop"
+            record["prompt_eval_count"] = item.get("tokens_evaluated")
+            record["eval_count"] = item.get("tokens_predicted")
         if timings := item.get("timings"):
             record["prompt_eval_cached_count"] = timings.get("cache_n")
             record["prompt_eval_duration"] = _nanoseconds(timings.get("prompt_ms"))

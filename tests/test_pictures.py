@@ -38,7 +38,7 @@ from fake_model_server import (
 from fastapi.testclient import TestClient
 
 from assistant import machine
-from assistant.agent import engine, security
+from assistant.agent import engine, reading, security
 from assistant.api import app as api
 from assistant.api import runs
 from assistant.conversations import record, titles
@@ -1601,19 +1601,6 @@ def switch(client, on):
 
 
 @pytest.fixture
-def read_ahead(monkeypatch):
-    """The read-aheads asked for: the thread each was for (None: a new chat)."""
-    asked = []
-
-    def read(thread_id, **kwargs):
-        asked.append(thread_id)
-        return True
-
-    monkeypatch.setattr(engine, "read_ahead", read)
-    return asked
-
-
-@pytest.fixture
 def switched_off(db, start, model_server, names, picture_engine):
     """The app on a Mac with the picture engine, pictures never switched on."""
     with serving(db, picture_engine.engine) as client:
@@ -1687,13 +1674,16 @@ def test_the_stand_in_asked_with_arguments_drops_them_and_says_where_to_switch(
 
 
 def test_the_switch_swaps_the_tool_and_its_stand_in_in_their_place(
-    switched_off, db, read_ahead, reader
+    switched_off, db, reader, monkeypatch
 ):
+    refreshed = []  # the menu whenever what every chat begins with is worked out
+    monkeypatch.setattr(reading, "refresh", lambda: refreshed.append(operations()))
+
     registry.remove("notes")  # put back after the stand-in: a group installed later
     registry.install("notes", [reader])
     menu = operations()
     assert menu[-2] == STAND_IN
-    read_ahead.clear()
+    refreshed.clear()
 
     switched = switch(switched_off, True)
 
@@ -1709,14 +1699,14 @@ def test_the_switch_swaps_the_tool_and_its_stand_in_in_their_place(
     assert turned_on[-2]["function"]["description"] == pictures.DESCRIPTION
     assert turned_on[-3]["function"]["name"] == "edit_picture"
     assert turned_on[:-3] + turned_on[-1:] == menu[:-2] + menu[-1:]
-    until(lambda: read_ahead == [None], "the read-ahead after the switch")
+    assert refreshed == [turned_on]
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
     assert saved["pictures_on"] is True
 
     assert switch(switched_off, False).json()["pictures"]["on"] is False
 
     assert operations() == menu
-    until(lambda: read_ahead == [None, None], "the read-ahead after the switch")
+    assert refreshed == [turned_on, menu]
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
     assert saved["pictures_on"] is False
 
@@ -2122,9 +2112,7 @@ def test_a_result_whose_job_is_gone_is_shown_as_recorded(client, model_server, d
 def test_the_read_ahead_shows_the_lines_the_next_turn_shows(client, model_server, db):
     thread_id, first = picture_started(client, model_server)
     ended(client, job_in(first)["id"])
-    model_server.script(
-        reply("Ok", done_reason="length", output_tokens=1), reply("Hello.")
-    )
+    model_server.script(reply("Hello."))
 
     assert READ_AHEAD(thread_id, settings=runs.settings(), db_path=db)
     whole_turn(client, thread_id, "What size is the picture?", "c2")

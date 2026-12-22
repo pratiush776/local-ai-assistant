@@ -2,8 +2,10 @@
 same command line, listens on the socket file after `--host`, answers `/health` with its
 process id and every message with "ok". The words in its "model file" say how it behaves:
 `fail` (it ends at once), `loading` (it never gets ready), `slowly` (it prints the line
-about the chip's cache), `reading` (it says nothing to a message, as while it reads a
-long one, and prints `the caller left` when the connection is closed)."""
+about the chip's cache), `writes` (it writes a file in the folder after
+`--slot-save-path`, as when it keeps what it has read), `reading` (it says nothing to a
+message, as while it reads a long one, and prints `the caller left` when the connection
+is closed)."""
 
 import json
 import os
@@ -49,6 +51,9 @@ behaviour = Path(sys.argv[sys.argv.index("-m") + 1]).read_text().split()
 print("the engine starts", file=sys.stderr, flush=True)
 if "slowly" in behaviour:
     print("W MoE cache is disabled", file=sys.stderr, flush=True)
+if "writes" in behaviour:
+    folder = sys.argv[sys.argv.index("--slot-save-path") + 1]
+    Path(f"{folder}1-a.bin").write_text("what it has read")
 if "fail" in behaviour:
     sys.exit("no such format")
 Listener(sys.argv[sys.argv.index("--host") + 1], Answer).serve_forever()

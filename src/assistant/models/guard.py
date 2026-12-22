@@ -11,7 +11,8 @@ nothing to save, so it is not asked first.
 FOLDER is the server's own (its socket file is in it) and is deleted at the end. LOCK is
 a file only one server on this Mac may hold, or empty for a server that may run twice.
 The server inherits the held file, so it stays held for as long as the server runs, even
-without this guard."""
+without this guard. What the server writes, only this user can open: it inherits the
+umask set here."""
 
 import fcntl
 import os
@@ -41,6 +42,7 @@ def hold(path: str) -> int | None:
 
 def main(folder: str, lock: str, *command: str) -> int:
     held = ()
+    os.umask(0o077)
     try:
         if lock:
             file = hold(lock)

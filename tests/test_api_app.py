@@ -38,7 +38,7 @@ from fake_model_server import (
 from fastapi.testclient import TestClient
 
 from assistant import mail_copy, mcp, voice
-from assistant.agent import engine, security, snapshot
+from assistant.agent import engine, reading, security, snapshot
 from assistant.api import app as api
 from assistant.api import labels, runs, speech
 from assistant.context import builder
@@ -70,7 +70,7 @@ def start(monkeypatch, tmp_path):
     recorded. Traces go to a folder of this test."""
     seen = SimpleNamespace(read_ahead=[])
 
-    def read_ahead(thread_id=None, *, settings, db_path):
+    def read_ahead(thread_id=None, *, settings, db_path, **_):
         seen.read_ahead.append((thread_id, settings, db_path))
         return True
 
@@ -301,7 +301,7 @@ def test_start_up_opens_the_door_before_it_reads_ahead(db, start, monkeypatch):
         order.append("door")
         return ["a problem of the settings"]  # logged, and the app starts
 
-    def read_ahead(thread_id=None, *, settings, db_path):
+    def read_ahead(thread_id=None, **_):
         order.append("read-ahead")
         return True
 
@@ -432,7 +432,10 @@ def test_an_unknown_or_deleted_thread_is_404(client, db):
     assert client.get(f"/v0/threads/{gone}").json() == {"error": "not_found"}
 
 
-def test_opening_a_thread_reads_it_ahead_with_web_settings(client, start, db):
+def test_opening_a_thread_reads_it_ahead_with_web_settings(
+    client, start, db, monkeypatch
+):
+    monkeypatch.setattr(reading, "OPENED_SECONDS", 0.05)
     thread_id = new_thread(client)
     read_thread(client, thread_id)
     until(lambda: any(t == thread_id for t, _, _ in start.read_ahead), "read-ahead")
@@ -1194,17 +1197,44 @@ def test_a_draft_is_written_only_after_confirming_the_preview(
 # ---------- a new chat is prepared ----------
 
 
-def test_prepare_reads_ahead_what_a_new_chat_begins_with(client, start, db):
+def test_prepare_reads_what_a_new_chat_begins_with_when_its_file_is_missing(
+    client, start, db, monkeypatch
+):
     until(lambda: start.read_ahead, "the start-up read-ahead")
     start.read_ahead.clear()
+    missing = ()
+    monkeypatch.setattr(engine, "keep_only_the_top", lambda **_: missing)
 
     assert client.post("/v0/prepare").status_code == 204
+    time.sleep(0.1)
+    assert start.read_ahead == []  # it is there: nothing to read
 
+    missing = ("2-a.bin",)
+    assert client.post("/v0/prepare").status_code == 204
     until(lambda: start.read_ahead, "the read-ahead")
     assert start.read_ahead == [(None, runs.settings(), db)]
 
 
-def test_prepare_does_nothing_while_a_turn_runs(client, start, model_server):
+def test_every_request_that_may_change_something_makes_the_files_fit_first(
+    client, monkeypatch
+):
+    asked = []
+    monkeypatch.setattr(reading, "refresh", lambda: asked.append("refresh"))
+    thread_id = new_thread(client)
+    assert asked == ["refresh"]  # once, and before the answer was there
+    read_thread(client, thread_id)
+    client.get("/v0/threads")
+    client.post("/v0/voice/warm")  # nothing the voice asks for changes a text
+    assert asked == ["refresh"]
+    client.delete(f"/v0/threads/{thread_id}")
+    client.put("/v0/features/none", json={"on": True})  # also after a refusal
+    assert asked == ["refresh"] * 3
+
+
+def test_nothing_is_read_ahead_while_a_turn_runs(
+    client, start, model_server, monkeypatch
+):
+    monkeypatch.setattr(engine, "keep_only_the_top", lambda **_: ("2-a.bin",))
     stalled = Stalled(before=piece("Working "), after=piece("on it.") + final())
     model_server.script(stalled)
     thread_id = new_thread(client)
@@ -1218,6 +1248,8 @@ def test_prepare_does_nothing_while_a_turn_runs(client, start, model_server):
         assert start.read_ahead == []  # the model answers one thing at a time
         stalled.finish()
         list(stream)
+    until(lambda: start.read_ahead, "the chat's read-ahead after the turn")
+    assert {thread for thread, _, _ in start.read_ahead} == {thread_id}
 
 
 # ---------- 6. the page closed ----------
@@ -2409,29 +2441,21 @@ def test_a_chat_is_named_after_its_first_answer(client, db, model_server, names)
     assert call.json["format"] == titles.SCHEMA
 
 
-def test_the_chat_is_read_ahead_after_its_name_is_written(
-    client, db, model_server, names, monkeypatch
+def test_the_chat_is_not_read_again_after_its_name_is_written(
+    client, start, model_server, names
 ):
-    seen = []
-
-    def read_ahead(thread_id=None, *, settings, db_path):
-        if thread_id is not None:
-            seen.append(conversations.get_thread(thread_id, db_path=db_path).title)
-        return True
-
-    monkeypatch.setattr(engine, "read_ahead", read_ahead)
+    """The name is written in the model's other place, so it still holds the chat."""
     model_server.script(reply("It is booked for Tuesday."))
     writing = Stalled(after=named("Boiler service"))
     names.script(writing)
     thread_id = new_thread(client)
 
     whole_turn(client, thread_id, "When is the boiler service?")
-    time.sleep(0.1)
-    assert seen == []  # not while the name is being written
     writing.finish()
     settled()
+    time.sleep(0.1)
 
-    assert seen == ["Boiler service"]
+    assert [thread for thread, _, _ in start.read_ahead if thread] == []
     assert listed(client, thread_id)["naming"] is False
 
 
@@ -4758,10 +4782,6 @@ def test_personal_desktop_starts_without_sample_mail_or_accounts(
     monkeypatch.setattr(connection_settings, "CONNECTIONS_PATH", tmp_path / "none.json")
     with serving(db, desktop=True) as client:
         until(lambda: start.read_ahead, "personal desktop read-ahead")
-        assert start.read_ahead[0][1].personal
-        start.read_ahead.clear()
-        assert client.post("/v0/prepare").status_code == 204
-        until(lambda: start.read_ahead, "personal chat read-ahead")
         assert start.read_ahead[0][1].personal
         assert client.get("/v0/connections").json() == {"connections": []}
         assert mcp.status() == []

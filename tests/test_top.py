@@ -1,5 +1,6 @@
-"""What the model reads first: one instruction text and one menu for every turn, the
-line in front of each message of the person's, and what the text says of them.
+"""What the model reads first: the same two instruction texts and one menu for every
+turn of a chat, the line in front of each message of the person's, and what the texts
+say of them.
 
 The turns run through the real engine and gateway against the scripted model server,
 with a scratch database per test. No model, no network.
@@ -86,10 +87,10 @@ def answering(model_server):
     return [seen for seen in model_server.chats if seen.purpose == "agent_step"]
 
 
-# ---------- one text, one menu ----------
+# ---------- the same texts, one menu ----------
 
 
-def test_every_turn_begins_with_the_same_text_and_the_same_menu(model_server, db):
+def test_every_turn_begins_with_the_same_texts_and_the_same_menu(model_server, db):
     said_before(db)
     add = final(tool_calls=[tool_call("add_reminder", DANA)])
     look = final(tool_calls=[tool_call("list_events", {"date": "2024-05-16"})])
@@ -132,14 +133,14 @@ def test_every_turn_begins_with_the_same_text_and_the_same_menu(model_server, db
     case("after a summary", reply("Hi."), run=says("where were we?"))
 
     [after] = sent["after a summary"]
-    assert "They spoke of work." in after.json["messages"][1]["content"]
+    assert "They spoke of work." in after.json["messages"][2]["content"]
     assert len(sent["a wrap-up"]) == 2
     first = sent["talk"][0].body
-    assert first["messages"][0]["role"] == "system"
+    assert [m["role"] for m in first["messages"][:3]] == ["system", "system", "user"]
     assert [tool["function"]["name"] for tool in first["tools"]]
     for name, requests in sent.items():
         for request in requests:
-            assert request.body["messages"][0] == first["messages"][0], name
+            assert request.body["messages"][:2] == first["messages"][:2], name
             assert request.body["tools"] == first["tools"], name
 
 
@@ -288,13 +289,14 @@ def setup(monkeypatch):
 
 
 def places(db, thread=THREAD):
-    """The section of the app's places, line by line, without its heading."""
-    text = top.instructions(db, thread).removeprefix(top.TEXT)
-    heading, *lines = (
-        text.partition(f"\n\n{top.KNOWN_HEADING}\n")[0].strip().split("\n")
-    )
+    """The section of the app's places and the one of how things are now, line by line,
+    without their headings."""
+    same, now = top.instructions(db, thread)
+    heading, *lines = same.removeprefix(top.TEXT).strip().split("\n")
     assert heading == "Where things are in the app"
-    return lines
+    heading, *now = now.partition(f"\n\n{top.KNOWN_HEADING}\n")[0].split("\n")
+    assert heading == top.NOW_HEADING
+    return [*lines, *now]
 
 
 def named_after(lines, opening):
@@ -368,8 +370,8 @@ def test_a_private_chat_reads_that_nothing_of_it_is_kept(db, setup):
 
 def known(db, thread=THREAD):
     """The last section, line by line, without its heading."""
-    text = top.instructions(db, thread)
-    assert text.startswith(top.TEXT) and text.count(top.KNOWN_HEADING) == 1
+    same, text = top.instructions(db, thread)
+    assert same.startswith(top.TEXT) and text.count(top.KNOWN_HEADING) == 1
     return text.partition(f"\n\n{top.KNOWN_HEADING}\n")[2].split("\n")
 
 
@@ -455,8 +457,49 @@ def test_a_private_chat_knows_nothing(db, tmp_path, monkeypatch, notes):
     assert lines == [top.PRIVATE, *([top.PRIVATE_NOTES] if notes else [])]
 
 
-def test_the_text_names_no_tool_and_holds_no_date(db):
-    text = top.instructions(db, THREAD)
+def test_the_first_text_is_the_same_in_every_chat_of_everyone(
+    db, tmp_path, monkeypatch, setup
+):
+    first, one = top.instructions(db, THREAD)
+    assert top.instructions(db, None) == (first, one)
+
+    another = tmp_path / "another.db"  # with a name, a note and an earlier chat
+    said_before(another)
+    approve_fact(another, monkeypatch, "I am building a boat.")
+    with store.connect(another) as chats:
+        chats.execute("UPDATE desktop_profile SET name='Sam' WHERE id=1")
+    seconds = [one, top.instructions(another, THREAD)[1]]
+    assert top.instructions(another, THREAD)[0] == first
+    setup(mail="a-sign-in", alerts=False)
+    assert top.instructions(another, THREAD)[0] == first
+    seconds.append(top.instructions(another, THREAD)[1])
+    token = volatile.current.set(volatile.Privacy(tmp_path))
+    try:
+        assert top.instructions(another, THREAD)[0] == first
+        seconds.append(top.instructions(another, THREAD)[1])
+    finally:
+        volatile.current.reset(token)
+    assert len(set(seconds)) == 4  # and what differs is all in the second
+    for said in ("Sam", "boat", "kept", "Gmail is", "notification"):
+        assert said not in first
+
+
+def test_how_things_are_now_comes_before_what_is_known(db, setup):
+    setup(mail="a-sign-in")
+    _, now = top.instructions(db, THREAD)
+    assert now.split("\n") == [
+        top.NOW_HEADING,
+        top.CHAT,
+        top.GMAIL,
+        top.ALERTS,
+        "",
+        top.KNOWN_HEADING,
+        *known(db),
+    ]
+
+
+def test_the_texts_name_no_tool_and_hold_no_date(db):
+    text = "\n".join(top.instructions(db, THREAD))
     names = [schema["function"]["name"] for schema in registry.menu()]
     assert not [name for name in names if "_" in name and name in text]
     assert "20" not in text and builder.SUMMARY_HEADING not in text

@@ -16,13 +16,14 @@ which the engine calls; what a chat needs between its turns (its lock, whether a
 question waits, settling what an earlier turn left open) is
 `assistant.agent.between_turns`.
 
-One instruction text (`assistant.agent.top`) and one tool menu, the same on every call of
-every turn and in every chat, because the model server only goes on from what it has
-already read: a turn whose scope names fewer tools is sent the whole menu too, and the
-scope is kept where its requests are resolved (`_Turn.menu`, `_Turn.allowed`). Only a turn
-on the background lane (a job's) sends its scope's menu, in the model server's other
-place. No code reads the person's words to answer for the model or to choose what it is
-told: it reads them, decides and answers in its own words, handed out as they are
+One pair of instruction texts (`assistant.agent.top`) and one tool menu, the same on
+every call of every turn of a chat, because the model server only goes on from what it
+has already read. Every chat begins with them, so what the server read of them is kept
+in files (`_kept`). A turn whose scope names fewer tools is sent the whole menu too, and
+the scope is kept where its requests are resolved (`_Turn.menu`, `_Turn.allowed`). Only a
+turn on the background lane (a job's) sends its scope's menu, in the model server's
+other place. No code reads the person's words to answer for the model or to choose what
+it is told: it reads them, decides and answers in its own words, handed out as they are
 written. The model calls of a turn are its answering calls (gateway purpose
 ``agent_step``) and, when one is due, a summary call, followed by a read-ahead of the
 next request (gateway purpose ``read_ahead``, see `read_ahead`).
@@ -457,14 +458,16 @@ def settle_background(thread_id: str, *, timeout: float = 10) -> bool:
 
 
 @contextmanager
-def _background_slot(thread_id: str | None, since: int) -> Iterator[_Running]:
+def _background_slot(
+    thread_id: str | None, since: int, slot: _Running | None = None
+) -> Iterator[_Running]:
     """Register work done while nobody waits (the summaries written after a turn, a
     read-ahead) while it runs, so that a new part of any turn (and `cancel` for its
     thread) can stop it. `since` is the count of parts started when the work was
     planned (when the turn ended): if a part has started since, the slot is stopped
     from the start, so the work can not slip in behind a turn that is already
-    running."""
-    slot = _Running()
+    running. `slot` is the caller's own, when it may stop the work itself."""
+    slot = slot or _Running()
     with _background_lock:
         _background[slot] = thread_id
         overtaken = _parts_started != since
@@ -669,6 +672,16 @@ def _before_reply(entries: list[record.Entry], request: dict) -> list[record.Ent
 _ASKED_BY_CODE = frozenset({edits.ANIMATE, memory_actions.NAME})
 
 
+def _kept(tools: list[dict] | None) -> tuple[int, ...]:
+    """Which beginnings of a request are kept in files, by their number of messages
+    (`gateway.stream_chat`): the two instruction texts (`top.instructions`), which every
+    chat begins with. Of a private chat only the first, which holds nothing of it; none
+    without the menu, which every other request has in front."""
+    if not tools:
+        return ()
+    return (1, 2) if volatile.current.get() is None else (1,)
+
+
 def _menu(settings: Settings, scope: Collection[str] | None) -> list[dict]:
     """The tools a request carries: on the foreground lane the whole menu, whatever the
     turn's `scope`, so that what the model server has read stays good; on the background
@@ -702,7 +715,7 @@ class _Turn:
     model: str = field(default_factory=gateway.primary_model)
     before_summary: Callable[[], None] | None = None
     context: builder.Settings = field(init=False)
-    instructions: str = field(init=False)
+    instructions: tuple[str, str] = field(init=False)
     think: bool | str = field(init=False)  # off for good once thinking ran over (L2)
     with_menu: bool = True  # False once a wrap-up does not fit with the menu
     wrap_reason: str | None = None  # "max_steps" or "working_room" once wrapping up
@@ -2151,6 +2164,8 @@ def _stream(
         think=think,
         options=options,
         timeout=MODEL_CALL_TIMEOUT,
+        kept=_kept(request.tools),
+        thread_id=turn.thread_id,
     )
     turn.running.attach(stream)
     shown: list[str] = []  # the visible text handed to the surface so far
@@ -2532,7 +2547,7 @@ def _web_warning(turn: _Turn, request: dict) -> str | None:
     """`security.web_warning` of `request`, judged by what the chat held before the
     reply that asked for it (`_before_reply`): their messages, the results of every
     tool that ran and every screen kept in memory (`_Turn.on_screen`), in short form by
-    now or not, and what the instruction text says about them (`top.KNOWN_HEADING`)."""
+    now or not, and what the instructions say about them (`top.KNOWN_HEADING`)."""
     if request["name"] not in security.WEB:
         return None
     entries = _before_reply(turn.entries(), request)
@@ -2559,7 +2574,7 @@ def _web_warning(turn: _Turn, request: dict) -> str | None:
         request["arguments"],
         said=[e.payload["text"] for e in entries if e.kind == "user"],
         private=[
-            turn.instructions.rpartition(top.KNOWN_HEADING)[2],
+            turn.instructions[1].rpartition(top.KNOWN_HEADING)[2],
             *turn.on_screen(entries),
             *(r["result"] for r in results if r["tool_name"] not in security.WEB),
         ],
@@ -3394,41 +3409,63 @@ def _make_room(turn: _Turn, slot: _Running) -> Generator[Event, None, bool]:
 # ---------- reading ahead (E5) ----------
 
 
+class Stop(_Running):
+    """What a caller of `read_ahead` keeps to stop it (`cancel`), also before it has
+    begun."""
+
+
+def parts_started() -> int:
+    """How many parts of turns have started in this process, on any thread."""
+    with _background_lock:
+        return _parts_started
+
+
+def busy() -> bool:
+    """Whether a part of a turn runs, or work done while nobody waits (making room, a
+    read-ahead), on any thread."""
+    with _running_lock:
+        running = bool(_running)
+    with _background_lock:
+        return running or bool(_background)
+
+
 def read_ahead(
     thread_id: str | None = None,
     *,
     settings: Settings = DEFAULTS,
     db_path: Path = APP_DB_PATH,
+    since: int | None = None,
+    stop: Stop | None = None,
 ) -> bool:
-    """Make the model read a request ahead of time, while nobody waits, and throw the
-    reply away. The model server keeps what it has read, and reads a request that
-    begins exactly like an earlier one only from where the two differ: what is read
-    here is not read again when the user's message comes.
+    """Have the model read a request ahead of time, while nobody waits. The model
+    server goes on from the end of what it has read: what is read here is not read
+    again when the user's message comes.
 
-    With no `thread_id`: the request an empty thread would send (the instruction text
-    and the tool menu), built exactly as a first turn's request is, minus the user's
+    With no `thread_id`: the request an empty thread would send (the instructions and
+    the tool menu), built exactly as a first turn's request is, minus the user's
     message. With a `thread_id`: that thread's next request, menu included.
 
     If room is due in that thread (a long conversation carried over from the old store
     has never had any made; a turn can have stopped it), it is made first, exactly as
     after a turn: the next message would otherwise wait for it. What that records are
-    notes that belong to no turn; the read-ahead itself records nothing.
+    notes that belong to no turn; the read-ahead itself records nothing. In a private
+    chat no room is made, as after its turns.
 
-    One call on the background lane, gateway purpose ``read_ahead``, `num_predict` 1,
-    otherwise exactly an answering call with `settings`: its sampling options and its
-    thinking setting. The thinking setting has to be the one the next turn will use:
-    this model's prompt begins with the thinking instruction (before the menu and the
-    instruction text), so a request read with another setting shares nothing with the
+    One call on the background lane, gateway purpose ``read_ahead`` (`gateway.read`),
+    with the thinking setting of `settings`. It has to be the one the next turn will
+    use: this model's prompt begins with the thinking instruction (before the menu and
+    the instructions), so a request read with another setting shares nothing with the
     turn's and would be read for nothing. No event is emitted. A new part of any turn
-    stops it (making room too), and so does `cancel(thread_id)`, as after a turn.
+    stops it (making room too): one that starts from now on, or since the count `since`
+    (`parts_started`). So does `cancel(thread_id)`, as after a turn, and `stop`.
 
-    True when the model read the request to the end; False when it was stopped, when
-    the call failed, or when the request does not fit (no call is made then). It never
-    raises for those."""
-    with _background_lock:
-        since = _parts_started
-    with _background_slot(thread_id, since) as slot:
-        if thread_id is not None:
+    True when the model has read the request to the end, now or before; False when it
+    was stopped, when the call failed, or when the request does not fit or waits for an
+    answer of the person's (no call is made then). It never raises for those."""
+    if since is None:
+        since = parts_started()
+    with _background_slot(thread_id, since, stop) as slot:
+        if thread_id is not None and volatile.current.get() is None:
             # No turn is running: the notes belong to none, and the part is only the
             # place a turn's own settings live (it never holds the thread).
             between = _Turn(
@@ -3446,32 +3483,21 @@ def read_ahead(
 def _read_ahead(
     thread_id: str | None, settings: Settings, db_path: Path, slot: _Running
 ) -> bool:
-    """The body of `read_ahead`, under a slot already registered. The request is
-    built as a turn starting now with `settings` builds its own (`_Turn.build`): its
-    instruction text (`top.instructions`), its menu (`_menu`), and it is sent with the
-    thinking setting such a turn sends."""
-    entries = record.entries(thread_id, db_path=db_path) if thread_id else []
-    context = settings.context or context_settings()
-    built = builder.build(
-        entries,
-        instructions=top.instructions(db_path, thread_id),
-        tools=_menu(settings, settings.tools) or None,
-        settings=context,
-        snapshots=snapshot.texts(thread_id or "", entries, context, running=None),
-        times=local_times(entries),
-        pictures=_pictures(thread_id, db_path, entries) if thread_id else None,
-        result_lines=picture_tools.result_lines(thread_id, entries, db_path=db_path),
-    )
+    """The body of `read_ahead`, under a slot already registered."""
+    built = _next_message_of(thread_id, settings, db_path)
     if not built.fits or slot.interruption():
         return False
-    stream = gateway.stream_chat(
+    if built.waiting_on:  # a result is still to come, and the next request has it
+        return False
+    kept = _kept(built.tools)
+    if gateway.holds(built.messages, built.tools, think=settings.think, kept=kept):
+        return True
+    stream = gateway.read(
         built.messages,
-        purpose="read_ahead",
-        place=settings.place,
-        lane="background",
-        tools=built.tools,
+        built.tools,
         think=settings.think,
-        options={**sampling(), "num_predict": 1},
+        kept=kept,
+        thread_id=thread_id,
         timeout=MODEL_CALL_TIMEOUT,
     )
     slot.attach(stream)
@@ -3485,6 +3511,43 @@ def _read_ahead(
         stream.close()
     result = stream.result
     return result is not None and result.stop_reason != "cancelled"
+
+
+def _next_message_of(
+    thread_id: str | None, settings: Settings, db_path: Path
+) -> builder.Request | builder.DoesNotFit:
+    """What a turn starting now with `settings` has the model read before its message,
+    built as the turn builds it (`_Turn.build`): its instructions (`top.instructions`),
+    its menu (`_menu`), and the chat up to here (None: of a chat still to begin)."""
+    entries = record.entries(thread_id, db_path=db_path) if thread_id else []
+    context = settings.context or context_settings()
+    return builder.build(
+        entries,
+        instructions=top.instructions(db_path, thread_id),
+        tools=_menu(settings, settings.tools) or None,
+        settings=context,
+        snapshots=snapshot.texts(thread_id or "", entries, context, running=None),
+        times=local_times(entries),
+        pictures=_pictures(thread_id, db_path, entries) if thread_id else None,
+        result_lines=picture_tools.result_lines(thread_id, entries, db_path=db_path),
+    )
+
+
+def keep_only_the_top(
+    *, settings: Settings = DEFAULTS, db_path: Path
+) -> tuple[str, ...]:
+    """Keep the files of what a chat that begins now with `settings` begins with, and
+    delete every other one before this returns (`gateway.keep_only`): something the
+    person erased must not stay in a file. Nothing is sent. Not for a private chat's
+    context. Returns the names of those that are not there yet."""
+    first = _next_message_of(None, settings, db_path)
+    if not first.fits:  # no chat can begin: there is nothing to keep
+        gateway.forget_files()
+        return ()
+    kept = _kept(first.tools)
+    return gateway.keep_only(
+        first.messages, first.tools, think=settings.think, kept=kept
+    )
 
 
 def _summarise(

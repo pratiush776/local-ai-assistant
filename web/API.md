@@ -50,7 +50,7 @@ always groups activity by the device's local date, even during a demo.
 | `GET /v0/jobs/{job_id}` | One picture or video job (see "Making a picture"). | a Job; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/cancel` | Cancels an active picture or video job. See "Making and animating a picture together" for linked jobs. No body. | the Job as it is afterwards; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/speech` | What Splash says of a job that ended (its `said`), read aloud, once (see "Making a picture"). It first waits, at most 60 s, for the voice put away while the job was made to be loaded again. No body. | A speech stream (below). `404` when there is no such job, it has nothing said, or this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded; `409` `{"error": "busy"}` while a turn runs in its chat or that chat's answer is still being spoken; `409` `{"error": "spoken"}` once it was read aloud |
-| `POST /v0/prepare` | Today is open. The backend has the model read, while nobody waits, what every new chat begins with, so the first word comes sooner. Nothing is done while a turn runs. | `204` |
+| `POST /v0/prepare` | Today is open. What every new chat begins with is kept in a file the model loads in a moment, so the first word comes sooner. If it has changed, the model reads it again while nobody waits: not while a turn runs. The same happens after every request that may change something. | `204` |
 | `GET /v0/apps` | The apps the island holds, their tabs (see "The island's apps"). | `{"apps": [AppInfo]}` |
 | `GET /v0/apps/{app}/items?tab=&q=&cursor=` | One batch of an app's list. | `{"rows": [Row], "next", "what"}`; refusals below |
 | `GET /v0/apps/{app}/items/{id}` | One item, open (Mail's email or draft, a Knowledge item). | an open item; refusals below |
@@ -85,7 +85,8 @@ always groups activity by the device's local date, even during a demo.
   `window_tokens` is the model's window; `turns` is how many messages the user has sent;
   `summaries` is how many times older turns were folded into a summary.
 - Opening a chat (`GET /v0/threads/{id}`) also has the model read that chat ahead, so the
-  next message there is answered sooner.
+  next message there is answered sooner. It waits a second for another chat to be opened,
+  so going through chats reads only the last one.
 - `running` is true while a turn is running in the chat.
 - **`Turn`** is `{"turn_id", "user", "user_attachments", "parts", "reply_attachments",
   "jobs", "steps", "sources", "stopped", "ending"}`: the message, and the files it carries; what the assistant

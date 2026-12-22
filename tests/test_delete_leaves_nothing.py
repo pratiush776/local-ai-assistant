@@ -203,7 +203,7 @@ def summary_due_after_the_next_turn(monkeypatch):
     written after a turn, while nobody waits."""
     fixed = builder.build(
         [],
-        instructions=top.TEXT,
+        instructions=(top.TEXT,),
         tools=registry.menu(),
         settings=engine.context_settings(),
     ).sizes.before_current_turn

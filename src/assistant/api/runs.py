@@ -15,14 +15,15 @@ At the engine's ``done`` the turn's trace is captured, labelled with its chat, a
 the run publishes ``done`` and ends: a chat may be deleted from ``done`` on, and its
 trace is on disk by then. The worker then reads the generator to its end without
 publishing (the summary the loop writes after an answer), which a delete stops and waits
-for (`Runs.settle`). An ended run can still be joined for `KEEP_SECONDS`.
+for (`Runs.settle`). What the turn changed for every chat is worked out before ``done``
+too (`reading.turn_ended`): what the person erased is in no file by then. An ended run
+can still be joined for `KEEP_SECONDS`.
 
 A run that gave its chat the first reply with text also gives the chat a written name
 (`titles`): the chat is `naming` from that turn's ``done`` until the name is written,
-after the generator's end; then the chat is read ahead again, since the naming call
-had the model read something else. A naming call that gave the model to a person's call
-(`gateway.Preempted`) leaves the chat's name owed: it is written after the chat's next
-turn.
+after the generator's end. The model writes it in its other place, so it still holds the
+chat. A naming call that gave the model to a person's call (`gateway.Preempted`) leaves
+the chat's name owed: it is written after the chat's next turn.
 
 A chat held for its delete or its save (`hold`) starts no turn until it is released.
 While Splash is away (a video is being made: `media.keeper`), no turn starts and no
@@ -52,7 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from assistant import surface, volatile
-from assistant.agent import engine, snapshot
+from assistant.agent import engine, reading, snapshot
 from assistant.api import labels, narration
 from assistant.api.meeting import Meeting
 from assistant.api.speech import Speech
@@ -396,11 +397,14 @@ class Runs:
 
     def release(self, thread_id: str, *, gone: bool) -> None:
         """End the chat's hold. When the chat is `gone`, its run kept for joining is
-        dropped too: there is nothing left to join."""
+        dropped too, since there is nothing left to join, and its words leave the model
+        server's memory (`reading.gone`)."""
         with self._lock:
             self._held.pop(thread_id, None)
             if gone:
                 self._runs.pop(thread_id, None)
+        if gone:
+            reading.gone(thread_id)
 
     def settle(self, thread_id: str) -> bool:
         """For a chat held for its delete, before it is erased: stop the work the
@@ -607,7 +611,7 @@ class Runs:
         events: list[Event] = []
         asked: dict[str, object] = {}  # each request's arguments, by its id
         # The trial keeps its transcript without copying it into diagnostics
-        # or sending old answers to a title or read-ahead model.
+        # or sending old answers to a title model.
         regular_chat = self.scoped_answer is None and volatile.current.get() is None
         thread = (
             conversations.get_thread(run.thread_id, db_path=self.db_path)
@@ -620,7 +624,7 @@ class Runs:
             and not meeting
             and self._replied(run.thread_id, otherwise=True)
         )
-        naming = False
+        naming = changed = False
         try:
             for event in stream:
                 if run.ended:
@@ -654,6 +658,8 @@ class Runs:
                             # so the screen's read of the list at the turn's end
                             # already says a name is on its way
                             naming = self._begin_naming(run.thread_id)
+                    if message[0] == "done":
+                        changed = self._turn_ended(run.thread_id)
                     if message[0] == "job":
                         with self._lock:
                             self._jobs[message[1]["id"]] = run.over
@@ -668,12 +674,23 @@ class Runs:
         finally:
             run.drained.set()
         if not run.ended:  # it raised, or ended without done: no reader waits forever
+            changed = self._turn_ended(run.thread_id)
             self._publish(run, "done", {"stopped": "model_error"})
-        if naming:
-            # The title model shares the same chip as speech generation.
+        if naming or changed:
+            # The model shares the same chip as speech generation.
             # A response is often still being synthesized after its last token.
             run.yield_to_synthesis()
+        if changed:
+            reading.ready(run.thread_id, db_path=self.db_path)
+        if naming:
             self._name(run.thread_id)
+
+    def _turn_ended(self, thread_id: str) -> bool:
+        """What the turn that ends in the chat changed for every chat
+        (`reading.turn_ended`): whether the chat has to be read again."""
+        return self.scoped_answer is None and reading.turn_ended(
+            thread_id, db_path=self.db_path
+        )
 
     @staticmethod
     def _publish(run: Run, event: str, data: dict) -> None:
@@ -708,11 +725,11 @@ class Runs:
             return thread_id in self._owed_names
 
     def _name(self, thread_id: str) -> None:
-        """Write the chat's name (`titles.name`), end `naming`, then read the chat ahead
-        again, unless a turn runs in it by then. A failure is logged: the title it has
-        stays, and the turn and its record are as they were. A naming call that gave the
-        model to a person's call (`gateway.Preempted`) is no failure: nothing is
-        written, and the name is owed to the chat's next turn (`_owes_name`)."""
+        """Write the chat's name (`titles.name`) and end `naming`. A failure is logged:
+        the title it has stays, and the turn and its record are as they were. A naming
+        call that gave the model to a person's call (`gateway.Preempted`) is no failure:
+        nothing is written, and the name is owed to the chat's next turn
+        (`_owes_name`)."""
         owed = False
         try:
             title = titles.name(thread_id, db_path=self.db_path)
@@ -730,14 +747,6 @@ class Runs:
                     self._owed_names.add(thread_id)
                 else:
                     self._owed_names.discard(thread_id)
-        if self.running(thread_id):
-            return  # a read-ahead would wait on the turn's own calls
-        try:
-            engine.read_ahead(
-                thread_id, settings=self.turn_settings(), db_path=self.db_path
-            )
-        except Exception:
-            log.exception("reading ahead the chat %s failed", thread_id)
 
     @staticmethod
     def _trace(run: Run, events: list[Event]) -> None:

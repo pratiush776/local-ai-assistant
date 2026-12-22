@@ -414,7 +414,9 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
         assert point["derived"]["r2_class"] == "announce_and_stop"
         assert point["derived"]["warm"] is False
         answering = next(c for c in point["wire"] if c["has_tools"])
-        assert answering["n_messages"] == 6  # system + 4 stored messages + the request
+        assert (
+            answering["n_messages"] == 7
+        )  # 2 system + 4 stored messages + the request
         assert answering["watch_present"] == [True, True]
     stored = (out / "results.json").read_text()
     assert "opening message of the stored session" not in stored

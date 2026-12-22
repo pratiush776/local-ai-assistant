@@ -36,6 +36,8 @@ def launch(host, tmp_path, monkeypatch):
     (data / "media/cover.jpg").touch()
     (data / "voice-timings.jsonl").touch()
     (data / ".private").mkdir()
+    (data / "reading").mkdir()  # beside the record: `server.chat.reading`
+    (data / "reading/2-a.bin").write_text("what every chat begins with")
     outside = tmp_path / "keep"
     outside.mkdir()
     (outside / "export.jpg").write_text("outside")

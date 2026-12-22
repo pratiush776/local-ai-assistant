@@ -334,7 +334,7 @@ def test_an_attached_picture_marks_the_turn_and_a_tool_that_acts_then_asks(
         )
     )
 
-    assert model_server.chats[0].json["messages"][1]["images"] == ["QUJD"]
+    assert model_server.chats[0].json["messages"][2]["images"] == ["QUJD"]
     ask = events[-1]
     assert (ask.kind, ask.text) == ("approval_request", "delete_draft")
     assert ask.data["tainted"] is True

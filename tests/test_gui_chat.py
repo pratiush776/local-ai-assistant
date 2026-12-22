@@ -22,7 +22,7 @@ from fake_claude import Answer, FakeClaude
 from fake_model_server import Stalled, final, piece, reply, tool_call
 
 from assistant import surface
-from assistant.agent import between_turns, engine, top
+from assistant.agent import between_turns, engine, reading, top
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.conversations import store as conversations
@@ -33,7 +33,6 @@ from assistant.tools.tool import ToolResult
 from assistant.trace import recorder
 
 REMIND = tool_call("add_reminder", {"text": "call Dana", "date": "2024-05-16"})
-READ_AHEAD_REPLY = reply("Ok", done_reason="length", output_tokens=1)
 
 
 @pytest.fixture
@@ -76,8 +75,8 @@ def window(db, monkeypatch):
 
 
 def background_threads(monkeypatch) -> list[threading.Thread]:
-    """The threads `surface` starts (read-aheads, a turn finishing after `done`), kept
-    so the test can wait for them."""
+    """The threads `surface` starts (a turn finishing after `done`), kept so the test
+    can wait for them."""
     started = []
 
     def tracked(target, *args):
@@ -129,12 +128,10 @@ def notes(db, thread_id):
 
 def by_purpose(answers, summaries=()):
     """Answer each call by its purpose: the turn's calls from `answers`, a summary from
-    `summaries`, a read-ahead with its one token."""
+    `summaries`."""
     answers, summaries = deque(answers), deque(summaries)
 
     def answer(seen):
-        if seen.purpose == "read_ahead":
-            return READ_AHEAD_REPLY
         return (summaries if seen.purpose == "summary" else answers).popleft()
 
     return answer
@@ -145,7 +142,14 @@ def agent_steps(model_server):
 
 
 def read_aheads(model_server):
-    return [r for r in model_server.requests if r.purpose == "read_ahead"]
+    return [r for r in model_server.chats if r.purpose == "read_ahead"]
+
+
+@pytest.fixture
+def reads_ahead(window, db, monkeypatch):
+    """The model reads ahead, as it does once the app has started."""
+    monkeypatch.setattr(reading, "OPENED_SECONDS", 0.05)
+    reading.start(settings=surface.settings, db_path=db)
 
 
 # ---------- 1. a turn with one tool ----------
@@ -628,7 +632,7 @@ def test_a_page_load_with_no_current_thread_creates_none(db, window):
 
 
 def test_resume_draws_the_thread_makes_it_current_and_reads_it_ahead_once(
-    model_server, db, window, monkeypatch
+    model_server, db, window, reads_ahead, monkeypatch
 ):
     model_server.script(*[by_purpose([reply("Hello."), reply("Bye.")])] * 6)
     send("hi")
@@ -647,7 +651,9 @@ def test_resume_draws_the_thread_makes_it_current_and_reads_it_ahead_once(
     assert "Hello." in str(ahead.json["messages"])
 
 
-def test_apply_reads_ahead_only_when_thinking_changed(model_server, db, window):
+def test_apply_reads_ahead_only_when_thinking_changed(
+    model_server, db, window, reads_ahead
+):
     model_server.script(*[by_purpose([reply("Hello.")])] * 6)
     send("hi")
 
@@ -670,26 +676,27 @@ def wired(component, event):
     ]
 
 
-def test_both_new_chat_buttons_start_a_new_thread(model_server, db, window):
+def test_both_new_chat_buttons_start_a_new_thread(
+    model_server, db, window, reads_ahead
+):
     assert wired(app.clear_btn, "click") == [chat.new_chat]
     assert wired(app.chats_new, "click") == [chat.new_chat]
     model_server.script(reply("Hello."))
     send("hi")
     before = current(db)
 
-    model_server.script(*[READ_AHEAD_REPLY] * 4)
     sent = len(model_server.chats)
 
     frame = chat.new_chat()
 
     assert current(db) != before
     assert frame[1] == [] and frame[8] is None
-    # the model reads the part a new chat begins with, once, with the thinking of now
+    # the model reads what a new chat begins with, once, with the thinking of now
     eventually(lambda: len(model_server.chats) > sent, "the read-ahead")
     time.sleep(0.2)
     [ahead] = model_server.chats[sent:]
     assert ahead.purpose == "read_ahead"
-    assert [m["role"] for m in ahead.json["messages"]] == ["system"]
+    assert [m["role"] for m in ahead.json["messages"]] == ["system"] * 2
     assert ahead.json["think"] == "low"  # this fixture's setting
 
 
