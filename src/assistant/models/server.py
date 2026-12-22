@@ -1,0 +1,237 @@
+"""The model server Splash runs itself: llama.cpp's `llama-server`, one process for one
+model, started when the model is first needed.
+
+* It listens on a socket file in a folder only this user can open. There is no network
+  port, so no other machine and no web page can reach it.
+* It ends with Splash, however Splash ends (`guard.py`).
+* One copy of a big model at a time on this Mac: a second Splash open at the same time
+  would load the model again, which the memory can not hold. It gets `NotRunning`.
+* What the server prints is read here and kept in memory only: its last lines go to the
+  log when it fails. It prints nothing of a conversation.
+
+The engine's files are in `ENGINE` (`macos/model_engine.py` puts them there) and the
+models' in `MODELS`."""
+
+import contextlib
+import logging
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Literal
+
+import httpx
+
+from . import guard
+
+log = logging.getLogger(__name__)
+
+# Next to `src` in a checkout and in the Mac app alike.
+ENGINE = Path(__file__).resolve().parents[3] / "engine" / "llama-server"
+MODELS = Path.home() / "Library/Application Support/Splash/Models"
+
+# From the start to the first answer: 13 s on the M3 Pro, longer while the Mac is short
+# of memory.
+START_SECONDS = 180.0
+_LOOK_SECONDS = 0.1  # how often a start is looked at
+_KEPT_LINES = 40
+
+# Read the model's experts from the disk past the Mac's file cache, which would
+# otherwise push everything else out of memory. All the server gets from the
+# environment.
+_ENVIRONMENT = {"LLAMA_MOE_CACHE_DIRECT_IO": "1"}
+_ALWAYS = ("--offline", "--no-webui")
+
+# The server's words when it does not keep the model's experts on the graphics chip: it
+# answers, about five times slower. It depends on the format of the model's file.
+_SLOW = "MoE cache is disabled"
+
+Reason = Literal["missing", "in_use", "failed", "slow", "stopped"]
+
+
+class NotRunning(httpx.HTTPError):
+    """The model server does not run, and `reason` says why: its engine or its model is
+    not on this Mac (``missing``), another Splash uses the model (``in_use``), it ended
+    while it started (``failed``) or did not answer in time (``slow``), or the caller
+    or `Server.stop` ended the wait (``stopped``). An `httpx.HTTPError`, so the app's
+    "the model didn't respond" paths handle it."""
+
+    def __init__(self, reason: Reason, message: str) -> None:
+        self.reason = reason
+        super().__init__(message)
+
+
+def transport(socket: Path) -> httpx.HTTPTransport:
+    """The way to the server listening on the file `socket`. Nothing is encrypted on it
+    (it never leaves this Mac), so no certificates are loaded."""
+    return httpx.HTTPTransport(uds=str(socket), verify=False)
+
+
+class Server:
+    """One model in a server process of its own: `engine` run with the file `model` and
+    `flags`. With `lock`, a file, only one such server runs on this Mac. Any thread may
+    call it."""
+
+    def __init__(
+        self,
+        model: Path,
+        flags: Sequence[str],
+        *,
+        lock: Path | None = None,
+        engine: Path = ENGINE,
+    ) -> None:
+        self.model = model
+        self.flags = tuple(flags)
+        self.lock = lock
+        self.engine = engine
+        self._changing = threading.Lock()
+        self._run: _Run | None = None
+
+    def address(
+        self,
+        *,
+        timeout: float = START_SECONDS,
+        given_up: Callable[[], bool] = lambda: False,
+    ) -> Path:
+        """The socket file the server answers on, once it does. The server is started
+        when it is not running: at the first call, after `stop`, and after it ended by
+        itself. Raises `NotRunning`, also as soon as `given_up` says the caller no
+        longer waits (the start goes on, for the next call)."""
+        with self._changing:
+            if self._run is None or self._run.over():
+                self._run = self._start()
+            run = self._run
+        run.wait(timeout, given_up)
+        return run.socket
+
+    def running(self) -> bool:
+        """Whether the server's process runs, answering or still starting."""
+        with self._changing:
+            return self._run is not None and not self._run.over()
+
+    def stop(self) -> None:
+        """End the server, also while it starts: the memory it held is free when this
+        returns. The next `address` starts it again."""
+        with self._changing:
+            run, self._run = self._run, None
+        if run is not None:
+            run.end()
+
+    def _start(self) -> "_Run":
+        for file in (self.engine, self.model):
+            if not file.is_file():
+                raise NotRunning("missing", f"{file.name} is not on this Mac")
+        command = (str(self.engine), "-m", str(self.model), *self.flags, *_ALWAYS)
+        return _Run(command, self.lock)
+
+
+class _Run:
+    """One server process, from its start to its end."""
+
+    def __init__(self, command: Sequence[str], lock: Path | None) -> None:
+        folder = Path(tempfile.mkdtemp(prefix="splash-"))  # the guard deletes it
+        self.socket = folder / "model.sock"
+        self._answers = False
+        self._ended = False  # by `end`
+        self._said: deque[str] = deque(maxlen=_KEPT_LINES)
+        try:
+            self._guard = subprocess.Popen(
+                [
+                    *(sys.executable, "-IBS", guard.__file__, str(folder)),
+                    str(lock or ""),
+                    *command,
+                    *("--host", str(self.socket)),
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                env=_ENVIRONMENT,
+                start_new_session=True,  # Ctrl-C in a terminal is Splash's to handle
+            )
+        except OSError as error:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise NotRunning("failed", f"no process for the model: {error}") from None
+        self._reader = threading.Thread(
+            target=self._read, name="model-server-log", daemon=True
+        )
+        self._reader.start()
+
+    def _read(self) -> None:
+        for line in self._guard.stderr:
+            said = line.decode("utf-8", "replace").rstrip()
+            self._said.append(said)
+            if _SLOW in said:
+                log.error("the model will answer slowly: %s", said)
+
+    def over(self) -> bool:
+        return self._guard.poll() is not None
+
+    def wait(self, timeout: float, given_up: Callable[[], bool]) -> None:
+        """Return once the server answers; raise `NotRunning` when it will not."""
+        if self._answers:
+            return
+        until = time.monotonic() + timeout
+        with httpx.Client(transport=transport(self.socket)) as client:
+            while not self._answers:
+                if self.over():
+                    raise self._why()
+                if self._ended or given_up():
+                    raise NotRunning("stopped", "the wait for the model was ended")
+                if time.monotonic() > until:
+                    raise NotRunning("slow", f"no answer within {timeout:g} s")
+                # refused until the socket is there, then 503 while the model loads
+                with contextlib.suppress(httpx.TransportError):
+                    health = client.get("http://splash/health", timeout=2)
+                    self._answers = health.status_code == 200
+                if self._answers:
+                    return
+                time.sleep(_LOOK_SECONDS)
+
+    def _why(self) -> NotRunning:
+        if self._ended:
+            return NotRunning("stopped", "the model server was stopped")
+        if self._guard.returncode == guard.IN_USE:
+            return NotRunning("in_use", "another Splash on this Mac uses the model")
+        self._reader.join(1)
+        log.error(
+            "the model server ended while it started (code %s):\n%s",
+            self._guard.returncode,
+            "\n".join(self._said),
+        )
+        return NotRunning("failed", "the model server ended while it started")
+
+    def end(self) -> None:
+        self._ended = True
+        self._guard.stdin.close()
+        try:
+            self._guard.wait(10)
+        except subprocess.TimeoutExpired:
+            log.error("the model server did not end within 10 s")
+
+
+# ============================== the built-in model ==============================
+
+# Two places, so that a small job of Splash's own (a title, a summary) does not push the
+# conversation out of the server's memory; the second costs 0.6 GB.
+WINDOW = 16384  # tokens, each place's own
+PLACES = 2
+
+# Qwen4-35B-A3B: its experts stay on the disk and in ordinary memory, and the graphics
+# chip keeps the 3,500 MiB of them used most. Long texts are read 2,048 tokens at a
+# time. `-ctxcp`, `-cms` and `--cache-ram` bound what the server remembers besides the
+# two conversations; without them its memory grows with every call.
+chat = Server(
+    MODELS / "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+    (
+        *("-c", str(WINDOW * PLACES), "-np", str(PLACES), "--jinja"),
+        *("-ngl", "99", "--cpu-moe", "--moe-cache-mib", "3500"),
+        *("-ub", "2048", "-b", "2048"),
+        *("-ctxcp", "8", "-cms", "512", "--cache-ram", "0"),
+    ),
+    lock=MODELS / ".in-use",
+)

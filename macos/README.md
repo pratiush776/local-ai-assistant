@@ -62,6 +62,8 @@ uv sync --locked --extra voice
 .venv/bin/python -IBu macos/build.py --check "$HOME/Applications/Splash Demo.app"
 ```
 
+The model engine is [llama.cpp](https://github.com/ggml-org/llama.cpp)'s own release for Apple silicon, pinned in `macos/model_engine.py`. The build downloads it once into `engine/` (34 MB, checked against its SHA-256) and packs it with its license. A checkout without a build gets it from `.venv/bin/python macos/model_engine.py`.
+
 The session reuses local Ollama, starting a loopback server if needed. It only stops a model server it started itself. Ollama and model weights remain on the Mac. Voice, pictures, editing and video use the same installed engines, model cache and machine configuration as the product. Web searches require connectivity. This build is ad hoc signed for local use. It has no Developer ID signature or Apple notarization.
 
 The personal build check uses a disposable directory, completes setup, quits, then reopens that directory to verify the saved profile. The sample check verifies Maya’s mailbox and Knowledge. The web app connects to a fresh loopback port. A private pipe keeps the server tied to the window process. The launch check waits for the app, expected sample and model, and verifies listener ownership. UI state is held by an ephemeral WebKit store. Approved documents can be opened and exported using native file dialogs. Only microphone requests from the app’s own page can request permission.

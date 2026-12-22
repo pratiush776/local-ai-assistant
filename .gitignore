@@ -9,6 +9,9 @@ wheels/
 # Virtual environments
 .venv
 
+# The model engine (macos/model_engine.py puts it here)
+/engine/
+
 # Tool caches
 .pytest_cache/
 .ruff_cache/

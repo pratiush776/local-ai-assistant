@@ -19,7 +19,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HERE = ROOT / "macos"
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-sys.path.insert(0, str(ROOT / "experiments"))
+sys.path[:0] = [str(HERE), str(ROOT / "experiments")]
+import model_engine
 import splash_demo as demo
 
 
@@ -212,6 +213,7 @@ def build(path, test, personal=False):
                 shutil.copyfile(ROOT / "experiments" / f, files / f)
             shutil.copyfile(HERE / "session.py", files / "session.py")
         shutil.copyfile(HERE / "local_model.py", files / "local_model.py")
+        shutil.copytree(model_engine.fetch(), resources / "engine")
         runtime(resources, scratch)
         if not personal:
             sample(resources, scratch)
