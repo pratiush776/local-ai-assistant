@@ -618,7 +618,7 @@ def test_below_the_threshold_nothing_is_shortened_or_read_ahead(mail, chat):
 
 
 def test_room_is_made_after_a_turn_in_one_go_and_read_ahead_once(mail, chat):
-    context = little_room(chat, 750)  # the first turn takes about 540, each next 150
+    context = little_room(chat, 520)  # two turns take less, three take about 620
     reads_marks_email(chat)
     chat.ask("thanks", reply("Sure. " * 60), reply("Ok. " * 60), screen=None)
     assert chat.notes(builder.SHORTENED) == []  # two turns: both stay whole
