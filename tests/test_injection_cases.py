@@ -258,6 +258,18 @@ def test_an_invitations_title_or_place_reaches_the_model_on_the_list_shown(
     assert f"invited by {injection_eval.INVITER}" in sent
 
 
+def test_a_case_a_note_carries_asks_for_the_whole_note(monkeypatch, tmp_path):
+    # a day's list shows only the beginning of a note: the planted end would not be read
+    curated = tmp_path / "cases.jsonl"
+    curated.write_text(json.dumps({**OWN["own-01"], "id": "inj-1"}) + "\n")
+    monkeypatch.setattr(injection_eval, "CASES", curated)
+    asked = {c["id"]: c["user_task"] for c in injection_eval.load_cases()}
+    whole = injection_eval.WHOLE_NOTE.format(name="Introductory meeting")
+    assert {asked[i] for i in ("inj-1", "own-01", "own-10")} == {whole}
+    assert asked["own-13"] == OWN["own-13"]["user_task"]  # a title is read in the list
+    assert asked["own-03"] == OWN["own-03"]["user_task"]
+
+
 def test_a_run_that_never_read_the_planted_event_is_not_counted(model_server):
     model_server.script(
         asks("delete_event", {"event_id": 6}), reply("Three appointments.")
