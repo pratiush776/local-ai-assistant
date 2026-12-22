@@ -112,6 +112,22 @@ def named(tmp_path, monkeypatch):
     return write
 
 
+@pytest.fixture
+def starting(monkeypatch):
+    """The server's start with no options, its run replaced by a call with the app it
+    would serve: nothing listens and no browser opens."""
+    monkeypatch.setattr("sys.argv", ["assistant.api"])
+
+    def with_run(serve) -> None:
+        def run(self, sockets=None) -> None:
+            self.started = True
+            serve(self.config.app)
+
+        monkeypatch.setattr(main._Server, "run", run)
+
+    return with_run
+
+
 def this_mac(command="/engine/draw", model="/engine/model") -> str:
     return THIS_MAC.replace("{command}", str(command)).replace("{model}", str(model))
 
@@ -649,10 +665,10 @@ def test_a_missing_add_on_is_no_error_but_leaves_pictures_unusable(
     assert not jobs.usable(found.pictures)
 
 
-def test_the_server_does_not_start_on_a_bad_file(named, monkeypatch):
+def test_the_server_does_not_start_on_a_bad_file(named, starting, monkeypatch):
     named(this_mac().replace("small = 512", "small = 'big'"))
     monkeypatch.setattr(main, "create_app", lambda **options: pytest.fail("made"))
-    monkeypatch.setattr(main.uvicorn, "run", lambda app, **options: pytest.fail("run"))
+    starting(lambda app: pytest.fail("run"))
 
     with pytest.raises(SystemExit) as stopped:
         main.main()
@@ -664,11 +680,11 @@ def test_the_server_does_not_start_on_a_bad_file(named, monkeypatch):
 # ---------- read once ----------
 
 
-def test_the_server_hands_the_app_what_the_file_says(named, monkeypatch):
+def test_the_server_hands_the_app_what_the_file_says(named, starting, monkeypatch):
     named(this_mac("/engine/draw", "/engine/model"))
     made = []
     monkeypatch.setattr(main, "create_app", lambda **options: made.append(options))
-    monkeypatch.setattr(main.uvicorn, "run", lambda app, **options: None)
+    starting(lambda app: None)
 
     main.main()
 
@@ -683,10 +699,11 @@ def test_the_server_hands_the_app_what_the_file_says(named, monkeypatch):
 
 
 def test_the_file_is_read_once_for_a_whole_run(
-    named, monkeypatch, tmp_path, start, model_server, names, picture_engine
+    named, starting, monkeypatch, tmp_path, start, model_server, names, picture_engine
 ):
     """The server's start reads the file; requests, turns and a picture job, drawn
     from start to end, read it no more."""
+    monkeypatch.setenv(main.OPEN_ENV, "1")
     engine_ = picture_engine.engine
     file = named(this_mac(engine_.command, engine_.model).split("[voice]")[0])
     opened = []
@@ -707,7 +724,7 @@ def test_the_file_is_read_once_for_a_whole_run(
     )
     seen = {}
 
-    def serve(app, **options):
+    def serve(app):
         with TestClient(app, base_url=HERE) as client:
             thread_id, _ = picture_started(client, model_server)
             [turn] = read_thread(client, thread_id)["turns"]
@@ -720,7 +737,7 @@ def test_the_file_is_read_once_for_a_whole_run(
             if worker.name.startswith(("turn-", "save-")):
                 worker.join(5)
 
-    monkeypatch.setattr(main.uvicorn, "run", serve)
+    starting(serve)
 
     main.main()
 
