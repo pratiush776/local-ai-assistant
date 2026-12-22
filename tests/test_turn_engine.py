@@ -682,12 +682,8 @@ def test_an_old_acknowledged_turn_reads_as_it_was_recorded(model_server, db, ran
         db_path=db,
     )
     record.append_note(
-        THREAD,
-        turn_id,
-        "cleared",
-        {"through": reply_entry.id},
-        db_path=db,  # as then
-    )
+        THREAD, turn_id, "cleared", {"through": reply_entry.id}, db_path=db
+    )  # with a reach, as the notes of that time have
 
     assert engine.history(THREAD, db_path=db)[-1] == {
         "role": "assistant",

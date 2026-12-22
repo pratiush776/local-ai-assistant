@@ -1236,12 +1236,11 @@ def test_the_last_turns_are_shortened_only_when_the_next_has_no_working_room():
     )
     assert plan_room_for(after, tighter) == Shorten(after[-1].id)  # and the last
     # a turn that still waits for a result is not over: it stays whole
-    waiting = replace(after[-1], id=after[-1].id + 1)
     thread.entries = [*after]
     thread.user("t2", "read one more and add it")
     asked = thread.reply("t2", "", [call("web_fetch", url="p"), call("list_events")])
     thread.result(ids_of(asked)[0], "t2 " + "x" * 3_400, trusted=False, ms=5)
-    assert waiting and plan_room_for(thread.entries, tighter).through < asked.id
+    assert plan_room_for(thread.entries, tighter).through < asked.id
 
 
 def test_a_running_turn_makes_room_in_its_own_order_and_keeps_what_it_read():

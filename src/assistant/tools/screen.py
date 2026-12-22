@@ -197,9 +197,10 @@ def _back(seen: snapshot.Snapshot) -> ToolResult:
 
 def show_list(app: str, tab: str | None, answer: str) -> ToolResult:
     """The first batch of the list of the tab `tab` of `app` (None: the one list of an
-    app with no tabs), nothing open, `answer` the line for the person; the model is told
-    how many rows it shows, as by a list tool (`App.shown`), in the tab's own words
-    (`App.of`: Mail's drafts)."""
+    app with no tabs), nothing open, `answer` the line for the person (the memories and
+    the Spaces have their own, which counts them); the model is told how many rows it
+    shows, as by a list tool (`App.shown`), in the tab's own words (`App.of`: Mail's
+    drafts)."""
     provider = apps.PROVIDERS[app]
     words = apps.APPS[app].of(What(tab, None, ""))
     try:
@@ -215,18 +216,14 @@ def show_list(app: str, tab: str | None, answer: str) -> ToolResult:
     if app == "knowledge" and tab in ("memories", "spaces"):
         noun = "saved memories" if tab == "memories" else "Spaces"
         if not rows:
-            line = f"You don’t have any {noun} yet."
+            answer = f"You don’t have any {noun} yet."
         elif listed.next is not None:
-            line = f"Here are the first {len(rows)} {noun}."
+            answer = f"Here are the first {len(rows)} {noun}."
         elif len(rows) == 1:
-            line = (
-                "You have one saved memory."
-                if tab == "memories"
-                else "You have one Space."
-            )
+            one = "saved memory" if tab == "memories" else "Space"
+            answer = f"You have one {one}."
         else:
-            line = f"You have {len(rows)} {noun}."
-        return ToolResult(line, data={"shown": shown, "answer": line})
+            answer = f"You have {len(rows)} {noun}."
     return ToolResult(
         words.shown(len(rows), label), data={"shown": shown, "answer": answer}
     )

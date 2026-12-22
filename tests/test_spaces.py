@@ -1185,6 +1185,7 @@ def test_screen_moves_to_the_spaces_tab_and_opens_a_space_by_its_number(
         "Knowledge is now open on the screen, showing 1 space (spaces). The user can "
         "see them. Do not read them out."
     )
+    assert moved.data["answer"] == "You have one Space."
     shown = moved.data["shown"]
     assert shown["what"] == app_view.What("spaces", None, "spaces")
     assert shown["rows"] == [(Ref("space", health), 1)]

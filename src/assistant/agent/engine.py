@@ -3140,9 +3140,10 @@ def _end(
     wrap-up's reason, `UNSUPPORTED` with the `sentence` written for it, which the note
     keeps, or "preempted" with no sentence: a background turn, a job's, whose model call
     gave the model to a person's call, which its job undoes), so the conversation read
-    back can say it too (H7), and the ``sources`` note that keeps every piece of evidence the turn read, in all its parts (`_record_sources`). Then
-    the thread is free, and the sentence saying why the turn stopped, ``citations``
-    (`_citations`) and the one ``done`` follow.
+    back can say it too (H7), and the ``sources`` note that keeps every piece of
+    evidence the turn read, in all its parts (`_record_sources`). Then the thread is
+    free, and the sentence saying why the turn stopped, ``citations`` (`_citations`) and
+    the one ``done`` follow.
 
     The sentence's ``delta`` follows the turn's shown-text rule (`_shown_text`): set
     off as a last part when the turn showed anything, bare when it showed nothing. It

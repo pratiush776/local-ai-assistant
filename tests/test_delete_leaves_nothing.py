@@ -197,10 +197,10 @@ def picture_ids(db: Path, thread_id: str) -> set[str]:
 # ---------- a chat with something of it everywhere ----------
 
 
-def summary_due_after_each_turn(monkeypatch):
-    """The builder's settings, with the summary planned once the part
-    before the current turn passes a little more than the instructions and the menu:
-    a summary is written after each turn, while nobody waits."""
+def summary_due_after_the_next_turn(monkeypatch):
+    """The builder's settings, with room made once the part before the next message
+    passes a little more than the instructions and the menu: from now on a summary is
+    written after a turn, while nobody waits."""
     fixed = builder.build(
         [],
         instructions=top.TEXT,
@@ -238,14 +238,16 @@ class Answers:
         return self.queue.pop(0)
 
 
-def planted(client, db, model_server, names, tools, *, after_done=None):
+def planted(
+    client, db, model_server, names, tools, *, before_last=None, after_done=None
+):
     """A chat holding every kind of thing a chat holds, each with a token of its own:
     a turn that says a sentence of the model's own and asks for a picture (its
     description) and is answered yes, named by the model after it (its name); a picture
     uploaded and sent, and one uploaded and never sent; a turn with a tool result, the
-    passage it read (its source), and a reply; then a short last turn. `after_done` is
-    called from inside the last turn's stream as soon as its ``done`` arrives. The
-    chat's id and its tokens."""
+    passage it read (its source), and a reply; then a short last turn. `before_last` is
+    called before that one, `after_done` from inside its stream as soon as its ``done``
+    arrives. The chat's id and its tokens."""
     tokens = {
         what: token(what)
         for what in (
@@ -315,6 +317,8 @@ def planted(client, db, model_server, names, tools, *, after_done=None):
     whole_turn(client, thread_id, f"what is 2+2 {tokens['second']}", "c3")
     until(lambda: not workers(), "the workers to end")
 
+    if before_last is not None:
+        before_last()
     with send(client, thread_id, f"thanks {tokens['third']}", "c4") as response:
         for message in parse(response):
             if message.get("event") == "done" and after_done is not None:
@@ -495,7 +499,6 @@ def test_a_chat_deleted_as_soon_as_its_turn_is_done_leaves_nothing(
     # the run's time to be joined is over.
     caplog.set_level(logging.INFO)
     client, _ = app
-    summary_due_after_each_turn(monkeypatch)
     if kept == "past its keep time":
         monkeypatch.setattr(runs, "KEEP_SECONDS", 0.0)
 
@@ -517,7 +520,13 @@ def test_a_chat_deleted_as_soon_as_its_turn_is_done_leaves_nothing(
         seen["answer"] = delete(client, thread_id, "discard")
 
     thread_id, _, answers = planted(
-        client, db, model_server, names, tools, after_done=delete_now
+        client,
+        db,
+        model_server,
+        names,
+        tools,
+        before_last=lambda: summary_due_after_the_next_turn(monkeypatch),
+        after_done=delete_now,
     )
 
     assert seen["answer"].status_code == 204
