@@ -10,6 +10,8 @@ const API_CODES = [
   'repeat',
   'empty',
   'model_error',
+  'model_in_use',
+  'model_missing',
   'context_overflow',
   'max_steps',
   'working_room',
@@ -32,13 +34,15 @@ describe('the endings table', () => {
     ['repeat', 'I got stuck repeating a step, so I stopped.', true],
     ['empty', NO_ANSWER, true],
     ['model_error', NO_ANSWER, true],
+    ['model_in_use', 'Another Splash on this Mac is using the model. Close it, then try again.', true],
+    ['model_missing', "My model isn't on this Mac, so I can't answer.", true],
     [
       'context_overflow',
       'This chat has grown too long for me to read. Start a new chat and ask again.',
       false,
     ],
     ['busy', "I'm still finishing something else in this chat.", true],
-    ['unsupported', "The model in use can't see pictures.", false],
+    ['unsupported', "I can't see pictures yet.", false],
   ])('`%s` reads "%s" (try again: %s)', (code, line, retry) => {
     expect(endingFor(code)).toEqual({ line, retry })
   })
@@ -49,9 +53,9 @@ describe('the endings table', () => {
   })
 
   it("reads the backend's own sentence where it wrote one, keeping whether to offer Try again", () => {
-    const sentence = "qwen3.5 can't see pictures. These can: gemma3."
+    const sentence = 'I can only look at pictures.'
     expect(endingFor('unsupported', sentence)).toEqual({ line: sentence, retry: false })
-    expect(endingFor('unsupported', null)).toEqual({ line: "The model in use can't see pictures.", retry: false })
+    expect(endingFor('unsupported', null)).toEqual({ line: "I can't see pictures yet.", retry: false })
     expect(endingFor(null, sentence)).toBeNull()
   })
 

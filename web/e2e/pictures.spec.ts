@@ -584,36 +584,29 @@ test('an upload that fails says so on its picture, holds the message, and can be
   await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled()
 })
 
-test("a model that takes no pictures ends the turn with the backend's sentence, once, live and read back", async ({
+test("a picture Splash can not see ends the turn with the backend's sentence, once, live and read back", async ({
   page,
 }) => {
-  // The models named by their labels: the one in use, then those that see pictures.
-  const SENTENCE = /^Qwen 3\.5 can't see pictures\. Choose one that can in Settings: Spark\.$/
-  const switched = await page.request.put('/v0/models/current', { data: { model: 'qwen3.5:9b-q4_K_M' } })
-  expect(switched.ok()).toBe(true)
-  try {
-    await page.goto('/')
-    await attach(page, pictures(1))
-    await page.getByLabel('Message Splash').fill('What is this?')
-    await page.getByRole('button', { name: 'Send' }).click()
-    await expect(page).toHaveURL(/\/c\/[^/]+$/)
-    // Drawn as an ending line, as the turn's other code-written endings are: not as its text,
-    // and with no Try again (the same model would say the same).
-    await expect(main(page).getByText(SENTENCE)).toHaveCount(1)
-    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
-    await expect(main(page).getByText(SENTENCE)).toHaveCount(1)
-    await expect(main(page).locator('.answer')).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0)
-    await expect(page.getByText("I couldn't answer just now.")).toHaveCount(0)
+  const SENTENCE = "I can't see pictures yet."
+  await page.goto('/')
+  await attach(page, pictures(1))
+  await page.getByLabel('Message Splash').fill('What is this unseen one?')
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  // Drawn as an ending line, as the turn's other code-written endings are: not as its text,
+  // and with no Try again (it would say the same).
+  await expect(main(page).getByText(SENTENCE)).toHaveCount(1)
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+  await expect(main(page).getByText(SENTENCE)).toHaveCount(1)
+  await expect(main(page).locator('.answer')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0)
+  await expect(page.getByText("I couldn't answer just now.")).toHaveCount(0)
 
-    await page.reload()
-    await expect(main(page).getByText(SENTENCE)).toHaveCount(1)
-    await expect(main(page).locator('.answer')).toHaveCount(0)
-    await expect(main(page).getByRole('button', { name: 'Picture 1 of 1' })).toBeVisible()
-    await expect(page.getByText("I couldn't answer just now.")).toHaveCount(0)
-  } finally {
-    await page.request.put('/v0/models/current', { data: { model: 'maternion/spark-x2.6:4b' } })
-  }
+  await page.reload()
+  await expect(main(page).getByText(SENTENCE)).toHaveCount(1)
+  await expect(main(page).locator('.answer')).toHaveCount(0)
+  await expect(main(page).getByRole('button', { name: 'Picture 1 of 1' })).toBeVisible()
+  await expect(page.getByText("I couldn't answer just now.")).toHaveCount(0)
 })
 
 test("whatever is attached to Splash's replies is shown: a picture, sound and video", async ({ page }) => {
@@ -699,7 +692,7 @@ test("whatever is attached to Splash's replies is shown: a picture, sound and vi
 
   // The person's picture alone, with no bubble, and the line for a model that can not see.
   await expect(main(page).getByRole('button', { name: 'Picture 1 of 1' })).toHaveCount(2)
-  await expect(main(page).getByText("The model in use can't see pictures.")).toBeVisible()
+  await expect(main(page).getByText("I can't see pictures yet.")).toBeVisible()
 })
 
 test('four pictures in the tray never scroll the page sideways, at every width', async ({ page }) => {

@@ -15,8 +15,6 @@ import type {
   Job,
   JobHold,
   JobState,
-  Models,
-  ModelSwitch,
   OAuthClient,
   OpenItems,
   PictureIntent,
@@ -411,28 +409,6 @@ export function createApi(base: string, session?: PrivateSession) {
     status: async (): Promise<Status> => {
       const status = await json<Status>('/v0/status')
       return { ...status, away: readAway(status.away) }
-    },
-
-    /** The models that can answer, and the one that does. */
-    models: () => json<Models>('/v0/models'),
-
-    /**
-     * Switches the model that answers. Throws when the backend can not be reached or
-     * refuses it for any reason but `busy`.
-     */
-    setModel: async (name: string): Promise<ModelSwitch> => {
-      const path = '/v0/models/current'
-      const res = await fetch(url(path), {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model: name }),
-      })
-      if (res.ok) return 'switched'
-      if (res.status === 409) {
-        const body: unknown = await res.json().catch(() => null)
-        if ((body as { error?: unknown } | null)?.error === 'busy') return 'busy'
-      }
-      throw new ApiError(res.status, `PUT ${path} answered ${res.status}`)
     },
 
     createMeeting: async () =>

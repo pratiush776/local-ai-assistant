@@ -579,7 +579,7 @@ describe('the Clock in the island', () => {
     vi.setSystemTime(new Date(2026, 11, 18, 21, 30))
     for (const demo_at of ['2026-12-16T08:48:00', '2026-12-16T09:18:00']) {
       const face = clockFace(Date.parse(demo_at))
-      const html = clock({ status: { model: 'ready', away: null, version: 'test', demo_at } })
+      const html = clock({ status: { model: 'ready', model_label: 'Qwen 4', away: null, version: 'test', demo_at } })
       expect(html).toContain(face.date)
       expect(html).toContain(face.time)
     }

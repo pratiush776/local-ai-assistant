@@ -35,7 +35,7 @@ always groups activity by the device's local date, even during a demo.
 | `PUT /v0/preparation` | Save the complete set of permissions and the check hour. | Updated preparation status |
 | `POST /v0/preparation/run` | Request a background check now. | Current preparation status |
 | `POST /v0/preparation/project` | Save a next step, mark a project done or undo the update. | Updated preparation status |
-| `GET /v0/status` | Is the model ready, and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>", "reminder_alerts": boolean, "away": null \| {"job_id", "thread_id", "kind": "video" \| "picture"}}` |
+| `GET /v0/status` | Is the model ready (else why it can not start: `in_use` by another Splash on this Mac, `missing` from it, `unreachable` for any other reason), and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "in_use" \| "missing" \| "unreachable", "model_label": "Qwen 4", "version": "<backend version>", "reminder_alerts": boolean, "away": null \| {"job_id", "thread_id", "kind": "video" \| "picture"}}` |
 | `GET /v0/threads` | All chats with a user message, pinned first and then by most recent activity. Excludes background jobs. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
 | `POST /v0/threads` | A fresh, empty chat. | `201` `{"thread_id"}` |
 | `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
@@ -347,8 +347,8 @@ pinned chats. Private sessions have no storage access.
 
 Storage reports `total_bytes` as the sum of `media_bytes` (chat files),
 `kept_bytes` (files held solely by Keep), `knowledge_bytes` (index and source
-files), `temporary_bytes` (media processing), `models_bytes` (installed local
-media and voice models, excluding the separate chat server), and `other_bytes`
+files), `temporary_bytes` (media processing), `models_bytes` (the built-in model,
+and the media and voice models on this Mac), and `other_bytes`
 (shared database, settings and logs). These are logical file sizes. Keep uses
 a hard link to immutable media in the same profile, so the bytes count once
 and a kept file has no separate copy of the chat's title or prompt.
@@ -467,12 +467,14 @@ A failure inside a turn is never an HTTP error: the stream ends with `done` and 
 | `time` | The turn hit its time limit. |
 | `repeat` | It asked for the same thing twice and was stopped. |
 | `empty` | The model said nothing. |
-| `model_error` | The model server did not answer. |
+| `model_error` | The model did not answer. |
+| `model_in_use` | Another Splash on this Mac is using the model: there is room for it once. |
+| `model_missing` | The model's file is not on this Mac. |
 | `context_overflow` | The chat is too long to read. |
 | `max_steps`, `working_room` | It ran out of steps or room and answered with what it had. |
 | `needs_decision` | It asks before changing something (the `decision` just before). Answering continues the turn. |
 | `busy` | Another part of the assistant held this chat for too long. Nothing was recorded, the message included: the screen keeps the message and offers to send it again. |
-| `unsupported` | The message carries pictures and the model in use can not see them (see "Pictures"). The message is recorded; no model was asked. The stream's one `delta` with `"ending": true` holds the sentence to show. |
+| `unsupported` | The message carries pictures and the model can not see them (see "Pictures"). The message is recorded; no model was asked. The stream's one `delta` with `"ending": true` holds the sentence to show. |
 
 A turn that ended with `needs_decision` reads back with that code (`Turn.stopped`) while
 its question waits, which is until it is answered or the next message is sent. Once it is
@@ -491,21 +493,14 @@ another type, and never stored by the browser, so a deleted chat's pictures are 
 in its cache). Storage can remove even an upload that was never sent. Deleting or
 expiring a chat removes its files except those explicitly marked Keep.
 
-For visual questions the model is chosen in Settings, and **what it takes comes from the model
-server** (`takes` of `GET /v0/models`):
+Splash's built-in model does not see pictures yet. A message with pictures gets no model
+call: the turn ends at once with `stopped: "unsupported"` and one `delta` with
+`"ending": true`, written by the backend: `"I can't see pictures yet."` The message is
+kept. Read back, the turn has `stopped: "unsupported"`, no parts, and the same sentence
+as its `ending`. On later turns the model is told, in words, that a picture was there.
+Once the model sees them, it is sent them with the message, on this turn and on every
+later turn of the chat, so it can be asked about a picture again:
 
-- **A model that sees pictures** (`takes` holds `"image"`) is sent them, with the
-  message, on this turn and on every later turn of the chat: it can be asked about a
-  picture again.
-- **A model that does not**: a message with pictures gets no model call. The turn ends
-  at once with `stopped: "unsupported"` and one `delta` with `"ending": true`, written by
-  the backend: `"<model> can't see pictures. In Settings, under Model, pick one that
-  can: <names>."` (the models that see pictures), or `"<model> can't
-  see pictures. No model on this Mac can see pictures."`, each model named by its
-  `label` (see "Models, voice and Settings"). The message is kept: after a
-  switch to a model that sees, the next message can ask about it. Read back, the turn
-  has `stopped: "unsupported"`, no parts, and the same sentence as its `ending`.
-  On later turns that model is told, in words, that a picture was there.
 - **A picture whose file is gone** (removed from the disk by hand) does not stop the
   chat: it is left out of what a model that sees is sent, and the message it came with
   is followed by the line `[A picture the user attached here is no longer available.]`.
@@ -715,8 +710,8 @@ memory the video takes, so from the moment the worker takes the video job until 
 - `GET /v0/status` has `away` `{"job_id", "thread_id", "kind": "video"}` (else `null`);
   `kind` is `"picture"` for a picture drawn with `put_away` (see "Making a picture").
 - A new message (`POST /v0/threads/{id}/messages`), the answer to a question
-  (`POST /v0/threads/{id}/decisions/{request_id}`) and a model switch
-  (`PUT /v0/models/current`) are refused with `409` `{"error": "away"}`. Rejoining a
+  (`POST /v0/threads/{id}/decisions/{request_id}`) are refused with `409`
+  `{"error": "away"}`. Rejoining a
   turn (the same `client_id` again) is not refused. The voice and pictures switches
   (`PUT /v0/features/...`) still answer: a voice switch made meanwhile applies when the
   voice comes back.
@@ -724,7 +719,7 @@ memory the video takes, so from the moment the worker takes the video job until 
   answering model and puts the voice away (`state` `"away"` in `/v0/features`), then
   makes the video. Its background work (saving idle chats to memory, Mail's fetch ahead,
   the model's reading ahead) waits.
-- When the video ends in any way, the voice comes back, the chosen model is loaded again
+- When the video ends in any way, the voice comes back, the model is loaded again
   in the background (`model` reads `"waking"`, then `"ready"`), and `away` is `null`.
 - Cancelling the job (`POST /v0/jobs/{job_id}/cancel`) or deleting its chat ends it, also
   while the backend still waits for the turns to end.
@@ -1806,12 +1801,10 @@ list every 2 seconds while a file in it is being read. Opening an app shows the 
 at once, then reads them again. Mail's rows and open emails are forgotten when a Gmail
 sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 
-## Models, voice and Settings
+## Voice and Settings
 
 | Call | Does | Returns |
 |---|---|---|
-| `GET /v0/models` | The models that can answer, and the one that does. | `{"current": name, "models": [{"name", "label", "size_bytes", "parameters", "tools", "takes"}]}`; `503` `{"error": "unreachable"}` |
-| `PUT /v0/models/current` | Switches the model that answers. Body `{"model"}`. Kept across restarts. | `{"current": name}`; `404` `{"error": "unknown"}`; `422` `{"error": "no_tools"}`; `409` `{"error": "busy"}` while a turn runs or a chat is being saved or deleted; `409` `{"error": "away"}` while a video is made; `503` `{"error": "unreachable"}` |
 | `GET /v0/features` | Voice and pictures: installed on this Mac, switched on, and where voice is (see "Switching voice and pictures"). | `{"voice": {"installed": bool, "on": bool, "state": "off" \| "loading" \| "ready" \| "away" \| "failed"}, "pictures": {"installed": bool, "on": bool}}` |
 | `PUT /v0/features/voice`, `PUT /v0/features/pictures` | Switches the feature on or off. Body exactly `{"on": true \| false}`. Kept across restarts. | The features, as `GET` gives them. `409` `{"error": "busy"}` while a turn runs or a chat is being saved or deleted (nothing is saved); `422` `{"error": "not_installed"}` for `{"on": true}` when this Mac does not install it (`{"on": false}` is a `200` that changes nothing); `422` `{"error": "features"}` for any other body; `404` another feature |
 | `GET /v0/voice` | What the backend can do by voice at the moment. | `{"listen": bool, "speak": bool, "streaming"?: true, "state", "sample_rate": int \| null, "voices": [{"name", "label"}], "styles": [name], "paces": [name]}` |
@@ -1829,15 +1822,6 @@ sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 | `POST /v0/connections/{name}/signin/cancel` | Ends the sign-in under way at once; nothing the service gave is kept. | `200` and the connection as it was before the sign-in (`"signed_out"` when a client was given with it). `409` `{"error": "not_signing_in"}` when none is under way; `404`, `422` as for a sign-in |
 | `POST /v0/connections/{name}/signout` | Signs out: revokes the sign-in at the service as far as it can, and forgets it; the client stays kept, so the connection is `"signed_out"` and signs in again from the page; for Gmail, the copy of the mailbox is erased. | `200` and the connection. `404`, `422` and `409` `{"error": "busy"}` as for a sign-in, and `409` `{"error": "signing_in"}` while one runs |
 
-- **A model** is known by its `name`, the model server's own: the key of
-  `PUT /v0/models/current` and of `current`. It is shown by its `label`, a readable name
-  the backend makes of it (`"maternion/spark-x2.6:4b"` reads `"Spark"`,
-  `"qwen3.5:9b-q4_K_M"` reads `"Qwen 3.5"`). The rest is described by the model server:
-  its size on disk (`size_bytes`), its
-  parameter count as the server writes it (`parameters`, `"4.4B"`, or `null`), whether
-  it can use tools (`tools`: one that can not is shown, not chosen), and what it takes
-  besides text (`takes`: `"image"` when it sees pictures, `"audio"` when it hears sound,
-  in that order; `[]` for neither).
 - **`listen`** and **`speak`** are true only while voice is switched on and its engines
   are loaded (`state` `"ready"`, as in `/v0/features`): the page shows the microphone and
   reads answers aloud only then. A spoken message's answer is read aloud only when
@@ -1915,7 +1899,7 @@ memory, about 3 GB, so they are loaded only while voice is on.
   puts a stand-in in its place, which ends a turn that asks for a picture with "Pictures
   are off. You can turn them on in Settings, under Pictures." Pictures already asked
   for are still drawn and still shown.
-- A switch waits for a quiet moment, as the model switch does: `409` `{"error": "busy"}`
+- A switch waits for a quiet moment: `409` `{"error": "busy"}`
   while a turn runs or a chat is being saved or deleted. A switch to where it already is
   changes nothing.
 - `POST /v0/voice/transcribe` is `409` `{"error": "voice_off"}` while `state` is not

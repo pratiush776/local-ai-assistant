@@ -1,6 +1,10 @@
 // The backend contract, written by hand from web/API.md (v0, step 2, let it act).
 
-export type ModelState = 'waking' | 'ready' | 'unreachable'
+/**
+ * Where the model is: `waking` while it loads, `ready`; `in_use` by another Splash on this
+ * Mac, `missing` from it, or `unreachable` when it did not start for any other reason.
+ */
+export type ModelState = 'waking' | 'ready' | 'in_use' | 'missing' | 'unreachable'
 
 export interface Status {
   /** Current local time in a fictional session, as an ISO date and time. */
@@ -8,6 +12,8 @@ export interface Status {
   decision_chat?: boolean
   initiative_chat?: boolean
   model: ModelState
+  /** The model's name as a person reads it. */
+  model_label: string
   version: string
   /** Timed Mac alerts are configured. Permission and delivery are up to macOS. */
   reminder_alerts?: boolean
@@ -72,35 +78,6 @@ export type DeleteResult =
  * chat or it is being deleted), `missing` the 404.
  */
 export type SaveResult = 'saving' | 'nothing' | 'busy' | 'missing'
-
-/** A model that can answer, as the backend lists it in Settings. */
-export interface ModelInfo {
-  /** The model server's own name: the model's key (the switch, `current`). */
-  name: string
-  /** The name shown for it ("Spark", "Qwen 3.5"), made by the backend. */
-  label: string
-  /** Its size on disk; `null` when the model server does not say. */
-  size_bytes: number | null
-  /** Its parameter count as the model server writes it ("4.4B"); `null` when it does not say. */
-  parameters: string | null
-  /** It can use tools. Splash acts through tools: one that can not is shown, not chosen. */
-  tools: boolean
-  /** What it can take in a message besides text: pictures, sound. */
-  takes: ('image' | 'audio')[]
-}
-
-export interface Models {
-  /** The model that answers. */
-  current: string
-  models: ModelInfo[]
-}
-
-/**
- * A switch of the model that answers: `switched` (the backend loads it now; the status
- * reads `waking` until it is ready), or `busy` (an answer is being written, or a chat is
- * being saved or deleted).
- */
-export type ModelSwitch = 'switched' | 'busy'
 
 /**
  * Which answers the page has read aloud: those to a spoken message (`spoken`, the
@@ -203,12 +180,14 @@ export type StopCode =
   | 'repeat'
   | 'empty'
   | 'model_error'
+  | 'model_in_use'
+  | 'model_missing'
   | 'context_overflow'
   | 'max_steps'
   | 'working_room'
   | 'needs_decision'
   | 'busy'
-  /** The model in use can not take the message's attachments: the turn's `ending` says so. */
+  /** The model can not take the message's attachments: the turn's `ending` says so. */
   | 'unsupported'
 
 /** What a question is about; it picks the card's icon. `other` is a tool of an outside service. */

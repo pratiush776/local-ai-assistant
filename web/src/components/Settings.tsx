@@ -2,8 +2,6 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEven
 import { AlertDialog } from '@base-ui/react/alert-dialog'
 import { Dialog } from '@base-ui/react/dialog'
 import { Menu } from '@base-ui/react/menu'
-import { Radio } from '@base-ui/react/radio'
-import { RadioGroup } from '@base-ui/react/radio-group'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useDesktopProfile } from './useDesktopProfile'
 import { ApiError, type VoiceAbility } from '../core/api'
@@ -26,8 +24,6 @@ import type {
   Connection,
   FeatureName,
   Features,
-  ModelInfo,
-  Models,
   ModelState,
   OAuthClient,
   Settings,
@@ -73,9 +69,6 @@ const SECTIONS = [
 
 export type SectionId = (typeof SECTIONS)[number]['id']
 
-const MODELS_KEY = ['models']
-/** How often a read is made again while something loads or signs in, in ms. */
-const POLL_MS = 1000
 
 const button =
   'min-h-11 shrink-0 cursor-pointer rounded-full px-5 text-row font-semibold disabled:cursor-default disabled:opacity-60'
@@ -165,7 +158,6 @@ function SettingsBody({ first }: { first: SectionId }) {
     general: <>
       <GreetingName />
       <AppearanceSection />
-      <ModelSection />
       {status && !demo && <ResetSplash />}
     </>,
     today: <TodaySection demo={demo} />,
@@ -223,44 +215,6 @@ function SettingsBody({ first }: { first: SectionId }) {
   )
 }
 
-/** One choice of a radio group: the radio, then what it says, then anything at its end. */
-function RadioRow({
-  value,
-  selected,
-  disabled = false,
-  end,
-  children,
-}: {
-  value: string
-  selected: boolean
-  disabled?: boolean
-  end?: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <label
-      className={`flex min-h-11 items-center gap-3 rounded-row px-3 py-2 ${selected ? 'bg-tint' : ''} ${
-        disabled ? 'cursor-default' : 'cursor-pointer'
-      }`}
-    >
-      <Radio.Root
-        value={value}
-        disabled={disabled}
-        className="flex size-4.5 shrink-0 items-center justify-center rounded-full border border-ink-muted data-checked:border-ink data-disabled:opacity-60"
-      >
-        <Radio.Indicator className="size-2.5 rounded-full bg-ink" />
-      </Radio.Root>
-      <span className={`flex min-w-0 flex-1 flex-col ${disabled ? 'opacity-60' : ''}`}>
-        {children}
-      </span>
-      {end}
-    </label>
-  )
-}
-
-/** The rows reach 0.75rem out each side, so a row's radio lines up with the heading. */
-const rows = 'flex flex-col gap-0.5 -mx-3'
-
 /** A line that says something did not work. */
 function Problem({ children }: { children: ReactNode }) {
   return (
@@ -307,106 +261,6 @@ function ResetSplash() {
         className={`${button} bg-tint text-danger hover:bg-danger/10`} onClick={request}>
         Reset Splash…
       </button>
-    </div>
-  )
-}
-
-// ---------- Model ----------
-
-const MODEL_LINES = {
-  busy: 'Finish or stop the current reply before switching models.',
-  failed: "Couldn't switch models.",
-}
-const UNREACHABLE = 'The local model is unavailable.'
-
-function modelDetails(model: ModelInfo): string {
-  const size = model.size_bytes === null ? null : `${(model.size_bytes / 1e9).toFixed(1)} GB`
-  return [model.parameters, size, model.tools ? null : 'Tools unavailable'].filter(Boolean).join(' · ')
-}
-
-/**
- * The models as a radio group. Picking one switches to it at once; its row says
- * "Loading…" while the status reads waking. A refused switch puts the selection back.
- */
-function ModelSection() {
-  const { api } = useServices()
-  const queryClient = useQueryClient()
-  // Read each time the dialog opens: the dialog's content is mounted only while it shows.
-  const models = useQuery({
-    queryKey: MODELS_KEY,
-    queryFn: api.models,
-    retry: false,
-  })
-  // The status, read again about once a second while it is waking. `round` counts the
-  // switches made here, so each switch reads the status afresh.
-  const [round, setRound] = useState(0)
-  const { data: status } = useQuery({
-    queryKey: ['status', 'settings', round],
-    queryFn: api.status,
-    refetchInterval: (query) => (query.state.data?.model === 'waking' ? POLL_MS : false),
-    gcTime: 0,
-  })
-  const [picked, setPicked] = useState<string | null>(null)
-  const [line, setLine] = useState<keyof typeof MODEL_LINES | null>(null)
-
-  const current = models.data?.current
-  const selected = picked ?? current
-  // Right after a switch, before its first status read, the model is waking.
-  const waking = status ? status.model === 'waking' : round > 0
-  const loadingRow = picked ?? (waking ? current : undefined)
-
-  async function pick(name: string) {
-    if (name === selected) return
-    setPicked(name)
-    setLine(null)
-    try {
-      if ((await api.setModel(name)) === 'busy') {
-        setLine('busy')
-      } else {
-        queryClient.setQueryData<Models>(MODELS_KEY, (data) => data && { ...data, current: name })
-        setRound((r) => r + 1)
-      }
-    } catch {
-      setLine('failed')
-      void queryClient.invalidateQueries({ queryKey: MODELS_KEY })
-    }
-    setPicked(null)
-  }
-
-  const unreachable = models.isError || status?.model === 'unreachable'
-
-  return (
-    <div className="grid gap-3 border-t border-rule pt-5">
-      <div>
-        <h4 id="settings-model" className="text-row font-semibold">Model</h4>
-        <p className="mt-0.5 text-meta text-ink-muted">Used for chat and saved memories.</p>
-      </div>
-      {models.data && (
-        <RadioGroup
-          aria-labelledby="settings-model"
-          value={selected}
-          onValueChange={(value) => void pick(value as string)}
-          className={rows}
-        >
-          {models.data.models.map((model) => (
-            <RadioRow
-              key={model.name}
-              value={model.name}
-              selected={model.name === selected}
-              disabled={!model.tools}
-              end={
-                model.name === loadingRow && (
-                  <span className="shrink-0 text-meta text-ink-muted">Loading…</span>
-                )
-              }
-            >
-              <span title={model.name} className="text-row font-medium wrap-anywhere">{model.label}</span>
-              {modelDetails(model) && <span className="text-meta text-ink-muted">{modelDetails(model)}</span>}
-            </RadioRow>
-          ))}
-        </RadioGroup>
-      )}
-      {(line || unreachable) && <Problem>{line ? MODEL_LINES[line] : UNREACHABLE}</Problem>}
     </div>
   )
 }
@@ -1223,7 +1077,9 @@ function SignOut({ service, onSignOut }: { service: string; onSignOut: () => Pro
 const MODEL_STATE: Record<ModelState, string> = {
   ready: 'ready',
   waking: 'waking up',
-  unreachable: "can't be reached",
+  in_use: 'in use by another Splash',
+  missing: 'not on this Mac',
+  unreachable: "didn't start",
 }
 
 /** Voice in About's words; a start that failed reads Off, as nothing listens or speaks. */
@@ -1241,19 +1097,9 @@ const voiceFact = ({ installed, state }: Features['voice']) =>
 const picturesFact = ({ installed, on }: Features['pictures']) =>
   !installed ? 'Not set up' : on ? 'On' : 'Off'
 
-/** The label of the model that answers; its own name when it is not among those listed. */
-function modelLabel({ current, models }: Models): string {
-  return models.find((model) => model.name === current)?.label ?? current
-}
-
 function AboutSection() {
   const { api } = useServices()
   const { data: status } = useQuery(statusQuery(api))
-  const { data: models } = useQuery({
-    queryKey: MODELS_KEY,
-    queryFn: api.models,
-    retry: false,
-  })
   const { data: features } = useQuery(featuresQuery(api))
   const { data: about } = useQuery({
     queryKey: ['about'],
@@ -1263,7 +1109,7 @@ function AboutSection() {
   })
   const demo = !!status?.demo_at
   const facts: [string, string | undefined][] = [
-    ['Model', models && status && `${modelLabel(models)} · ${MODEL_STATE[status.model]}`],
+    ['Model', status && `${status.model_label} · ${MODEL_STATE[status.model]}`],
     ['Voice', features && voiceFact(features.voice)],
     ['Pictures', features && picturesFact(features.pictures)],
   ]

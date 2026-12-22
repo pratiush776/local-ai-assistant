@@ -202,7 +202,7 @@ test('empty chat media still has a legend, the free space and text-only chats', 
   await expect(storage).toContainText('Generated0 B')
   await expect(storage.getByRole('button', { name: /Paper boat/ })).toContainText('Text only')
   await storage.getByText('Storage on this Mac').click()
-  await expect(storage.getByText('Media and voice models')).toBeVisible()
+  await expect(storage.getByText('Models', { exact: true })).toBeVisible()
 })
 
 test('closing review commits a staged removal, while refusal restores the file', async ({ page }) => {

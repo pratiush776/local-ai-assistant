@@ -137,13 +137,10 @@
 // A picture is uploaded to a chat (`POST …/attachments`: JPEG, PNG or WebP bytes of at most
 // 5 MB, else 415 or 413) and read back from it (`GET …/attachments/{id}`); a message carries
 // up to four by id, and may then have no text (a chat begun so is titled "[picture]"); the
-// same id twice is refused. A message with pictures, sent while the model in use takes none
-// (`takes`), is not answered: it ends `unsupported` with one ending delta, the sentence,
-// which the chat keeps as the turn's `ending` (its parts stay empty). Of the models, the
-// second (qwen3.5) takes no pictures: a test switches to it for that ending.
-// Settings lists three models (`MODELS`), one that can not use tools. A switch is refused
-// as busy while any turn runs or any chat is being saved or deleted; otherwise the model
-// is waking for 3 s, as status says. Its spoken replies and voice are kept (`/v0/settings`).
+// same id twice is refused. A message with pictures whose words hold "unseen" is answered as
+// by a model that sees none: it ends `unsupported` with one ending delta, the sentence,
+// which the chat keeps as the turn's `ending` (its parts stay empty).
+// Its spoken replies and voice are kept (`/v0/settings`).
 // Voice is off (`/v0/voice` is not served: a test that wants it on stands it in), but the
 // sample line of Settings is spoken (`/v0/voice/preview`: about 2.4 s of silence), and so
 // is the answer of a message sent with `speak` (`/v0/threads/{id}/speech`: a piece of
@@ -151,7 +148,8 @@
 // message that says "late voice"). Of the
 // features (`/v0/features`), voice is not installed and pictures are installed and switched
 // on; switched off, a "draw …" or "paint …" message ends with the stand-in's sentence (`PICTURES_OFF`)
-// and makes no picture. A switch is refused as busy as a model switch is. Of its
+// and makes no picture. A switch is refused as busy while any turn runs or any chat is being
+// saved or deleted. Of its
 // connections (`CONNECTIONS`) Gmail is connected, Google Calendar signed out, Google Drive
 // not set up, and Google Contacts connected with less than it asks for (its "Allow"). A
 // sign-in runs for about 3 s, then is connected with all it asks for; it can be opened
@@ -1798,23 +1796,10 @@ function shows(thread, app, what, rows, open = null) {
   return showOf(newSnapshot(thread, 'tool', app, what, refs, open), true)
 }
 
-/** The models Settings offers: one of them can not use tools, one takes no pictures. */
-const MODELS = [
-  { name: 'maternion/spark-x2.6:4b', label: 'Spark', size_bytes: 3_461_000_000, parameters: '4.4B', tools: true, takes: ['image'] },
-  { name: 'qwen3.5:9b-q4_K_M', label: 'Qwen 3.5', size_bytes: 6_591_000_000, parameters: '9.7B', tools: true, takes: [] },
-  { name: 'gemma3:12b', label: 'Gemma 3', size_bytes: 8_149_000_000, parameters: '12.2B', tools: false, takes: ['image'] },
-]
-
 /** The largest picture a chat takes. */
 const MOST_PICTURE_BYTES = 5 * 1024 * 1024
 /** The most pictures one message carries. */
 const MOST_PICTURES = 4
-/** The sentence of a turn whose model (`model`) can not take the message's pictures. */
-function unsupported(model) {
-  const seeing = MODELS.filter((m) => m.tools && m.takes.includes('image')).map((m) => m.label)
-  const { label } = MODELS.find((m) => m.name === model)
-  return `${label} can't see pictures. Choose one that can in Settings: ${seeing.join(', ')}.`
-}
 
 /** Whether `bytes` begin as a file of `type` does. */
 function isOfType(bytes, type) {
@@ -1826,7 +1811,6 @@ function isOfType(bytes, type) {
   }
   return false
 }
-let currentModel = MODELS[0].name
 
 /** Settings' spoken replies and voice, kept as the backend keeps them. */
 const SPOKEN_REPLIES = ['spoken', 'always', 'never']
@@ -2280,9 +2264,8 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
   /** @type {{ at: number, event: string, data: object }[]} */
   const steps = []
   let at = text.includes('wake') ? WAKE_MS : FIRST_SIGN_MS
-  const model = MODELS.find((m) => m.name === currentModel)
-  if (pictures > 0 && !model?.takes.includes('image')) {
-    steps.push({ at, event: 'delta', data: { text: unsupported(currentModel), ending: true } })
+  if (pictures > 0 && text.includes('unseen')) {
+    steps.push({ at, event: 'delta', data: { text: "I can't see pictures yet.", ending: true } })
     steps.push({ at, event: 'done', data: { stopped: 'unsupported' } })
     return steps
   }
@@ -3955,6 +3938,7 @@ async function handle(req, res) {
   if (collection === 'status' && !id && method === 'GET') {
     return json(res, 200, {
       model: Date.now() < wakingUntil ? 'waking' : 'ready',
+      model_label: 'Qwen 4',
       version: 'stand-in',
       away,
     })
@@ -3962,22 +3946,6 @@ async function handle(req, res) {
   if (collection === 'prepare' && !id && method === 'POST') {
     res.writeHead(204)
     return res.end()
-  }
-  if (collection === 'models' && !id && method === 'GET') {
-    return json(res, 200, { current: currentModel, models: MODELS })
-  }
-  if (collection === 'models' && id === 'current' && !action && method === 'PUT') {
-    const body = await readJson(req)
-    const chosen = MODELS.find((model) => model.name === body.model)
-    if (!chosen) return json(res, 404, { error: 'unknown' })
-    if (!chosen.tools) return json(res, 422, { error: 'no_tools' })
-    if (chosen.name === currentModel) return json(res, 200, { current: currentModel })
-    if (away) return json(res, 409, { error: 'away' })
-    const held = [...threads.values()].some((t) => running(t) || t.memory === 'saving' || t.deleting)
-    if (held) return json(res, 409, { error: 'busy' })
-    currentModel = chosen.name
-    wakingUntil = Date.now() + WAKE_MS
-    return json(res, 200, { current: currentModel })
   }
   if (collection === 'preparation' && !id && method === 'GET') {
     return json(res, 200, { enabled: false, knowledge: false, hour: 3, state: 'off', topics: [], checked_at: null, count: 0, projects: [] })
@@ -4314,7 +4282,6 @@ function reset() {
   EVENTS.splice(0, EVENTS.length, ...EVENTS_AT_START.map((event) => ({ ...event })))
   drafts.splice(0, drafts.length, ...DRAFTS_AT_START.map(draftAtStart))
   asked.clear()
-  currentModel = MODELS[0].name
   Object.assign(settings, structuredClone(SETTINGS_AT_START))
   for (const [name, feature] of Object.entries(structuredClone(FEATURES_AT_START))) Object.assign(features[name], feature)
   signInBefore = null

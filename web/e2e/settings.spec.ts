@@ -3,18 +3,11 @@ import type { Locator, Page, Request } from '@playwright/test'
 import { expect, SETTINGS_AT_START, test, VOICE_ON, VOICE_READY, voiceOn } from './fixtures'
 
 // The Settings dialog and its sections against the stand-in backend (mock/server.mjs:
-// three models, one that can not use tools, a switch busy while a turn runs; spoken replies
-// and the voice kept, a sample line spoken; voice not installed, pictures installed and on;
-// Gmail connected, Google Calendar signed out, Google Drive not set up, Google Contacts
-// connected with less than it asks for). The stand-in keeps
-// what is chosen across tests, so none assumes which model answers, and each test that
-// changes a setting, a switch or a connection puts it back.
+// spoken replies and the voice kept, a sample line spoken; voice not installed, pictures
+// installed and on; Gmail connected, Google Calendar signed out, Google Drive not set up,
+// Google Contacts connected with less than it asks for). The stand-in keeps what is chosen
+// across tests, so each test that changes a setting, a switch or a connection puts it back.
 
-const SPARK = 'maternion/spark-x2.6:4b'
-const QWEN = 'qwen3.5:9b-q4_K_M'
-const GEMMA = 'gemma3:12b'
-/** Each model by the name it is shown by, the stand-in's `label`. */
-const LABELS: Record<string, string> = { [SPARK]: 'Spark', [QWEN]: 'Qwen 3.5', [GEMMA]: 'Gemma 3' }
 const SECTIONS = ['General', 'Today', 'Voice', 'Pictures', 'Connections', 'Storage', 'About'] as const
 type Section = (typeof SECTIONS)[number]
 
@@ -27,32 +20,11 @@ const sectionList = (page: Page) =>
 const section = (page: Page, name: Section) =>
   dialog(page).getByRole('region', { name, exact: true })
 
-const row = (page: Page, model: string) =>
-  section(page, 'General').locator('label', { hasText: LABELS[model] })
-
 /** Opens Settings from the docked panel, then `name` from the section list. */
 async function open(page: Page, name: Section) {
   await settingsButton(page).click()
   await sectionList(page).getByRole('button', { name, exact: true }).click()
   await expect(section(page, name)).toBeVisible()
-}
-
-/** Opens the Model section and waits for the models. */
-async function openModels(page: Page) {
-  await open(page, 'General')
-  await expect(section(page, 'General').getByRole('radio')).toHaveCount(3)
-}
-
-/** The model that answers, as the dialog selects it once nothing is loading. */
-async function current(page: Page): Promise<string> {
-  await expect(dialog(page).getByText('Loading…')).toHaveCount(0, {
-    timeout: 10_000,
-  })
-  for (const model of Object.keys(LABELS)) {
-    const checked = await row(page, model).getByRole('radio').getAttribute('aria-checked')
-    if (checked === 'true') return model
-  }
-  throw new Error('no model is selected')
 }
 
 /** The setting `name`'s button in `where`, which shows its choice and opens its menu. */
@@ -85,16 +57,6 @@ function clipOf(locator: Locator) {
     const rightInset = box.offsetWidth - box.clientWidth - box.clientLeft
     return { left: left + box.clientLeft, right: right - rightInset }
   })
-}
-
-/** Picks `model` and waits for it to be loaded and selected. */
-async function switchTo(page: Page, model: string) {
-  await row(page, model).click()
-  await expect(row(page, model).getByText('Loading…')).toBeVisible()
-  await expect(row(page, model).getByText('Loading…')).toHaveCount(0, {
-    timeout: 10_000,
-  })
-  await expect(row(page, model).getByRole('radio')).toHaveAttribute('aria-checked', 'true')
 }
 
 /** Waits until the dialog's own fades are over and the fonts are in, for a screenshot. */
@@ -180,72 +142,6 @@ test.describe('at 1440 wide', () => {
         'true',
       )
     }
-  })
-
-  test('Model lists the models, one that can not use tools off', async ({ page }) => {
-    await page.goto('/')
-    await openModels(page)
-    await expect(
-      dialog(page).getByText('Used for chat and saved memories.'),
-    ).toBeVisible()
-    // Model identifiers remain discoverable on hover.
-    for (const [model, details] of [
-      [SPARK, '4.4B · 3.5 GB'],
-      [QWEN, '9.7B · 6.6 GB'],
-      [GEMMA, '12.2B · 8.1 GB · Tools unavailable'],
-    ]) {
-      const lines = row(page, model).locator('span.text-row, span.text-meta')
-      await expect(lines).toHaveText([LABELS[model], details])
-      await expect(lines.first()).toHaveAttribute('title', model)
-      await expect(row(page, model).getByRole('radio')).toHaveAccessibleName(
-        `${LABELS[model]} ${details}`,
-      )
-    }
-    await expect(row(page, GEMMA).getByRole('radio')).toHaveAttribute('aria-disabled', 'true')
-    await expect(row(page, SPARK).getByRole('radio')).toBeEnabled()
-
-    const before = await current(page)
-    await row(page, GEMMA).click({ force: true })
-    await expect(row(page, GEMMA).getByRole('radio')).toHaveAttribute('aria-checked', 'false')
-    await expect(row(page, before).getByRole('radio')).toHaveAttribute('aria-checked', 'true')
-    await expect(dialog(page).getByRole('alert')).toHaveCount(0)
-  })
-
-  test('picking a model loads it, then it is the selected row, also after reopening', async ({
-    page,
-  }) => {
-    await page.goto('/')
-    await openModels(page)
-    const other = (await current(page)) === SPARK ? QWEN : SPARK
-    await switchTo(page, other)
-    await page.keyboard.press('Escape')
-    await openModels(page)
-    await expect(row(page, other).getByRole('radio')).toHaveAttribute('aria-checked', 'true')
-    if (other !== SPARK) await switchTo(page, SPARK) // the stand-in as it starts, for the next tests
-  })
-
-  test('while an answer is written, a pick is refused and the selection returns', async ({
-    page,
-  }) => {
-    await page.goto('/')
-    const field = page.getByLabel('Message Splash')
-    await field.fill(`Tell me something slow ${Date.now()}`)
-    await field.press('Enter')
-    await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
-
-    await openModels(page)
-    const before = await current(page)
-    const other = before === SPARK ? QWEN : SPARK
-    await row(page, other).click()
-    await expect(dialog(page).getByRole('alert')).toHaveText(
-      'Finish or stop the current reply before switching models.',
-    )
-    await expect(row(page, before).getByRole('radio')).toHaveAttribute('aria-checked', 'true')
-    await expect(row(page, other).getByRole('radio')).toHaveAttribute('aria-checked', 'false')
-
-    await page.keyboard.press('Escape')
-    await page.getByRole('button', { name: 'Stop' }).click()
-    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
   })
 
   test('Escape closes Settings and hands focus back to its button', async ({ page }) => {
@@ -930,11 +826,7 @@ test.describe('at 1440 wide', () => {
     await expect(about).not.toContainText('Everything stays on this Mac.')
     await expect(about.locator('dt')).toHaveText(['Model', 'Voice', 'Pictures'])
     await expect(about.getByText('Version stand-in')).toBeVisible()
-    // The model by its label.
-    const { current: answering } = await (await page.request.get('/v0/models')).json()
-    await expect(about.locator('dd').nth(0)).toHaveText(
-      new RegExp(`^${LABELS[answering]} · (ready|waking up)$`),
-    )
+    await expect(about.locator('dd').nth(0)).toHaveText(/^Qwen 4 · (ready|waking up)$/)
     await expect(about.locator('dd').nth(1)).toHaveText('Not set up')
     await expect(about.locator('dd').nth(2)).toHaveText('On')
     await expect(about.getByText('/Users/someone/Splash/data')).toBeHidden()
@@ -995,7 +887,7 @@ test('in the chats sheet, Escape closes only Settings and focus returns to its b
   await page.getByRole('button', { name: 'Chats' }).click()
   const sheet = page.getByRole('dialog', { name: 'Chats' })
   await sheet.getByRole('button', { name: 'Settings' }).click()
-  await expect(section(page, 'General').getByRole('radio')).toHaveCount(3)
+  await expect(setting(page, 'General', 'Theme')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(dialog(page)).toHaveCount(0)
   await expect(sheet).toBeVisible()
@@ -1025,7 +917,7 @@ test('in a narrow window Settings is one page of sections, scrolled as one', asy
   expect((await scroll()).top).toBeGreaterThan(0)
 })
 
-test('the selected model row keeps its corners and padding at every width, its radio under the heading', async ({
+test('a button at the right edge of a section keeps its focus ring at every width', async ({
   page,
 }) => {
   // The focus ring reaches 2px + 2px out (index.css).
@@ -1045,21 +937,6 @@ test('the selected model row keeps its corners and padding at every width, its r
     }
     const beside = await sectionList(page).isVisible()
     if (beside) await sectionList(page).getByRole('button', { name: 'General', exact: true }).click()
-    await expect(section(page, 'General').getByRole('radio')).toHaveCount(3)
-    const selected = row(page, await current(page))
-    await selected.scrollIntoViewIfNeeded()
-    const clip = await clipOf(selected)
-    const box = (await selected.boundingBox())!
-    expect(box.x, `the row's left at ${width}`).toBeGreaterThanOrEqual(clip.left)
-    expect(box.x + box.width, `the row's right at ${width}`).toBeLessThanOrEqual(clip.right)
-    const radio = (await selected.getByRole('radio').boundingBox())!
-    const heading = (await section(page, 'General')
-      .getByRole('heading', { name: 'Model', exact: true })
-      .boundingBox())!
-    expect(Math.abs(radio.x - heading.x), `the radio under the heading at ${width}`).toBeLessThan(1)
-
-    // A menu button flush with the column's right edge keeps its whole focus ring.
-    if (beside) await sectionList(page).getByRole('button', { name: 'General' }).click()
     const theme = setting(page, 'General', 'Theme')
     await theme.scrollIntoViewIfNeeded()
     const button = (await theme.boundingBox())!
@@ -1244,7 +1121,6 @@ test('every section fits a narrow, a half-screen and a wide window in both theme
         await section(page, name)
           .getByRole('heading', { name, exact: true })
           .scrollIntoViewIfNeeded()
-        if (name === 'General') await expect(section(page, name).getByRole('radio')).toHaveCount(3)
         if (name === 'Connections')
           await expect(section(page, name).getByRole('group')).toHaveCount(4)
         if (name === 'Pictures') await expect(switchOf(page, 'Pictures')).toBeVisible()

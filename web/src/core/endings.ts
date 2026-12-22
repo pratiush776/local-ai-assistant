@@ -16,6 +16,11 @@ export const ENDINGS: Record<StopCode, Ending | null> = {
   repeat: { line: 'I got stuck repeating a step, so I stopped.', retry: true },
   empty: noAnswer,
   model_error: noAnswer,
+  model_in_use: {
+    line: 'Another Splash on this Mac is using the model. Close it, then try again.',
+    retry: true,
+  },
+  model_missing: { line: "My model isn't on this Mac, so I can't answer.", retry: true },
   context_overflow: {
     line: 'This chat has grown too long for me to read. Start a new chat and ask again.',
     retry: false,
@@ -25,8 +30,7 @@ export const ENDINGS: Record<StopCode, Ending | null> = {
   working_room: null,
   // The question card says it.
   needs_decision: null,
-  // The backend's own sentence (it names the models that can see) takes this one's place.
-  unsupported: { line: "The model in use can't see pictures.", retry: false },
+  unsupported: { line: "I can't see pictures yet.", retry: false },
 }
 
 /**

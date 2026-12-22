@@ -64,7 +64,7 @@ function StorageOverview({ usage, demo }: { usage: Usage; demo: boolean }) {
     ['Knowledge files', usage.knowledge_bytes],
     ['Temporary files', usage.temporary_bytes],
     ['Database and logs', usage.other_bytes],
-    ['Media and voice models', usage.models_bytes],
+    ['Models', usage.models_bytes],
   ] as const
   const keptCount = usage.kept.length
   return (
@@ -170,7 +170,7 @@ function StorageOverview({ usage, demo }: { usage: Usage; demo: boolean }) {
             <dd>{bytes(usage.total_bytes - usage.media_bytes)}</dd>
           </div>
         </dl>
-        <p className="mt-2 text-ink-muted">Shared files count once. Excludes chat models managed by Ollama.</p>
+        <p className="mt-2 text-ink-muted">Shared files count once.</p>
       </details>
       <Dialog.Root open={opened !== null} onOpenChange={next => { if (!next) setOpened(null) }}>
         {opened && <MediaPopup title={opened.title} inStorage finalFocus={() => origin.current ?? true}>
