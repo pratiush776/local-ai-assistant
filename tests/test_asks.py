@@ -403,6 +403,26 @@ def test_what_is_missing_is_said_in_one_sentence():
     assert refused("work_out", {}).startswith("Nothing worked out:")
 
 
+def test_notes_are_searched_for_what_they_just_said_when_no_words_are_given(tmp_path):
+    db = tmp_path / "app.db"
+    thread_id = conversations.create_thread(db_path=db)
+
+    def looked_for(**given):
+        with snapshot.settling(None, (thread_id, db)):
+            asked = {"what": "notes", **given}
+            request = registry.settle("find", asked, waiting=None)
+        return request.get("refused") or (request["name"], request["arguments"])
+
+    assert looked_for() == menu.NO_WORDS  # nothing was said yet
+    for text in ("Morning.", " I keep putting off that call. "):
+        turn_id = record.new_turn_id()
+        record.append_user(thread_id, turn_id, text, surface="web", db_path=db)
+    query = {"query": "I keep putting off that call."}
+    assert looked_for() == ("search_knowledge", query)
+    assert looked_for(deep=True) == ("deep_search", query)
+    assert looked_for(words="Tom") == ("search_knowledge", {"query": "Tom"})
+
+
 @pytest.fixture
 def no_mail(monkeypatch):
     for name in ("find_emails", "read_email", "mark_emails"):

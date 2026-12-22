@@ -122,6 +122,8 @@ def _find(args: dict, waiting: dict | None) -> tuple[str, dict]:
         return _there("find_people"), {} if query is None else {"query": query}
     if what == "notes":
         name = _there("deep_search" if args.get("deep") is True else "search_knowledge")
+        # Asked to look and not for what: for what they just said.
+        words = words or snapshot.said_last()
         if words is None:
             raise Failure(NO_WORDS)
         return name, {"query": words}

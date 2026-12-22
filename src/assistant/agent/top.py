@@ -90,8 +90,8 @@ FIRST_TALK = (
     "You two have never talked before, so there is no earlier talk to refer to."
 )
 TALKED_BEFORE = (
-    "You have talked before. What was said then is in their notes: look there before "
-    "you say you do not remember."
+    "You have talked before. When they ask about something from then, look in their "
+    "notes. When they only mention something you do not know, ask them."
 )
 PRIVATE = (
     "- Nothing. This is a private chat: what is said here is forgotten when it ends, "

@@ -519,7 +519,7 @@ def settling(
 ) -> Iterator[None]:
     """For the block: the requests settled in it (`registry.settle`) are of a reply
     written from `written` (`latest_in`), which `seen` gives them, in the chat `chat`
-    (its id and database), which `number` and `results_of` read."""
+    (its id and database), which `number`, `results_of` and `said_last` read."""
     token = _settling.set((written, chat))
     try:
         yield
@@ -549,6 +549,20 @@ def results_of(names: Collection[str]) -> list[str]:
         and entry.payload["tool_name"] in names
         and entry.payload["ms"] is not None
     ]
+
+
+def said_last() -> str | None:
+    """The person's newest message in the chat of the request being run or settled; None
+    outside one, and when it has no words."""
+    chat = _chat()
+    if chat is None:
+        return None
+    said = [
+        entry.payload["text"]
+        for entry in thread_record.entries(chat[0], db_path=chat[1])
+        if entry.kind == "user"
+    ]
+    return said[-1].strip() or None if said else None
 
 
 def running() -> str | None:
