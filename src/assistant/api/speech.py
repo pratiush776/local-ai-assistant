@@ -17,9 +17,11 @@ and are the line for it; without any, code has a line of its own (`aloud`). The 
 line of a turn is said right away. Once anything was said, a line waits until the voice
 has been silent for `QUIET_SECONDS`, and is dropped when other words come first or a
 newer line takes its place. A turn that has said nothing and named no tool for as long
-says that it is thinking, or that the model is still starting. No line comes twice in a
-turn, or after a question was asked, the turn's end or a stop. The change made after a
-yes is confirmed with its ``outcome``, before the model has said anything about it.
+says that it is thinking, or that the model is still starting. What a look-up on the web
+brought is long to read, and has a line too. When the same work goes on after its line,
+the voice says so after `STILL_SECONDS` of silence. No line comes twice in a turn, or
+after a question was asked, the turn's end or a stop. The change made after a yes is
+confirmed with its ``outcome``, before the model has said anything about it.
 
 Whether the speech is over on the page (`over`): the page says when it finished playing
 it or stopped it (`played`); without that word, it is over `PLAY_MARGIN_SECONDS` after
@@ -42,7 +44,8 @@ from assistant.api.narration import Narration, caption, delivery
 from assistant.models import gateway
 from assistant.voice import pocket
 
-QUIET_SECONDS = 3.0  # the longest silence before a line of code's is said
+QUIET_SECONDS = 3.0  # the silence before a line of code's is said
+STILL_SECONDS = 5.0  # ...before one that says the same work goes on (`aloud.STILL`)
 PLAY_MARGIN_SECONDS = 3.0  # added to a speech's audio for the page's own delays
 PLAY_CAP_SECONDS = 60.0  # the longest a speech is taken to play after its reading ended
 
@@ -96,7 +99,9 @@ class _TimedSpeaker(voice.Speaker):
         self._named = False  # the turn has named a tool
         self._lines = True  # false once a question was asked: no line from then on
         self._lines_said: set[str] = set()
-        self._waiting: str | None = None  # the `aloud` row of the line that waits
+        # the `aloud` row of the line that waits; `aloud.STILL` while work goes on whose
+        # line was said
+        self._waiting: str | None = None
 
     def _segment(self) -> str:
         if self.narration:
@@ -165,18 +170,24 @@ class _TimedSpeaker(voice.Speaker):
                 self._cv.notify_all()
 
     def line(self, row: str | None) -> None:
-        """The model named a tool, whose line is one of the `aloud` row `row` (None for
-        a tool without one). The reply's own words, released before this, are the line
-        when there are any."""
+        """Work begins whose line is one of the `aloud` row `row` (None for a tool
+        without one). The reply's own words, released before this, are the line when
+        there are any."""
         with self._cv:
             self._named = True
-            if row is None or self._words or not self._lines:
-                return
-            if self.released():
+            if row is None or self._words:
+                self.later(aloud.STILL)
+            elif self.released():
+                self.later(row)
+            elif self._lines:
+                self._say(row)
+
+    def later(self, row: str) -> None:
+        """A line of `row` waits for the next silence, in the place of one that waits."""
+        with self._cv:
+            if self._lines:
                 self._waiting = row
                 self._cv.notify_all()  # the reader has a time to wait for now
-            else:
-                self._say(row)
 
     def no_more_lines(self) -> None:
         with self._cv:
@@ -184,24 +195,27 @@ class _TimedSpeaker(voice.Speaker):
             self._waiting = None
 
     def _say(self, row: str) -> None:
-        """Under the lock: queue a line of `row`, if the turn has not said them all."""
+        """Under the lock: queue a line of `row`, if the turn has not said them all. The
+        work it is about goes on after it."""
         if self._ended or self._cancelled:
             return
-        if said := aloud.pick(row, self._lines_said):
+        said = aloud.pick(row, self._lines_said)
+        if said is not None:
             self._lines_said.add(said)
             self._queue.append(said)
             self._cv.notify_all()
+        self._waiting = aloud.STILL if said or row != aloud.STILL else None
 
     def _idle(self) -> float | None:
         if not self.narration or not self._lines:
             return None
-        silent = not self._named and not self.released()
-        if self._waiting is None and not silent:
+        row = self._waiting
+        if row is None and (self._named or self.released()):
             return None
-        left = self.quiet_since + QUIET_SECONDS - time.monotonic()
+        silence = STILL_SECONDS if row == aloud.STILL else QUIET_SECONDS
+        left = self.quiet_since + silence - time.monotonic()
         if left > 0:
             return left
-        row, self._waiting = self._waiting, None
         if row is None:
             row = aloud.THINKING if gateway.answering() else aloud.WAKING
         self._say(row)
@@ -277,7 +291,8 @@ class Speech:
     def hear(self, event: str, data: dict, message_id: int) -> None:
         """A message of the run (its id `message_id`), as it is published: a
         ``delta``'s text is spoken, a ``tool_call`` releases what was written before it,
-        an ``outcome`` says the receipt of a change that was made, and ``done`` ends the
+        a ``tool_result`` from the web is about to be read (`aloud.READING`), an
+        ``outcome`` says the receipt of a change that was made, and ``done`` ends the
         speech (a stopped turn's is cancelled). A look-up on the web that was made after
         a yes is no change: its answer is the point, and its receipt is said at the end
         if nothing else was."""
@@ -290,6 +305,9 @@ class Speech:
         elif event == "tool_call":
             self._tool(data["name"])
             self.speaker.step()
+        elif event == "tool_result" and self.speaker.narration:
+            if data["ok"] and data["name"] in security.WEB:
+                self.speaker.later(aloud.READING)
         elif event == "decision" and self.speaker.narration:
             self.speaker.no_more_lines()
             self.speaker.narration.pending = data["title"]
@@ -299,8 +317,10 @@ class Speech:
             narration = self.speaker.narration
             narration.outcome = data["outcome"]
             narration.receipt = data.get("spoken", "")
-            looked_up = any(name in security.WEB for name in narration.tools)
-            if narration.receipt and not looked_up:
+            if any(name in security.WEB for name in narration.tools):
+                if data["outcome"] == "done":
+                    self.speaker.later(aloud.READING)
+            elif narration.receipt:
                 self.speaker.confirm()
         elif event == "done":
             if data.get("stopped") == "cancelled":

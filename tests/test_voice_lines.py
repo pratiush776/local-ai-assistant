@@ -26,6 +26,7 @@ RATE = 1000
 SOUNDS = 1.0  # how long every item sounds
 CALENDAR = ("find", "events")
 FIRST, SECOND = aloud.LINES["find events"]
+MOMENT, STILL_ON_IT = aloud.LINES[aloud.STILL]
 RECEIPT = "Reminder added: cat food, 5 p.m."
 
 
@@ -120,6 +121,10 @@ def step(at, name="list_events"):
     return message(at, "tool_call", {"name": name})
 
 
+def result(at, name, ok=True):
+    return message(at, "tool_result", {"name": name, "ok": ok, "line": "…"})
+
+
 def outcome(at, what="done", **receipt):
     return message(at, "outcome", {"outcome": what, **receipt})
 
@@ -146,13 +151,13 @@ def test_the_models_own_words_before_the_tool_are_the_line(stage):
     heard = stage.play(
         words(1, "I will have a look", 3),
         named(1.5, *CALENDAR),
-        step(8),
-        words(12, "Nothing is on."),
-        done(12.1),
+        step(5),
+        words(7, "Nothing is on."),
+        done(7.1),
     )
     # said when the tool is named, though the sentence has no end yet
     assert heard[0] == (1.5, "I will have a look", 3)
-    assert said(heard)[1:] == [(12.1, "Nothing is on.")]
+    assert said(heard)[1:] == [(7.1, "Nothing is on.")]
 
 
 def test_words_nobody_hears_are_no_line(stage):
@@ -186,14 +191,14 @@ def test_the_silence_begins_when_the_last_sound_has_been_played(stage):
         words(1, "One here. Two here. Three here. "),
         step(1.1),
         named(2, *CALENDAR),
-        done(20),
+        done(9),
     )
     assert said(heard)[-1] == (7, FIRST)
 
 
 def test_a_line_that_comes_after_a_long_silence_does_not_wait(stage):
     heard = stage.play(
-        words(1, "I start with the mail. "), step(1.1), named(9, *CALENDAR), done(20)
+        words(1, "I start with the mail. "), step(1.1), named(9, *CALENDAR), done(12)
     )
     assert said(heard) == [(1.1, "I start with the mail."), (9, FIRST)]
 
@@ -218,40 +223,118 @@ def test_a_newer_line_takes_the_place_of_the_one_that_waits(stage):
         named(2.5, "web"),
         step(3),
         named(4, "find", "emails"),
-        done(20),
+        done(9),
     )
     assert said(heard) == [(1, FIRST), (5, aloud.LINES["find emails"][0])]
 
 
 def test_a_line_is_said_at_most_once_in_a_turn(stage):
-    asked = [named(1 + 6 * n, *CALENDAR) for n in range(4)]
-    steps = [step(2 + 6 * n) for n in range(4)]
-    heard = stage.play(*asked, *steps, done(40))
-    assert said(heard) == [(1, FIRST), (7, SECOND)]
+    asked = [named(1 + 5 * n, *CALENDAR) for n in range(4)]
+    steps = [step(2 + 5 * n) for n in range(4)]
+    heard = stage.play(*asked, *steps, done(60))
+    # the third and the fourth look-up have none left: the work just goes on
+    assert said(heard) == [(1, FIRST), (6, SECOND), (12, MOMENT), (18, STILL_ON_IT)]
 
 
 def test_a_tool_without_a_line_is_silent(stage):
-    heard = stage.play(named(1, "open", "back"), step(1.1), done(10))
+    heard = stage.play(named(1, "open", "back"), step(1.1), done(4.9))
     assert heard == []
+
+
+# ---------- the same work goes on ----------
+
+
+def test_work_that_goes_on_after_its_line_is_said_twice_at_most(stage):
+    heard = stage.play(
+        named(1, "write_email"),  # its text takes the model half a minute
+        step(30),
+        words(31, "It is ready."),
+        done(31),
+    )
+    assert said(heard) == [
+        (1, aloud.LINES["write_email"][0]),
+        (7, MOMENT),  # five seconds after the sound before it
+        (13, STILL_ON_IT),
+        (31, "It is ready."),
+    ]
+
+
+@pytest.mark.parametrize(
+    "before", [words(1, "I will write that for you. "), named(1, "open", "back")]
+)
+def test_work_without_a_line_of_its_own_goes_on_too(stage, before):
+    """After the model's own words for it, and for a tool that has no line."""
+    heard = stage.play(before, named(1.5, "write_email"), step(20), done(20))
+    assert said(heard)[1][1] == MOMENT
+
+
+def test_the_answers_own_pause_is_not_filled(stage):
+    heard = stage.play(
+        named(1, *CALENDAR),
+        step(1.5),
+        words(4, "You have one event. It"),
+        words(20, " is the dentist."),
+        done(20),
+    )
+    assert said(heard) == [
+        (1, FIRST),
+        (4, "You have one event."),
+        (20, "It is the dentist."),
+    ]
+
+
+def test_nothing_goes_on_after_a_receipt(stage):
+    """The reply after a yes is mostly not shown: the turn may end without a word."""
+    heard = stage.play(
+        step(0.1, "add_reminder"),
+        outcome(0.2, spoken="Reminder added: cat food, 17:00."),
+        done(20),
+        request="",
+    )
+    assert said(heard) == [(0.2, RECEIPT)]
+
+
+def test_what_the_web_brought_takes_a_while_to_read(stage):
+    heard = stage.play(
+        named(1, "web"),
+        step(1.5, "web_search"),
+        result(3, "web_search"),
+        words(9, "It rains."),
+        done(9),
+    )
+    web, reading = aloud.LINES["web"][0], aloud.LINES[aloud.READING][0]
+    assert said(heard) == [(1, web), (5, reading), (9, "It rains.")]
+
+
+@pytest.mark.parametrize("name, ok", [("web_search", False), ("list_events", True)])
+def test_nothing_is_read_of_a_failed_look_up_nor_announced_of_another(stage, name, ok):
+    heard = stage.play(
+        named(1, "web"), step(1.5, name), result(2, name, ok=ok), done(6.9)
+    )
+    assert said(heard) == [(1, aloud.LINES["web"][0])]
 
 
 # ---------- no tool yet ----------
 
 
 def test_three_seconds_without_a_word_or_a_tool_are_filled_once(stage):
-    heard = stage.play(words(15, "Here it is."), done(15))
-    assert said(heard) == [(3, "Let me think."), (15, "Here it is.")]
+    heard = stage.play(words(8, "Here it is."), done(8))
+    assert said(heard) == [(3, "Let me think."), (8, "Here it is.")]
 
 
 def test_after_that_a_line_waits_its_three_seconds(stage):
-    heard = stage.play(named(3.5, *CALENDAR), done(20))
+    heard = stage.play(named(3.5, *CALENDAR), done(9))
     assert said(heard) == [(3, "Let me think."), (7, FIRST)]
 
 
 def test_while_the_model_starts_the_voice_says_so(stage):
     stage.answering = False
-    heard = stage.play(words(9, "Good morning."), done(9))
-    assert said(heard) == [(3, "One moment, I'm just waking up."), (9, "Good morning.")]
+    heard = stage.play(words(12, "Good morning."), done(12))
+    assert said(heard) == [
+        (3, "One moment, I'm just waking up."),
+        (9, MOMENT),
+        (12, "Good morning."),
+    ]
 
 
 def test_a_reader_that_comes_late_is_told_at_once(stage):
@@ -307,7 +390,7 @@ def test_a_line_is_not_the_answers_first_sentence(stage):
 
 
 def test_a_laugh_is_for_the_answer_not_for_the_line(stage):
-    stage.play(words(9, "A sentence."), done(9), request="Give a little chuckle")
+    stage.play(words(8, "A sentence."), done(8), request="Give a little chuckle")
     assert stage.made == ["Let me think.", "<chuckle> A sentence."]
 
 
@@ -375,12 +458,16 @@ def test_a_look_up_after_a_yes_says_its_answer_not_its_receipt(stage):
         step(0.1, "web_search"),
         named(0.1, "web"),
         outcome(2, spoken=looked),
-        words(4, "High tide is at noon."),
-        done(4),
+        words(9, "High tide is at noon."),
+        done(9),
         request="",
     )
-    line = aloud.LINES["web"][0]
-    assert said(heard) == [(0.1, line), (4, "High tide is at noon.")]
+    line, reading = aloud.LINES["web"][0], aloud.LINES[aloud.READING][0]
+    assert said(heard) == [
+        (0.1, line),
+        (4.1, reading),
+        (9, "High tide is at noon."),
+    ]
 
     stage.now = 0.0
     silent = stage.play(

@@ -1962,6 +1962,10 @@ the turn's text:
   dropped when other words come first, and a newer line takes its place.
 - A turn that has said nothing and named no tool for three seconds says "Let me think.", or
   "One moment, I'm just waking up." while the model is still starting.
+- What a look-up on the web brought takes the assistant a while to read: "Let me read through
+  it.", when the voice has been silent for three seconds.
+- When the same work goes on after its line (an email being written, a long page read), five
+  seconds of silence are filled with "Just a moment." or "Still on it.", each once.
 - A change made after a yes is confirmed with its `outcome` (`spoken`).
 
 No line is said twice in a turn, nor after a `decision`, `done` or a stop.

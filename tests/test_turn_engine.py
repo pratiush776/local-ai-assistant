@@ -1483,6 +1483,22 @@ def test_a_picture_started_still_ends_the_turn_with_no_model_call(
     assert said(events) == done(events).text == "Drawing it."
 
 
+def test_a_change_that_ends_the_turn_in_its_own_words_has_no_receipt_besides(
+    model_server, db, ran
+):
+    """The words are the turn's answer, which a voice says: a fact line of the same
+    change, sent to be spoken, would say it twice."""
+    ran.results["add_reminder"] = ToolResult("Saved.", data={"reply": "It is saved."})
+    ask = {"text": "call Dana", "date": "2024-05-16"}
+    model_server.script(final(tool_calls=[tool_call("add_reminder", ask)]))
+
+    events = approve(db, turn(db, "remind me to call Dana tomorrow"))
+
+    assert said(events) == "It is saved."
+    [made] = [e for e in events if e.kind == "tool_result"]
+    assert made.data["ok"] and "spoken" not in made.data
+
+
 @pytest.mark.parametrize("scope", [(), None])
 def test_after_a_callers_screen_step_the_model_answers_whatever_the_scope(
     model_server, db, moves, scope

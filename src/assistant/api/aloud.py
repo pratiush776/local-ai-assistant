@@ -1,5 +1,6 @@
 """What the voice says while Splash works, written by code: one short line for the tool
-the model has just named (`row`), or that it is thinking or still starting.
+the model has just named (`row`), for what it does next, or that it is thinking or still
+starting.
 
 Each row of `LINES` holds the lines for one kind of work, so that the same work is not
 always announced alike (`pick`).
@@ -13,6 +14,8 @@ from assistant.tools import screen
 
 THINKING = "thinking"  # no tool is named yet
 WAKING = "waking"  # the model does not answer yet: it is still starting
+READING = "reading"  # it reads what a look-up on the web brought
+STILL = "still"  # a line was said, and the same work goes on
 _CHANGE = "change"
 
 # By what the model asks for: a tool, or a tool and its `what`.
@@ -26,7 +29,7 @@ LINES: dict[str, tuple[str, ...]] = {
     ),
     "find emails": ("Let me look through your email.", "Let me check your email."),
     "find drafts": ("Let me check your drafts.",),
-    "find people": ("Let me look through your people.", "Let me check who that is."),
+    "find people": ("Let me check your contacts.", "Let me look in your contacts."),
     "find notes": ("Let me look through your notes.", "Let me check my notes."),
     "open": ("Let me read it.", "Let me open it."),  # an item of a list
     "open calendar": ("Opening your calendar.",),
@@ -43,6 +46,8 @@ LINES: dict[str, tuple[str, ...]] = {
     _CHANGE: ("Okay.", "Sure.", "All right."),
     THINKING: ("Let me think.", "Give me a second."),
     WAKING: ("One moment, I'm just waking up.",),
+    READING: ("Let me read through it.", "Reading it now."),
+    STILL: ("Just a moment.", "Still on it."),
 }
 # The changes with little to write: the question that follows says what they do.
 _CHANGES = (
