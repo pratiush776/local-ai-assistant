@@ -2,7 +2,7 @@
 
 **Start Splash** · [Set up the app](#run-it) or [try the same interface with a fictional morning](docs/branches.md).
 
-**A private AI assistant that runs on your Mac.** You talk or type to it; it looks things up in your own mail, calendar, reminders and files; it changes nothing until you say yes; and it remembers you across chats. The model is a 4B one running on the laptop. Claude is used only when you explicitly hand it a question.
+**A private AI assistant that runs on your Mac.** You talk or type to it; it looks things up in your own mail, calendar, reminders and files; it changes nothing until you say yes; and it remembers you across chats. The model and its engine are part of the app and run on the laptop. Claude is used only when you explicitly hand it a question.
 
 Every capability ships with a measured number and the command that reproduces it.
 
@@ -21,7 +21,7 @@ Every capability ships with a measured number and the command that reproduces it
 
 ## Measured
 
-Before → after compares the previous turn loop with the rebuilt one, on the same replay suite and the same local model.
+The figures for turns, tools, look-ups and safety were measured with Spark-X2.6 4B, the model before the present one, and have not been repeated on Qwen4 yet. Before → after compares the previous turn loop with the rebuilt one, on the same replay suite and the same local model.
 
 | What | Result | Set | Reproduce |
 |---|---|---|---|
@@ -35,7 +35,7 @@ Before → after compares the previous turn loop with the rebuilt one, on the sa
 | Hybrid search recall@10 | **0.866** vs 0.840 vectors / 0.784 BM25 | SciFact, 300 queries | search experiment (Unit 3) |
 | Answers from files: hit@5 / valid citations / correct "not found" | 94% / **100%** / 92.5% | 40 questions (Nov 2026 pipeline) | `uv run evals` |
 | Retrieval backend, SQLite vs ParadeDB (Postgres) | 21 ms vs 43 ms per query; ~0 vs 127 MiB idle | 34 queries | `RETRIEVAL_BACKEND=paradedb uv run evals` |
-| Model size, Spark-X2.6 4B vs qwen3.5 9B | equal on agent tasks at about half the memory (3.5 vs 6.6 GB) | agent tasks | `uv run evals --agent` |
+| Model, in coaching conversations | Qwen4 35B-A3B **4.15** of 5, Gemma 4 26B 3.25, Gemma 4 12B 2.81, Qwen 3.5 9B 2.19, Gemma 4 E4B 1.92, Spark-X2.6 4B 1.65 | 12 conversations each, read without names by two AI readers | model bake-off on this Mac (Dec 2026) |
 | Voice, on-device | speech in ~0.1 s per short command; speech out ~4× faster than real time, first words in about a second | Parakeet 0.6B · Libra-TTS 0.3B on MLX | engine bake-off on this Mac |
 
 The safety suites run each case three times and are noisy; an earlier run of the same red-team suite let 1 of 27 through. Some eval fixtures (the persona's files and the golden question sets) live in a local `data/` directory that isn't in this repository.
@@ -48,7 +48,7 @@ flowchart LR
     web["Splash web app<br/>React · TypeScript · PWA"] -- "SSE events, decisions" --> api["FastAPI"]
     api --> loop["Turn loop<br/>tool calls · approval cards"]
     voice["Voice, on-device<br/>Parakeet in · Libra-TTS out"] <--> loop
-    loop --> model["Local model<br/>Spark-X2.6 4B on Ollama"]
+    loop --> model["Built-in model<br/>Qwen4 35B-A3B on llama.cpp"]
     loop --> tools["Tools<br/>calendar · reminders · files<br/>people · drafts · web"]
     tools --> db[("SQLite<br/>FTS5 + sqlite-vec")]
     jobs["Background jobs<br/>morning brief · memory distiller"] --> db
@@ -62,18 +62,28 @@ The decisions behind it:
 - **One turn loop for every surface.** The web app, the CLI, the developer UI and the background jobs all run the same loop, which streams typed events (status, answer text, sources, a decision to make). The browser receives them over server-sent events. A page reload or a restart doesn't lose the conversation or a pending approval.
 - **Text from other people is treated as data.** Mail, web pages and documents are line-quoted and fenced before the model reads them, and reading them marks the run as tainted. A tainted run cannot address anyone outside your contacts, and a destructive action needs approval with a warning. In the web app, others' text renders inert: no raw HTML, no remote images, and links show their real target.
 - **SQLite over Postgres.** FTS5 plus sqlite-vec matched ParadeDB on retrieval quality at half the latency and no idle memory: one file, no server. The backend sits behind a small interface, so ParadeDB remains an option for scale.
-- **A 4B model over a 9B.** It is equal on agent tasks, uses half the memory and runs faster. Thinking is off by default: a "low" thinking setting gained 5.5 points on look-ups, which wasn't significant (p = 0.10), and slowed the first response from 0.8 s to 3.2 s.
+- **A 35B model in 6 GB of memory.** Qwen4-35B-A3B is a mixture of experts: only a few of its parts work on each word. The engine, [llama.cpp](https://github.com/ggml-org/llama.cpp) as released, reads those parts from the disk and keeps 3.5 GB of them on the chip. It runs as a separate process that only Splash can reach, through a socket file instead of a network port. Splash answers without a long thinking phase, which keeps the first word quick.
 - **Voice as its own module.** Speech in and out live in a separate package with two narrow edges: audio for the screen, and one spoken-style instruction for the backend. The turn loop knows nothing about voice. Both engines share one MLX worker thread, so a new utterance cuts in between spoken sentences. The engines won a bake-off on this Mac: Parakeet for speed and accuracy, and Libra-TTS for natural delivery over Kokoro (flat), Qwen3-TTS (slower) and Dia (70–98 s a line).
 - **Every claim has a number.** The replay suite grades replies deterministically, not with a judge model. Comparisons use paired tests and Wilson intervals, and each figure above comes from the command next to it.
 
 ## Run it
 
-You need macOS, [Ollama](https://ollama.com), [uv](https://docs.astral.sh/uv/) and Node.js.
+You need a Mac with Apple silicon (tested with 18 GB of memory), 30 GB of free disk space, [uv](https://docs.astral.sh/uv/) and Node.js.
+
+The model is two files, 29 GB together. Every checkout and the Mac app share them. An interrupted download goes on where it stopped when you run this again:
 
 ```sh
-ollama pull maternion/spark-x2.6:4b
-ollama pull nomic-embed-text
+mkdir -p ~/"Library/Application Support/Splash/Models"
+(cd ~/"Library/Application Support/Splash/Models" && for part in 1 2; do
+  curl -fLO -C - "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-0000$part-of-00002.gguf"
+done)
+```
+
+Then, in the checkout:
+
+```sh
 uv sync --locked --extra voice
+.venv/bin/python macos/model_engine.py   # the engine and the small model that searches, 300 MB
 (cd web && npm ci && npm run build)
 .venv/bin/python -m assistant.api     # prints "Open Splash: …" and opens it
 ```
@@ -90,7 +100,8 @@ on to the app.
 Once set up, double-click **Start Splash.command** in this checkout. It opens
 Today in your browser and uses this checkout’s local profile
 (`data/assistant.db` by default). Keep Terminal open. Control-C stops the app
-and keeps your data. Use the same checkout for subsequent launches.
+and keeps your data. Use the same checkout for subsequent launches. One Splash
+at a time can use the model, so quit the Mac app first.
 
 **Today** starts a new conversation and shows your day. Overview draws from
 your local calendar, reminders and accepted plan. Select a brief item, notification
@@ -117,8 +128,8 @@ For changes like replacing a background or combining pictures, install a
 complete Qwen-Image-2.1 editing checkpoint with its visual encoder and
 processor. See [the optional editing settings](docs/machine.example.toml).
 The first attachment is the picture being changed. Up to three others can
-guide the edit. A text-only chat model can request changes directly.
-Questions about what a picture shows still need a model with vision.
+guide the edit. Splash can't see pictures yet: it changes them from your
+words and doesn't answer questions about what one shows.
 For a new installation, use the MFLUX environment to export with
 `QwenImage21Edit(quantize=4).save_model("./qwen-image-2.1-edit-q4")`
 from `mflux.models.qwen21.reference`. The [editing guide](https://github.com/mflux-community/mflux/blob/main/src/mflux/models/qwen21/reference/README.md)

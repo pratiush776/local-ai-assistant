@@ -52,7 +52,7 @@ For troubleshooting, quit Splash and launch its executable with any one of `SPLA
 
 ## Rebuild
 
-Use the prepared Apple silicon checkout with macOS 14 or later, the Command Line Tools, uv, Python 3.13, Node and the cached production dependencies. The script expects an unused output path. For the sample build, Ollama needs to be running for preparation with the chat and embedding models from [the demo guide](../docs/branches.md). The build starts from a new sample with no connected accounts.
+Use the prepared Apple silicon checkout with macOS 14 or later, the Command Line Tools, uv, Python 3.13, Node and the cached production dependencies. The script expects an unused output path. The model's two files have to be on this Mac; [Run it](../README.md#run-it) says where they go. Quit Splash before building the sample or using `--check`: both use the model, and one Splash at a time can. The sample build starts from a new sample with no connected accounts.
 
 ```sh
 uv sync --locked --extra voice
@@ -62,9 +62,9 @@ uv sync --locked --extra voice
 .venv/bin/python -IBu macos/build.py --check "$HOME/Applications/Splash Demo.app"
 ```
 
-The model engine is [llama.cpp](https://github.com/ggml-org/llama.cpp)'s own release for Apple silicon, pinned in `macos/model_engine.py`. The build downloads it once into `engine/` (34 MB, checked against its SHA-256) and packs it with its license. A checkout without a build gets it from `.venv/bin/python macos/model_engine.py`.
+The model engine is [llama.cpp](https://github.com/ggml-org/llama.cpp)'s own release for Apple silicon, pinned in `macos/model_engine.py`. The build downloads it once into `engine/`, with the small embedding model Knowledge searches with (300 MB together, checked against their SHA-256), and packs both. A checkout without a build gets them from `.venv/bin/python macos/model_engine.py`.
 
-The session reuses local Ollama, starting a loopback server if needed. It only stops a model server it started itself. Ollama and model weights remain on the Mac. Voice, pictures, editing and video use the same installed engines, model cache and machine configuration as the product. Web searches require connectivity. This build is ad hoc signed for local use. It has no Developer ID signature or Apple notarization.
+The app starts the engine itself and stops it when it quits. The engine listens on a socket file in a private folder instead of a network port. The language model stays outside the app, in `~/Library/Application Support/Splash/Models`, shared with the sample app and every checkout. If the files are missing, Splash says so and doesn't open. Voice, pictures, editing and video use the same installed engines, model cache and machine configuration as the product. Web searches require connectivity. This build is ad hoc signed for local use. It has no Developer ID signature or Apple notarization.
 
 The personal build check uses a disposable directory, completes setup, quits, then reopens that directory to verify the saved profile. The sample check verifies Maya’s mailbox and Knowledge. The web app connects to a fresh loopback port. A private pipe keeps the server tied to the window process. The launch check waits for the app, expected sample and model, and verifies listener ownership. UI state is held by an ephemeral WebKit store. Approved documents can be opened and exported using native file dialogs. Only microphone requests from the app’s own page can request permission.
 

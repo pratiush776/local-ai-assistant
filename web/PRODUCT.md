@@ -148,13 +148,13 @@ processing the chat for memory. **Pin chat** in Chat options protects the
 whole conversation from this cleanup. Unpinning an older chat can make it
 eligible immediately. Manual deletion still works while pinned.
 
-**Settings → Storage** shows the space used by this profile and the local
-media and speech models, along with free space on the Mac. The bar compares
+**Settings → Storage** shows the space used by this profile and by the
+models on this Mac, along with free space on the Mac. The bar compares
 videos, edits, generated pictures and uploads. Expand **Storage on this Mac** to
-see Knowledge files, the database and logs, temporary files, local media and
-voice models, and any files retained outside chats. Chat models managed by
-Ollama are excluded. Below 10 GB free, Today offers a shortcut to review
-storage through a summary in Splash Island. Low space alone never authorizes deletion.
+see Knowledge files, the database and logs, temporary files, the language,
+media and voice models, and any files retained outside chats. Below 10 GB
+free, Today offers a shortcut to review storage through a summary in Splash
+Island. Low space alone never authorizes deletion.
 
 Open a conversation in Storage to see its expiry or pin status and review
 its files. To continue creating, open a picture within the chat or choose
