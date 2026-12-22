@@ -7,18 +7,20 @@ with a scratch database per test. No model, no network.
 
 import re
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fake_model_server import Stalled, final, piece, reply, tool_call
 
-from assistant import owner, volatile
+from assistant import apps, knowledge_view, owner, volatile
 from assistant.agent import engine, security, top
 from assistant.context import builder
 from assistant.context.builder import VOICE
 from assistant.conversations import record, store
 from assistant.models import gateway
 from assistant.owner import extract
+from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 
@@ -263,16 +265,112 @@ def test_a_turn_nobody_waits_on_stays_out_of_the_chat_s_place(
     assert model_server.chats[0].body["id_slot"] == gateway.PLACES.index(place)
 
 
+# ---------- where things are in the app ----------
+
+WEB = Path(__file__).parents[1] / "web" / "src"
+
+
+@pytest.fixture
+def setup(monkeypatch):
+    """`setup(mail=, voice=, pictures=, alerts=)`: what this Mac's Splash has. `mail` is
+    the mark of the mailbox's sign-in: "" for sample mail, None for none kept."""
+
+    def has(mail=None, voice=True, pictures=True, alerts=True):
+        door = SimpleNamespace(sign_in=lambda: mail)
+        monkeypatch.setattr(top.mail_copy, "door", lambda: door)
+        monkeypatch.setattr(top.voice, "named", lambda: voice)
+        tools = (SimpleNamespace(source=picture_tools.SOURCE),) if pictures else ()
+        monkeypatch.setattr(top, "registry", SimpleNamespace(TOOLS=tools))
+        monkeypatch.setattr(top.reminder_alerts, "enabled", lambda: alerts)
+
+    has()
+    return has
+
+
+def places(db, thread=THREAD):
+    """The section of the app's places, line by line, without its heading."""
+    text = top.instructions(db, thread).removeprefix(top.TEXT)
+    heading, *lines = (
+        text.partition(f"\n\n{top.KNOWN_HEADING}\n")[0].strip().split("\n")
+    )
+    assert heading == "Where things are in the app"
+    return lines
+
+
+def named_after(lines, opening):
+    """What the line that begins with `opening` lists, each without what it says of it."""
+    [line] = [line for line in lines if line.startswith(opening)]
+    listed = re.sub(r" \([^)]*\)", "", line.removeprefix(opening).split(". ")[0])
+    listed = listed.partition(", which")[0].rstrip(".")
+    return [re.sub("^and ", "", each) for each in re.split(r", | and (?=\w+$)", listed)]
+
+
+def test_the_map_names_every_page_the_app_has_and_no_other(db, setup):
+    lines = places(db)
+    titles = [provider.title for provider in apps.PROVIDERS.values()]
+    assert sorted(named_after(lines, "- Apps: ")) == sorted(titles)
+
+    # Knowledge's tabs (All holds the others), and the page's own one, About me
+    [about] = re.findall(
+        r"id: ABOUT_TAB, label: '([^']+)'", in_web("components/ChatApp.tsx")
+    )
+    tabs = [name for tab, name in knowledge_view.TABS.items() if tab != "all"]
+    assert sorted(named_after(lines, "- Knowledge: ")) == sorted([*tabs, about])
+
+    # Settings, but for its About: the version, which no question is about
+    sections = in_web("components/Settings.tsx").partition("const SECTIONS = [")[2]
+    pages = re.findall(r"title: '([^']+)'", sections.partition("] as const")[0])
+    assert named_after(lines, "- Settings: ") == [p for p in pages if p != "About"]
+
+    # and what its other lines send them to
+    assert "Private chat" in in_web("components/ChatsPanel.tsx")
+    assert "Use my Knowledge" in in_web("components/PrivateChat.tsx")
+    assert "Use my Knowledge" in top.PRIVATE_CHAT
+
+
+def in_web(path):
+    return (WEB / path).read_text()
+
+
+def test_the_map_names_what_this_setup_has(db, setup):
+    whole = places(db)
+    assert top.NO_GMAIL in whole and top.ALERTS in whole and top.CHAT in whole
+    setup(mail="a-sign-in")
+    signed_in = places(db)
+    assert [line for line in signed_in if line not in whole] == [top.GMAIL]
+
+    setup(voice=False, pictures=False, alerts=False)
+    less = places(db)
+    pages = named_after(less, "- Settings: ")
+    assert pages == ["General", "Today", "Connections", "Storage"]
+    assert top.NO_ALERTS in less and top.ALERTS not in less
+
+    # a sample profile has no account to connect, and nothing is said of one
+    setup(mail="")
+    sample = places(db)
+    assert not [line for line in sample if "Gmail" in line]
+    assert "Connections" not in named_after(sample, "- Settings: ")
+
+
+def test_a_private_chat_reads_that_nothing_of_it_is_kept(db, setup):
+    ordinary = places(db)
+    token = volatile.current.set(SimpleNamespace(knowledge=False))
+    try:
+        private = places(db)
+    finally:
+        volatile.current.reset(token)
+    assert [line for line in private if line not in ordinary] == [top.PRIVATE_CHAT]
+    assert [line for line in ordinary if line not in private] == [top.CHAT]
+
+
 # ---------- what it knows about them ----------
 
 
 def known(db, thread=THREAD):
     """The last section, line by line, without its heading."""
     text = top.instructions(db, thread)
-    assert text.startswith(top.TEXT)
-    heading, *lines = text.removeprefix(top.TEXT).strip().split("\n")
-    assert heading == top.KNOWN_HEADING
-    return lines
+    assert text.startswith(top.TEXT) and text.count(top.KNOWN_HEADING) == 1
+    return text.partition(f"\n\n{top.KNOWN_HEADING}\n")[2].split("\n")
 
 
 def approve_fact(path, monkeypatch, text, kind="project"):

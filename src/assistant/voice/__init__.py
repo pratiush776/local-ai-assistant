@@ -43,10 +43,21 @@ stt_available = stt.available
 tts_available = tts.available
 
 
+_named = False  # whether `use` was called
+
+
+def named() -> bool:
+    """Whether the machine file names speech models here (`use`): Settings then has a
+    voice to choose and to switch on."""
+    return _named
+
+
 def use(installed: Voice) -> None:
     """Listen and speak with the models the machine file names (`installed`), the
     speaking one warmed up in its default voice and style. Called once, at the start,
     before either engine is loaded."""
+    global _named
+    _named = True
     stt.use(installed.listening_model)
     tts.use(
         installed.speaking_model,
@@ -65,6 +76,7 @@ __all__ = [
     "hold",
     "lifecycle",
     "load",
+    "named",
     "recognize",
     "release",
     "runtime",
