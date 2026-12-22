@@ -247,6 +247,18 @@ def test_the_page_names_what_differs_between_the_sides_and_what_does_not():
     assert "Not a fair comparison" not in page
 
 
+def test_a_run_on_splashs_own_server_compares_with_a_stored_one():
+    stored = manifest("run-a", "a" * 40)
+    facts = {"model": "m", "file": "m.gguf", "engine": "1.2", "flags": ["-c", "8"]}
+    own = {**manifest("run-b", "a" * 40), "model_server": facts}
+    assert compare.sides([stored], [own])["differs"] == {
+        "model server": [["0.40.0"], ["1.2 -c 8"]],
+        "models": [["model-a dddddddddddd"], ["m m.gguf"]],
+    }
+    other_flags = {**own, "model_server": {**facts, "flags": ["-c", "9"]}}
+    assert list(compare.sides([own], [other_flags])["differs"]) == ["model server"]
+
+
 def test_a_repeat_is_called_a_repeat_and_a_different_seed_is_called_out():
     rows = compare.compare(side("run-a", {"email": 1}), side("run-b", {"email": 1}))
     same = compare.sides([manifest("run-a", "a" * 40)], [manifest("run-b", "a" * 40)])

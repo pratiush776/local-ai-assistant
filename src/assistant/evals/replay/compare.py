@@ -359,10 +359,15 @@ def _scripts(turns: list[dict]) -> dict:
 def _facts(manifest: dict) -> dict:
     """What a run was made with, as short strings."""
     server = manifest.get("model_server") or {}
-    models = ", ".join(
-        f"{name} {(digest or '?')[:12]}"
-        for name, digest in sorted((server.get("models") or {}).items())
-    )
+    if "engine" in server:
+        version = " ".join([str(server["engine"]), *server["flags"]])
+        models = f"{server['model']} {server['file']}"
+    else:  # a run stored from ollama
+        version = str(server.get("version"))
+        models = ", ".join(
+            f"{name} {(digest or '?')[:12]}"
+            for name, digest in sorted((server.get("models") or {}).items())
+        )
     git = manifest.get("git") or {}
     dirty = " + uncommitted changes" if git.get("dirty") else ""
     return {
@@ -370,7 +375,7 @@ def _facts(manifest: dict) -> dict:
         "thinking": manifest.get("thinking", "auto"),
         "driver": manifest.get("driver", "?"),
         "seed": ((manifest.get("seed") or {}).get("manifest_sha256") or "?")[:12],
-        "model server": str(server.get("version")),
+        "model server": version,
         "models": models or "?",
         "threads": ", ".join(sorted(t["id"] for t in manifest["threads"])),
         # one fingerprint for all the scripts; a hand-made manifest may carry none

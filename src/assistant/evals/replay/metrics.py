@@ -151,7 +151,7 @@ def call_kind(call: dict, *, by_purpose: bool = True) -> str:
     endpoint = call.get("endpoint") or ""
     if endpoint.endswith(("/embed", "/embeddings")):
         return "embed"
-    if not endpoint.endswith(("/chat", "/generate")):
+    if not endpoint.endswith(("/chat/completions", "/chat", "/generate")):
         return "other"
     if by_purpose and purpose(call) in (SUMMARY_PURPOSE, READ_AHEAD_PURPOSE):
         return purpose(call)
@@ -207,11 +207,12 @@ def may_be_trimmed(call: dict) -> bool:
 
 
 def context_shifted(call: dict) -> bool:
-    """Did the server throw away earlier context so that it could keep writing? Its log
-    marks a request "truncated" when the window filled up while the reply was being
-    written. A reply that stopped right there (done reason "length") was cut off, and
-    nothing the model had read was dropped; one that carried on did so with the oldest
-    part of the conversation gone."""
+    """Did the server throw away earlier context so that it could keep writing? Splash's
+    own server never does. In a run stored from ollama, the server's log marks a request
+    "truncated" when the window filled up while the reply was being written. A reply that
+    stopped right there (done reason "length") was cut off, and nothing the model had
+    read was dropped; one that carried on did so with the oldest part of the conversation
+    gone."""
     hit_the_window = (call.get("log") or {}).get("truncated")
     return bool(hit_the_window) and call.get("done_reason") != "length"
 
@@ -231,7 +232,8 @@ def chars_per_token(calls: list[dict]) -> float | None:
 
 def reused_tokens(call: dict) -> int | None:
     """Prompt tokens the server did not have to read again: its own count when the
-    response carries one, else the server log's (attached by the suite), else unknown."""
+    response carries one, else the server log's (in a run stored from ollama), else
+    unknown."""
     if call.get("prompt_eval_cached_count") is not None:
         return call["prompt_eval_cached_count"]
     log = call.get("log") or {}
@@ -794,10 +796,11 @@ def _busy_after_done(turns: list[dict]) -> dict:
 def summarise_health(
     turns: list[dict], calls: list[dict], *, driver: str | None = None
 ) -> dict:
-    """Was the run itself healthy? Reloads and setting changes (a different window size
-    or a different `shift` restarts the model), how often a request extended the one
-    before it, how much of each prompt was reused, where the two boundaries disagree,
-    and how long the backend stayed busy after an answer. `driver` as in `derive_turn`."""
+    """Was the run itself healthy? Reloads and setting changes (on ollama a different
+    window size or a different `shift` restarted the model), how often a request
+    extended the one before it, how much of each prompt was reused, where the two
+    boundaries disagree, and how long the backend stayed busy after an answer. `driver`
+    as in `derive_turn`."""
     by_purpose = reads_purpose(driver)
 
     def kind_of(call: dict) -> str:  # the run's one rule, for every count below

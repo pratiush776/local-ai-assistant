@@ -1,11 +1,13 @@
-"""The wire tap: a recording pass-through proxy in front of the model server.
+"""The wire tap: a recording pass-through proxy in front of the model servers.
 
-During a replay run every request the assistant makes to the model server goes through
-this proxy. It forwards the request bytes unchanged, streams the response back chunk by
-chunk as it arrives, and writes down what crossed the wire: when, to which endpoint, with
-which settings, and what came back. It is the second of the instrument's two boundaries
-(the first is what a surface receives). Nothing here knows how the backend is built, so
-the same tap measures today's backend and the rebuilt one.
+During a replay run every request the assistant makes to a model goes through this proxy.
+It listens on a port of this machine and passes each request on to the socket file of the
+server it is for: the one that answers, or the one for embeddings. It forwards the request
+bytes unchanged, streams the response back chunk by chunk as it arrives, and writes down
+what crossed the wire: when, to which endpoint, with which settings, and what came back.
+It is the second of the instrument's two boundaries (the first is what a surface
+receives). It reads the servers' own language (`models/wire.py` writes it) and nothing of
+how the backend is built.
 
 What it keeps per call is metadata, not text: sizes, counts, timings, and a stable hash of
 each message, so "does this request begin exactly like the previous one?" can be answered
@@ -28,7 +30,6 @@ import asyncio
 import contextlib
 import hashlib
 import json
-import re
 import threading
 import time
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ from pathlib import Path
 from typing import Self
 
 import httpx
+
+from ...models import gateway, server, wire
 
 # Headers that describe one hop rather than the message; a proxy does not forward them.
 _HOP_HEADERS = frozenset(
@@ -54,17 +57,9 @@ _HOP_HEADERS = frozenset(
 # The model gateway labels each request with X-Assistant-* headers (purpose, lane, turn,
 # and a call id that joins its records to these). Every header with this prefix is kept.
 _LABEL_PREFIX = "x-assistant-"
-# The final-chunk statistics the model server reports, copied as given (durations in ns).
-_FINAL_FIELDS = (
-    "done_reason",
-    "prompt_eval_count",
-    "prompt_eval_cached_count",  # tokens the server reused instead of re-reading
-    "eval_count",
-    "load_duration",
-    "prompt_eval_duration",
-    "eval_duration",
-    "total_duration",
-)
+# What a request says besides its sampling options, among the values that are plain
+# numbers or switches.
+_NOT_OPTIONS = frozenset({"stream", "id_slot", "max_tokens", "logprobs"})
 _THINK_TAGS = ("<think>", "</think>")
 _HEAD_CHARS = 64  # how much of the first message identifies the call site
 
@@ -82,7 +77,10 @@ def _size(value) -> int:
 
 
 def blank_record() -> dict:
-    """Every field a call record carries, at its 'nothing seen' value."""
+    """Every field a call record carries, at its 'nothing seen' value.
+
+    The names are those of ollama's interface, the first server the suite measured:
+    every run is stored with them, so a run made on any server compares with any other."""
     return {
         "seq": 0,
         "context": {},
@@ -105,8 +103,9 @@ def blank_record() -> dict:
         "think": None,
         "stream": None,
         "options": {},
-        # Overflow policy. `shift` is fixed when the model loads: a request that asks
-        # for a different value restarts the model, exactly as a different window does.
+        "place": None,  # which of the server's conversations it was read into
+        # May the server drop the start of a prompt that does not fit (`truncate`), or
+        # of a conversation that outgrows the window while it writes (`shift`)?
         "truncate": None,
         "shift": None,
         "logprobs": False,
@@ -128,8 +127,9 @@ def blank_record() -> dict:
         # what came back
         "done_reason": None,
         "prompt_eval_count": None,
-        "prompt_eval_cached_count": None,
+        "prompt_eval_cached_count": None,  # tokens reused instead of read again
         "eval_count": None,
+        # in nanoseconds; the first and the last are only in runs stored from ollama
         "load_duration": None,
         "prompt_eval_duration": None,
         "eval_duration": None,
@@ -156,24 +156,29 @@ def describe_request(payload: dict, watch: tuple[str, ...] = ()) -> dict:
     `watch` is a list of strings the caller wants located (the thread's own user turns);
     the answer is one boolean per string — is it anywhere in this request?"""
     fields: dict = {
-        "model": payload.get("model"),
-        "think": payload.get("think"),
         "stream": payload.get("stream"),
         "logprobs": bool(payload.get("logprobs")),
     }
-    options = payload.get("options")
-    if isinstance(options, dict):
-        fields["options"] = {
+    messages = payload.get("messages") or []
+    if messages:  # a generation call
+        options = {
             key: value
-            for key, value in options.items()
-            if isinstance(value, bool | int | float)
+            for key, value in payload.items()
+            if key not in _NOT_OPTIONS and isinstance(value, bool | int | float)
         }
-    for key in ("truncate", "shift"):
-        value = payload.get(key)
-        if value is None and isinstance(options, dict):
-            value = options.get(key)
-        if isinstance(value, bool):
-            fields[key] = value
+        if "max_tokens" in payload:
+            options["num_predict"] = payload["max_tokens"]
+        # Not on the wire: the server has one model and one window, refuses a prompt
+        # that does not fit, and never drops text.
+        options["num_ctx"] = server.WINDOW
+        fields.update(model=server.MODEL, options=options, truncate=False, shift=False)
+        template = payload.get("chat_template_kwargs") or {}
+        fields["think"] = template.get(
+            "reasoning_effort", template.get("enable_thinking")
+        )
+        slot = payload.get("id_slot")
+        if slot in range(len(gateway.PLACES)):
+            fields["place"] = gateway.PLACES[slot]
 
     tools = payload.get("tools")
     if tools:
@@ -183,15 +188,11 @@ def describe_request(payload: dict, watch: tuple[str, ...] = ()) -> dict:
             tools_bytes=_size(tools),
             tools_hash=stable_hash(tools),
         )
-    schema = payload.get("format")
+    answer_format = payload.get("response_format") or {}
+    schema = (answer_format.get("json_schema") or {}).get("schema")
     if schema:
         fields.update(has_format=True, format_bytes=_size(schema))
 
-    messages = payload.get("messages")
-    if not isinstance(messages, list):
-        # the single-prompt endpoint: treat the prompt as the one message it is
-        prompt = payload.get("prompt")
-        messages = [{"role": "user", "content": prompt}] if prompt else []
     texts = [_message_text(m) for m in messages]
     fields.update(
         n_messages=len(messages),
@@ -223,59 +224,40 @@ def _message_text(message: dict) -> str:
 
 
 OVERFLOW_ERROR = "exceed_context_size_error"
-_ERROR_TYPE = re.compile(r"\b([a-z]+(?:_[a-z]+)*_error)\b")
-_ERROR_NUMBERS = {
-    "error_n_prompt_tokens": re.compile(
-        r"n_prompt_tokens\D{0,4}(\d+)|request \((\d+) tokens\)"
-    ),
-    "error_n_ctx": re.compile(r"n_ctx\D{0,4}(\d+)|context size \((\d+) tokens\)"),
-}
 
 
 def describe_error(error) -> dict:
-    """The error fields of a call record, from the error a response body carries.
+    """The error fields of a call record, from the error a response carries.
 
-    The one that matters is the refused overflow. With truncation off, a request that
-    does not fit the window comes back as HTTP 400 with the type
-    `exceed_context_size_error`, the prompt's token count and the window size. Servers
-    report an error as an object, as a string holding that object, or as a bare
-    sentence, so all three are read and the overflow gets one name."""
-    if isinstance(error, str):
-        try:
-            decoded = json.loads(error)
-        except ValueError:
-            decoded = None
-        if isinstance(decoded, dict):
-            error = decoded.get("error", decoded)
-    if isinstance(error, dict):
-        message = str(error.get("message") or "")
-        searchable = json.dumps(error)
-    else:
-        message = searchable = str(error)
+    The one that matters is the refused overflow: a request that does not fit the window
+    comes back as HTTP 400 with this type, the prompt's token count and the window's
+    size."""
+    if not isinstance(error, dict):
+        return {"error_message": str(error)[:200]}
+    return {
+        "error_message": str(error.get("message") or error)[:200],
+        "error_type": error.get("type"),
+        "error_n_prompt_tokens": error.get("n_prompt_tokens"),
+        "error_n_ctx": error.get("n_ctx"),
+    }
 
-    fields: dict = {"error_message": (message or searchable)[:200]}
-    named = _ERROR_TYPE.search(searchable)
-    if named:
-        fields["error_type"] = named.group(1)
-    elif "exceeds the available context size" in searchable:
-        fields["error_type"] = OVERFLOW_ERROR
-    for name, pattern in _ERROR_NUMBERS.items():
-        found = pattern.search(searchable)
-        if found:
-            fields[name] = int(found.group(1) or found.group(2))
-    return fields
+
+def _nanoseconds(ms: float | None) -> int | None:
+    return None if ms is None else round(ms * 1_000_000)
 
 
 class ResponseReader:
     """Reads the response as it streams past and fills in the record's response fields.
 
-    The model server streams newline-delimited JSON, and a non-streamed reply has the
-    shape of one final line, so one reader covers both."""
+    A reply is streamed as lines of `data: {...}` with the server's counts on the last
+    ones, then `data: [DONE]`. An embedding or an error is one line of JSON."""
 
     def __init__(self, record: dict) -> None:
         self._record = record
         self._buffer = b""
         self._tail = ""  # end of the visible text so far: a tag may straddle two chunks
+        # the tool calls written so far, by their place in the reply
+        self._calls: dict[int, dict] = {}
 
     def feed(self, chunk: bytes, at: float) -> None:
         self._buffer += chunk
@@ -289,18 +271,38 @@ class ResponseReader:
         self._buffer = b""
 
     def _line(self, line: bytes, at: float) -> None:
+        said = line.removeprefix(b"data:").strip()
+        if said == b"[DONE]":
+            self._record["tool_calls"] = [
+                call for written in self._calls.values() if (call := _whole(written))
+            ]
+            return
         try:
-            item = json.loads(line)
+            item = json.loads(said)
         except ValueError:
             return
         if not isinstance(item, dict):
             return
+        for choice in item.get("choices") or []:
+            self._choice(choice, at)
         record = self._record
-        message = item.get("message") or {}
-        thinking = message.get("thinking") or item.get("thinking") or ""
-        content = message.get("content") or item.get("response") or ""
-        calls = message.get("tool_calls") or []
+        if usage := item.get("usage"):
+            record["prompt_eval_count"] = usage.get("prompt_tokens")
+            record["eval_count"] = usage.get("completion_tokens")
+        if timings := item.get("timings"):
+            record["prompt_eval_cached_count"] = timings.get("cache_n")
+            record["prompt_eval_duration"] = _nanoseconds(timings.get("prompt_ms"))
+            record["eval_duration"] = _nanoseconds(timings.get("predicted_ms"))
+        if item.get("error"):
+            record.update(describe_error(item["error"]))
 
+    def _choice(self, choice: dict, at: float) -> None:
+        record = self._record
+        if reason := choice.get("finish_reason"):
+            record["done_reason"] = "stop" if reason == "tool_calls" else reason
+        delta = choice.get("delta") or {}
+        thinking = delta.get("reasoning_content") or ""
+        content = delta.get("content") or ""
         if thinking:
             record["thinking_chars"] += len(thinking)
             if record["t_first_thinking"] is None:
@@ -313,28 +315,26 @@ class ResponseReader:
             if any(tag in window for tag in _THINK_TAGS):
                 record["think_tag_in_content"] = True
             self._tail = window[-8:]
-        if calls:
-            if record["t_first_tool_call"] is None:
+        # A tool call is written over several chunks: the first names the tool, the
+        # rest are pieces of its arguments.
+        for part in delta.get("tool_calls") or []:
+            call = self._calls.setdefault(part["index"], {"name": "", "arguments": ""})
+            function = part.get("function") or {}
+            if function.get("name") and record["t_first_tool_call"] is None:
                 record["t_first_tool_call"] = at
-            for call in calls:
-                function = call.get("function") or {}
-                arguments = function.get("arguments")
-                record["tool_calls"].append(
-                    {
-                        "name": function.get("name"),
-                        "arg_keys": sorted(arguments)
-                        if isinstance(arguments, dict)
-                        else [],
-                    }
-                )
-        if item.get("done") or "embeddings" in item:
-            for key in _FINAL_FIELDS:
-                if key in item:
-                    record[key] = item[key]
-        if item.get("error"):
-            record.update(describe_error(item["error"]))
-        elif str(item.get("type", "")).endswith("_error"):
-            record.update(describe_error(item))  # the error object with no wrapper
+            for key in call:
+                call[key] += function.get(key) or ""
+
+
+def _whole(written: dict) -> dict | None:
+    """A tool call as the record keeps it: its tool and the names of its arguments. None
+    when the reply was cut off inside it: the backend can not run it either."""
+    try:
+        arguments = json.loads(written["arguments"] or "{}")
+    except ValueError:
+        return None
+    keys = sorted(arguments) if isinstance(arguments, dict) else []
+    return {"name": written["name"], "arg_keys": keys}
 
 
 @dataclass
@@ -408,15 +408,28 @@ def _response_head(response: httpx.Response, *, chunked: bool) -> bytes:
     return b"\r\n".join(lines) + b"\r\n\r\n"
 
 
+def _client(socket: Path) -> httpx.AsyncClient:
+    """A client of the server that listens on the file `socket`. No read timeout: a model
+    call may take minutes."""
+    return httpx.AsyncClient(
+        base_url="http://splash",
+        transport=httpx.AsyncHTTPTransport(uds=str(socket), verify=False),
+        timeout=httpx.Timeout(None, connect=10.0),
+    )
+
+
 class WireTap:
-    """Start it, point the assistant at `url`, read `calls()` afterwards.
+    """Start it, point the assistant at `url`, read `calls()` afterwards. `chat` and
+    `embeddings` are the socket files of the two model servers.
 
     `set_context` labels every call that arrives from then on (the suite sets the thread,
     repetition and turn before it submits each message), so calls are attributed to turns
     without comparing clocks across processes."""
 
-    def __init__(self, upstream: str, *, bodies_dir: Path | None = None) -> None:
-        self.upstream = upstream.rstrip("/")
+    def __init__(
+        self, chat: Path, embeddings: Path, *, bodies_dir: Path | None = None
+    ) -> None:
+        self._sockets = (chat, embeddings)
         self.url = ""
         self._bodies_dir = bodies_dir
         self._lock = threading.Lock()
@@ -430,7 +443,8 @@ class WireTap:
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closing: asyncio.Event | None = None
-        self._client: httpx.AsyncClient | None = None
+        self._chat: httpx.AsyncClient | None = None
+        self._embeddings: httpx.AsyncClient | None = None
         self._tasks: set[asyncio.Task] = set()
         self._failure: BaseException | None = None
 
@@ -470,21 +484,19 @@ class WireTap:
     async def _main(self) -> None:
         self._loop = asyncio.get_running_loop()
         self._closing = asyncio.Event()
-        # No read timeout: a model call may take minutes. trust_env off: the tap must
-        # reach the model server directly, whatever proxy settings the shell carries.
-        timeout = httpx.Timeout(None, connect=10.0)
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-            self._client = client
-            server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
-            port = server.sockets[0].getsockname()[1]
+        chat, embeddings = map(_client, self._sockets)
+        async with chat, embeddings:
+            self._chat, self._embeddings = chat, embeddings
+            listener = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+            port = listener.sockets[0].getsockname()[1]
             self.url = f"http://127.0.0.1:{port}"
             self._ready.set()
             await self._closing.wait()
-            server.close()
+            listener.close()
             for task in list(self._tasks):
                 task.cancel()
             await asyncio.gather(*self._tasks, return_exceptions=True)
-            await server.wait_closed()
+            await listener.wait_closed()
 
     # ---- what the suite calls ----
     def set_context(self, context: dict | None = None, watch=()) -> None:
@@ -575,11 +587,13 @@ class WireTap:
             if name.lower() not in _HOP_HEADERS | {"host", "content-length"}
         ]
         reader = ResponseReader(record)
+        embedding = record["endpoint"] == wire.EMBEDDINGS
+        client = self._embeddings if embedding else self._chat
         head_sent = False
         try:
-            async with self._client.stream(
+            async with client.stream(
                 request.method,
-                self.upstream + request.target,
+                request.target,
                 headers=headers,
                 content=request.body,
             ) as response:

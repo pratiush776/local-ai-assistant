@@ -7,10 +7,11 @@ import shutil
 import socket
 import sqlite3
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
-from replay_fakes import FakeModelServer, ScriptedModel
+from replay_fakes import ScriptedModel, stand_ins
 
 from assistant.evals.replay import (
     cli,
@@ -23,6 +24,7 @@ from assistant.evals.replay import (
 )
 from assistant.evals.replay.cli import default_reps
 from assistant.evals.replay.hermetic import NetworkGuard
+from assistant.models import server
 
 REPO = Path(__file__).resolve().parents[1]
 PERSONA = REPO / "data" / "assets" / "persona"
@@ -193,6 +195,23 @@ def test_the_network_guard_refuses_everything_but_this_machine():
     assert socket.getaddrinfo.__module__ in ("socket", "_socket")
 
 
+def test_the_network_guard_lets_a_socket_file_through():
+    folder = Path(tempfile.mkdtemp(prefix="replay-"))  # tmp_path is too long for one
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(folder / "model.sock"))
+    listener.listen(2)
+    guard = NetworkGuard().install()
+    try:
+        for connect in ("connect", "connect_ex"):
+            with socket.socket(socket.AF_UNIX) as caller:
+                assert not getattr(caller, connect)(str(folder / "model.sock"))
+        assert guard.blocked == []
+    finally:
+        guard.remove()
+        listener.close()
+        shutil.rmtree(folder)
+
+
 # ------------------------------- the whole pipeline -------------------------------
 MODEL = ScriptedModel(
     [
@@ -263,30 +282,29 @@ def write_private_fixture(folder: Path) -> Path:
     sys.platform == "win32", reason="the worker protocol uses POSIX pipes"
 )
 def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alone(
-    live, tmp_path
+    live, tmp_path, monkeypatch
 ):
     seed = hermetic.freeze_seed(live)
     before = tree(live)
     out = tmp_path / "run"
     tiny = threads.load_all()["tiny"]
     lines: list[str] = []
-    with FakeModelServer(MODEL) as model_server:
-        results = suite.run(
-            suite.Config(
-                data_root=live,
-                out=out,
-                threads=[tiny],
-                tier="custom",
-                model_server=model_server.url,
-                keep_scratch=True,
-                private_fixture=write_private_fixture(tmp_path),
-                replay_samples=2,
-                server_log=tmp_path / "no-such.log",
-                turn_timeout_s=120,
-            ),
-            say=lines.append,
-        )
-        seen_by_model_server = model_server.paths()
+    chat, embeddings = stand_ins(monkeypatch, MODEL)
+    results = suite.run(
+        suite.Config(
+            data_root=live,
+            out=out,
+            threads=[tiny],
+            tier="custom",
+            keep_scratch=True,
+            private_fixture=write_private_fixture(tmp_path),
+            replay_samples=2,
+            turn_timeout_s=120,
+        ),
+        say=lines.append,
+    )
+    # the servers were the run's own: stopped with it
+    assert not chat.running and not embeddings.running
 
     # ---- hermetic: live data and the seed are exactly as they were ----
     assert tree(live) == before and hermetic.seed_problems(seed) == []
@@ -314,7 +332,8 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     probe_posts = (
         1 + 10 + 10
     )  # the overhead probe: one to prime, then 10 direct, 10 tapped
-    assert len(seen_by_model_server) == len(wire) + probe_posts
+    seen_by_model_servers = chat.paths() + embeddings.paths()
+    assert len(seen_by_model_servers) == len(wire) + probe_posts
     assert all(call["status"] == 200 for call in wire)
     scripted = [t for t in turns if t["derived"]["kind"] == "thread"]
     # one answering call per turn; the calendar's list ends its turn on code's line
@@ -413,7 +432,15 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
         "tags": ["dev"],
     }
     assert manifest["seed"]["manifest_sha256"] == hermetic.manifest_digest(seed)
-    assert manifest["model_server"]["version"] == "0.0.0-fake"
+    assert manifest["model_server"] == {
+        "model": server.MODEL,
+        "file": "fake-model.gguf",
+        "engine": None,  # the stand-in has no engine to ask
+        "flags": ["-c", "32768"],
+    }
+    assert {(c["model"], c["options"]["num_ctx"]) for c in wire if c["has_tools"]} == {
+        (server.MODEL, server.WINDOW)
+    }
     # a new run is the one driver's, at the app's default thinking level
     assert manifest["git"]["commit"] and manifest["driver"] == "engine"
     assert manifest["thinking"] == "off"
@@ -430,9 +457,14 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     )
     assert "## Failing turns (2)" in text and "replay-synthetic-m5" in text
     assert "I'll open that repository" in text  # the reply head, to trace the failure
-    # this run had no server log to read; with one, the report says how often another
-    # program's request got in between ours
-    assert "Server log: not used" in text and "Another program's" not in text
+    assert (
+        f"Model: `{server.MODEL}` from `fake-model.gguf`, engine version unknown, "
+        "run with `-c 32768`"
+    ) in text
+    # a run has no server log; one stored from ollama has, and its report says how often
+    # another program's request got in between ours
+    assert "server_log" not in results["summary"]
+    assert "Server log" not in text and "Another program's" not in text
     with_log = {
         "available": True,
         "server_starts_all_clients": 0,
@@ -451,10 +483,19 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     # a run stored before those requests were counted has no such figure to show
     del with_log["others_between_ours"]
     assert "Another program's" not in report.render({**results, "summary": summary})
-    assert (
-        results["summary"]["tap_overhead"]["probes"]["GET /api/version (no model)"]["n"]
-        == 20
+    summary["server_log"] = {"available": False, "reason": "no readable log"}
+    assert "Server log: not used (no readable log)" in report.render(
+        {**results, "summary": summary}
     )
+    overhead = results["summary"]["tap_overhead"]
+    assert {name: probe["n"] for name, probe in overhead["probes"].items()} == {
+        "GET /health (no model)": 20,
+        "POST /v1/chat/completions, cached, one token": 10,
+    }
+    probes = [c for c in results["other_calls"] if c["method"] == "POST"]
+    # beside the conversation, not in its place
+    assert [c["place"] for c in probes] == ["side"] * 10
+    assert {c["options"]["num_predict"] for c in probes} == {1}
     assert any("tiny r1 t01" in line for line in lines)
 
     # ---- scoring the stored run again gives the same numbers, with no model ----
@@ -512,24 +553,22 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
 @pytest.mark.skipif(
     sys.platform == "win32", reason="the worker protocol uses POSIX pipes"
 )
-def test_a_run_holds_one_thinking_level_throughout(live, tmp_path):
+def test_a_run_holds_one_thinking_level_throughout(live, tmp_path, monkeypatch):
     hermetic.freeze_seed(live)
     out = tmp_path / "run"
-    with FakeModelServer(MODEL) as model_server:
-        results = suite.run(
-            suite.Config(
-                data_root=live,
-                out=out,
-                threads=[threads.load_all()["tiny"]],
-                tier="custom",
-                model_server=model_server.url,
-                thinking="low",
-                server_log=tmp_path / "no-such.log",
-                turn_timeout_s=120,
-                measure_overhead=False,
-            ),
-            say=lambda _: None,
-        )
+    stand_ins(monkeypatch, MODEL)
+    results = suite.run(
+        suite.Config(
+            data_root=live,
+            out=out,
+            threads=[threads.load_all()["tiny"]],
+            tier="custom",
+            thinking="low",
+            turn_timeout_s=120,
+            measure_overhead=False,
+        ),
+        say=lambda _: None,
+    )
     assert results["problems"] == [] and results["manifest"]["thinking"] == "low"
     turns = results["turns"]
     answering = [call for turn in turns for call in turn["wire"] if call["has_tools"]]
@@ -549,17 +588,49 @@ def test_a_run_holds_one_thinking_level_throughout(live, tmp_path):
     assert "thinking `low`" in (out / "report.md").read_text()
 
 
-def test_a_missing_seed_or_model_server_stops_the_run_before_it_starts(live, tmp_path):
+def test_a_missing_seed_or_model_server_stops_the_run_before_it_starts(
+    live, tmp_path, monkeypatch
+):
+    chat, embeddings = stand_ins(monkeypatch, MODEL)
     tiny = threads.load_all()["tiny"]
     config = suite.Config(data_root=live, out=tmp_path / "run", threads=[tiny])
     with pytest.raises(suite.SuiteError, match="--freeze-seed"):
         suite.run(config, say=lambda _: None)
+    assert chat.stops == embeddings.stops == 0  # nothing was started for it
     hermetic.freeze_seed(live)
-    with FakeModelServer() as gone:
-        config.model_server = gone.url
-    with pytest.raises(suite.SuiteError, match="no model server"):
+
+    def in_use():
+        raise server.NotRunning("in_use", "another Splash on this Mac uses the model")
+
+    monkeypatch.setattr(embeddings, "address", in_use)
+    with pytest.raises(suite.SuiteError, match="another Splash on this Mac"):
         suite.run(config, say=lambda _: None)
-    assert not (tmp_path / "run" / "results.json").exists()
+    assert not (tmp_path / "run").exists()
+    assert not chat.running and chat.stops == 1  # the one that did start is stopped
+
+
+def test_the_model_servers_stop_when_the_run_breaks(live, tmp_path, monkeypatch):
+    hermetic.freeze_seed(live)
+    chat, embeddings = stand_ins(monkeypatch, MODEL)
+
+    def interrupted(*args):
+        assert chat.running and embeddings.running
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(suite, "_drive", interrupted)
+    tiny = threads.load_all()["tiny"]
+    config = suite.Config(data_root=live, out=tmp_path / "run", threads=[tiny])
+    with pytest.raises(KeyboardInterrupt):
+        suite.run(config, say=lambda _: None)
+    assert not chat.running and not embeddings.running
+
+
+def test_the_manifest_names_the_engine_that_ran(tmp_path, monkeypatch):
+    chat, _ = stand_ins(monkeypatch, MODEL)
+    chat.engine = tmp_path / "engine"
+    chat.engine.write_text("#!/bin/sh\necho 'version: 1.2 (build 3, commit abc)' >&2\n")
+    chat.engine.chmod(0o755)
+    assert suite._server_facts()["engine"] == "1.2 (build 3, commit abc)"
 
 
 def test_the_full_tier_repeats_until_more_than_150_tool_turns_are_sampled():

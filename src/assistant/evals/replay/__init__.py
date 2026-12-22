@@ -6,7 +6,7 @@ It drives the assistant through scripted multi-turn conversations exactly as a s
 would, and observes it only from outside, at two boundaries:
 
   1. what the surface receives  (driver.py — timestamped events and the visible answer)
-  2. what crosses the wire      (wiretap.py — every request to the model server)
+  2. what crosses the wire      (wiretap.py — every request to the model servers)
 
 From those it reports three experience numbers, each with a sample count and an interval:
 
@@ -26,7 +26,7 @@ comparable. The one place that knows how the backend is reached is contract.py; 
 surface contract changes, that file is what changes.
 
 Layout
-  wiretap.py      recording pass-through proxy for the model server
+  wiretap.py      recording pass-through proxy for the model servers
   driver.py       the surface boundary: Driver, TurnResult, SurfaceEvent
   contract.py     the driver: the turn loop's surface contract (agent/engine.py)
   worker.py       subprocess entry point: one fresh process per thread run
@@ -35,7 +35,6 @@ Layout
   threads.py      scripted thread format, validation, label verification
   classify.py     deterministic reply classifier (no judge model)
   metrics.py      per-turn measures, aggregation, intervals
-  serverlog.py    restarts, truncation, tokens re-read vs reused from the server log
   report.py       results JSON and the Markdown report
   suite.py        orchestration
   cli.py          the command line

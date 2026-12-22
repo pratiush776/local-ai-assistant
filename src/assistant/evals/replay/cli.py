@@ -19,25 +19,26 @@
 Options: --reps N, --data-root PATH (default ./data), --out PATH (default
 <data root>/evals/replay/runs/<timestamp>/), --private-fixture PATH (replay points from
 a stored session; skipped cleanly when absent), --replay-samples N, --keep-bodies,
---keep-scratch, --model-server URL, --server-log PATH, --no-overhead, --thinking
-off|low|high (the turn loop's thinking level for the whole run; default off, the app's
-default).
+--keep-scratch, --no-overhead, --thinking off|low|high (the turn loop's thinking level
+for the whole run; default off, the app's default).
 
-A run needs a model server and a frozen seed. It writes results.json and report.md and
-prints the requirement rows. The exit code says whether the RUN was sound (every turn
-ran), not whether the numbers are good: this is a measuring stick, not a gate.
+A run needs a frozen seed, and starts Splash's own model servers, so no other Splash on
+this Mac may be using the model. It writes results.json and report.md and prints the
+requirement rows. The exit code says whether the RUN was sound (every turn ran), not
+whether the numbers are good: this is a measuring stick, not a gate.
 """
 
 import argparse
 import json
-import os
 import time
 from pathlib import Path
 
-from . import compare, hermetic, report, serverlog, suite
+from ...models import server
+from . import compare, hermetic, report, suite
 from . import threads as thread_files
 from .driver import THINKING_SETTINGS
 from .webfixtures import WebFixtures
+from .wiretap import WireTap
 
 MIN_SAMPLES = 150  # the full tier must sample MORE tool-needing turns than this
 
@@ -71,11 +72,6 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--keep-scratch", action="store_true", help="keep scratch trees"
     )
-    parser.add_argument(
-        "--model-server",
-        default=os.environ.get("ASSISTANT_MODEL_SERVER_URL", "http://localhost:11434"),
-    )
-    parser.add_argument("--server-log", type=Path, default=serverlog.DEFAULT_LOG)
     parser.add_argument("--no-overhead", action="store_true", help="skip the tap probe")
     parser.add_argument(
         "--thinking",
@@ -168,15 +164,21 @@ def _check_tools(args: argparse.Namespace) -> int:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out = args.out or hermetic.replay_root(args.data_root) / "runs" / f"labels-{stamp}"
     try:
-        rows = hermetic.check_labels_in_scratch(
-            seed,
-            out / "scratch",
-            thinking=args.thinking,
-            model_server_url=args.model_server.rstrip("/"),
-            today=thread_files.PERSONA_TODAY,
-            log_path=out / "label-check.log",
-        )
-    except hermetic.WorkerError as exc:
+        # The model that answers is not started: a call to it would reach the embedding
+        # model's server, which refuses it.
+        with (
+            suite.running(server.embeddings) as (embeddings,),
+            WireTap(embeddings, embeddings) as tap,
+        ):
+            rows = hermetic.check_labels_in_scratch(
+                seed,
+                out / "scratch",
+                thinking=args.thinking,
+                model_server_url=tap.url,
+                today=thread_files.PERSONA_TODAY,
+                log_path=out / "label-check.log",
+            )
+    except (hermetic.WorkerError, suite.SuiteError) as exc:
         print(f"label check: {exc}")
         return 2
     (out / "label-check.json").write_text(
@@ -268,13 +270,11 @@ def main(argv: list[str]) -> int:
         threads=selected,
         reps=reps,
         tier=tier,
-        model_server=args.model_server.rstrip("/"),
         thinking=args.thinking,
         keep_bodies=args.keep_bodies,
         keep_scratch=args.keep_scratch,
         private_fixture=args.private_fixture,
         replay_samples=args.replay_samples,
-        server_log=args.server_log,
         measure_overhead=not args.no_overhead,
         command=["evals", "--replay", *argv],
     )

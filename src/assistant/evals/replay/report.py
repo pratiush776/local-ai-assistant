@@ -185,14 +185,27 @@ def failures(turns: list[dict]) -> list[list]:
 
 
 # ------------------------------------ the report ------------------------------------
+def _model_server(facts: dict) -> list[str]:
+    if "engine" in facts:
+        return [
+            f"Model: `{facts['model']}` from `{facts['file']}`, engine version ",
+            f"{facts['engine'] or 'unknown'}, run with `{' '.join(facts['flags'])}`",
+        ]
+    # a run stored from ollama
+    models = ", ".join(
+        f"`{name}` ({(digest or '?')[:12]})"
+        for name, digest in facts.get("models", {}).items()
+    )
+    return [
+        f"Model server: {facts.get('url')} version {facts.get('version')}; ",
+        f"models on the wire: {models or 'none'}",
+    ]
+
+
 def _header(results: dict) -> list[str]:
     manifest = results["manifest"]
     git, server, seed = manifest["git"], manifest["model_server"], manifest["seed"]
     threads = ", ".join(f"`{t['id']}`" for t in manifest["threads"])
-    models = ", ".join(
-        f"`{name}` ({(digest or '?')[:12]})"
-        for name, digest in server.get("models", {}).items()
-    )
     dirty = " (uncommitted changes)" if git.get("dirty") else ""
     minutes = manifest["duration_s"] / 60
     # A run stored before the switch could be held was made with it on auto.
@@ -207,10 +220,7 @@ def _header(results: dict) -> list[str]:
             threads,
         ),
         bullet(f"Code: `{(git.get('commit') or '?')[:12]}`{dirty}"),
-        bullet(
-            f"Model server: {server.get('url')} version {server.get('version')}; ",
-            f"models on the wire: {models or 'none'}",
-        ),
+        bullet(*_model_server(server)),
         bullet(f"Seed: `{seed['name']}` manifest `{seed['manifest_sha256'][:12]}`"),
         bullet(
             f"Started {manifest['started']}, ended {manifest['ended']} ",
@@ -416,7 +426,7 @@ def _r6(r6: dict | None) -> list[str]:
 
 
 def _health(summary: dict) -> list[str]:
-    health, log = summary["health"], summary["server_log"]
+    health = summary["health"]
     tokens, stability = health["prompt_tokens"], health["prefix_stability"]
     within, across = stability["within_turn"], stability["across_turns"]
     loads = ", ".join(
@@ -475,7 +485,9 @@ def _health(summary: dict) -> list[str]:
                 "(a message sent during it would have waited).",
             )
         )
-    if log.get("available"):
+    # only a run stored from ollama read the server's log
+    log = summary.get("server_log")
+    if log and log.get("available"):
         # the first run on record stored this breakdown by window size only
         starts = log.get("server_starts_by_model_and_window")
         if starts is None:
@@ -505,7 +517,7 @@ def _health(summary: dict) -> list[str]:
                     f" ({where})" if where else "",
                 )
             )
-    else:
+    elif log:
         lines.append(bullet(f"Server log: not used ({log.get('reason')})"))
     return [*lines, ""]
 

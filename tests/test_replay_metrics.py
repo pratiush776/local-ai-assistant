@@ -818,6 +818,21 @@ def test_health_counts_reloads_setting_changes_and_reuse():
     assert health["refused_overflows"] == 0 and health["calls_with_error_status"] == 0
 
 
+def test_a_call_to_splashs_own_server_is_read_like_a_stored_one():
+    """The kinds go by the end of the path, and a server that reports no load time has
+    loaded nothing during the turn."""
+    path = "/v1/chat/completions"
+    answering = call("agent", endpoint=path)
+    assert answering["load_duration"] is None
+    assert metrics.call_kind(answering) == "agent"
+    assert metrics.call_kind(call("plain", endpoint=path)) == "plain"
+    assert metrics.call_kind(call("embed", endpoint="/v1/embeddings")) == "embed"
+    graded = turn(SAID, "x", calls=[answering])
+    assert graded["loads"] == [] and graded["warm"] is True
+    health = metrics.summarise_health([graded], [answering])
+    assert health["model_loads_on_the_wire"] == []
+
+
 def test_health_names_the_turns_that_ran_behind_another_program():
     queued = {
         **turn(SAID, "x", calls=[call("agent", log={"after_others": 1})]),

@@ -1,29 +1,34 @@
 """The suite: run threads through a driver, collect both boundaries, score, report.
 
+The parent runs Splash's own model servers for the whole run (`running`), and a worker
+reaches them only through the wire tap: starting the model reads 21 GB from the disk.
 One thread run = one fresh scratch tree + one fresh worker process. The parent keeps the
 wire tap, tells it which turn is running before each message is submitted, and collects
 that turn's wire calls when the turn returns. Scoring happens once at the end, because
-two things need the whole run: matching wire calls to the model server's log, and
-calibrating request size against the server's token counts.
+calibrating request size against the server's token counts needs the whole run.
 
-Thread runs are strictly one after another: the model server has one slot, and a second
-conversation in flight would change every timing the suite reports.
+Thread runs are strictly one after another: a second conversation in flight would change
+every timing the suite reports.
 """
 
+import contextlib
 import json
 import platform
+import re
 import shutil
 import statistics
 import subprocess
 import sys
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 
-from . import classify, hermetic, metrics, report, serverlog
+from ...models import gateway, server, wire
+from . import classify, hermetic, metrics, report
 from .driver import DRIVER
 from .threads import Thread, load_all
 from .wiretap import WireTap
@@ -47,14 +52,12 @@ class Config:
     threads: list[Thread]
     reps: int = 1
     tier: str = "smoke"
-    model_server: str = "http://localhost:11434"
     # The loop's thinking level for the whole run: off | low | high.
     thinking: str = "off"
     keep_bodies: bool = False
     keep_scratch: bool = False
     private_fixture: Path | None = None
     replay_samples: int = 10
-    server_log: Path = serverlog.DEFAULT_LOG
     turn_timeout_s: float = 900.0
     web_fixtures: Path | None = None
     measure_overhead: bool = True
@@ -92,19 +95,45 @@ def _git() -> dict:
     }
 
 
-def _server_facts(base: str, models: set[str]) -> dict:
-    """Version of the model server and the digest of each model seen on the wire."""
-    facts: dict = {"url": base, "version": None, "models": {}}
+@contextlib.contextmanager
+def running(*servers: server.Server) -> Iterator[list[Path]]:
+    """The socket files of these model servers, started here and stopped at the end of
+    the block, however it ends."""
     try:
-        with httpx.Client(timeout=10, trust_env=False) as client:
-            facts["version"] = client.get(base + "/api/version").json().get("version")
-            listed = client.get(base + "/api/tags").json().get("models", [])
-    except (httpx.HTTPError, ValueError):
-        return facts
-    digests = {m.get("name"): m.get("digest") for m in listed}
-    for name in sorted(m for m in models if m):
-        facts["models"][name] = digests.get(name) or digests.get(f"{name}:latest")
-    return facts
+        try:
+            sockets = [one.address() for one in servers]
+        except server.NotRunning as exc:
+            raise SuiteError(f"the model server does not run: {exc}") from exc
+        yield sockets
+    finally:
+        for one in servers:
+            one.stop()
+
+
+def _engine_version() -> str | None:
+    """What the engine calls itself, or None when it does not say."""
+    try:
+        done = subprocess.run(
+            [str(server.chat.engine), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(r"^version: (.+)$", done.stdout + done.stderr, re.MULTILINE)
+    return found.group(1).strip() if found else None
+
+
+def _server_facts() -> dict:
+    """The model that answered and how its server was run."""
+    return {
+        "model": server.MODEL,
+        "file": server.chat.model.name,
+        "engine": _engine_version(),
+        "flags": list(server.chat.flags),
+    }
 
 
 def _progress(record: dict) -> str:
@@ -296,14 +325,11 @@ def replay_point_plans(fixture_path: Path, samples: int, say) -> list[dict]:
     return plans
 
 
-def measure_overhead(tap: WireTap, upstream: str, like: dict | None) -> dict:
-    """What the tap itself costs: the same request sent straight to the model server
-    and through the tap, alternating. Two probes: a model-free one (the server's version
-    endpoint), which isolates the proxy, and a one-token chat request repeated until it
-    is fully cached, which is the brief's "same cached request" both ways.
-
-    The chat probe copies the model, window and overflow settings of the run's own
-    calls, so it cannot make the server reload the model."""
+def measure_overhead(tap: WireTap, chat: Path) -> dict:
+    """What the tap itself costs: the same request sent straight to the model server's
+    socket file `chat` and through the tap, alternating. Two probes: a model-free one
+    (the server's health), which isolates the proxy, and a one-token chat request that
+    the server has read before."""
 
     def timed_ms(send) -> float:
         started = time.perf_counter()
@@ -327,39 +353,31 @@ def measure_overhead(tap: WireTap, upstream: str, like: dict | None) -> dict:
     tap.set_context({"phase": "overhead"})
     probes: dict = {}
     try:
-        with httpx.Client(timeout=300, trust_env=False) as client:
-            probes["GET /api/version (no model)"] = compare(
-                lambda: client.get(upstream + "/api/version").raise_for_status(),
-                lambda: client.get(tap.url + "/api/version").raise_for_status(),
+        with (
+            httpx.Client(
+                base_url="http://splash", transport=server.transport(chat), timeout=300
+            ) as direct,
+            httpx.Client(base_url=tap.url, timeout=300, trust_env=False) as tapped,
+        ):
+            probes[f"GET {wire.HEALTH} (no model)"] = compare(
+                lambda: direct.get(wire.HEALTH).raise_for_status(),
+                lambda: tapped.get(wire.HEALTH).raise_for_status(),
                 OVERHEAD_SAMPLES * 2,
             )
-            if like is not None:
-                payload = {
-                    "model": like["model"],
-                    "messages": [
-                        {"role": "user", "content": "Reply with one word: ok"}
-                    ],
-                    "think": False,
-                    "stream": False,
-                    "options": {
-                        "num_ctx": like["options"]["num_ctx"],
-                        "temperature": 0,
-                        "num_predict": 1,
-                    },
-                }
-                for key in ("truncate", "shift"):
-                    if like.get(key) is not None:
-                        payload[key] = like[key]
-                client.post(upstream + "/api/chat", json=payload).raise_for_status()
-                probes["POST /api/chat, cached, one token"] = compare(
-                    lambda: client.post(
-                        upstream + "/api/chat", json=payload
-                    ).raise_for_status(),
-                    lambda: client.post(
-                        tap.url + "/api/chat", json=payload
-                    ).raise_for_status(),
-                    OVERHEAD_SAMPLES,
-                )
+            payload = wire.request(
+                [{"role": "user", "content": "Reply with one word: ok"}],
+                tools=None,
+                think=False,
+                options={"temperature": 0, "num_predict": 1},
+                schema=None,
+                place=gateway.PLACES.index("side"),
+            )
+            direct.post(wire.CHAT, json=payload).raise_for_status()
+            probes[f"POST {wire.CHAT}, cached, one token"] = compare(
+                lambda: direct.post(wire.CHAT, json=payload).raise_for_status(),
+                lambda: tapped.post(wire.CHAT, json=payload).raise_for_status(),
+                OVERHEAD_SAMPLES,
+            )
     except httpx.HTTPError as exc:
         return {"skipped": f"probe failed: {type(exc).__name__}", "probes": probes}
     finally:
@@ -530,25 +548,24 @@ def run(config: Config, say=print) -> dict:
     problems = hermetic.seed_problems(seed)
     if problems:
         raise SuiteError("the seed is not usable: " + "; ".join(problems[:5]))
-    try:
-        with httpx.Client(timeout=10, trust_env=False) as client:
-            client.get(config.model_server + "/api/version").raise_for_status()
-    except httpx.HTTPError as exc:
-        raise SuiteError(
-            f"no model server at {config.model_server} ({type(exc).__name__})"
-        ) from exc
 
+    say("starting the model servers")
+    with running(server.chat, server.embeddings) as (chat, embeddings):
+        return _run(config, seed, chat, embeddings, say)
+
+
+def _run(config: Config, seed: Path, chat: Path, embeddings: Path, say) -> dict:
+    """`run`, with the model servers listening on `chat` and `embeddings`."""
     config.out.mkdir(parents=True, exist_ok=True)
     started_wall = time.time()
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    log_start = serverlog.mark(config.server_log)
     bodies = config.out / "bodies" if config.keep_bodies else None
     records: list[dict] = []
     # A full run takes over an hour and is scored only at the end. What each thread run
     # collected is appended here as it finishes, so a run that dies keeps its raw data;
     # the file is removed once results.json exists.
     partial = config.out / PARTIAL_FILE
-    with WireTap(config.model_server, bodies_dir=bodies) as tap:
+    with WireTap(chat, embeddings, bodies_dir=bodies) as tap:
         tap.set_context({"phase": "idle"})
         plans = [
             thread_plan(thread, rep)
@@ -566,26 +583,9 @@ def run(config: Config, say=print) -> dict:
             _checkpoint(partial, collected)
 
         turn_calls = [call for record in records for call in record["calls"]]
-        answering = [
-            c
-            for c in turn_calls
-            if metrics.call_kind(c) == "agent" and metrics.window(c)
-        ]
-        like = None
-        if answering:
-            common = Counter(
-                (c["model"], metrics.window(c), c.get("truncate"), c.get("shift"))
-                for c in answering
-            ).most_common(1)[0][0]
-            like = {
-                "model": common[0],
-                "options": {"num_ctx": common[1]},
-                "truncate": common[2],
-                "shift": common[3],
-            }
         if config.measure_overhead:
             say("measuring the wire tap's own overhead")
-            overhead = measure_overhead(tap, config.model_server, like)
+            overhead = measure_overhead(tap, chat)
         else:
             overhead = {"skipped": "not requested"}
         other_calls = [
@@ -593,12 +593,6 @@ def run(config: Config, say=print) -> dict:
             for c in tap.calls()
             if c["context"].get("phase") not in ("thread", "replay_point")
         ]
-    log_end = serverlog.mark(config.server_log)
-    window = serverlog.read_window(config.server_log, log_start, log_end)
-    if window.get("available"):
-        # every call the tap saw claims its own line, so that what is left over between
-        # two of ours can only be another program's
-        serverlog.attribute(turn_calls + other_calls, window["requests"])
 
     # ---- score ----
     per_token = metrics.chars_per_token(turn_calls)
@@ -646,7 +640,6 @@ def run(config: Config, say=print) -> dict:
         ),
         "r6": metrics.summarise_r6(derived_turns),
         "health": metrics.summarise_health(derived_turns, turn_calls, driver=DRIVER),
-        "server_log": serverlog.summarise(window, turn_calls),
         "tap_overhead": overhead,
         "classifier_agreement": _classifier_agreement(config.data_root),
         "blocked_network": blocked,
@@ -682,9 +675,7 @@ def run(config: Config, say=print) -> dict:
         ],
         "replay_samples": config.replay_samples if config.private_fixture else None,
         "git": _git(),
-        "model_server": _server_facts(
-            config.model_server, {c.get("model") for c in turn_calls}
-        ),
+        "model_server": _server_facts(),
         "options_on_the_wire": summary["health"]["options_seen"],
         "seed": {
             "name": seed.name,
@@ -704,7 +695,6 @@ def run(config: Config, say=print) -> dict:
         "problems": run_problems,
         "turns": turns,
         "other_calls": other_calls,
-        "server_log_window": {k: v for k, v in window.items() if k != "requests"},
     }
     results_path, report_path = report.write(config.out, results)
     partial.unlink(missing_ok=True)

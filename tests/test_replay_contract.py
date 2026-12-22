@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fake_model_server import final, piece, reply, tool_call
-from replay_fakes import FakeModelServer, ScriptedModel
+from replay_fakes import ScriptedModel, stand_ins
 
 from assistant import clock
 from assistant.agent import engine, security
@@ -382,7 +382,7 @@ def fixed_part() -> int:
         [],
         instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
         tools=registry.menu(),
-        settings=engine.context_settings("maternion/spark-x2.6:4b"),
+        settings=engine.context_settings(),
     ).sizes.before_current_turn
 
 
@@ -823,28 +823,26 @@ def write_private_fixture(folder: Path) -> Path:
 @pytest.mark.skipif(
     sys.platform == "win32", reason="the worker protocol uses POSIX pipes"
 )
-def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path):
+def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path, monkeypatch):
     seed = hermetic.freeze_seed(live)
     out = tmp_path / "engine-run"
     tiny = threads.load_all()["tiny"]
-    with FakeModelServer(MODEL) as model_server:
-        results = suite.run(
-            suite.Config(
-                data_root=live,
-                out=out,
-                threads=[tiny],
-                tier="custom",
-                model_server=model_server.url,
-                thinking="off",
-                keep_scratch=True,
-                private_fixture=write_private_fixture(tmp_path),
-                replay_samples=1,
-                server_log=tmp_path / "no-such.log",
-                turn_timeout_s=120,
-                measure_overhead=False,
-            ),
-            say=lambda _: None,
-        )
+    stand_ins(monkeypatch, MODEL)
+    results = suite.run(
+        suite.Config(
+            data_root=live,
+            out=out,
+            threads=[tiny],
+            tier="custom",
+            thinking="off",
+            keep_scratch=True,
+            private_fixture=write_private_fixture(tmp_path),
+            replay_samples=1,
+            turn_timeout_s=120,
+            measure_overhead=False,
+        ),
+        say=lambda _: None,
+    )
 
     assert results["problems"] == [] and results["summary"]["blocked_network"] == []
     assert hermetic.seed_problems(seed) == []
@@ -974,12 +972,16 @@ def test_the_command_line_has_no_driver_choice_and_no_auto_thinking(
         ["--driver", "today", "--check-tools"],
         ["--thinking", "auto", "--threads", "tiny"],
         ["--thinking", "auto", "--check-tools"],
+        ["--model-server", "http://localhost:1", "--threads", "tiny"],
+        ["--server-log", "server.log", "--threads", "tiny"],
     ):
         with pytest.raises(SystemExit) as refused:
             cli.main(argv)
         assert refused.value.code == 2
     err = capsys.readouterr().err
     assert "unrecognized arguments: --driver" in err
+    assert "unrecognized arguments: --model-server" in err
+    assert "unrecognized arguments: --server-log" in err
     assert "invalid choice: 'auto'" in err
 
     assert cli.main(["--thinking", "off", "--list"]) == 0
@@ -1006,7 +1008,10 @@ def test_the_command_line_hands_the_thinking_level_to_the_run_and_the_label_chec
         seen["config"] = config
         raise suite.SuiteError("stopped by the test")
 
+    chat, embeddings = stand_ins(monkeypatch, MODEL)
+
     def check(seed, scratch, **kwargs):
+        assert embeddings.running and not chat.running  # it calls no answering model
         seen["check"] = kwargs
         raise hermetic.WorkerError("stopped by the test")
 
@@ -1019,6 +1024,7 @@ def test_the_command_line_hands_the_thinking_level_to_the_run_and_the_label_chec
     assert not hasattr(seen["config"], "driver")
     assert cli.main([*argv, "--check-tools"]) == 2
     assert seen["check"]["thinking"] == "low" and "driver" not in seen["check"]
+    assert not embeddings.running
     # the default is the app's: thinking off
     assert cli.main(["--threads", "tiny", "--out", str(tmp_path)]) == 2
     assert seen["config"].thinking == "off"
