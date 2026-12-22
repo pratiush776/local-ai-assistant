@@ -3,7 +3,8 @@ the model has just named (`row`), for what it does next, or that it is thinking 
 starting.
 
 Each row of `LINES` holds the lines for one kind of work, so that the same work is not
-always announced alike (`pick`).
+always announced alike (`pick`). `ENDINGS` says why a turn ended without its answer, or
+with a part of it.
 """
 
 import random
@@ -48,6 +49,22 @@ LINES: dict[str, tuple[str, ...]] = {
     WAKING: ("One moment, I'm just waking up.",),
     READING: ("Let me read through it.", "Reading it now."),
     STILL: ("Just a moment.", "Still on it."),
+}
+# By how the turn stopped (`agent.engine.ENDINGS`), in the words the screen says it in
+# (web/src/core/endings.ts).
+_NO_ANSWER = "I couldn't answer just now. Your Mac may be busy."
+ENDINGS = {
+    "time": "This took too long, so I stopped.",
+    "cut_off": "My answer was cut off before it finished.",
+    "repeat": "I got stuck repeating a step, so I stopped.",
+    "empty": _NO_ANSWER,
+    "model_error": _NO_ANSWER,
+    "model_in_use": "Another Splash on this Mac is using the model. Close it, then try "
+    "again.",
+    "model_missing": "My model isn't on this Mac, so I can't answer.",
+    "context_overflow": "This chat has grown too long for me to read. Start a new chat "
+    "and ask again.",
+    "busy": "I'm still finishing something else in this chat.",
 }
 # The changes with little to write: the question that follows says what they do.
 _CHANGES = (

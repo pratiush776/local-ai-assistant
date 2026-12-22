@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 from assistant import voice
+from assistant.agent import engine
 from assistant.api import aloud, speech
 from assistant.models import gateway
 from assistant.tools import menu
@@ -542,3 +543,31 @@ def test_no_event_or_message_is_called_early():
     files += (root / "web" / "src").rglob("*.ts*")
     name = re.compile(r"""["'`]early["'`]|\bearly[:=]|\.early\b""")
     assert [path for path in files if name.search(path.read_text("utf-8"))] == []
+
+
+# ---------- the turn ends without its answer ----------
+
+
+@pytest.mark.parametrize("stopped", sorted(aloud.ENDINGS))
+def test_a_turn_that_ends_without_its_answer_says_so(stage, stopped):
+    heard = stage.play(named(0.5, *CALENDAR), step(1.0), done(2.0, stopped=stopped))
+
+    assert said(heard) == [(0.5, FIRST), (2.0, aloud.ENDINGS[stopped])]
+
+
+def test_what_was_written_before_the_end_is_said_first(stage):
+    heard = stage.play(words(0.5, "Four, and then"), done(1.0, stopped="cut_off"))
+
+    assert [text for _, text in said(heard)] == [
+        "Four, and then",
+        aloud.ENDINGS["cut_off"],
+    ]
+
+
+@pytest.mark.parametrize("stopped", ["cancelled", "taken_back"])
+def test_a_turn_stopped_by_the_person_says_nothing_of_it(stage, stopped):
+    assert stage.play(done(0.5, stopped=stopped)) == []
+
+
+def test_every_sentence_a_turn_can_end_with_has_its_spoken_form():
+    assert set(aloud.ENDINGS) == set(engine.ENDINGS)

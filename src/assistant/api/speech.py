@@ -21,7 +21,8 @@ says that it is thinking, or that the model is still starting. What a look-up on
 brought is long to read, and has a line too. When the same work goes on after its line,
 the voice says so after `STILL_SECONDS` of silence. No line comes twice in a turn, or
 after a question was asked, the turn's end or a stop. The change made after a yes is
-confirmed with its ``outcome``, before the model has said anything about it.
+confirmed with its ``outcome``, before the model has said anything about it. A turn that
+ends without its answer says so last (`aloud.ENDINGS`).
 
 Whether the speech is over on the page (`over`): the page says when it finished playing
 it or stopped it (`played`); without that word, it is over `PLAY_MARGIN_SECONDS` after
@@ -140,7 +141,9 @@ class _TimedSpeaker(voice.Speaker):
         with self._cv:
             self._starting = message_id
 
-    def end(self) -> None:
+    def end(self, stopped: str | None = None) -> None:
+        """Everything is said. `stopped`: how a turn ended that did not end with its
+        answer, which is said last (`aloud.ENDINGS`)."""
         # Closing words follow all ordinary text and can never race a cancel.
         with self._cv:
             if self._cancelled or self._ended:
@@ -151,6 +154,8 @@ class _TimedSpeaker(voice.Speaker):
                     self._start(self.released())
                     self._queue.extend(closing)
             super().end()
+            if ending := aloud.ENDINGS.get(stopped):
+                self._queue.append(ending)
 
     def step(self) -> None:
         """A step begins: the text so far is released, and the reply it came in is
@@ -323,10 +328,11 @@ class Speech:
             elif narration.receipt:
                 self.speaker.confirm()
         elif event == "done":
-            if data.get("stopped") in ("cancelled", "taken_back"):
+            stopped = data.get("stopped")
+            if stopped in ("cancelled", "taken_back"):
                 self.cancel()
             else:
-                self.speaker.end()
+                self.speaker.end(stopped)
 
     def named(self, tool: str, what: str | None) -> None:
         """The model named `tool` in the reply it is writing, with its `what` if the
