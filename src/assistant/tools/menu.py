@@ -245,6 +245,7 @@ NO_SUBJECT = "Nothing written: the subject is missing."
 NO_RECIPIENT = "Nothing written: say who it is to, by name or address."
 WHICH_DRAFT = "Nothing changed: say which draft, by its number."
 NO_SUCH_EMAIL = "Nothing written: that email is no longer there."
+MARKED_MOST = 10  # emails changed at once, at most (`mcp.shapers.gmail`)
 
 
 def _open_ref(kind: str) -> str | None:
@@ -310,16 +311,22 @@ def _write_email(args: dict, waiting: dict | None) -> tuple[str, dict]:
 
 
 def _mark_emails(args: dict, waiting: dict | None) -> tuple[str, dict]:
-    return _there("mark_emails"), _taken(
+    """Those described are the newest one, or with `all` as many as a card shows. With
+    nothing said about them, all are those of the inbox, and of the stars all starred."""
+    _there("mark_emails")
+    said = _taken(
         args,
-        action="action",
         numbers="numbers",
         who="sender",
         words="words",
         days="newer_than_days",
         only="which",
-        label="label",
     )
+    if args.get("all") is True and "numbers" not in said:
+        if not said:
+            said["which"] = "starred" if args["action"] == "unstar" else "all"
+        said["count"] = MARKED_MOST
+    return "mark_emails", _taken(args, action="action", label="label") | said
 
 
 # ---------- a person, and one thing saved about them ----------
@@ -627,6 +634,10 @@ ASKS: tuple[Ask, ...] = (
                 "label",
                 "unlabel",
             ],
+        ),
+        all=(
+            "boolean*",
+            "true for every email that fits, false for only the newest one.",
         ),
         numbers=(
             "array",

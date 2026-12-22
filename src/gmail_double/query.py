@@ -19,9 +19,10 @@ Named = Callable[[str], str | None]  # the id of the label a `label:` word names
 UNDERSTOOD = (
     'plain words, "quoted phrases", from:, to:, subject:, is:read, is:unread, '
     "is:starred, in:inbox, in:sent, label:NAME, category:primary, category:social, "
-    "category:promotions, category:updates, category:forums, each category: with a "
-    "leading - (not in it), newer_than:Nd, has:attachment and AND"
+    "category:promotions, category:updates, category:forums, each is:, in:, label: and "
+    "category: with a leading - (not so), newer_than:Nd, has:attachment and AND"
 )
+_LEFT_OUT = ("is", "in", "label", "category")  # with a leading `-`
 # `category:` words and the category labels they find (primary: its own, or none)
 _CATEGORY = {
     "primary": ("CATEGORY_PERSONAL", None),
@@ -106,12 +107,13 @@ def _term(
         return None
     if token in ("OR", "AROUND"):
         raise Unsupported(f"`{token}`")
-    if token.lower().startswith("-category:"):
-        value = token[len("-category:") :]
-        test = _operator(token, "category", value, now, labels, named)
-        return lambda email: not test(email)
     if token.startswith("-"):
-        raise Unsupported(f"a leading `-` (`{token}`)")
+        operator = _OPERATOR.match(token[1:])
+        if operator is None or operator["name"].lower() not in _LEFT_OUT:
+            raise Unsupported(f"a leading `-` (`{token}`)")
+        name, value = operator["name"].lower(), operator["value"]
+        test = _operator(token, name, value, now, labels, named)
+        return lambda email: not test(email)
     if token.startswith("+"):
         raise Unsupported(f"`+word` (`{token}`)")
     if _GROUPING & set(_unquoted(token)):

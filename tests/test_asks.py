@@ -321,7 +321,13 @@ def test_emails_are_found_and_marked_by_what_the_person_said(demo_mail):
         "find_emails",
         {"words": "rent", "sender": "Ann", "newer_than_days": 7, "which": "unread"},
     )
-    marked = {"action": "archive", "who": "Ann", "days": 7, "only": "starred"}
+    marked = {
+        "action": "archive",
+        "all": False,
+        "who": "Ann",
+        "days": 7,
+        "only": "starred",
+    }
     name, given = became("mark_emails", marked)
     assert name == "mark_emails"
     assert {
@@ -330,6 +336,17 @@ def test_emails_are_found_and_marked_by_what_the_person_said(demo_mail):
         "newer_than_days": 7,
         "which": "starred",
     }.items() <= given.items()
+    assert "count" not in given  # the newest one, unless they mean every one
+    assert became("mark_emails", {**marked, "all": True})[1]["count"] == 10
+    for action, those in (("read", "all"), ("archive", "all"), ("unstar", "starred")):
+        everything = {"action": action, "all": True}
+        assert became("mark_emails", everything) == (
+            "mark_emails",
+            {"action": action, "which": those, "count": 10},
+        )
+    # the ones numbered are all of them
+    picked = {"action": "archive", "all": True, "numbers": [1, 2]}
+    assert became("mark_emails", picked)[1] == {"action": "archive", "numbers": [1, 2]}
 
 
 def test_a_reply_answers_the_email_of_that_number(demo_mail, monkeypatch):
@@ -386,7 +403,7 @@ def no_mail(monkeypatch):
 def test_mail_that_is_not_connected_is_refused_with_what_the_person_can_do(no_mail):
     for name, args in [
         ("find", {"what": "emails"}),
-        ("mark_emails", {"action": "read", "numbers": [1]}),
+        ("mark_emails", {"action": "read", "all": True, "numbers": [1]}),
         ("write_email", {"reply_to": "1", "body": "Yes."}),
     ]:
         assert refused(name, args) == (
@@ -728,7 +745,7 @@ def wrote(monkeypatch):
     """`wrote((address, name), …)`: who the copy of the mailbox names as senders."""
 
     def senders(*found):
-        door = SimpleNamespace(signed_in=lambda: True)
+        door = SimpleNamespace(signed_in=lambda: True, sign_in=lambda: "t")
         monkeypatch.setattr(mail_copy, "door", lambda: door)
         monkeypatch.setattr(mail_copy, "senders", lambda _: list(found))
 

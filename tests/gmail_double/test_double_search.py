@@ -80,6 +80,9 @@ def mail(tmp_path):
         ("is:read", ["Lunch plans", "Weekend hike"]),
         ("in:inbox", ["Budget", "Weekend hike"]),
         ("in:sent", ["Lunch plans"]),
+        ("-in:sent", ["Budget", "Weekend hike"]),
+        ("-is:unread friday", ["Lunch plans"]),
+        ("-label:nothing budget", ["Budget"]),
         ("in:inbox friday", ["Budget"]),
         ("fox", ["Lunch plans"]),  # a display name
         ("erin@example.com", ["Lunch plans"]),  # only in bcc
@@ -102,7 +105,8 @@ def test_search(mail, query, subjects):
         ("after:2024/05/01", "`after:`"),
         ("from:amy OR from:david", "`OR`"),
         ("-movie", "a leading `-`"),
-        ("is:unread -in:sent", "a leading `-`"),
+        ("is:unread -from:mark", "a leading `-`"),
+        ("-is:important", "`-is:important`"),
         ("-category:inbox", "`-category:inbox`"),
         ("subject:(dinner film)", "`( )` or `{ }`"),
         ("{from:amy from:david}", "`( )` or `{ }`"),

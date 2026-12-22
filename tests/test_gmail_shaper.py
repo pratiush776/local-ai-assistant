@@ -205,10 +205,12 @@ def opened(chat, found: ToolResult, number: int, **arguments) -> ToolResult:
         ({}, "in:inbox -category:promotions", [INVOICE, PARTY, TRIP]),
         ({"which": "unread"}, "in:inbox is:unread -category:promotions", [PARTY]),
         ({"which": "read"}, "in:inbox is:read -category:promotions", [INVOICE, TRIP]),
-        ({"sender": "Tom Reyes"}, 'from:"Tom Reyes" -category:promotions', [PARTY]),
-        ({"sender": "my tom"}, "from:tom -category:promotions", [PARTY]),
-        ({"sender": "The Tom"}, "from:Tom -category:promotions", [PARTY]),
-        ({"words": "invoice"}, "invoice -category:promotions", [INVOICE]),
+        ({"sender": "Tom Reyes"}, 'from:"Tom Reyes"', [PARTY]),
+        ({"sender": "my tom"}, "from:tom", [PARTY]),
+        ({"sender": "The Tom"}, "from:Tom", [PARTY]),
+        ({"words": "invoice"}, "invoice", [INVOICE]),
+        # what is looked for by its sender or its words is found among the adverts too
+        ({"sender": "shoply"}, "from:shoply", [SALE]),
         (
             {"newer_than_days": "5"},
             "in:inbox newer_than:5d -category:promotions",
@@ -238,22 +240,39 @@ def test_each_argument_writes_its_search(calls, arguments, query, found):
     assert listed(result) == found
 
 
-def test_adverts_are_counted_with_the_same_filters_when_nothing_is_shown(calls):
-    result = find(sender="shoply")
-    assert calls[1] == (
-        "search_threads",
-        {
-            "query": "from:shoply category:promotions",
-            "pageSize": 50,
-            "view": "THREAD_VIEW_IDS_ONLY",
-        },
+@pytest.fixture
+def one_advert(mailbox):
+    """A mailbox that holds one advert and nothing else."""
+    [sale] = [
+        e for e in json.loads(SYNTHETIC.read_text())["emails"] if e["id"] == "sale"
+    ]
+    return mailbox([sale])
+
+
+def test_adverts_are_counted_with_the_same_filters_when_nothing_is_shown(
+    one_advert, monkeypatch
+):
+    asked, real = [], one_advert.fetch
+    monkeypatch.setattr(
+        one_advert,
+        "fetch",
+        lambda server, entry, given: (asked.append(given), real(server, entry, given))[
+            1
+        ],
     )
+    result = find(which="unread")
+    assert asked[-1] == {
+        "query": "in:inbox is:unread category:promotions",
+        "pageSize": 50,
+        "view": "THREAD_VIEW_IDS_ONLY",
+    }
     assert str(result) == (
-        "No emails matched (sender: shoply). Try other or fewer words. 1 advert not "
-        "shown."
+        "No emails matched (unread only). Try other or fewer words. 1 advert not shown."
     )
-    calls.clear()
-    find()  # emails shown: the adverts are not counted
+
+
+def test_adverts_are_not_counted_when_emails_are_shown(calls):
+    find()
     assert [name for name, _ in calls] == ["search_threads"]
 
 
@@ -262,17 +281,17 @@ def test_with_promotions_nothing_is_counted(calls):
     assert len(calls) == 1
 
 
-def test_a_failed_count_of_the_adverts_says_nothing_about_them(synthetic, monkeypatch):
-    real = synthetic.fetch
+def test_a_failed_count_of_the_adverts_says_nothing_about_them(one_advert, monkeypatch):
+    real = one_advert.fetch
 
     def fetch(server_name, entry, arguments):
         if arguments.get("view") == "THREAD_VIEW_IDS_ONLY":
             return ToolResult("gmail did not answer within 20 s.", failed=True)
         return real(server_name, entry, arguments)
 
-    monkeypatch.setattr(synthetic, "fetch", fetch)
-    assert str(find(sender="shoply")) == (
-        "No emails matched (sender: shoply). Try other or fewer words."
+    monkeypatch.setattr(one_advert, "fetch", fetch)
+    assert str(find(which="unread")) == (
+        "No emails matched (unread only). Try other or fewer words."
     )
 
 
@@ -1449,16 +1468,67 @@ def test_a_sender_finds_their_newest_email(marking):
     assert searched(marking) == ["from:Mark"]
 
 
-def test_count_takes_the_newest_matches_and_says_when_more_matched(marking):
+def test_count_takes_the_newest_matches(marking):
     both = describe("read", which="unread", count=10)
     assert str(both) == changed("Marked read", HIKE, SHOP, by_number=False)
     assert searched(marking) == ["in:inbox is:unread"]
 
     one = describe("star", which="all")  # count 1, of three in the inbox
-    assert str(one) == (
-        changed("Starred", HIKE, by_number=False)
-        + "\nOther emails match too; only the newest 1 was changed. To change more, "
-        "find them first, then give their numbers."
+    assert str(one) == changed("Starred", HIKE, by_number=False)
+
+
+@pytest.mark.parametrize(
+    ("action", "query"),
+    [
+        ("read", "from:Mark is:unread"),
+        ("unread", "from:Mark is:read"),
+        ("star", "from:Mark -is:starred"),
+        ("unstar", "from:Mark is:starred"),
+        ("archive", "from:Mark in:inbox"),
+        ("inbox", "from:Mark -in:inbox"),
+        ("label", "from:Mark -label:old-taxes"),
+        ("unlabel", "from:Mark label:old-taxes"),
+    ],
+)
+def test_the_newest_one_is_taken_as_it_is_and_of_all_those_the_change_is_for(
+    marking, action, query
+):
+    named = {"label": "Old taxes"} if action.endswith("label") else {}
+    mark(marking, [BILL], "label", "Old taxes")
+    marking.calls.clear()
+
+    describe(action, sender="Mark", **named)
+    describe(action, sender="Mark", count=10, **named)
+
+    assert searched(marking) == ["from:Mark", query]
+
+
+def test_more_than_one_card_shows_are_changed_in_rounds(mailbox, chat):
+    mailbox(
+        [
+            _email(
+                f"b{n}", timestamp=f"2026-11-{n}T10:00:00", sender="bank@example.com"
+            )
+            for n in range(11, 23)
+        ]
+    )
+    room, every = chat(find()), {"action": "archive", "sender": "bank", "count": 10}
+
+    card, result = asked_then_run(room, every)
+    assert card.title == "Archive 10 emails?"
+    assert card.note.startswith("More match: these are the newest 10. They leave the")
+    assert result.endswith(
+        "\nMore emails match. The same request changes the next ones."
+    )
+    assert result.data["answer"] == "Archived: 10 emails. More are left."
+
+    card, result = asked_then_run(room, every)
+    assert (card.title, card.note[:15]) == ("Archive 2 emails?", "They leave the ")
+    assert "More" not in result
+    assert result.data["answer"] == "Archived: 2 emails."
+
+    assert room.check("mark_emails", every) == (
+        "No emails matched (sender: bank) that this would change. Nothing was changed."
     )
 
 

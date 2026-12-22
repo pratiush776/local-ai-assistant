@@ -303,6 +303,10 @@
        "unlabel"
       ]
      },
+     "all": {
+      "type": "boolean",
+      "description": "true for every email that fits, false for only the newest one."
+     },
      "numbers": {
       "type": "array",
       "description": "Their numbers on the screen. Or say which ones with the next fields.",
@@ -336,7 +340,8 @@
      }
     },
     "required": [
-     "action"
+     "action",
+     "all"
     ]
    }
   }

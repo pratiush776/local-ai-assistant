@@ -109,7 +109,8 @@ FIND_DESCRIPTION = (
     "them here. With nothing filled in it gives the newest emails, read and unread. "
     "Fill in only what the user asked for. It shows the emails to the user on the "
     "screen as a numbered list, and gives you each email's number, sender, subject and "
-    "date. Adverts are left out unless include_promotions is true."
+    "date. Without words or a sender, adverts are left out unless include_promotions "
+    "is true."
 )
 FIND_PARAMETERS = {
     "type": "object",
@@ -359,20 +360,29 @@ class _Action:
     # How the line the turn records after the user's yes says it (`_answer`);
     # `{label}`: the label's name.
     answer: str
+    fits: str  # Google's search words for the emails it changes; `{label}`: its word
 
 
 ACTIONS = {
-    "read": _Action("remove", "UNREAD", "Marked read", "Marked as read"),
-    "unread": _Action("add", "UNREAD", "Marked unread", "Marked as unread"),
-    "star": _Action("add", "STARRED", "Starred", "Starred"),
-    "unstar": _Action("remove", "STARRED", "Unstarred", "Unstarred"),
-    "archive": _Action("remove", "INBOX", "Archived", "Archived"),
+    "read": _Action("remove", "UNREAD", "Marked read", "Marked as read", "is:unread"),
+    "unread": _Action("add", "UNREAD", "Marked unread", "Marked as unread", "is:read"),
+    "star": _Action("add", "STARRED", "Starred", "Starred", "-is:starred"),
+    "unstar": _Action("remove", "STARRED", "Unstarred", "Unstarred", "is:starred"),
+    "archive": _Action("remove", "INBOX", "Archived", "Archived", "in:inbox"),
     "inbox": _Action(
-        "add", "INBOX", "Moved back to the inbox", "Moved back to the inbox"
+        "add",
+        "INBOX",
+        "Moved back to the inbox",
+        "Moved back to the inbox",
+        "-in:inbox",
     ),
-    "label": _Action("add", None, "Labelled", "Labelled {label}"),
+    "label": _Action("add", None, "Labelled", "Labelled {label}", "-label:{label}"),
     "unlabel": _Action(
-        "remove", None, "Removed the label", "Removed the label {label}"
+        "remove",
+        None,
+        "Removed the label",
+        "Removed the label {label}",
+        "label:{label}",
     ),
 }
 # The question for each action whose card is plain: its title (`{emails}`: "this email"
@@ -588,7 +598,10 @@ class _Ask:
 
     @property
     def hides_adverts(self) -> bool:
-        return not (self.promotions or self.filed)
+        """The newest emails and the unread ones leave adverts out. What is looked for
+        by its words or its sender is looked for everywhere, as Gmail's search does: a
+        newsletter is filed among the adverts."""
+        return not (self.promotions or self.filed or self.filtered)
 
     @property
     def plain(self) -> bool:
@@ -1034,7 +1047,8 @@ class _Email:
 
 @dataclass(frozen=True)
 class _Found:
-    """The emails a request changes, and whether more matched its description."""
+    """The emails a request changes, and whether it asked for more than these, the
+    newest of them."""
 
     emails: tuple[_Email, ...]
     more: bool = False
@@ -1046,7 +1060,7 @@ class _Mark:
     the numbers name on the list its reply was written from (`_numbered`), with those
     numbers (`numbers`, one per id), or by a description (`about`: searched as
     `find_emails` searches, adverts included, `about.count` of the matches, newest
-    first)."""
+    first, `query`)."""
 
     action: str
     label: str | None  # the label's name, for label and unlabel
@@ -1111,9 +1125,23 @@ class _Mark:
         return cls(chosen, name, (), about)
 
     @property
+    def several(self) -> bool:
+        """It asks for every email described, as many as one card shows."""
+        return self.about is not None and self.about.count > 1
+
+    def query(self) -> str:
+        """The search for the emails described. Of several, only those the action
+        changes: one that is read already is not marked read, and the same request
+        asked again finds the next ones."""
+        assert self.about is not None
+        asked = self.about.query()
+        fits = ACTIONS[self.action].fits.format(label=_label_word(self.label or ""))
+        return f"{asked} {fits}" if self.several and fits not in asked else asked
+
+    @property
     def key(self) -> str:
         """The same for every request about the same emails, in any wording."""
-        about = None if self.about is None else [self.about.query(), self.about.count]
+        about = None if self.about is None else [self.query(), self.about.count]
         return json.dumps([self.action, self.label, self.ids, about])
 
 
@@ -1202,6 +1230,8 @@ class _Marks:
         refs = tuple(app_view.Ref(mail_view.KIND, email.id) for email in found.emails)
         one = len(found.emails) == 1
         emails = "this email" if one else f"{len(found.emails)} emails"
+        more = f"More match: these are the newest {len(found.emails)}."
+        notes = [more] if found.more else []
         if mark.action in PLAIN_CARDS:
             title, action, done, not_done = PLAIN_CARDS[mark.action]
             return Card(
@@ -1209,25 +1239,26 @@ class _Marks:
                 title=title.format(emails=emails),
                 action=action,
                 rows=tuple(rows),
-                note=None,
+                note=_note(notes),
                 done=done,
                 not_done=not_done,
                 failed="Couldn't change it" if one else "Couldn't change them",
                 refs=refs,
             )
         if mark.action == "archive":
+            notes.append(
+                'It leaves the inbox and stays in All Mail. "Move it back to the '
+                'inbox" undoes it.'
+                if one
+                else 'They leave the inbox and stay in All Mail. "Move them back '
+                'to the inbox" undoes it.'
+            )
             return Card(
                 kind="email",
                 title=f"Archive {emails}?",
                 action="Archive",
                 rows=tuple(rows),
-                note=(
-                    'It leaves the inbox and stays in All Mail. "Move it back to the '
-                    'inbox" undoes it.'
-                    if one
-                    else 'They leave the inbox and stay in All Mail. "Move them back '
-                    'to the inbox" undoes it.'
-                ),
+                note=_note(notes),
                 done="Archived",
                 not_done="Not archived",
                 failed="Couldn't archive",
@@ -1237,12 +1268,14 @@ class _Marks:
         label = _named(self._labels(mark), named)
         name = named if label is None else str(label.get("name") or named)
         if mark.action == "label":
+            if label is None:
+                notes.append(f'"{name}" is a new label.')
             return Card(
                 kind="email",
                 title=f'Label {emails} "{name}"?',
                 action="Label",
                 rows=tuple(rows),
-                note=f'"{name}" is a new label.' if label is None else None,
+                note=_note(notes),
                 done="Labelled",
                 not_done="Not labelled",
                 failed="Couldn't label",
@@ -1253,7 +1286,7 @@ class _Marks:
             title=f'Remove the label "{name}" from {emails}?',
             action="Remove label",
             rows=tuple(rows),
-            note=None,
+            note=_note(notes),
             done="Label removed",
             not_done="Label kept",
             failed="Couldn't remove the label",
@@ -1268,9 +1301,9 @@ class _Marks:
         no question asked, it changes the emails the request names now."""
         mark = _Mark.of(**arguments)
         refs = _asked()
+        found = self.asked.get(_kept_for(mark))  # gone after a restart
         if refs is None:
-            found = self.asked.get(_kept_for(mark)) or self._found(mark)
-            return self._change(mark, found)
+            return self._change(mark, found or self._found(mark))
         if not refs:
             return ToolResult(
                 "The question named no emails. Nothing was changed; ask the user "
@@ -1294,7 +1327,8 @@ class _Marks:
                 emails.append(email)
         if not emails:
             return ToolResult("\n".join(gone), failed=True)
-        result = self._change(mark, _Found(tuple(emails)))
+        more = found is not None and found.more
+        result = self._change(mark, _Found(tuple(emails), more))
         if not gone:
             return result
         text = "\n".join([str(result), *gone])
@@ -1357,9 +1391,7 @@ class _Marks:
             head = [f"{done}: {many}:", *(f"- {e.named()}" for e in changed)]
             if found.more:
                 head.append(
-                    "Other emails match too; only the newest "
-                    f"{len(found.emails)} {'was' if len(found.emails) == 1 else 'were'}"
-                    " changed. To change more, find them first, then give their numbers."
+                    "More emails match. The same request changes the next ones."
                 )
         elif made is not None:
             head = [f'The new label "{mark.label}" was made.']
@@ -1369,7 +1401,8 @@ class _Marks:
         if changed:
             data["changed"] = [app_view.Ref(mail_view.KIND, e.id) for e in changed]
         if not failed:
-            data["answer"] = _answer(what.answer.format(label=name), changed)
+            said = _answer(what.answer.format(label=name), changed)
+            data["answer"] = f"{said} More are left." if found.more else said
         return ToolResult("\n".join(head + lines), data or None, failed=failed)
 
     def _found(self, mark: _Mark) -> _Found:
@@ -1382,15 +1415,17 @@ class _Marks:
             ]
             return _Found(tuple(emails))
         about = mark.about
-        listed = mail_copy.search(self.door, about.query(), about.count, None)
+        listed = mail_copy.search(self.door, mark.query(), about.count, None)
         if isinstance(listed, ToolResult):
             raise Failure(str(listed))
         threads = mail_copy.threads(listed)
         if not threads:
             asked = about.said() or "the newest emails in the inbox"
-            raise Failure(f"No emails matched ({asked}). Nothing was changed.")
+            left = " that this would change" if mark.several else ""
+            raise Failure(f"No emails matched ({asked}){left}. Nothing was changed.")
         emails = tuple(_Email.of(str(t["id"]), t, None) for t in threads)
-        return _Found(emails, more=mail_copy.token(listed) is not None)
+        more = mark.several and mail_copy.token(listed) is not None
+        return _Found(emails, more)
 
     def _permitted(self, scopes: frozenset[str]) -> None:
         """Raise `Failure` when the kept sign-in grants none of `scopes`: a change
@@ -1456,6 +1491,11 @@ class _Marks:
         if mark.label is not None and _plain(mark.label) in gmails:
             raise Failure(_not_the_users(mark.action, mark.label))
         return labels
+
+
+def _note(said: list[str]) -> str | None:
+    """A card's note of these sentences, or none."""
+    return " ".join(said) or None
 
 
 def _named(labels: list[dict], name: str) -> dict | None:
