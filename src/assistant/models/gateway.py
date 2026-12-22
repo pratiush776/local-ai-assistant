@@ -1156,6 +1156,23 @@ def keep_only(
     return _chat_place.only(folder, names)
 
 
+def clear_side() -> None:
+    """Have the side place forget what its jobs have read, as soon as the one that runs
+    there has ended: a chat is gone, and its name, a summary of it or what was noted
+    from it was written there. Nothing when the server does not run, or somebody else
+    runs it. Raises what a request to it raises."""
+    if _run() is None or _folder() is None:
+        return
+    _exchange(
+        lambda: server.chat,
+        wire.slot(PLACES.index("side"), "erase"),
+        {},
+        purpose="forget",
+        lane="background",
+        timeout=120.0,
+    )
+
+
 def forget_files() -> None:
     """Delete every file of what the model has read, and keep none that is being
     written: what every chat begins with could not be worked out (`keep_only`)."""

@@ -2,9 +2,9 @@
 `llama-server` takes, and `read` turns the reply it streams back into `Chunk`s and, at
 its end, the `End` that says how it went. The rest is for reading without a reply:
 `beginning` asks for the text of a request's first messages, `reading` has a place read
-it, `read_to_end` follows that, and `slot` keeps or loads what a place has read. Only
-the gateway and `kept.py` call them; everything else in Splash speaks the gateway's
-plain shapes."""
+it, `read_to_end` follows that, and `slot` keeps, loads or erases what a place has
+read. Only the gateway and `kept.py` call them; everything else in Splash speaks the
+gateway's plain shapes."""
 
 import json
 import logging
@@ -154,8 +154,9 @@ def reading(text: str, place: int) -> dict:
     }
 
 
-def slot(place: int, action: Literal["save", "restore"]) -> str:
-    """The path that writes what `place` has read to a file, or loads it."""
+def slot(place: int, action: Literal["save", "restore", "erase"]) -> str:
+    """The path that writes what `place` has read to a file, loads it, or has the place
+    forget it."""
     return f"/slots/{place}?action={action}"
 
 

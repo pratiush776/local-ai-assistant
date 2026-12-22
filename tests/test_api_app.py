@@ -111,9 +111,10 @@ def names(model_server):
 
 
 def workers():
-    """The app's worker threads still alive in this process: the turns', and the
-    saves."""
-    return [t for t in threading.enumerate() if t.name.startswith(("turn-", "save-"))]
+    """The app's worker threads still alive in this process: the turns', the saves',
+    and those that have the model server forget a chat."""
+    ours = ("turn-", "save-", "clear-side")
+    return [t for t in threading.enumerate() if t.name.startswith(ours)]
 
 
 @contextmanager

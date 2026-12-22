@@ -352,7 +352,7 @@ class FakeModelServer:
         return [
             (r.url.partition("action=")[2], r.body["filename"])
             for r in self.requests
-            if r.path.startswith("/slots/")
+            if r.path.startswith("/slots/") and "filename" in r.body
         ]
 
     def holds(self, place: int = 0) -> str:
@@ -379,6 +379,10 @@ class FakeModelServer:
         refused = httpx.Response(400, json={"error": f"unable to {action} the slot"})
         if self.folder is None:
             return httpx.Response(501, json={"error": "no folder for this"})
+        if action == "erase":
+            self._wrote.discard(place)
+            self._held[place] = ""
+            return httpx.Response(200, json={"n_erased": 1})
         file = self.folder / seen.body["filename"]
         if action == "save":
             if "save" in self.refuses or not self.folder.is_dir():

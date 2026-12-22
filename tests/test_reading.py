@@ -532,6 +532,36 @@ def test_a_deleted_chat_leaves_the_place(splash, keeping):
     web.until(lambda: "a secret" not in keeping.holds(), "the words to go")
 
 
+@pytest.mark.parametrize("private", [False, True])
+def test_the_side_place_forgets_with_the_chat(splash, db, keeping, private):
+    """There its name is written, or a summary of it."""
+    began = splash.post("/v0/private").json() if private else {}
+    thread_id = began.get("thread_id") or web.new_thread(splash)
+    gateway.chat([{"role": "user", "content": "a secret"}], purpose="summary")
+    assert "a secret" in keeping.holds(1)
+
+    if private:
+        header = {private_chat.HEADER: began["token"]}
+        splash.delete("/v0/private", headers=header).raise_for_status()
+    else:
+        assert web.delete(splash, thread_id, "discard").status_code == 204
+
+    web.until(lambda: keeping.holds(1) == "", "the words to go")
+
+
+def test_a_side_place_that_can_not_be_emptied_fails_nothing(ahead, caplog):
+    ahead.folder = None  # it refuses everything about a place
+    reading.gone("a chat")
+    web.until(lambda: "not forgotten" in caplog.text, "the line in the log")
+
+
+def test_no_server_is_started_to_forget(ahead, monkeypatch):
+    monkeypatch.setattr(gateway, "_run", lambda: None)
+    asked = len(ahead.requests)
+    gateway.clear_side()
+    assert len(ahead.requests) == asked
+
+
 def test_the_app_reads_nothing_after_it_stopped(db, start, keeping, ran, monkeypatch):
     silent = Stalled()
     keeping.script_reading(silent)

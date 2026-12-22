@@ -12,8 +12,9 @@ when the files no longer hold what a new chat begins with. A surface says what h
   not stay in one. If one is missing then, the chat served or opened last is read again,
   or what a new chat begins with.
 * `turn_ended`: the same after a turn. The chat was served.
-* `gone`: a chat was deleted, or a private one has ended. If the place holds words of it,
-  it reads what a new chat begins with, and they leave the server's memory.
+* `gone`: a chat was deleted, or a private one has ended, and its words leave the
+  server's memory. If the chat's place holds some, it reads what a new chat begins with;
+  the side place, where its name or a summary was written, is emptied.
 
 One worker thread reads, and there is one wish, the newest: it stops the reading of an
 older one. A turn that begins drops it, since the turn reads the chat itself. Nothing is
@@ -145,6 +146,8 @@ class _Reader:
             self._leaving[thread_id] = _LEAVE_TRIES
             self._leave_at = 0.0
             self._changed.notify_all()
+        # On a thread of its own: it waits for the job that runs there.
+        threading.Thread(target=_clear_side, name="clear-side", daemon=True).start()
 
     def close(self) -> None:
         with self._changed:
@@ -238,6 +241,13 @@ class _Reader:
                 return False
 
         return chat.context.run(logged)
+
+
+def _clear_side() -> None:
+    try:
+        gateway.clear_side()
+    except Exception:
+        log.exception("what Splash's own jobs have read was not forgotten")
 
 
 _reader: _Reader | None = None
