@@ -76,13 +76,13 @@
   "type": "function",
   "function": {
    "name": "open",
-   "description": "Open something on their screen: an app, or an item of the list on the screen, which you can then read. Or go back, or close it.",
+   "description": "Open something on their screen: an app, or an item of a list you can see, which you can then read. Or go back, or close it.",
    "parameters": {
     "type": "object",
     "properties": {
      "what": {
       "type": "string",
-      "description": "One of: calendar, reminders, mail, clock, knowledge, back, close. Or the number of an item in the list on the screen, like '2'."
+      "description": "One of: calendar, reminders, mail, clock, knowledge, back, close. Or an item of a list by its kind and number, like 'email 2' or 'reminder 1'."
      },
      "words": {
       "type": "string",

@@ -14,16 +14,19 @@ The model reads a snapshot beside the person's message, or after the result of t
 that made it (`render`, the one place its wording lives, the rows read from the app's
 provider). It is rendered once, in its own turn, and that text is kept in memory (`keep`)
 for as long as the app runs, so every later request, in later turns too, begins with
-what the model server has read. A list or an open item that is still as the model last
-read it in full is one line (`SAME_ROWS`, `SAME_OPEN`). Once a ``shortened`` note covers
-a snapshot, or its text is no longer in memory (the app was started again), it reads as
-one line of the past (`line`). `texts` lays all of it out for the request builder. A
-number in a request names a row of the snapshot its reply was written from
-(`written_from`, `resolve`): a tool asks for it through `number`, and reads that
-snapshot through `seen` (and the rows of a list as the chat was last shown it through
-`listed_before`), under the request the turn engine runs (`request`); with
-none, Splash asks, naming the chat's last list of that kind. A question asked before a
-change names the items its yes acts on (`asked`).
+what the model server has read. A list whose rows in sight, or an open item, that is
+still as the model last read it in full is one line (`SAME_ROWS`, `SAME_SOME`,
+`SAME_OPEN`). Once a ``shortened`` note covers a snapshot, or its text is no longer in
+memory (the app was started again), it reads as one line of the past (`line`). `texts`
+lays all of it out for the request builder.
+
+A number in a request names a row of the list the model has in view (`numbered_list`):
+the one on the screen its reply was written from (`seen`, `written_from`), rows of it
+now out of sight too, else the newest of that kind in the chat. A tool asks for it
+through `number`, under the request the turn engine runs (`request`); with none in view,
+Splash asks, naming the chat's last list of that kind. `listed_before` gives the rows of
+a list as the chat was last shown it. A question asked before a change names the items
+its yes acts on (`asked`).
 
 Here too: the ``show`` and ``changed`` events of a turn's stream (`show`, `changed`),
 the ``shown`` and ``hand`` parts of a chat read back (`shown_part`, `hand_part`), the
@@ -35,7 +38,7 @@ import json
 import logging
 import secrets
 import threading
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -83,16 +86,22 @@ UNREADABLE = "[{title} is open on the screen, but its {nouns} could not be read 
 ROWS_NOT_KNOWN = (
     "[{title} is open on the screen ({what}), but which {nouns} it shows is not known.]"
 )
-# In place of a list or an open item that is still as the model last read it in full.
+# In place of a list or an open item that is still as the model last read it in full; of
+# a list, also when only some of its rows are in sight.
 SAME_ROWS = (
     "[The same list of {count} is still on the screen. Its numbers still apply.]"
+)
+SAME_SOME = (
+    "[The same list of {nouns} is still on the screen. In sight: {numbers}. Its numbers "
+    "still apply.]"
 )
 SAME_OPEN = "[The same {noun} is still open on the screen.]"
 LINE = "[A list of {count} was shown here{what}. Its numbers no longer apply.]"
 LINE_OPEN = "[One {noun} was shown here. Its number no longer applies.]"
 LINE_EMPTY = "[An empty list of {nouns} was shown here{what}.]"
 HAND_SEEN = "[On the user's screen, by hand: {line}]"
-# What a tool is told when a number names nothing (`number`): the model asks.
+# What a tool is told when a number names nothing (`number`): no such row, or no list in
+# view, about which the model asks.
 NO_SUCH_ROW = (
     "There is no {noun} {n} on the list the user was looking at. It has {count}."
 )
@@ -223,15 +232,17 @@ class Snapshot:
 @dataclass(frozen=True)
 class Part:
     """One part of a snapshot, its list or its open item, as the model reads it in full
-    (`text`); its `words` without the fence's marks, by which two are the same; the
-    line that can stand for it while it is (`same`, "" when none can); and the tool whose
-    text written by others it holds, None for the user's own (`outside`: the app's list
-    or open tool, as their results are named, else the app's name, as its fence is)."""
+    (`text`), and the tool whose text written by others it holds, None for the user's
+    own (`outside`: the app's list or open tool, as their results are named, else the
+    app's name, as its fence is). What tells whether the model has read it already: of a
+    list its `rows`, each by its position with the line the model reads of it; of an open
+    item its own `words`. Both are empty for a part that says one thing in short (a list
+    that is empty, an item that is gone)."""
 
     text: str
-    words: str
-    same: str = ""
     outside: str | None = None
+    rows: Mapping[int, tuple[Ref, str]] = field(default_factory=dict)
+    words: str = ""
 
 
 @dataclass(frozen=True)
@@ -413,23 +424,25 @@ def _is(entry: thread_record.Entry, what: str) -> bool:
     return entry.kind == "note" and entry.payload["what"] == what
 
 
+def _before_reply(
+    thread_id: str, request_id: str, db_path: Path
+) -> tuple[list[thread_record.Entry], str | None]:
+    """The chat's entries before the reply holding `request_id`, and that reply's turn;
+    none, and None, when no reply holds it."""
+    entries = thread_record.entries(thread_id, db_path=db_path)
+    for at, e in enumerate(entries):
+        if e.kind == "assistant" and any(
+            r["id"] == request_id for r in e.payload["requests"]
+        ):
+            return entries[:at], e.turn_id
+    return [], None
+
+
 def written_from(thread_id: str, request_id: str, *, db_path: Path) -> Snapshot | None:
     """The snapshot the reply holding `request_id` was written from: the newest one
-    recorded in its turn before it; None when its turn had none (an older turn's names
-    nothing)."""
-    entries = thread_record.entries(thread_id, db_path=db_path)
-    reply = next(
-        (
-            e
-            for e in entries
-            if e.kind == "assistant"
-            and any(r["id"] == request_id for r in e.payload["requests"])
-        ),
-        None,
-    )
-    if reply is None:
-        return None
-    return latest_in([e for e in entries if e.id < reply.id], reply.turn_id)
+    recorded in its turn before it; None when its turn had none."""
+    entries, turn_id = _before_reply(thread_id, request_id, db_path)
+    return None if turn_id is None else latest_in(entries, turn_id)
 
 
 def latest_in(entries: Sequence[thread_record.Entry], turn_id: str) -> Snapshot | None:
@@ -445,12 +458,14 @@ def latest_in(entries: Sequence[thread_record.Entry], turn_id: str) -> Snapshot 
     )
 
 
-def resolve(snapshot: Snapshot | None, number: int, kind: str) -> Ref | None:
-    """The ref at position `number` of `snapshot`, of `kind`; None: the turn asks."""
+def resolve(snapshot: Snapshot | None, number: int, kind: str | None) -> Ref | None:
+    """The ref at position `number` of `snapshot`, of `kind` (None: of any); None: the
+    turn asks."""
     if snapshot is None:
         return None
     return next(
-        (ref for ref, pos in snapshot.rows if pos == number and ref.kind == kind), None
+        (r for r, pos in snapshot.rows if pos == number and kind in (None, r.kind)),
+        None,
     )
 
 
@@ -563,23 +578,11 @@ def in_view(kind: str) -> tuple[tuple[Ref, ...], ...]:
     place = _running.get()
     if place is None:
         return ((), (), ())
-    thread_id, request_id, db_path = place
-    entries = thread_record.entries(thread_id, db_path=db_path)
-    reply = next(
-        (
-            e
-            for e in entries
-            if e.kind == "assistant"
-            and any(r["id"] == request_id for r in e.payload["requests"])
-        ),
-        None,
-    )
-    if reply is None:
-        return ((), (), ())
+    entries, turn_id = _before_reply(*place)
     kept = [
         Snapshot.of(e.payload["data"])
         for e in entries
-        if e.id < reply.id and e.turn_id == reply.turn_id and _is(e, NOTE)
+        if e.turn_id == turn_id and _is(e, NOTE)
     ]
     seen: list[Ref] = []
 
@@ -597,6 +600,53 @@ def in_view(kind: str) -> tuple[tuple[Ref, ...], ...]:
         group(s.open for s in kept if s.source == "tool"),
         group(ref for ref, _ in rows),
     )
+
+
+def numbered_list(kind: str | None = None) -> Snapshot | None:
+    """Under `request` or `settling`: the list whose rows a number of the request names,
+    of items of `kind` (None: of any). It is the one on the screen the reply was written
+    from (`seen`), with the rows of it the chat was shown before that are out of sight
+    now; with no row of that kind there, the newest list of it the model still has in
+    view: closed since, or behind another app. None when there is none.
+
+    What was shown of the same list before counts while no position in it holds another
+    item by now; what a ``shortened`` note or a summary covers is no longer in view."""
+
+    def of_kind(shown: Snapshot | None) -> bool:
+        return shown is not None and any(
+            kind in (None, ref.kind) for ref, _ in shown.rows
+        )
+
+    on_screen = seen()
+    found = on_screen if of_kind(on_screen) else None
+    place, chat = _running.get(), _chat()
+    if place is not None:
+        entries, _ = _before_reply(*place)
+    elif chat is not None:
+        entries = thread_record.entries(chat[0], db_path=chat[1])
+    else:
+        return found
+    through = max(builder.shortened_through(entries), _summarised(entries))
+    rows = {} if found is None else {pos: ref for ref, pos in found.rows}
+    for entry in reversed(entries):
+        if entry.id <= through:
+            break
+        if not _is(entry, NOTE):
+            continue
+        shown = Snapshot.of(entry.payload["data"])
+        if not of_kind(shown):
+            continue
+        if found is None:
+            found = shown
+        if (shown.app, shown.what) != (found.app, found.what):
+            continue
+        earlier = {pos: ref for ref, pos in shown.rows}
+        if any(rows.get(pos, ref) != ref for pos, ref in earlier.items()):
+            break
+        rows |= earlier
+    if found is None:
+        return None
+    return replace(found, rows=tuple((rows[pos], pos) for pos in sorted(rows)))
 
 
 def listed_before(app: str, what: What) -> Snapshot | None:
@@ -633,30 +683,33 @@ def asked() -> tuple[Ref, ...] | None:
     return None
 
 
-def number(n: int, kind: str) -> Ref:
-    """The item of `kind` that the number `n` of the request being run names, in the
-    snapshot its reply was written from (`seen`, `resolve`). Naming none is a
-    `Failure` the model reads: no such row (`NO_SUCH_ROW`), or, when its reply was
-    written from no list of that kind, a question for the user that names the chat's
-    last list of that kind (`_last_of`): one Splash showed (`NOTHING_NAMED`), or one
-    the person had open (`NOTHING_OPENED`); there is no silent fall-back to an older
-    list."""
+def number(n: int, kind: str | None) -> Ref:
+    """The item of `kind` (None: of any) that the number `n` of the request being run
+    names, in the list of that kind the model has in view (`numbered_list`). Naming none
+    is a `Failure` the model reads: no such row (`NO_SUCH_ROW`), or, with no such list in
+    view, a question for the user that names the chat's last list of that kind
+    (`_last_of`): one Splash showed (`NOTHING_NAMED`), or one the person had open
+    (`NOTHING_OPENED`)."""
     chat = _chat()
-    seen_from = seen()
-    ref = resolve(seen_from, n, kind)
+    listed = numbered_list(kind)
+    ref = resolve(listed, n, kind)
     if ref is not None:
         return ref
-    of_kind = seen_from is not None and any(r.kind == kind for r, _ in seen_from.rows)
-    if of_kind:
-        words = _words(seen_from.app)
-        noun = words.noun if words else kind
-        rows = len(seen_from.rows)
+    if listed is not None:
+        words = _words_of(listed)
+        noun = words.noun if words else kind or "item"
+        rows = len(listed.rows)
         count = words.count(rows) if words else str(rows)
         raise Failure(NO_SUCH_ROW.format(noun=noun, n=n, count=count))
-    nouns = next(
-        (app.nouns for app in apps.APPS.values() if kind in _kinds_of(app.name)),
-        "items",
-    )
+    if kind is None:
+        on_screen = seen()
+        words = None if on_screen is None else _words_of(on_screen)
+        nouns = words.nouns if words else "items"
+    else:
+        nouns = next(
+            (app.nouns for app in apps.APPS.values() if kind in _kinds_of(app.name)),
+            "items",
+        )
     shown = None if chat is None else _last_of(chat[0], kind, db_path=chat[1])
     if shown is None:
         raise Failure(NOTHING_AT_ALL.format(nouns=nouns, n=n))
@@ -672,13 +725,13 @@ def number(n: int, kind: str) -> Ref:
     )
 
 
-def _last_of(thread_id: str, kind: str, *, db_path: Path) -> Snapshot | None:
-    """The chat's most recent snapshot with rows of `kind`, which the question about
-    a bare number of that kind names; None when it showed none."""
+def _last_of(thread_id: str, kind: str | None, *, db_path: Path) -> Snapshot | None:
+    """The chat's most recent snapshot with rows of `kind` (None: of any), which the
+    question about a bare number of that kind names; None when it showed none."""
     for entry in reversed(thread_record.entries(thread_id, db_path=db_path)):
         if _is(entry, NOTE):
             kept = Snapshot.of(entry.payload["data"])
-            if any(ref.kind == kind for ref, _ in kept.rows):
+            if any(kind in (None, ref.kind) for ref, _ in kept.rows):
                 return kept
     return None
 
@@ -718,21 +771,24 @@ def render(snapshot: Snapshot) -> Rendered:
     except (Unreachable, NotConnected) as exc:
         log.warning("the rows of a %s snapshot could not be read: %r", words.name, exc)
         text = UNREADABLE.format(title=words.title, nouns=words.nouns)
-        return Rendered(Part(text, text), None)
+        return Rendered(Part(text), None)
     shown: list[tuple[int, Item]] = []
     gone: list[Ref] = []
     gone_lines: list[str] = []
+    read: dict[int, tuple[Ref, str]] = {}
     for ref, pos in snapshot.rows:
         item = found.get(ref.id)
         if item is None or item.ref.kind != ref.kind:
             gone.append(ref)
             gone_lines.append(GONE_ROW.format(noun=words.noun.capitalize(), pos=pos))
+            read[pos] = (ref, gone_lines[-1])
         else:
             shown.append((pos, item))
+            read[pos] = (ref, f"{pos}. {item.line}{item.more}")
     # rows of a kind of others' text, or one row that is (an invitation): fenced whole
     outside = any(item.has_outside_text for _, item in shown)
     source = words.list_tool or words.name
-    listed = unfenced = None
+    listed = None
     if words.face is not None and not snapshot.rows and snapshot.open is None:
         # an app whose screen draws no list (Clock): its one line
         listed = words.face
@@ -746,25 +802,21 @@ def render(snapshot: Snapshot) -> Rendered:
         else:
             head = words.rows_head.format(count=words.count(len(shown)))
             opening, closing = _fence(source) if outside else ("", "")
-            lines = "\n".join(f"{pos}. {item.line}{item.more}" for pos, item in shown)
+            lines = "\n".join(read[pos][1] for pos, _ in shown)
             listed = f"{head}\n{opening}{lines}{closing}\n{words.rows_tail}"
-            unfenced = f"{head}\n{lines}\n{words.rows_tail}"
     rows = None
     if listed is not None or gone_lines:
         rows = Part(
             text="\n\n".join([*([listed] if listed else []), *gone_lines]),
-            words="\n\n".join(filter(None, [unfenced or listed, *gone_lines])),
-            # only a list with rows to number is "the same list" in a later line
-            same=SAME_ROWS.format(count=words.count(len(shown))) if shown else "",
             outside=source if outside else None,
+            rows=read,
         )
     opened = None
     if snapshot.open is not None:
         opened = _open_part(snapshot, words, provider)
         if opened is None:
             gone.append(snapshot.open)
-            text = GONE_OPEN.format(noun=words.noun)
-            opened = Part(text, text)
+            opened = Part(GONE_OPEN.format(noun=words.noun))
     return Rendered(rows, opened, tuple(gone))
 
 
@@ -785,9 +837,8 @@ def _open_part(snapshot: Snapshot, words: App, provider) -> Part | None:
     opening, closing = _fence(source) if outside else ("", "")
     return Part(
         text=f"{head}\n{opening}{text}{closing}\n{words.open_tail}",
-        words=text,
-        same=SAME_OPEN.format(noun=words.noun),
         outside=source if outside else None,
+        words=text,
     )
 
 
@@ -887,8 +938,7 @@ def forget(thread_id: str) -> None:
 def keep_beside(thread_id: str, message_id: int, text: str, outside: str) -> None:
     """Keep `text`, written by others and called `outside`, to stand beside the message
     `message_id` until it goes short (the item open in Today)."""
-    part = Part(text, text, outside=outside)
-    keep(thread_id, str(message_id), Rendered(None, part))
+    keep(thread_id, str(message_id), Rendered(None, Part(text, outside)))
 
 
 def keep_opened(
@@ -946,11 +996,12 @@ def texts(
     earlier turn with no text in memory, and one a ``shortened`` note or a summary
     covers, reads as one line (`line`).
 
-    Each of its two parts is written in full only when it is not what the model last
-    read in full of such a part in this chat and still has in view; else the part's one
-    line stands for it (`Part.same`), when that is shorter. Two lists are the same when
-    the app, the list, its rows with their positions and their words are; two open items
-    when the item and its text are.
+    Each of its two parts is written in full only when the model has not read it and
+    still has it in view; else one line stands for it, when that is shorter. Of a list
+    (`_same_rows`) that is so when every row it shows, at its position and in its words,
+    was read of the same list of the same app, and no other list was read in full since:
+    a page sends the rows in sight, some of those a tool listed. Of an open item, when
+    it, in its words, is the one last read in full.
 
     Nothing is added by a tool whose result holds the text of what it showed
     (`_holds_item`: Mail's `read_email`, `draft_email`, Calendar's `day`): its result
@@ -978,8 +1029,9 @@ def texts(
             results[e.payload["request_id"]] = e
     users = [e.id for e in entries if e.kind == "user"]
     beside: dict[int, _Laid] = {}
-    rows_read: tuple | None = None  # the list, and the open item, last read in full
-    open_read: tuple | None = None
+    list_read: tuple | None = None  # the list last read in full, and what was read of
+    rows_read: dict[int, tuple[Ref, str]] = {}  # its rows, by position, newest reading
+    open_read: tuple | None = None  # the open item last read in full
 
     for e in entries:
         if _is(e, HAND):
@@ -1024,15 +1076,19 @@ def texts(
         if text is None:
             laid.add(short, short)
             continue
+        words = _words_of(snapshot)
         full: list[str] = []
         outside: list[str] = []
         if text.rows is not None:
-            now = (snapshot.app, snapshot.what, snapshot.rows, text.rows.words)
-            _lay_part(text.rows, now == rows_read, full, outside)
-            rows_read = now
+            if (snapshot.app, snapshot.what) != list_read:
+                list_read, rows_read = (snapshot.app, snapshot.what), {}
+            _lay_part(text.rows, _same_rows(text.rows, rows_read, words), full, outside)
+            rows_read.update(text.rows.rows)
         if text.opened is not None:
             now = (snapshot.open, text.opened.words)
-            _lay_part(text.opened, now == open_read, full, outside)
+            same = now == open_read and bool(text.opened.words) and words is not None
+            line_ = SAME_OPEN.format(noun=words.noun) if same else ""
+            _lay_part(text.opened, line_, full, outside)
             open_read = now
         laid.add(full, short, outside)
 
@@ -1067,11 +1123,34 @@ class _Laid:
         )
 
 
-def _lay_part(part: Part, same: bool, full: list[str], outside: list[str]) -> None:
-    """Add `part` as it is read: its line when it is the `same` as the one last read in
-    full, and the line is shorter; else in full."""
-    if same and 0 < len(part.same) < len(part.text):
-        full.append(part.same)
+def _same_rows(
+    part: Part, read: Mapping[int, tuple[Ref, str]], words: App | None
+) -> str:
+    """The line that stands for the list `part`, when every row of it is as the model has
+    `read` it: of all those rows, or which of them are in sight; else ""."""
+    if words is None or not part.rows or not part.rows.items() <= read.items():
+        return ""
+    if len(part.rows) == len(read):
+        return SAME_ROWS.format(count=words.count(len(read)))
+    return SAME_SOME.format(nouns=words.nouns, numbers=_runs(part.rows))
+
+
+def _runs(positions: Iterable[int]) -> str:
+    """Positions in words: "1 to 6", "3", "1 to 2, 4 to 6"."""
+    runs: list[list[int]] = []
+    for pos in sorted(positions):
+        if runs and pos == runs[-1][1] + 1:
+            runs[-1][1] = pos
+        else:
+            runs.append([pos, pos])
+    return ", ".join(str(a) if a == b else f"{a} to {b}" for a, b in runs)
+
+
+def _lay_part(part: Part, same: str, full: list[str], outside: list[str]) -> None:
+    """Add `part` as it is read: the line `same` that stands for it ("" when none does),
+    when it is shorter; else in full."""
+    if same and len(same) < len(part.text):
+        full.append(same)
         return
     full.append(part.text)
     if part.outside is not None:

@@ -1703,8 +1703,9 @@ With a message (`POST /v0/threads/{id}/messages`), while an app is open:
 - `rows`: the rows in sight, 0 to 20, in order, each `{ref, pos}`. None while an email is
   open (the list is not on the screen) or while a new list is on its way. `open`: the
   item open, by its ref, or `null`.
-- The page always sends the key: `"screen": null` when no app is open (a bare number then
-  makes Splash ask); a message with no `screen` key at all comes from a surface with no
+- The page always sends the key: `"screen": null` when no app is open (a number then names
+  a row of the newest list still in view of the model, else Splash asks which list is
+  meant); a message with no `screen` key at all comes from a surface with no
   screen (Terminal, a test harness). A message sent again with the same `client_id` sends the
   same `screen`; a message that waits in line (see "Making a video") sends the screen as it
   was when it was typed.

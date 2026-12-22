@@ -144,15 +144,16 @@ class Chat:
             record.turn_entries(self.thread, turn_id, db_path=self.db)
         )
 
-    def screen(self, what=NEWEST, rows=(HIKE, DINNER, BILL), opened=None):
-        """The mail app on the person's screen, as the page sends it with a message."""
+    def screen(self, what=NEWEST, rows=(HIKE, DINNER, BILL), opened=None, first=1):
+        """The mail app on the person's screen, as the page sends it with a message: the
+        rows in sight, from the position `first` on."""
         return snapshot.Snapshot(
             snapshot.new_id(),
             "screen",
             None,
             "mail",
             what,
-            tuple((Ref("mail", id), n) for n, id in enumerate(rows, 1)),
+            tuple((Ref("mail", id), n) for n, id in enumerate(rows, first)),
             None if opened is None else Ref("mail", opened),
         )
 
@@ -391,6 +392,69 @@ def test_the_email_a_tool_opened_is_one_line_while_it_is_open(mail, chat):
     assert chat.beside == f"{SAME_LIST}\n\nclose it"
 
 
+def test_the_rows_in_sight_of_a_list_read_are_said_by_their_numbers(mail, chat):
+    """The page sends the rows in sight only, as a rule fewer than a tool listed."""
+    chat.ask("show me my mail", call("find_emails"), reply("Three emails."))
+
+    def beside(text, **screen) -> str:
+        chat.ask(text, reply("Ok."), screen=chat.screen(**screen))
+        return chat.beside.removesuffix(f"\n\n{text}")
+
+    def some(numbers) -> str:
+        return snapshot.SAME_SOME.format(nouns="emails", numbers=numbers)
+
+    assert beside("the top", rows=(HIKE, DINNER)) == some("1 to 2")
+    assert beside("further down", rows=(DINNER, BILL), first=2) == some("2 to 3")
+    assert beside("the end", rows=(BILL,), first=3) == some("3")
+    assert beside("all of it") == SAME_LIST
+    # a number still names a row out of sight, as the model reads it above
+    chat.ask(
+        "and what does Mark want?",
+        call("read_email", number=1),
+        reply("To meet at 8."),
+        screen=chat.screen(rows=(BILL,), first=3),
+    )
+    assert MARK in json.dumps(chat.last)
+
+
+def test_a_list_opened_by_hand_is_read_as_its_rows_come_into_sight(mail, chat):
+    def beside(text, **screen) -> str:
+        chat.ask(text, reply("Ok."), screen=chat.screen(**screen))
+        return chat.beside
+
+    assert "2. Sarah Chen" in beside("the top", rows=(HIKE, DINNER))
+    assert "3. billing@power" in beside("down", rows=(DINNER, BILL), first=2)
+    # every row has been read by now, in two parts
+    assert beside("up again", rows=(HIKE, DINNER)).startswith(
+        snapshot.SAME_SOME.format(nouns="emails", numbers="1 to 2")
+    )
+    assert beside("all").startswith(SAME_LIST)
+
+
+def test_an_email_opens_by_its_number_behind_another_app(mail, chat):
+    store.ensure_ready()
+    remind("Pay rent", "2026-11-28")
+    chat.ask("show me my mail", call("find_emails"), reply("Three emails."))
+    chat.ask(
+        "and what is due?", call("list_reminders", date="2026-11-28"), reply("Rent.")
+    )
+    due = snapshot.last(chat.thread, db_path=chat.db)
+    on_screen = replace(due, id=snapshot.new_id(), source="screen", request_id=None)
+
+    chat.ask(
+        "what does the second email say?",
+        call("read_email", number=2),
+        reply("Dinner on Thursday."),
+        screen=on_screen,
+    )
+
+    [show] = [e.data for e in chat.events if e.kind == "show"]
+    assert show["open"]["ref"] == Ref("mail", DINNER).page()
+    # and the list it was opened from is behind it
+    assert [row["ref"]["id"] for row in show["rows"]] == [HIKE, DINNER, BILL]
+    assert SARAH in json.dumps(chat.last)
+
+
 def test_a_list_that_differs_in_anything_is_read_in_full(mail, chat):
     chat.ask("show me my mail", call("find_emails"), reply("Three emails."))
 
@@ -398,7 +462,6 @@ def test_a_list_that_differs_in_anything_is_read_in_full(mail, chat):
         chat.ask(text, reply("Ok."), screen=chat.screen(**screen))
         return chat.beside
 
-    assert "1. Mark Davies" in rows("one row fewer", rows=(HIKE, DINNER))
     assert "1. Mark Davies" in rows("another tab", what=UNREAD, rows=(HIKE, DINNER))
     assert "3. billing@power" in rows("back to the first list")
     assert rows("the same") == f"{SAME_LIST}\n\nthe same"

@@ -855,18 +855,20 @@ def _asked() -> tuple[app_view.Ref, ...] | None:
 
 def _opened_from(ref: app_view.Ref) -> dict:
     """What `read_email` showed (``data["shown"]``): the email `ref` open, beside the
-    list of emails it was opened from (the snapshot its reply was written from,
-    `agent.snapshot.seen`), so a later number in the turn still names that list's
-    rows."""
+    list of emails it was opened from: the one on the screen its reply was written from
+    (`agent.snapshot.seen`), else the one in view that holds it
+    (`agent.snapshot.numbered_list`)."""
     from assistant.agent import snapshot  # it reads the apps: not at import
 
-    seen = snapshot.seen()
-    if seen is None or seen.app != mail_view.APP.name:
-        return {"app": mail_view.APP.name, "what": None, "rows": [], "open": ref}
+    behind = snapshot.seen()
+    if behind is None or behind.app != mail_view.APP.name:
+        behind = snapshot.numbered_list(mail_view.KIND)
+        if behind is None or ref not in [row for row, _ in behind.rows]:
+            return {"app": mail_view.APP.name, "what": None, "rows": [], "open": ref}
     return {
         "app": mail_view.APP.name,
-        "what": seen.what,
-        "rows": list(seen.rows),
+        "what": behind.what,
+        "rows": list(behind.rows),
         "open": ref,
     }
 

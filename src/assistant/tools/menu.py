@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from assistant import apps, clock, mail_view, volatile
+from assistant import apps, clock, knowledge_view, mail_view, volatile
 from assistant.agent import snapshot
 from assistant.app_view import Unreachable, plain, short
 from assistant.people import store as people
@@ -130,26 +130,45 @@ def _find(args: dict, waiting: dict | None) -> tuple[str, dict]:
 
 NOTHING_CALLED = (
     'Nothing opened: there is no app, tab or Space called "{said}" here. The apps: '
-    "{apps}. An item of the list on the screen opens by its number."
+    "{apps}. An item of a list opens by its kind and number, like 'email 2'."
 )
+# What an item is called before its number, by its kind: "email 2".
+_ITEMS = {
+    "email": mail_view.KIND,
+    "mail": mail_view.KIND,
+    "draft": which.DRAFT,
+    "event": which.EVENT,
+    "reminder": which.REMINDER,
+    "space": knowledge_view.SPACE,
+}
+
+
+def _item(said: str) -> tuple[int | None, str | None]:
+    """The number of an item `said` is, and the kind it names: "2", "email 2"."""
+    kind = next((_ITEMS[word] for word in said.split() if word in _ITEMS), None)
+    rest = " ".join(word for word in said.split() if word not in _ITEMS)
+    return which.numbered(rest), kind
 
 
 def _open(args: dict, waiting: dict | None) -> tuple[str, dict]:
-    """An app before a tab of the app that is open, and that before a Space."""
+    """An item by its number, of the list the model has in view
+    (`snapshot.numbered_list`); an app before a tab of the app that is open, and that
+    before a Space."""
     _there("screen")
     said = " ".join(str(args.get("what")).split())
     move = said.lower()
     if move in ("back", "close"):
         return "screen", {"action": move}
+    n, kind = _item(move)
+    if n is not None:
+        listed = snapshot.numbered_list(kind)
+        words = apps.APPS[listed.app].of(listed.what) if listed is not None else None
+        if kind == mail_view.KIND or (words and words.open_tool == mail_view.OPEN_TOOL):
+            return _there("read_email"), {"number": n, **_taken(args, words="find")}
+        of = {} if kind is None else {"kind": kind}
+        return "screen", {"action": "open", "number": n, **of}
     seen = snapshot.seen()
     app = seen.app if seen is not None else None
-    words = apps.APPS[app].of(seen.what) if app is not None else None
-    # "2", or "email 2" on a list of emails
-    n = which.numbered(move.removeprefix(words.noun).strip() if words else move)
-    if n is not None:
-        if words is not None and words.open_tool == mail_view.OPEN_TOOL:
-            return _there("read_email"), {"number": n, **_taken(args, words="find")}
-        return "screen", {"action": "open", "number": n}
     if screen.app_named(said) is not None:
         return "screen", {"action": "open", "app": said}
     if app is not None and screen.tab_named(app, said):
@@ -256,12 +275,12 @@ def _open_ref(kind: str) -> str | None:
 
 
 def _answered(said: str) -> mail_view.Answered:
-    """The email a reply answers: the one of that number on the screen, else the one
-    open there; its conversation, who sent it and its subject."""
+    """The email a reply answers: the one of that number in the list of emails in view,
+    else the one open on the screen; its conversation, who sent it and its subject."""
     _there("read_email")
-    n = which.numbered(said)
-    seen = snapshot.seen()
-    ref = None if n is None else snapshot.resolve(seen, n, mail_view.KIND)
+    n, _ = _item(said.lower())
+    listed = None if n is None else snapshot.numbered_list(mail_view.KIND)
+    ref = None if n is None else snapshot.resolve(listed, n, mail_view.KIND)
     id = ref.id if ref is not None else _open_ref(mail_view.KIND)
     if id is None:
         if n is None:
@@ -553,11 +572,11 @@ ASKS: tuple[Ask, ...] = (
     ),
     _ask(
         "open",
-        "Open something on their screen: an app, or an item of the list on the screen, which you can then read. Or go back, or close it.",
+        "Open something on their screen: an app, or an item of a list you can see, which you can then read. Or go back, or close it.",
         _open,
         what=(
             "string*",
-            "One of: calendar, reminders, mail, clock, knowledge, back, close. Or the number of an item in the list on the screen, like '2'.",
+            "One of: calendar, reminders, mail, clock, knowledge, back, close. Or an item of a list by its kind and number, like 'email 2' or 'reminder 1'.",
         ),
         words=("string", "For a long email: words to look for in it."),
     ),

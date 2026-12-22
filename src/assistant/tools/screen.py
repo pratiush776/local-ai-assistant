@@ -20,6 +20,7 @@ import logging
 from assistant import apps
 from assistant.agent import snapshot
 from assistant.app_view import (
+    KINDS,
     App,
     BadRequest,
     NotConnected,
@@ -64,7 +65,12 @@ PARAMETERS = {
         },
         "number": {
             "type": "integer",
-            "description": "For open: the item's number on the list on the screen.",
+            "description": "For open: the item's number in its list.",
+        },
+        "kind": {
+            "type": "string",
+            "enum": sorted(KINDS),
+            "description": "With number: the kind of item, which says whose list.",
         },
     },
     "required": ["action"],
@@ -295,20 +301,14 @@ def _whole(provider: Provider, ref: Ref, words: App, n: int) -> ToolResult:
     return ToolResult(told, outside_text=item.outside_text)
 
 
-def _numbered(seen: snapshot.Snapshot | None, n: int) -> ToolResult:
-    """The item at position `n` of the list on the screen (`seen`) opened, beside that
-    list, as the person's click on its row opens it. A number that names no row is a
-    `Failure` in `snapshot`'s words: no such row, or no list on the screen."""
-    if seen is None or seen.app is None:
-        raise Failure(snapshot.NOTHING_AT_ALL.format(nouns="items", n=n))
-    words = apps.APPS[seen.app].of(seen.what)
-    ref = next((ref for ref, pos in seen.rows if pos == n), None)
-    if ref is None and seen.rows:
-        count = words.count(len(seen.rows))
-        raise Failure(snapshot.NO_SUCH_ROW.format(noun=words.noun, n=n, count=count))
-    if ref is None:
-        raise Failure(snapshot.NOTHING_AT_ALL.format(nouns=words.nouns, n=n))
-    provider = apps.PROVIDERS[seen.app]
+def _numbered(n: int, kind: str | None) -> ToolResult:
+    """The item at position `n` of the list in view (`snapshot.numbered_list`, of items
+    of `kind` when it is given) opened, beside that list, as the person's click on its
+    row opens it. A number that names no row is a `Failure` (`snapshot.number`)."""
+    ref = snapshot.number(n, kind)
+    listed = snapshot.numbered_list(kind)
+    words = apps.APPS[listed.app].of(listed.what)
+    provider = apps.PROVIDERS[listed.app]
     if not provider.opens:
         return _whole(provider, ref, words, n)
     try:
@@ -318,13 +318,18 @@ def _numbered(seen: snapshot.Snapshot | None, n: int) -> ToolResult:
     except NotConnected:
         return ToolResult(NOT_CONNECTED, failed=True)
     except Unreachable as exc:
-        log.warning("item %s of %s could not be opened: %r", n, seen.app, exc)
+        log.warning("item %s of %s could not be opened: %r", n, listed.app, exc)
         return ToolResult(NOT_READ.format(title=words.title), failed=True)
     if opened is None:
         gone = GONE.format(Noun=words.noun.capitalize(), n=n)
         return ToolResult(gone, failed=True)
     said, answer = OPENED_ITEM
-    shown = {"app": seen.app, "what": seen.what, "rows": list(seen.rows), "open": ref}
+    shown = {
+        "app": listed.app,
+        "what": listed.what,
+        "rows": list(listed.rows),
+        "open": ref,
+    }
     return ToolResult(
         said.format(Noun=words.noun.capitalize(), n=n),
         data={"shown": shown, "answer": answer.format(noun=words.noun, n=n)},
@@ -332,17 +337,21 @@ def _numbered(seen: snapshot.Snapshot | None, n: int) -> ToolResult:
 
 
 def move(
-    action: object, tab: object = None, app: object = None, number: object = None
+    action: object,
+    tab: object = None,
+    app: object = None,
+    number: object = None,
+    kind: object = None,
 ) -> ToolResult:
     """`screen`: back, close or tab on the app open on the screen the reply was
     written from (`snapshot.seen`), whichever it is; open, the app `app` names, open
-    or not, or, with `number`, the item that number names on the list on the screen.
-    Nothing is changed but what is shown."""
+    or not, or, with `number`, the item that number names in the list in view (of items
+    of `kind`, when it is given). Nothing is changed but what is shown."""
     chosen = action.strip().lower() if isinstance(action, str) else None
     if chosen not in ACTIONS:
         raise Failure(f"action is one of {', '.join(ACTIONS)}.")
     if chosen == "open" and number is not None:
-        return _numbered(snapshot.seen(), _number(number))
+        return _numbered(_number(number), kind if isinstance(kind, str) else None)
     if chosen == "open" and app == "knowledge" and tab in ("memories", "spaces"):
         return show_list(app, tab, "")
     if chosen == "open":

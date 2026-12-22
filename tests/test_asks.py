@@ -297,8 +297,17 @@ def test_a_number_opens_an_email_or_an_item_a_tab_is_the_open_apps(
         "read_email",
         {"number": 2, "find": "price"},
     )
-    assert became("open", {"what": "email 1"}, inbox) == ("read_email", {"number": 1})
+    assert became("open", {"what": "Email 1"}, inbox) == ("read_email", {"number": 1})
     drafts = showing("mail", "draft", "draft-3", tab="drafts")
+    # an item says its kind, whatever is on the screen: an email's own tool looks for it
+    assert became("open", {"what": "the email 1"}, drafts) == (
+        "read_email",
+        {"number": 1},
+    )
+    assert became("open", {"what": "reminder 2"}, inbox) == (
+        "screen",
+        {"action": "open", "number": 2, "kind": "reminder"},
+    )
     assert became("open", {"what": "1"}, drafts) == (
         "screen",
         {"action": "open", "number": 1},
@@ -312,7 +321,7 @@ def test_a_number_opens_an_email_or_an_item_a_tab_is_the_open_apps(
     assert became("open", {"what": "Fitness"}) == ("open_space", {"name": "Fitness"})
     said = refused("open", {"what": "Garden"})
     assert said.startswith('Nothing opened: there is no app, tab or Space called "Gard')
-    assert "Calendar" in said and "by its number" in said
+    assert "Calendar" in said and "like 'email 2'" in said
 
 
 def test_emails_are_found_and_marked_by_what_the_person_said(demo_mail):

@@ -1,6 +1,6 @@
 """What the turn engine does with what Splash was shown (`agent.snapshot`): a number in
-a request names a row of the snapshot its reply was written from, or the model is told
-to ask; what a request carried of text written by others counts as read, across a
+a request names a row of the list the model has in view, or the model is told to ask;
+what a request carried of text written by others counts as read, across a
 pause at a question; a tool's list or item, and its changes, reach the page as
 ``show`` and ``changed`` events and come back in the chat read back.
 
@@ -11,7 +11,7 @@ server, no network.
 import pytest
 import test_snapshot
 from fake_model_server import final, reply, tool_call, untimed
-from test_snapshot import THREAD, screen, turn
+from test_snapshot import THREAD, screen, shorten, turn
 
 from assistant import apps
 from assistant.agent import engine, snapshot
@@ -102,45 +102,137 @@ def test_a_number_names_the_row_of_the_screen_its_reply_was_written_from(
     assert changed.data == {"refs": [{"kind": "reminder", "id": "r2"}]}
 
 
-def test_a_bare_number_with_no_screen_in_its_turn_is_asked_about(
+def ticks(n):
+    return final(tool_calls=[tool_call("tick", {"n": n})])
+
+
+def in_sight(*rows):
+    """The reminders of today with `rows` in sight, each its id and position."""
+    given = [{"ref": {"kind": "reminder", "id": id}, "pos": pos} for id, pos in rows]
+    return {"app": "reminders", "what": {"tab": "today"}, "rows": given}
+
+
+def test_with_nothing_open_a_number_names_the_newest_list_until_it_goes_short(
     model_server, db, shelves, ticked
 ):
     model_server.script(
         reply("Sure."),
-        final(tool_calls=[tool_call("tick", {"n": 1})]),
+        ticks(1),
+        reply("Done."),
+        ticks(2),
         reply("Which list do you mean?"),
     )
 
     turn(db, "what is on today?", screen())
-    turn(db, "tick 1")  # no screen: the older one reads as a line and names nothing
+    turn(db, "tick 1")  # it was closed: the model still reads it above
+    assert ticked == [Ref("reminder", "r1")]
 
-    assert ticked == []
+    shorten(THREAD, db)  # from here on it reads as a line, and names nothing
+    turn(db, "tick 2")
+
+    assert ticked == [Ref("reminder", "r1")]
     last = results(db)[-1]
     assert last["is_error"]
     # the list was the person's own screen: worded as the one they had open
     assert last["result"] == snapshot.NOTHING_OPENED.format(
-        nouns="reminders", n=1, count="2 reminders", label="today"
+        nouns="reminders", n=2, count="2 reminders", label="today"
     )
 
 
-def test_a_bare_number_is_asked_about_with_the_last_list_of_its_kind(
+def test_a_number_names_the_newest_list_of_its_kind_behind_another_app(
     model_server, db, shelves, ticked
 ):
+    mail = screen("mail", "mail", ("m1", "m2"), tab="all")
     model_server.script(
         reply("Sure."),
-        reply("Two emails."),
-        final(tool_calls=[tool_call("tick", {"n": 1})]),
+        ticks(1),
+        reply("Done."),
+        ticks(1),
         reply("Which list do you mean?"),
     )
 
     turn(db, "what is on today?", screen())
-    turn(db, "and my mail?", screen("mail", "mail", ("m1", "m2"), tab="all"))
-    turn(db, "tick 1")  # a reminder's number: the mail shown since is not offered
+    turn(db, "tick 1", mail)  # a reminder's number, with the mail on the screen
+    assert ticked == [Ref("reminder", "r1")]
 
-    assert ticked == []
+    shorten(THREAD, db)
+    turn(db, "tick 1", mail)  # asked about: the mail shown since is not offered
+
+    assert len(ticked) == 1
     assert results(db)[-1]["result"] == snapshot.NOTHING_OPENED.format(
         nouns="reminders", n=1, count="2 reminders", label="today"
     )
+
+
+def test_a_row_out_of_sight_is_named_by_its_number(model_server, db, shelves, ticked):
+    model_server.script(
+        reply("Sure."), ticks(1), reply("Done."), ticks(3), reply("There are two.")
+    )
+
+    turn(db, "what is on today?", in_sight(("r1", 1), ("r2", 2)))
+    turn(db, "tick 1", in_sight(("r2", 2)))  # scrolled down: 1 is out of sight
+    assert ticked == [Ref("reminder", "r1")]
+
+    turn(db, "tick 3", in_sight(("r2", 2)))
+    assert results(db)[-1]["result"] == snapshot.NO_SUCH_ROW.format(
+        noun="reminder", n=3, count="2 reminders"
+    )
+
+
+def test_a_list_that_changed_since_names_only_what_is_in_sight(
+    model_server, db, shelves, ticked
+):
+    model_server.script(
+        reply("Sure."), ticks(2), reply("There is one."), ticks(1), reply("Done.")
+    )
+
+    turn(db, "what is on today?", in_sight(("r1", 1), ("r2", 2)))
+    # r1 left it and r2 moved up: what stood at 2 before is not at 2 now
+    turn(db, "tick 2", in_sight(("r2", 1)))
+    assert ticked == []
+    assert results(db)[-1]["result"] == snapshot.NO_SUCH_ROW.format(
+        noun="reminder", n=2, count="1 reminder"
+    )
+    turn(db, "tick 1", in_sight(("r2", 1)))
+    assert ticked == [Ref("reminder", "r2")]
+
+
+def test_a_number_names_the_newer_of_two_lists_of_a_kind(
+    model_server, db, shelves, ticked
+):
+    model_server.script(reply("Sure."), reply("Here."), ticks(1), reply("Done."))
+    turn(db, "what is on today?", screen(ids=("r1", "r2")))
+    turn(db, "and this week?", screen(ids=("r2", "r1"), tab="week"))
+    turn(db, "tick 1")
+    assert ticked == [Ref("reminder", "r2")]
+
+
+def test_a_number_past_the_end_of_a_list_is_not_looked_for_in_an_older_one(
+    model_server, db, shelves, ticked
+):
+    model_server.script(reply("Two."), reply("One."), ticks(2), reply("There is one."))
+    turn(db, "what is on today?", screen(ids=("r1", "r2")))
+    turn(db, "and this week?", screen(ids=("r1",), tab="week"))
+    turn(db, "tick 2")
+    assert ticked == []
+    assert results(db)[-1]["result"] == snapshot.NO_SUCH_ROW.format(
+        noun="reminder", n=2, count="1 reminder"
+    )
+
+
+def test_a_number_is_of_the_list_its_reply_was_written_from_not_one_shown_since(
+    model_server, db, shelves, ticked
+):
+    opens = tool_call("screen", {"action": "open", "app": "reminders"})
+    model_server.script(
+        reply("Two."),
+        final(tool_calls=[opens, tool_call("tick", {"n": 2})]),
+        reply("There you go."),
+    )
+    turn(db, "what is on today?", screen(ids=("r2", "r1")))
+    # one reply opens the list, where r2 is the second, and names the second it had read
+    turn(db, "tick 2, and show me the list")
+    assert ticked == [Ref("reminder", "r1")]
 
 
 def test_a_surface_with_no_screen_reads_the_chats_last_list_and_its_numbers_name_it(

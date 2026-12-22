@@ -1,6 +1,6 @@
 """The reminder and calendar tools on the page's seam: a list a chat turn finds is shown
-to the person (``data["shown"]``), a number names a row of the list the reply was
-written from (`snapshot.number`) and its question binds that item (``refs``), so the
+to the person (``data["shown"]``), a number names a row of the list in view
+(`snapshot.number`) and its question binds that item (``refs``), so the
 yes changes exactly it however the list changed since; every change names what it
 changed (``data["changed"]``); and an event's id is never given to a second event.
 
@@ -14,6 +14,7 @@ import threading
 
 import pytest
 from fake_model_server import final, reply, tool_call
+from test_snapshot import shorten
 
 from assistant import calendar_view, reminders_view
 from assistant.agent import engine, snapshot
@@ -163,7 +164,7 @@ def test_every_event_change_names_the_event_it_changed(conn):
     assert in_a_turn("delete_event", event_id=1).data["changed"] == [ref]
 
 
-def test_a_listed_turn_shows_its_rows_and_a_later_bare_number_is_asked_about(
+def test_a_listed_turn_shows_its_rows_and_a_later_number_names_one_until_it_is_short(
     conn, db, model_server
 ):
     bank = remind(conn, "Call the bank", "2024-05-15", "09:00")
@@ -173,6 +174,8 @@ def test_a_listed_turn_shows_its_rows_and_a_later_bare_number_is_asked_about(
         reply(
             "The bank comes first."
         ),  # after the list: asks for no tool, dropped unseen
+        final(tool_calls=[tool_call("delete_reminder", {"number": 2})]),
+        reply("It stays."),
         final(tool_calls=[tool_call("delete_reminder", {"number": 2})]),
         reply("Which list do you mean?"),
     )
@@ -206,13 +209,23 @@ def test_a_listed_turn_shows_its_rows_and_a_later_bare_number_is_asked_about(
     ]
     assert listed[-1].text == "The bank comes first."
 
-    # the next message says nothing is open on the page: its number names nothing,
-    # and the model is told to ask, naming the list shown last
-    later = list(
-        engine.run_turn(
-            THREAD, "delete the second", surface="web", screen=None, db_path=db
+    # the next message says nothing is open on the page: the list was closed, and the
+    # model still reads it
+    def delete_the_second():
+        return list(
+            engine.run_turn(
+                THREAD, "delete the second", surface="web", screen=None, db_path=db
+            )
         )
-    )
+
+    [*_, card] = delete_the_second()
+    assert card.kind == "approval_request"
+    assert card.data["decision"]["refs"] == [{"kind": "reminder", "id": receipt}]
+    list(engine.resolve_approval(THREAD, card.data["request_id"], False, db_path=db))
+
+    # once it reads as a line, the model is told to ask, naming the list shown last
+    shorten(THREAD, db)
+    later = delete_the_second()
 
     [result] = [e.data for e in later if e.kind == "tool_result"]
     assert result["ok"] is False

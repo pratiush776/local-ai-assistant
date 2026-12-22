@@ -986,9 +986,9 @@ def run_turn(
     is on the person's screen (`snapshot.from_screen`): kept with the turn right after
     the message, and read by the model beside it; a number in a
     reply names its rows. None is a page with nothing open: nothing is kept, and a
-    bare number makes Splash ask. Left out (`snapshot.NO_SCREEN`), the message is from
-    a surface with no screen at all, and the chat's newest snapshot is kept as its
-    screen (`snapshot.as_screen`).
+    number names a row of the newest list still in view (`snapshot.numbered_list`). Left
+    out (`snapshot.NO_SCREEN`), the message is from a surface with no screen at all, and
+    the chat's newest snapshot is kept as its screen (`snapshot.as_screen`).
 
     The events are the kinds surfaces already know: ``delta`` (the answer as it
     arrives; the sentence of `ENDINGS` a turn ends with when it did not end normally
@@ -2443,10 +2443,10 @@ def _resolve(
     or when a guard refuses it (`security.check_call`). Its result says why, which the
     model reads and tells or asks the person.
 
-    A number in a request names a row of the snapshot its reply was written from
-    (`snapshot.number`, under `snapshot.request` while it is checked, asked about and
-    run): one that waited behind a question names the item the model saw, never the
-    row that took its number since; with none, the model is told to ask.
+    A number in a request names a row of the list the model had in view when it wrote
+    the reply (`snapshot.number`, under `snapshot.request` while it is checked, asked
+    about and run): one that waited behind a question names the item the model saw,
+    never the row that took its number since; with none, the model is told to ask.
 
     A request asks for approval when its tool asks (`registry.asks`), when its tool
     is sensitive and the turn has read text written by others

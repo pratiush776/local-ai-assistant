@@ -400,7 +400,7 @@ def reply_link(to: str, subject: str, given: str | None) -> str | None:
 
     if given:
         if _LIST_NUMBER.fullmatch(given.strip()):
-            ref = snapshot.resolve(snapshot.seen(), int(given), KIND)
+            ref = snapshot.resolve(snapshot.numbered_list(KIND), int(given), KIND)
             given = None if ref is None else ref.id
         if given is not None:
             summary = mail_copy.summaries(door, [given]).get(given)

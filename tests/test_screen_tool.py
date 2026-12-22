@@ -132,7 +132,7 @@ def test_back_with_nothing_open_says_so_and_the_model_answers(
 # ---------- close ----------
 
 
-def test_close_closes_the_island_and_a_number_after_it_asks(
+def test_close_closes_the_island_and_a_number_still_names_the_list_in_view(
     model_server,
     db,
     shelves,
@@ -142,7 +142,7 @@ def test_close_closes_the_island_and_a_number_after_it_asks(
         asked("close"),
         reply("Out of your way."),
         final(tool_calls=[tool_call("tick", {"n": 1})]),
-        reply("Which list do you mean?"),
+        reply("There you go."),
     )
 
     events = turn(db, "close it", screen())
@@ -156,19 +156,16 @@ def test_close_closes_the_island_and_a_number_after_it_asks(
     [read_back] = engine.turns(THREAD, db_path=db)
     assert [p["type"] for p in read_back["parts"]] == ["text"]
 
-    # a surface with no screen: after the close nothing is on it, so a number asks
+    # a surface with no screen: after the close nothing is on it
     later = list(engine.run_turn(THREAD, "tick 1", surface="cli", db_path=db))
 
-    assert ticked == []
+    assert ticked == [Ref("reminder", "r1")]
     # no screen is kept with it: the close is still the chat's newest snapshot
     assert snapshot.last(THREAD, db_path=db).app is None
     assert snapshot.last(THREAD, db_path=db).source == "tool"
-    assert results(db)[-1]["result"] == snapshot.NOTHING_OPENED.format(
-        nouns="reminders", n=1, count="2 reminders", label="today"
-    )
     newest = untimed(model_server.chats[2].json["messages"])
     assert [m for m in newest if m["role"] == "user"][-1]["content"] == "tick 1"
-    assert said(later) == "Which list do you mean?"
+    assert said(later) == "There you go."
 
 
 # ---------- tab ----------

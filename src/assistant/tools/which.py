@@ -2,7 +2,7 @@
 it by; and the address a name stands for.
 
 The model says "lunch with Maya", "the 5 PM reminder" or "2". A number is a row of the
-list on the screen, or an id a result of the chat showed as '#12' (`numbered`). Words are
+list in view (`_row`), or an id a result of the chat showed as '#12'. Words are
 compared without case, punctuation, small words and the word for the kind of thing;
 a day or a time in them narrows by when it is. What still lies ahead is looked through
 (`ahead`), the most words found wins, and at the same count an exact title wins over a
@@ -23,6 +23,7 @@ from datetime import date as Day
 
 from assistant import clock
 from assistant.agent import security, snapshot
+from assistant.app_view import Ref
 from assistant.tools import store, when
 from assistant.tools.tool import Failure
 
@@ -414,6 +415,11 @@ def numbered(said: object, kind: str | None = None) -> int | None:
     return int(found[1]) if set(re.findall(r"[a-z]+", text)) <= named else None
 
 
+def _row(n: int, kind: str) -> Ref | None:
+    """The thing at row `n` of the list of `kind` in view, or None."""
+    return snapshot.resolve(snapshot.numbered_list(kind), n, kind)
+
+
 def _shown_id(n: int, kind: str) -> bool:
     """Whether a result of the chat showed the id `n` of a thing of `kind`."""
     mark = re.compile(rf"#{n}\b")
@@ -455,14 +461,14 @@ class Corrects:
         """The request as recorded: the waiting adding request corrected, or, for a
         change of something stored, one whose number can not be read and one with an
         argument the tool does not take, itself, for `check` to take or refuse. A
-        number names a thing when it is a row of that kind of the list its reply was
-        written from (`snapshot.seen`); it wins over an id."""
+        number names a thing when it is a row of the list of that kind in view
+        (`snapshot.numbered_list`); it wins over an id."""
         takes = {*self.fields, *self.other, self.id, *(("number",) * self.numbers)}
         if waiting is None or not self.waits(waiting) or not set(args) <= takes:
             return self.name, args
         if args.get("number") is not None:
             n = numbered(args["number"])
-            if n is None or snapshot.resolve(snapshot.seen(), n, self.kind) is not None:
+            if n is None or _row(n, self.kind) is not None:
                 return self.name, args
         elif args.get(self.id) is not None and self._stored(args[self.id]):
             return self.name, args
@@ -525,7 +531,7 @@ def named(said: object, kind: str, waiting: dict | None) -> dict:
         raise Failure(f"Nothing changed: say which {kind}, by words of it.")
     n = numbered(said, kind)
     if n is not None:
-        if snapshot.resolve(snapshot.seen(), n, kind) is None and _shown_id(n, kind):
+        if _row(n, kind) is None and _shown_id(n, kind):
             return {change.id: n}
         if change.numbers:
             return {"number": n}  # its own check refuses one that names nothing

@@ -232,13 +232,13 @@ def test_screen_open_by_a_number_that_names_nothing_says_so():
     first, second = seed({}, {})
     rows = ((Ref("draft", f"draft-{second}"), 1), (Ref("draft", f"draft-{first}"), 2))
     seen = snapshot.Snapshot("s_1", "screen", None, "mail", DRAFTS, rows, None)
-    with pytest.raises(Failure) as refused:
-        screen_tool._numbered(seen, 3)
+    with snapshot.settling(seen), pytest.raises(Failure) as refused:
+        screen_tool._numbered(3, None)
     assert str(refused.value) == (
         "There is no draft 3 on the list the user was looking at. It has 2 drafts."
     )
     with pytest.raises(Failure) as nothing:
-        screen_tool._numbered(None, 1)
+        screen_tool._numbered(1, None)
     assert str(nothing.value) == (
         "There is no list of items on the screen, so 1 names nothing. Ask the user "
         "which one they mean."
@@ -249,7 +249,8 @@ def test_screen_open_by_a_number_that_names_nothing_says_so():
         assert str(wrong.value) == screen_tool.NOT_A_NUMBER
 
     mail_view.PROVIDER.act(f"draft-{first}", "delete")
-    gone = screen_tool._numbered(seen, 2)
+    with snapshot.settling(seen):
+        gone = screen_tool._numbered(2, "draft")
     assert gone.failed
     assert str(gone) == "Draft 2 is no longer there: it could not be opened."
 
@@ -318,7 +319,8 @@ def test_screen_opens_knowledge_its_tabs_and_an_item(db, knowledge):
     position = next(
         pos for ref, pos in on_all.rows if ref == Ref("memory", f"memory-{mid}")
     )
-    item = screen_tool._numbered(on_all, position)
+    with snapshot.settling(on_all):
+        item = screen_tool._numbered(position, None)
     assert str(item) == f"Item {position} is open on the screen."
     assert item.data["answer"] == f"Opened item {position}."
     assert item.data["shown"]["open"] == Ref("memory", f"memory-{mid}")
@@ -360,12 +362,14 @@ def test_an_item_of_an_app_that_opens_none_is_read_whole_and_the_screen_stays(
     today = What("today", None, "today")
     seen = snapshot.Snapshot("s_1", "screen", None, "reminders", today, rows, None)
 
-    told = screen_tool._numbered(seen, 2)
+    with snapshot.settling(seen):
+        told = screen_tool._numbered(2, None)
 
     assert not told.failed
     assert str(told) == "Reminder 2:\nPay rent\n   note: flat 4"
     assert told.data is None
-    gone = screen_tool._numbered(seen, 1)
+    with snapshot.settling(seen):
+        gone = screen_tool._numbered(1, None)
     assert gone.failed and gone.data is None
     assert str(gone) == screen_tool.GONE.format(Noun="Reminder", n=1)
 
