@@ -1560,17 +1560,20 @@ CLOSE = tool_call("screen", {"action": "close"})
 
 
 @pytest.mark.parametrize("step", [LIST_TODAY, CLOSE], ids=["list", "screen"])
-def test_a_reply_after_a_step_that_only_asks_for_it_again_ends_on_the_repeat(
+def test_a_reply_after_a_step_that_only_asks_for_it_again_and_again_ends_on_the_repeat(
     model_server, db, moves, shelves, step
 ):
     moves.results["list_reminders"] = TODAYS
     again = piece("Let me look again.") + final(tool_calls=[step])
-    model_server.script(final(tool_calls=[step]), again, reply("never asked for"))
+    model_server.script(
+        final(tool_calls=[step]), again, again, reply("never asked for")
+    )
 
     events = turn(db, "show me that")
 
     assert [args for _, args in moves.calls] == [step["function"]["arguments"]]  # once
-    assert len(model_server.chats) == 2
+    assert len(model_server.chats) == 3
+    assert results(db)[-2]["result"] == engine.ANSWERED
     assert results(db)[-1]["result"] == engine.NOT_RUN_REPEAT
     assert done(events).data["stopped"] == "repeat"
     assert said(events).startswith("Let me look again.")
@@ -1584,21 +1587,20 @@ def test_a_reply_after_a_step_that_asks_for_it_again_and_more_goes_on(
     other = tool_call("calculate", {"expression": "6*7"})
     asked = [CLOSE, other] if repeated_first else [other, CLOSE]
     looking = piece("Looking that up.") + final(tool_calls=asked)
-    model_server.script(CLOSE_MAIL, looking, reply("never asked for"))
+    model_server.script(CLOSE_MAIL, looking, reply("It is 42."))
 
     events = turn(db, "close the mail app and calculate six times seven")
 
-    # one of its requests would run: the reply is shown and recorded, and the repeat
-    # guard ends the turn at the repeated one, the requests after it not run
+    # one of its requests would run: the reply is shown and recorded, that one runs, the
+    # repeated one is pointed at the result it has, and the turn goes on to its answer
     assert said(events).startswith("Looking that up.")
     assert recorded_replies(db)[:2] == ["", "Looking that up."]
-    assert done(events).data["stopped"] == "repeat"
-    assert said(events).endswith(engine.ENDINGS["repeat"])
-    ran_after = [] if repeated_first else ["calculate"]
-    assert [name for name, _ in moves.calls] == ["screen", *ran_after]
-    assert results(db)[-1]["result"] == engine.NOT_RUN_REPEAT
+    assert "stopped" not in done(events).data
+    assert said(events).endswith("It is 42.")
+    assert [name for name, _ in moves.calls] == ["screen", "calculate"]
+    assert engine.ANSWERED in [r["result"] for r in results(db)]
     assert "Closed Mail." not in said(events)
-    assert len(model_server.chats) == 2
+    assert len(model_server.chats) == 3
 
 
 # ---------- 5. a new message while an approval is pending ----------
@@ -2235,9 +2237,26 @@ def test_the_taint_floor_refuses_through_check_call_too(
     assert [name for name, _ in ran.calls] == ["find_emails"]
 
 
-def test_the_identical_call_again_ends_the_turn(model_server, db, ran):
+def test_the_identical_call_again_is_pointed_at_the_result_it_has(
+    model_server, db, ran
+):
     same = tool_call("calculate", {"expression": "2+2"})
-    model_server.script(final(tool_calls=[same]), final(tool_calls=[same]))
+    model_server.script(
+        final(tool_calls=[same]), final(tool_calls=[same]), reply("It is 4.")
+    )
+
+    events = turn(db, "what is 2+2?")
+
+    assert "stopped" not in done(events).data
+    assert done(events).text == "It is 4."
+    assert [name for name, _ in ran.calls] == ["calculate"]  # run once
+    assert [r["result"] for r in results(db)] == ["calculate ok", engine.ANSWERED]
+    assert tool_messages(model_server.chats[2])[-1]["content"] == engine.ANSWERED
+
+
+def test_a_call_repeated_once_more_ends_the_turn(model_server, db, ran):
+    same = tool_call("calculate", {"expression": "2+2"})
+    model_server.script(*[final(tool_calls=[same])] * 3)
 
     events = turn(db, "what is 2+2?")
 
@@ -2250,16 +2269,34 @@ def test_the_identical_call_again_ends_the_turn(model_server, db, ran):
     assert record.unanswered_requests(THREAD, db_path=db) == []
 
 
-def test_the_same_call_twice_in_one_reply_stops_at_the_second(model_server, db, ran):
+def test_the_same_call_twice_in_one_reply_runs_once(model_server, db, ran):
     same = tool_call("calculate", {"expression": "2+2"})
     other = tool_call("calculate", {"expression": "3+3"})
-    model_server.script(final(tool_calls=[same, same, other]))
+    model_server.script(final(tool_calls=[same, same, other]), reply("4 and 6."))
+
+    events = turn(db, "what is 2+2, and 3+3?")
+
+    assert "stopped" not in done(events).data
+    assert [r["result"] for r in results(db)] == [
+        "calculate ok",
+        engine.ANSWERED,
+        "calculate ok",
+    ]
+
+
+def test_the_same_call_three_times_in_one_reply_stops_at_the_third(
+    model_server, db, ran
+):
+    same = tool_call("calculate", {"expression": "2+2"})
+    other = tool_call("calculate", {"expression": "3+3"})
+    model_server.script(final(tool_calls=[same, same, same, other]))
 
     events = turn(db, "what is 2+2?")
 
     assert done(events).data["stopped"] == "repeat"
     assert [r["result"] for r in results(db)] == [
         "calculate ok",
+        engine.ANSWERED,
         engine.NOT_RUN_REPEAT,
         engine.NOT_RUN_REPEAT,
     ]
@@ -3425,7 +3462,7 @@ def test_e2_text_tool_text_tool_answer(model_server, db, ran):
 
 # How each sentence of ENDINGS is reached, after the reply (if any) that showed text.
 ENDING_SCRIPTS = {
-    "repeat": lambda: [final(tool_calls=[ADD])],
+    "repeat": lambda: [final(tool_calls=[ADD])] * 2,
     "time": lambda: [Stalled()],
     "cut_off": lambda: [reply("Four, and then", done_reason="length")],
     "empty": lambda: [reply(""), reply("")],

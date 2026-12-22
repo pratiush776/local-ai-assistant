@@ -147,6 +147,7 @@ DECLINED_CHANGE = {
     "delete_draft": "I didn't delete that draft.",
 }
 NOT_RUN_OUT_OF_STEPS = "Not run: this turn is out of steps."
+ANSWERED = "Not run again: you have its answer above. Tell them now, in words."
 NOT_RUN_REPEAT = "Not run: the turn stopped because a request was repeated."
 NOT_RUN_CANCELLED = "Not run: the user stopped the turn."
 NOT_RUN_TIME = "Not run: the turn ran out of time."
@@ -2459,8 +2460,8 @@ def _shown_after_yes(
 ) -> bool:
     """Whether a reply held back after a yes (`_Turn.held`), not cut by the user or
     the deadline, is shown: one that asks for a request the repeat guard would let run
-    (`_repeated`; one that asks for nothing but steps already made would only end the
-    turn on the guard), or, in words alone, one the model ended itself that says more
+    (`_repeated`; one that asks for nothing but steps already made brings nothing
+    new), or, in words alone, one the model ended itself that says more
     than a short sentence or asks a question (`_says_more`), or says anything after a
     web look-up the person said yes to (`_after_web_yes`): its answer is the point,
     however short. Any other would only say again what the receipt says."""
@@ -2522,9 +2523,16 @@ def _request_of(made: dict, *, waiting: dict | None) -> dict:
 
 
 def _repeated(turn: _Turn, request: dict) -> bool:
-    """The repeat guard (`_resolve`): the exact same call already has a result this
-    turn, so the turn is stuck, not progressing."""
+    """Whether the exact same call already has a result this turn (`_resolve`)."""
     return _signature(request) in turn.answered()
+
+
+def _pointed_back(turn: _Turn) -> bool:
+    """Whether a request this turn repeated was already answered by pointing at the
+    result it has (`ANSWERED`): the next repeat ends the turn."""
+    return any(
+        e.kind == "tool" and e.payload["result"] == ANSWERED for e in turn.own_entries()
+    )
 
 
 def _finish_step(turn: _Turn, outcome: str) -> Generator[Event, None, bool]:
@@ -2545,6 +2553,9 @@ def _resolve(
     record until it is decided), "clarify" (the person has to say which memory or which
     picture: `_Turn.clarification`), or why the turn must stop ("repeat", "cancelled",
     "time"; the rest are answered "not run" first).
+
+    The exact same request twice in a turn is not run again: the model is pointed at the
+    answer it has (`ANSWERED`), and a repeat after that stops the turn.
 
     A request is refused, before anybody is asked to approve it, when it means no
     operation (its ``refused``, `registry.settle`), when the turn does not
@@ -2575,8 +2586,11 @@ def _resolve(
             return stop
         # Checked first, so a refused call can not loop either.
         if _repeated(turn, request):
-            yield from _not_run(turn, requests[index:], NOT_RUN_REPEAT)
-            return "repeat"
+            if _pointed_back(turn):
+                yield from _not_run(turn, requests[index:], NOT_RUN_REPEAT)
+                return "repeat"
+            yield from _result(turn, request, ANSWERED, is_error=True)
+            continue
         # It means no operation the app could tell (`registry.settle`): the reason is
         # its result. One that quotes others' text is read as a tool's result with it is.
         if "refused" in request:

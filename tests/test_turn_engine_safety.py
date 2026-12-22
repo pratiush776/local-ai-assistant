@@ -625,11 +625,11 @@ def test_a_request_that_did_not_run_says_not_ok(model_server, db, ran):
 
 def test_a_request_the_turn_stopped_says_not_ok(model_server, db, ran):
     """The repeat guard stops the turn: the repeated request is not run."""
-    model_server.script(final(tool_calls=[READ]), final(tool_calls=[READ]))
+    model_server.script(*[final(tool_calls=[READ])] * 3)
 
     events = turn(db, "my notes?")
 
-    first, repeated = [e.data for e in events if e.kind == "tool_result"]
+    first, _, repeated = [e.data for e in events if e.kind == "tool_result"]
     assert (first["ok"], first["untrusted"]) == (True, True)
     assert repeated["result"] == engine.NOT_RUN_REPEAT
     assert (repeated["ok"], repeated["ms"], repeated["untrusted"]) == (
@@ -923,7 +923,7 @@ def test_the_part_after_a_decision_honours_the_turns_step_limit(model_server, db
 def test_the_part_after_a_decision_keeps_the_repeat_guard(model_server, db, ran):
     # The approved change fails, so the part after the yes asks the model again.
     ran.results["add_reminder"] = ToolResult("The store is locked.", failed=True)
-    model_server.script(final(tool_calls=[REMINDER]), final(tool_calls=[REMINDER]))
+    model_server.script(*[final(tool_calls=[REMINDER])] * 3)
     paused = turn(db, "remind me")
 
     resumed = approve(db, paused)

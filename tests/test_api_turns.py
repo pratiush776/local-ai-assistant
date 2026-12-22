@@ -23,7 +23,7 @@ ADD = tool_call("calculate", {"expression": "2+2"})
 
 # How each sentence of ENDINGS is reached, after a first step that asked for a tool.
 ENDING_SCRIPTS = {
-    "repeat": lambda: [final(tool_calls=[ADD])],
+    "repeat": lambda: [final(tool_calls=[ADD])] * 2,
     "time": lambda: [Stalled()],
     "cut_off": lambda: [reply("Four, and then", done_reason="length")],
     "empty": lambda: [reply(""), reply("")],

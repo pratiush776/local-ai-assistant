@@ -266,15 +266,15 @@ def test_a_repeated_request_stops_the_turn_and_its_not_run_result_is_not_ok(
     model_server, db, ran
 ):
     same = tool_call("calculate", {"expression": "2+2"})
-    model_server.script(final(tool_calls=[same]), final(tool_calls=[same]))
+    model_server.script(*[final(tool_calls=[same])] * 3)
 
     result = driver_for(db).send(THREAD, "what is 2+2?", "deny")
 
     assert result.stop_state == "repeat"
     assert result.answer == engine.ENDINGS["repeat"]
     outcomes = [e.data for e in result.events if e.kind == "tool_result"]
-    assert [o["ok"] for o in outcomes] == [True, False]
-    assert outcomes[1]["preview"] == engine.NOT_RUN_REPEAT
+    assert [o["ok"] for o in outcomes] == [True, False, False]
+    assert outcomes[2]["preview"] == engine.NOT_RUN_REPEAT
 
 
 def test_two_empty_replies_stop_the_turn_as_empty(model_server, db, ran):
