@@ -84,8 +84,6 @@ HEARTBEAT_SECONDS = 10.0  # the longest silence on a stream before a comment lin
 SHUTDOWN_SECONDS = 10.0  # how long shutdown waits for each stopped turn's record
 OPEN_SECONDS = 1.5  # the age an open message reaches before anything is done for it
 FOLLOW_SECONDS = 4.0  # how long after an open run's `done` the work after it waits
-
-
 TAKEN_BACK = {"stopped": "taken_back"}  # the ``done`` of a turn taken back
 
 

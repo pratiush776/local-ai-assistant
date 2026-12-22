@@ -120,7 +120,6 @@ def _transcribe(path: str) -> str:
 class Word:
     text: str
     start: float
-    confidence: float
 
 
 def _generate(model, pcm: bytes):
@@ -136,7 +135,7 @@ def _generate(model, pcm: bytes):
 
 
 def decode(pcm: bytes, offset: float = 0) -> list[Word]:
-    """Return whole words, with punctuation attached and their least certain syllable."""
+    """Return whole words, with punctuation attached."""
     model = _loaded()
     if len(pcm) < vad.FRAME * 2:
         return []
@@ -145,15 +144,10 @@ def decode(pcm: bytes, offset: float = 0) -> list[Word]:
     for token in result.tokens:
         if not token.text:
             continue
-        # Punctuation is often speculative, especially on partial input.
-        confidence = token.confidence if any(c.isalnum() for c in token.text) else 1.0
         if not words or token.text[0].isspace():
-            words.append(Word(token.text, offset + token.start, confidence))
+            words.append(Word(token.text, offset + token.start))
         else:
-            last = words[-1]
-            words[-1] = Word(
-                last.text + token.text, last.start, min(last.confidence, confidence)
-            )
+            words[-1] = Word(words[-1].text + token.text, words[-1].start)
     return words
 
 

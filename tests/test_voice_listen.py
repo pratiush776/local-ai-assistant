@@ -26,7 +26,7 @@ def audio(monkeypatch):
 
     def words(data, offset):
         calls.append((data, offset))
-        return [stt.Word("Cancel.", offset, 1.0)]
+        return [stt.Word("Cancel.", offset)]
 
     monkeypatch.setattr(stt, "decode", words)
     return calls
@@ -83,7 +83,7 @@ def test_the_pause_that_ends_a_turn_follows_the_patience_and_the_words(
 ):
     def decode(data, offset):
         audio.append((data, offset))
-        return [stt.Word(text, offset, 1)]
+        return [stt.Word(text, offset)]
 
     monkeypatch.setattr(stt, "decode", decode)
     mic = listener.Listener("handsfree")
@@ -107,7 +107,7 @@ def test_resumed_speech_replaces_the_early_decode(audio, monkeypatch):
 
     def decode(data, offset):
         audio.append((data, offset))
-        return [stt.Word(next(phrases), offset, 1)]
+        return [stt.Word(next(phrases), offset)]
 
     monkeypatch.setattr(stt, "decode", decode)
     mic = listener.Listener("handsfree")
@@ -125,7 +125,7 @@ def test_resumed_speech_replaces_the_early_decode(audio, monkeypatch):
 
 def test_completed_statement_supersedes_an_unfinished_preview(audio, monkeypatch):
     phrases = iter(["Remind me to", "Remind me to stretch."])
-    monkeypatch.setattr(stt, "decode", lambda *_: [stt.Word(next(phrases), 0, 1)])
+    monkeypatch.setattr(stt, "decode", lambda *_: [stt.Word(next(phrases), 0)])
     mic = listener.Listener("handsfree")
     mic.feed(SPEECH * 10)
     runtime.run(lambda: None)
@@ -140,7 +140,7 @@ def test_completed_statement_supersedes_an_unfinished_preview(audio, monkeypatch
 
 def test_unfinished_preview_holds_a_slow_final_without_resubmission(audio, monkeypatch):
     mic = listener.Listener("handsfree")
-    monkeypatch.setattr(stt, "decode", lambda *_: [stt.Word("Remind me to", 0, 1)])
+    monkeypatch.setattr(stt, "decode", lambda *_: [stt.Word("Remind me to", 0)])
     mic.feed(SPEECH * 10)
     runtime.run(lambda: None)
     jobs = []
@@ -156,7 +156,7 @@ def test_unfinished_preview_holds_a_slow_final_without_resubmission(audio, monke
     assert len(jobs) == 1
     assert mic.feed(QUIET, patience="open")["pending"]
     assert len(jobs) == 1
-    jobs[0].set_result([stt.Word("Remind me to stretch.", 0, 1)])
+    jobs[0].set_result([stt.Word("Remind me to stretch.", 0)])
     final = mic.feed(b"")["final"]
     assert final["text"] == "Remind me to stretch." and final["endpoint_ms"] == 1248
 
@@ -173,7 +173,7 @@ def test_cancel_discards_queued_and_running_early_decode(audio, monkeypatch, run
     mic.cancel()
     assert mic.candidate is None and not mic.pcm
     if running:
-        job.set_result([stt.Word("Where am I?", 0, 1)])
+        job.set_result([stt.Word("Where am I?", 0)])
     else:
         assert job.cancelled()
     event = mic.feed(b"")
@@ -195,7 +195,7 @@ def test_hold_carries_a_pause_and_flushes_tail_once(audio):
 
 
 def test_hesitation_extends_the_pause_without_issuing_an_action(audio, monkeypatch):
-    monkeypatch.setattr(stt, "decode", lambda *_: [stt.Word("Actually,", 0, 1)])
+    monkeypatch.setattr(stt, "decode", lambda *_: [stt.Word("Actually,", 0)])
     mic = listener.Listener("handsfree")
     mic.feed(SPEECH * 10)
     runtime.run(lambda: None)
@@ -211,7 +211,7 @@ def seconds(data, offset):
         assert data.startswith(bytes(9600))
         data, offset = data[9600:], offset + 0.3
     return [
-        stt.Word(f" {round(offset) + i}", offset + i, 1.0)
+        stt.Word(f" {round(offset) + i}", offset + i)
         for i in range(len(data) // 32_000)
     ]
 
@@ -314,7 +314,7 @@ def test_next_utterance_starts_during_pending_final(audio, monkeypatch):
     def decode(*args):
         blocked.set()
         assert release.wait(3)
-        return [stt.Word("First", 0, 1)]
+        return [stt.Word("First", 0)]
 
     monkeypatch.setattr(stt, "decode", decode)
     mic = listener.Listener("handsfree")
@@ -352,7 +352,7 @@ def test_ninety_seconds_of_continuous_speech_is_one_bounded_turn(audio, monkeypa
             data = data[9600:]
             offset += 0.3
         return [
-            stt.Word(" " + str((int(offset) + i) % 3), offset + i, 1.0)
+            stt.Word(" " + str((int(offset) + i) % 3), offset + i)
             for i in range(len(data) // 32_000)
         ]
 
@@ -496,7 +496,7 @@ def test_the_page_tells_the_patience_and_the_reopening(api):
 
 
 def test_earlier_words_are_retained_when_decoder_skips_an_overlap():
-    left = [stt.Word("Don't", 10.5, 1), stt.Word(" send", 11.5, 1)]
-    right = [stt.Word("the", 13.0, 1), stt.Word(" email.", 13.4, 1)]
+    left = [stt.Word("Don't", 10.5), stt.Word(" send", 11.5)]
+    right = [stt.Word("the", 13.0), stt.Word(" email.", 13.4)]
     merged = recognition._join(left, right, 10.5)
     assert recognition.text_of(merged) == "Don't send the email."

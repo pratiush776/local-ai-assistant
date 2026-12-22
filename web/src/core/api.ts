@@ -285,7 +285,6 @@ export type SendResult =
  * status codes (204, 404, 409) are part of the conversation, not errors.
  */
 export function createApi(base: string, session?: PrivateSession) {
-  // Only the active composer supplies names. Discard them when it leaves.
   const fetch = (url: string, init?: RequestInit) =>
     session ? session.request(url, init) : globalThis.fetch(url, init)
   const url = (path: string) => base + path

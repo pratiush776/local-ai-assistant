@@ -230,9 +230,9 @@ def log_call(record: dict) -> None:
 
 def erase_calls(turn_ids: Collection[str], since: date | None = None) -> None:
     """Take the records of the calls made for the turns `turn_ids` out of every daily
-    file of the log (with `since`, the day they began, of the files from then on), as their chat is deleted or their message taken back. A record of
-    no turn stays: it carries nothing of a chat. Raises OSError when a file can not be
-    rewritten."""
+    file of the log (with `since`, the day they began, of the files from then on), as
+    their chat is deleted or their message taken back. A record of no turn stays: it
+    carries nothing of a chat. Raises OSError when a file can not be rewritten."""
     with _log_lock:
         for path in sorted(CALL_LOG_DIR.glob("????-??-??.jsonl")):
             if since is None or path.stem >= since.isoformat():

@@ -60,7 +60,7 @@ def _join(left: list[stt.Word], right: list[stt.Word], seam: float) -> list[stt.
         after = [w for w in right if w.start >= seam]
     if before and after and not after[0].text.startswith(" "):
         first = after[0]
-        after[0] = stt.Word(" " + first.text, first.start, first.confidence)
+        after[0] = stt.Word(" " + first.text, first.start)
     return before + after
 
 
