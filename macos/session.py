@@ -11,9 +11,12 @@ import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "experiments"))
+sys.path[:0] = [str(ROOT / "experiments"), str(ROOT / "src")]
 import splash_demo as demo
-from local_model import models, say
+
+
+def say(message):
+    print(message, flush=True)
 
 
 def parent_watch():
@@ -47,12 +50,12 @@ def owns_port(server, port):
 def main():
     os.umask(0o077)
     threading.Thread(target=parent_watch, daemon=True).start()
-    with models(), tempfile.TemporaryDirectory(prefix="splash-maya-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="splash-maya-") as tmp:
         with socket.socket() as probe:
             probe.bind((demo.HOST, 0))
             port = probe.getsockname()[1]
         try:
-            demo.preflight(demo.DEFAULT_MODEL, port)
+            demo.preflight(port)
         except SystemExit:
             say("model-error")
             return 1
@@ -68,8 +71,6 @@ def main():
             "maya",
             "--local-project",
             "--product",
-            "--model",
-            demo.DEFAULT_MODEL,
             "--port",
             str(port),
         ]
@@ -88,10 +89,7 @@ if __name__ == "__main__":
         result = main()
     except KeyboardInterrupt:
         result = 0
-    except SystemExit as exc:
-        say("ollama-error" if exc.code == "ollama" else "server-error")
-        result = 1
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (SystemExit, OSError, ValueError, subprocess.SubprocessError):
         say("server-error")
         result = 1
     sys.exit(result)

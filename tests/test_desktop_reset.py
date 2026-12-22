@@ -5,7 +5,7 @@ import importlib
 import os
 import sqlite3
 import sys
-from contextlib import closing, contextmanager
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -14,10 +14,14 @@ from assistant.mcp import keychain
 
 
 @pytest.fixture
-def launch(tmp_path, monkeypatch):
+def host(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "macos"))
+    return importlib.import_module("personal")
+
+
+@pytest.fixture
+def launch(host, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    host = importlib.import_module("personal")
     profile = tmp_path.resolve() / "test-profile"
     profile.mkdir(mode=0o700)
     (profile / ".lock").touch()
@@ -49,7 +53,7 @@ def launch(tmp_path, monkeypatch):
     observed = []
     monkeypatch.setattr(host, "_clear_profile_keys", observed.append)
     monkeypatch.setattr(host, "say", observed.append)
-    monkeypatch.setattr(host, "models", lambda: pytest.fail("Unexpected model startup"))
+    monkeypatch.setattr(host, "serve", lambda: pytest.fail("Splash opened"))
     saved = os.umask(0o077)
     try:
         yield host, profile, observed
@@ -72,21 +76,16 @@ def test_reset_only_leaves_models_and_exports_alone(launch):
 def test_reset_relaunches_with_new_namespace_under_same_lock(launch, monkeypatch):
     host, profile, events = launch
 
-    @contextmanager
-    def models():
+    def serve():
         assert not list((profile / "data").iterdir())
         with (profile / ".lock").open() as handle, pytest.raises(BlockingIOError):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
-
-    def serve():
         host.profile_keychain()
         assert keychain.SERVICE.startswith("app.splash.personal.")
         assert keychain.SERVICE != events[0]
         assert (profile / "data/.connections-profile").is_file()
         return 0
 
-    monkeypatch.setattr(host, "models", models)
     monkeypatch.setattr(host, "serve", serve)
     assert host.run([str(profile), "--reset"]) == 0
     assert events == ["app.splash.personal." + "b" * 32, "reset-done", "opening"]
@@ -243,3 +242,10 @@ def test_mounted_storage_stops_reset_before_keychain(launch, monkeypatch, name):
     assert host.run([str(profile), "--reset-only"]) == 1
     assert events == ["reset-error"]
     assert (profile / "data/media/cover.jpg").is_file()
+
+
+def test_without_its_model_splash_says_so_and_does_not_open(host, monkeypatch):
+    said = []
+    monkeypatch.setattr(host, "say", said.append)
+    assert host.serve() == 1
+    assert said == ["model-error"]

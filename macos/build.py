@@ -105,8 +105,6 @@ def sample(resources, scratch):
         "maya",
         "--product",
         "--local-project",
-        "--model",
-        demo.DEFAULT_MODEL,
         "--prepare",
     ]
     with demo.child(cmd, scratch) as prep:
@@ -129,7 +127,7 @@ def sample(resources, scratch):
             or json.loads(prefs)["topics"]
             or sorted(p["minutes"] for p in json.loads(projects)) != [7, 24]
         ):
-            raise RuntimeError("Check the installed model and retry preparation")
+            raise RuntimeError("The model did not prepare both activities. Try again.")
         with closing(sqlite3.connect(root / "data/assistant.db")) as dest:
             db.backup(dest)
 
@@ -212,7 +210,6 @@ def build(path, test, personal=False):
             for f in ("demo_media.py", "mira_morning.py", "splash_demo.py"):
                 shutil.copyfile(ROOT / "experiments" / f, files / f)
             shutil.copyfile(HERE / "session.py", files / "session.py")
-        shutil.copyfile(HERE / "local_model.py", files / "local_model.py")
         shutil.copytree(model_engine.fetch(), resources / "engine")
         runtime(resources, scratch)
         if not personal:

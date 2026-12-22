@@ -176,9 +176,7 @@ def seed(work: Path, machine: Machine) -> None:
                 and pictures
                 and (jobs.usable(pictures) or jobs.edit_usable(pictures))
             ):
-                app._save_settings(
-                    {"model": machine.chat.default, "pictures_on": True}, path
-                )
+                app._save_settings({"pictures_on": True}, path)
     except BaseException:
         for tid in created:
             attachments.remove(tid, db_path=path)

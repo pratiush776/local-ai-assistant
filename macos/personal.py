@@ -13,16 +13,17 @@ import threading
 from contextlib import closing
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path[:0] = [str(HERE), str(ROOT / "src")]
-
-from local_model import models, say
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
 
 DATA = Path("data")
 PENDING = Path(".splash-reset-in-progress")
 MARKER = DATA / ".connections-profile"
 RESET = {"--reset", "--reset-only"}
+
+
+def say(message):
+    print(message, flush=True)
 
 
 def _owned(path, *, directory=False):
@@ -144,6 +145,7 @@ def serve():
     from assistant.api.__main__ import GRACE_SECONDS
     from assistant.api.app import create_app
     from assistant.api.window import WindowOnly
+    from assistant.models import server as model_server
 
     class WindowServer(uvicorn.Server):
         async def startup(self, sockets=None):
@@ -151,6 +153,9 @@ def serve():
             if self.started and not self.should_exit:
                 say(f"ready {listener.getsockname()[1]} {token}")
 
+    if model_server.chat.missing() or model_server.embeddings.missing():
+        say("model-error")
+        return 1
     try:
         settings = machine.load()
     except machine.MachineError:
@@ -220,9 +225,8 @@ def main(folder: Path, command=None):
         os.environ["ASSISTANT_LOCAL_MODELS_ONLY"] = "1"
         os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
         os.environ["HF_HUB_OFFLINE"] = "1"
-        with models():
-            say("opening")
-            return serve()
+        say("opening")
+        return serve()
 
 
 def run(args):
@@ -231,8 +235,8 @@ def run(args):
         return 1
     try:
         return main(Path(args[0]), *args[1:])
-    except SystemExit as exc:
-        say("ollama-error" if exc.code == "ollama" else "server-error")
+    except SystemExit:
+        say("server-error")
     except (OSError, sqlite3.Error):
         say("reset-error" if len(args) == 2 else "profile-error")
     return 1

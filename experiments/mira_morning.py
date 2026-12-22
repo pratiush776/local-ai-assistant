@@ -17,26 +17,16 @@ From the checkout (using its Python environment), build web/ first. Then run
     python experiments/mira_morning.py /tmp/new-ren --persona ren --local-project
     python experiments/mira_morning.py /tmp/new-maya --persona maya --local-project --product --prepare
     python experiments/mira_morning.py /tmp/new-maya --persona maya --local-project --product
-Preparation can use a different installed local model via --model. Serving the
-cached exercise is independent of that server. Stop with Control-C.
+Preparation uses Splash's own model. Serving the cached exercise needs none.
+Stop with Control-C.
 """
 
 import argparse
 import os
 import sys
-from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def product_machine(model):
-    from assistant import machine
-
-    installed = machine.load_or_exit()
-    if model:
-        return replace(installed, chat=replace(installed.chat, default=model))
-    return installed
 
 
 def configure_profile(args, db, connections):
@@ -68,7 +58,6 @@ def configure_profile(args, db, connections):
         ASSISTANT_CLOCK="us",
         ASSISTANT_REMINDER_ALERTS="0",
         ASSISTANT_CONNECTIONS=str(connections),
-        ASSISTANT_MODEL_SERVER_URL="http://127.0.0.1:11434",
         PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring",
         HF_HUB_OFFLINE="1",
         NO_PROXY="*",
@@ -76,12 +65,9 @@ def configure_profile(args, db, connections):
 
     def local_only(event, fields):
         if event in ("socket.connect", "socket.getaddrinfo"):
-            addr = fields[1] if event == "socket.connect" else fields
-            if (
-                not (args.prepare or args.week)
-                or addr[0] != "127.0.0.1"
-                or addr[1] != 11434
-            ):
+            # The model answers on a file of this Mac. Every other address has a port.
+            model = event == "socket.connect" and isinstance(fields[1], str)
+            if not (model and (args.prepare or args.week)):
                 raise PermissionError(
                     "This morning preview has no outbound connections."
                 )
@@ -100,7 +86,6 @@ def main():
         action="store_true",
         help="seed if needed and prepare once, then exit",
     )
-    parser.add_argument("--model", help="installed local model to use for preparation")
     parser.add_argument(
         "--persona",
         choices=(
@@ -247,7 +232,7 @@ def main():
                 demo_profiles.seed_chat(conn)
             investigation.seed(conn, morning.sample_now(conn))
             daily.configure(conn, daily.Preferences(enabled=True, knowledge=True))
-        daily.Worker(db, lambda: args.model).run()
+        daily.Worker(db).run()
 
     if args.prepare:
         if not db.exists():
@@ -271,22 +256,20 @@ def main():
             sample_preparation()
             return
         # Establish the profile mode before the first interruptible model call.
-        ready = mira.prepare(db, model=args.model)
+        ready = mira.prepare(db)
         if args.week:
             at = datetime.fromisoformat(morning.access(db).morning.at)
-            week.prepare(db, at.date(), model=args.model)
+            week.prepare(db, at.date())
             if args.continuity and at.date() != week.MISSED:
-                continuity.prepare(db, at, model=args.model)
+                continuity.prepare(db, at)
             if args.decision and at.date() != week.MISSED:
-                decision.prepare(db, at, model=args.model)
+                decision.prepare(db, at)
             if args.initiative and at.date() != week.MISSED:
-                initiative.prepare(db, at, model=args.model)
+                initiative.prepare(db, at)
                 if args.practical:
-                    practical.prepare(db, at, model=args.model)
+                    practical.prepare(db, at)
             if args.local_project:
-                decision_kind = investigation.prepare(
-                    db, model=args.model, publish_local=True
-                )
+                decision_kind = investigation.prepare(db, publish_local=True)
                 print("Local project", decision_kind)
             trial = morning.access(db).morning
             print(
@@ -321,10 +304,10 @@ def main():
                 )
 
     def reply(text: str) -> str:
-        return morning.decision_answer(db, text, model=args.model)
+        return morning.decision_answer(db, text)
 
     def discuss(thread_id: str, text: str) -> str:
-        return initiative_chat.answer(db, thread_id, text, model=args.model)
+        return initiative_chat.answer(db, thread_id, text)
 
     def pin_morning(at: str) -> None:
         moment = datetime.fromisoformat(at)
@@ -334,7 +317,7 @@ def main():
 
     if args.week:
         pin_morning(current.morning.at)
-    installed = product_machine(args.model) if args.product else machine.Machine()
+    installed = machine.load_or_exit() if args.product else machine.Machine()
     if args.product:
         from assistant.today import demo_mail
 
@@ -357,8 +340,6 @@ def main():
         if not args.product and (args.initiative or args.continuity)
         else None,
     )
-    # The full app follows model changes made in Settings.
-    api.state.week_model = None if args.product else args.model
     api.state.shared_preparation = args.product
     api.state.local_project = args.local_project
     if args.week:

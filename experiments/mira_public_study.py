@@ -17,7 +17,6 @@ from pathlib import Path
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", type=Path)
-    parser.add_argument("--model")
     parser.add_argument("--projects", action="store_true")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--allow-public-search", action="store_true")
@@ -40,7 +39,6 @@ def main():
             del os.environ[name]
     os.environ.update(
         ASSISTANT_DB_PATH=str(path),
-        ASSISTANT_MODEL_SERVER_URL="http://127.0.0.1:11434",
         PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring",
         HF_HUB_OFFLINE="1",
     )
@@ -51,14 +49,13 @@ def main():
     if args.projects:
         status = investigation.prepare(
             path,
-            model=args.model,
             allow_public_search=args.allow_public_search,
             forget_only=args.forget,
         )
         print("Project check · " + status)
         return
 
-    ok = public_study.prepare(path, model=args.model, forget_only=args.forget)
+    ok = public_study.prepare(path, forget_only=args.forget)
     if args.forget:
         print("Public study result removed." if ok else "No prepared week.")
     elif ok:

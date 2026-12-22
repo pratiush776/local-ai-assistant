@@ -1,4 +1,4 @@
-"""Check pairing and abstention on scoped fictional excerpts, using a local model."""
+"""Check pairing and abstention on scoped fictional excerpts, using Splash's own model."""
 
 import argparse
 import json
@@ -134,12 +134,12 @@ def examples():
     ]
 
 
-def run(model, batch):
+def run(batch):
     from assistant.today import personal_match
 
     totals = Counter()
     for c in batch:
-        result = personal_match.discover(c["goal"], c["notes"], model=model)
+        result = personal_match.discover(c["goal"], c["notes"])
         expected = c["expected"]
         if result is None:
             grade = "unavailable"
@@ -177,17 +177,17 @@ def main():
     group.add_argument("--discovery", action="store_true")
     group.add_argument("--probe", action="store_true")
     group.add_argument("--independent", action="store_true")
-    parser.add_argument("--model", required=True)
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT / "src"))
 
     def local_only(event, fields):
-        if event in ("socket.connect", "socket.getaddrinfo"):
-            address = fields[1] if event == "socket.connect" else fields
-            if address[:2] != ("127.0.0.1", 11434):
-                raise PermissionError(
-                    "The paired note check uses the local model server only."
-                )
+        # The model answers on a file of this Mac. Every other address has a port.
+        if event == "socket.getaddrinfo" or (
+            event == "socket.connect" and not isinstance(fields[1], str)
+        ):
+            raise PermissionError(
+                "The paired note check uses the model on this Mac only."
+            )
 
     sys.addaudithook(local_only)
     start = Path.cwd()
@@ -201,7 +201,6 @@ def main():
                     del os.environ[key]
             os.environ.update(
                 ASSISTANT_DB_PATH=str(Path(trial) / "data/assistant.db"),
-                ASSISTANT_MODEL_SERVER_URL="http://127.0.0.1:11434",
                 HF_HUB_OFFLINE="1",
                 NO_PROXY="*",
             )
@@ -215,10 +214,8 @@ def main():
             }
             if batch := next((k for k, selected in sets.items() if selected), None):
                 name = f"continuity_{batch}.json"
-                return run(
-                    args.model, json.loads((ROOT / "experiments" / name).read_text())
-                )
-            return run(args.model, examples())
+                return run(json.loads((ROOT / "experiments" / name).read_text()))
+            return run(examples())
         finally:
             os.chdir(start)
 

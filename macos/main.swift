@@ -276,7 +276,7 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         do {try process.run()} catch {ended(process); return}
         DispatchQueue.main.asyncAfter(deadline:.now()+180) { [weak self] in
             guard let me=self, me.attempt==token, !me.ready, me.child === process else {return}
-            me.failure = "This is taking longer than expected. Check Ollama and try again."
+            me.failure = "This is taking longer than expected. Try again."
             me.closeSession(process)
         }
     }
@@ -298,14 +298,12 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                 failure = "Splash couldn’t remove your account sign-ins. Unlock your Keychain and try again."
             case "reset-error" where erasing:
                 failure = "Splash couldn’t reset your workspace. Check your disk space and permissions."
-            case "models": loading("Starting the local model…")
             case "opening": loading("Opening your workspace…")
             case "in-use": failure="Your workspace is already open. Close the other copy of Splash and try again."
             case "profile-error": failure="Splash couldn’t open your local files. Check your disk space and permissions."
             case "settings-error": failure="Splash couldn’t read the model settings on this Mac."
             case "preparing": loading("Preparing your day…")
-            case "model-error": failure="Check that Spark and the Knowledge model are installed in Ollama."
-            case "ollama-error": failure="Start Ollama on this Mac, then try again."
+            case "model-error": failure="Splash’s model isn’t on this Mac yet."
             default:
                 let fields=line.split(separator:" ")
                 if !erasing, fields.count == (personal ? 3 : 2), fields[0]=="ready", let port=UInt16(fields[1]),port>0,endpoint==nil,
@@ -345,7 +343,7 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             restart(action)
         } else {
             if resetFailed {retry.title = "Retry Reset…"}
-            loading(failure ?? "Splash couldn’t open the workspace. Check Ollama and try again.",error:true)
+            loading(failure ?? "Splash couldn’t open the workspace. Try again.",error:true)
         }
     }
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {

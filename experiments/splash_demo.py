@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import shlex
 import shutil
 import signal
 import socket
@@ -18,7 +17,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "127.0.0.1"
 PORT = 8091
-DEFAULT_MODEL = "maternion/spark-x2.6:4b"
 
 
 def demo_url(port):
@@ -43,7 +41,9 @@ def local_json(port, path, payload=None):
         conn.close()
 
 
-def preflight(model, port=PORT):
+def preflight(port=PORT):
+    from assistant.models import server
+
     if not (ROOT / "web/dist/index.html").is_file():
         raise SystemExit(
             "Build the web app first. Run (cd web && npm ci && npm run build)."
@@ -56,33 +56,9 @@ def preflight(model, port=PORT):
             raise SystemExit(
                 f"Port {port} is in use. If this is your demo, open {demo_url(port)}. Otherwise use --port to choose another port."
             ) from None
-    try:
-        models = {
-            item["name"]: item for item in local_json(11434, "/api/tags")["models"]
-        }
-        for name, needs in (
-            (model, {"completion", "tools"}),
-            ("nomic-embed-text", {"embedding"}),
-        ):
-            entry = models.get(name) or models.get(f"{name}:latest")
-            if not entry:
-                raise SystemExit(
-                    f"Install the local model with ollama pull {shlex.quote(name)} first."
-                )
-            shown = local_json(11434, "/api/show", {"model": entry["name"]})
-            if any(
-                item.get("remote_model") or item.get("remote_host")
-                for item in (entry, shown)
-            ):
-                raise SystemExit("Choose a locally installed model for the demo.")
-            if not needs.issubset(shown.get("capabilities", [])):
-                raise SystemExit(
-                    f"{name} needs these capabilities for the demo: {', '.join(sorted(needs))}."
-                )
-    except (OSError, HTTPException, ValueError, KeyError, TypeError):
-        raise SystemExit(
-            "Start local Ollama at 127.0.0.1:11434 and try again."
-        ) from None
+    for model in (server.chat, server.embeddings):
+        if name := model.missing():
+            raise SystemExit(f"{name} is not on this Mac yet. See Run it in README.md.")
 
 
 def profile_environment(scratch, *, serving_product):
@@ -172,12 +148,10 @@ def wait_ready(server, port=PORT):
             time.sleep(0.5)
             continue
         if status.get("model") != "ready":
-            raise SystemExit(
-                "Splash could not reach the chat model. Check local Ollama."
-            )
+            raise SystemExit("The model did not start. Check the messages above.")
         if not ready(morning):
             raise SystemExit(
-                "The model did not prepare both demo activities. Check Ollama and retry with the default model."
+                "The model did not prepare both demo activities. Start the demo again."
             )
         return
     raise SystemExit("The local demo failed to start. Check the server messages above.")
@@ -185,7 +159,6 @@ def wait_ready(server, port=PORT):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="Installed Ollama model")
     parser.add_argument(
         "--port", type=int, default=PORT, help="Local demo port (default 8091)"
     )
@@ -195,7 +168,7 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("Choose a port between 1 and 65535.")
-    preflight(args.model, args.port)
+    preflight(args.port)
     url = demo_url(args.port)
     with tempfile.TemporaryDirectory(prefix="splash-ren-") as folder:
         scratch = Path(folder)
@@ -208,15 +181,11 @@ def main():
             "maya",
             "--local-project",
             "--product",
-            "--model",
-            args.model,
         ]
-        print(f"Preparing Maya's morning locally with {args.model}…")
+        print("Preparing Maya's morning on this Mac…")
         with child([*command, "--prepare"], scratch) as prep:
             if prep.wait():
-                raise SystemExit(
-                    "Preparation failed. Check the messages above and verify the local model is running."
-                )
+                raise SystemExit("Preparation failed. Check the messages above.")
         with child([*command, "--port", str(args.port)], scratch) as server:
             wait_ready(server, args.port)
             print(

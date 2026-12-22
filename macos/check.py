@@ -38,7 +38,7 @@ def check(resources, folder=None, *, restart=False):
                 if msg.startswith("ready "):
                     port = int(msg.split()[1])
                     break
-                if msg not in ("preparing", "models", "opening"):
+                if msg not in ("preparing", "opening"):
                     raise RuntimeError("Failed to start the bundled model or server")
             else:
                 raise TimeoutError("Startup timed out")

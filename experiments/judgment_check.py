@@ -1,8 +1,8 @@
-"""Run only fictional examples in a temporary profile against a local model.
+"""Run only fictional examples in a temporary profile against Splash's own model.
 
-From the checkout, use the project's Python to run experiments/judgment_check.py
---model <installed-model>. Pass --holdout to use the reserve set. Prints JSONL,
-one line per decision and a summary. A model failure is never scored as silence.
+From the checkout, use the project's Python to run experiments/judgment_check.py.
+Pass --holdout to use the reserve set. Prints JSONL, one line per decision and a
+summary. A model failure is never scored as silence.
 """
 
 import argparse
@@ -40,13 +40,13 @@ def grade(case, answer):
     return "pass"
 
 
-def run(model, batch):
+def run(batch):
     from assistant.today import logistics_choice, logistics_evidence
 
     totals = Counter()
     for case in batch:
         goal, events, notices, at = case.inputs()
-        proof = logistics_evidence.extract(goal, events, notices, at, model=model)
+        proof = logistics_evidence.extract(goal, events, notices, at)
         answer = (
             None
             if proof is None
@@ -73,17 +73,15 @@ def run(model, batch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--holdout", action="store_true")
-    parser.add_argument("--model", required=True)
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT / "src"))
 
     def local_only(event, fields):
-        if event in ("socket.connect", "socket.getaddrinfo"):
-            address = fields[1] if event == "socket.connect" else fields
-            if address[:2] != ("127.0.0.1", 11434):
-                raise PermissionError(
-                    "The decision check uses the local model server only."
-                )
+        # The model answers on a file of this Mac. Every other address has a port.
+        if event == "socket.getaddrinfo" or (
+            event == "socket.connect" and not isinstance(fields[1], str)
+        ):
+            raise PermissionError("The decision check uses the model on this Mac only.")
 
     sys.addaudithook(local_only)
     start = Path.cwd()
@@ -97,11 +95,10 @@ def main():
                     del os.environ[key]
             os.environ.update(
                 ASSISTANT_DB_PATH=str(Path(trial) / "data/assistant.db"),
-                ASSISTANT_MODEL_SERVER_URL="http://127.0.0.1:11434",
                 HF_HUB_OFFLINE="1",
                 NO_PROXY="*",
             )
-            return run(args.model, held_out() if args.holdout else cases())
+            return run(held_out() if args.holdout else cases())
         finally:
             os.chdir(start)
 

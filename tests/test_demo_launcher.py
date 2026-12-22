@@ -1,4 +1,4 @@
-"""Exercise the demo startup contract without Ollama, a browser or any account."""
+"""Exercise the demo startup contract without a model, a browser or any account."""
 
 import importlib.util
 import os
@@ -8,6 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+
+from assistant import machine as this_machine
+from assistant.models import server
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,6 +34,7 @@ def demo(monkeypatch, tmp_path):
     monkeypatch.setattr(launcher, "local_json", Mock())
     monkeypatch.setattr(launcher.subprocess, "run", Mock())
     monkeypatch.setattr(launcher.subprocess, "Popen", MagicMock())
+    monkeypatch.setattr(server.Server, "missing", lambda self: None)
     site = tmp_path / "web/dist"
     site.mkdir(parents=True)
     (site / "index.html").touch()
@@ -64,19 +68,14 @@ def test_busy_port_does_not_start_a_second_server(demo):
     sock = demo.socket.socket.return_value.__enter__.return_value
     sock.bind.side_effect = OSError("busy")
     with pytest.raises(SystemExit, match="8091"):
-        demo.preflight("example")
-    demo.local_json.assert_not_called()
+        demo.preflight()
     demo.subprocess.Popen.assert_not_called()
 
 
-def test_server_and_model_must_be_available_locally(demo):
-    demo.local_json.side_effect = ConnectionRefusedError
-    with pytest.raises(SystemExit, match="Start local Ollama"):
-        demo.preflight("example")
-    demo.local_json.side_effect = None
-    demo.local_json.return_value = {"models": []}
-    with pytest.raises(SystemExit, match="ollama pull example"):
-        demo.preflight("example")
+def test_the_demo_needs_its_model_on_this_mac(demo, monkeypatch):
+    monkeypatch.setattr(server.Server, "missing", lambda self: self.model.name)
+    with pytest.raises(SystemExit, match="no-model is not on this Mac"):
+        demo.preflight()
     demo.subprocess.Popen.assert_not_called()
 
 
@@ -87,13 +86,10 @@ def test_disposable_session_opens_only_when_both_suggestions_are_ready(
     demo, monkeypatch, count, port, morning
 ):
     extra = ["--port", str(port)] if port != 8091 else []
-    monkeypatch.setattr(sys, "argv", ["demo", "--model", "example", *extra])
+    monkeypatch.setattr(sys, "argv", ["demo", *extra])
     monkeypatch.setenv("ASSISTANT_DB_PATH", "unused")
     morning["ideas"] = morning["ideas"][:count]
     demo.local_json.side_effect = [
-        {"models": [{"name": "example:latest"}, {"name": "nomic-embed-text:latest"}]},
-        {"capabilities": ["completion", "tools"]},
-        {"capabilities": ["embedding"]},
         {"morning": morning},
         {"model": "ready", "demo_at": "2026-12-16T08:48:00"},
     ]
@@ -183,8 +179,7 @@ def test_sample_profile_uses_installed_engines_without_personal_settings(
         assert os.environ["ASSISTANT_LOCAL_MODELS_ONLY"] == "1"
         assert "ASSISTANT_OFFLINE" not in os.environ
         audit.assert_not_called()
-        installed = mira.product_machine("chosen")
-        assert installed.chat.default == "chosen"
+        installed = this_machine.load_or_exit()
         assert installed.voice and installed.video and installed.pictures
 
 
@@ -214,9 +209,13 @@ def test_only_serving_the_product_can_go_online(
         assert os.environ["ASSISTANT_OFFLINE"] == "1"
         audit.assert_called_once()
         guard = audit.call_args.args[0]
-        guard("socket.connect", (None, ("127.0.0.1", 11434)))
-        with pytest.raises(PermissionError):
-            guard("socket.getaddrinfo", ("example.com", 443))
+        guard("socket.connect", (None, "/tmp/splash-1/model.sock"))
+        for event, fields in (
+            ("socket.getaddrinfo", ("example.com", 443)),
+            ("socket.connect", (None, ("127.0.0.1", 8091))),
+        ):
+            with pytest.raises(PermissionError):
+                guard(event, fields)
 
 
 @pytest.mark.parametrize(
@@ -234,18 +233,3 @@ def test_ready_morning_alone_cannot_pass_for_the_full_assistant(demo, morning, s
     server.poll.return_value = None
     with pytest.raises(SystemExit):
         demo.wait_ready(server)
-
-
-@pytest.mark.parametrize(
-    ("shown", "error"),
-    [
-        ({"capabilities": ["completion"]}, "tools"),
-        ({"remote_model": "example"}, "locally installed"),
-        ({"capabilities": ["completion", "tools"]}, "nomic-embed-text"),
-    ],
-)
-def test_require_local_chat_tools_and_knowledge(demo, shown, error):
-    demo.local_json.side_effect = [{"models": [{"name": "example"}]}, shown]
-    with pytest.raises(SystemExit, match=error):
-        demo.preflight("example")
-    demo.subprocess.Popen.assert_not_called()
