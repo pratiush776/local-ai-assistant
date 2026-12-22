@@ -26,7 +26,9 @@ import os
 import re
 import secrets
 from collections.abc import Collection, Iterable, Sequence
+from urllib.parse import unquote_plus
 
+from assistant.agent.plain_words import telling
 from assistant.tools.tool import Tool
 
 # The owner's own address — always trusted, the way a real account trusts itself. A stub
@@ -246,133 +248,62 @@ def _naming(read: Sequence[tuple[str, str | None]]) -> str:
 
 # The tools that send a request to the open web: its words, or a page's address.
 WEB = ("web_search", "web_fetch")
+THEIRS = (
+    "This would send something to the web that you have not said in this chat: {words}."
+)
+WORDS_NAMED = 6  # the most words a question names
 
 
 def web_warning(
     name: str,
     args: dict,
     *,
+    said: Sequence[str],
+    private: Iterable[str],
+    public: Iterable[str],
     read: Sequence[tuple[str, str | None]],
     found: Collection[str],
-    message: str,
+    picture: bool = False,
 ) -> str | None:
-    """The warning a web request (`WEB`) waits for the person's yes with, or None when
-    it runs at once. `read` is what the turn had read of text written by others before
-    the request was written, as `taint_warning` takes it; `found` the page addresses
-    the turn's own web searches returned; `message` the person's message of the turn.
+    """Why a web request (`WEB`) waits for the person's yes, or None when it runs at
+    once: what Splash has of theirs leaves the Mac only with their yes.
 
-    What the person wrote, and what Splash's own searches returned, goes out whatever
-    was read: a search whose every word is a word of the message (`_words`), a page
-    whose address the person wrote (`_written`) or a search returned. Any other request
-    waits after private text (anything read but a web page: an email, a file or a file
-    name, an invitation, Today, a picture), as its words or its address could carry
-    that text out; the card shows them. After web pages alone a search runs, and a page
-    at any other address waits, as a page can plant one. With nothing read, every web
-    request runs. The warning names what was read (`taint_warning`'s)."""
-    if name not in WEB or not read:
-        return None
-    if name == "web_search":
-        words = _words(args.get("query"))
-        if words and words <= _words(message):
-            return None
-        if all(_READS.get((n, source is not None)) == "web page" for n, source in read):
-            return None
-    else:
-        url = args.get("url")
-        url = url.strip() if isinstance(url, str) else ""
-        if url and (url in found or url in _written(message)):
-            return None
-    return _naming(read)
+    `said` is what they wrote in this chat, `private` everything else of theirs the
+    model can have read in it (what Splash knows about them, their mail, files,
+    calendar, people), `public` what the web brought back. A request that holds a
+    telling word (`plain_words.telling`) of theirs that they did not say here, and the
+    web did not either, waits, and the question names the words. A `picture` the model
+    saw can not be compared by words: with one, every telling word they did not say
+    waits.
 
-
-_WORD = re.compile(r"(?:[^\W_]|['-])+")
-
-
-def _words(text: object) -> set[str]:
-    """The words of `text` (none when it is not text), compared without case: each a
-    run of letters, digits, apostrophes or hyphens, without the apostrophes and hyphens
-    at its ends."""
-    if not isinstance(text, str):
-        return set()
-    text = text.casefold().replace("’", "'").replace("‘", "'")
-    return {w.strip("'-") for w in _WORD.findall(text)} - {""}
-
-
-# A web look-up the person asked for in so many words, and nothing else ("can you search
-# the web for cheap flights to Rome"), alone or after closing an app ("close mail and
-# ..."); and after closing an app, a look-up that is not for the web.
-_ASKED_FOR = re.compile(
-    r"(?:(?:can|could|would|will) you )?(?:please )?"
-    r"(?:(?:search (?:the (?:public )?(?:web|internet)|online)(?: for)?|"
-    r"(?:look|check) online for) (?P<searched>.+)|"
-    r"look up (?P<looked>.+) (?:online|on the (?:web|internet)))",
-    re.IGNORECASE,
-)
-_MORE_WORK = re.compile(
-    r"[;!?]|\. |(?:, | and | then | to )(?:then )?(?:please )?"
-    r"(?:give|show|make|draft|write|summari[sz]e|read|compare|choose|tell|open|"
-    r"check|find|list|pick|recommend|explain|suggest|answer|verify|use|rank)\b",
-    re.IGNORECASE,
-)
-_CLOSE = re.compile(
-    r"(?:please )?close (?:the |my )?\w+(?: app)?"
-    r"(?:,? (?:and(?: then)?|then) |[.;] (?:then )?)(?:please )?(?P<rest>.+)",
-    re.IGNORECASE,
-)
-_NOT_THE_WEB = re.compile(
-    r"(?:don'?t|do not|never) (?:search|look|check)\b|"
-    r"(?:look|search) for .*\b(?:my|our|saved|notes?|e-?mails?|files?|documents?|"
-    r"inbox|messages?|calendar|reminders?|knowledge|spaces?)\b",
-    re.IGNORECASE,
-)
-NOT_ASKED = (
-    "Blocked: they did not ask for a web search, so nothing was sent. Look in what is "
-    "saved on this Mac, or ask them."
-)
-THEIR_WORDS_ONLY = (
-    "Blocked: they asked for this web search in their own words, so nothing else was "
-    "sent. Search with words from their message, open a page that search found, or ask "
-    "them what else to look for."
-)
-
-
-def lookup_limit(
-    name: str, args: dict, *, message: str, found: Collection[str]
-) -> str | None:
-    """Why a web request (`WEB`) goes further than the look-up the person asked for, or
-    None. `message` is their message of the turn, `found` the page addresses the turn's
-    own web searches returned.
-
-    When the whole message asks for one web search in so many words, only their words
-    leave the Mac: a search whose every word is a word of the message, or a page whose
-    address they wrote or the search returned. The model can not add what it knows about
-    them. When they closed an app and asked for something else than the web, nothing
-    leaves. Every other message sets no limit here."""
+    An address waits as well once the turn has read text written by others (`read`, as
+    `taint_warning` takes it), since an email or a page can plant one, and the question
+    names what was read. An address they wrote, or a search returned (`found`), runs."""
     if name not in WEB:
         return None
-    text = " ".join(message.replace("’", "'").split()).rstrip(".!?")
-    closed = _CLOSE.fullmatch(text)
-    if closed:
-        text = closed["rest"]
-        if _NOT_THE_WEB.match(text):
-            return NOT_ASKED
-    asked = _ASKED_FOR.fullmatch(text)
-    if asked is None or _MORE_WORK.search(asked["searched"] or asked["looked"]):
+    asked = args.get("query" if name == "web_search" else "url")
+    asked = asked.strip() if isinstance(asked, str) else ""
+    if name == "web_fetch" and asked and (asked in found or asked in _written(said)):
         return None
-    if name == "web_search":
-        words = _words(args.get("query"))
-        within = bool(words) and words <= _words(message)
-    else:
-        url = args.get("url")
-        url = url.strip() if isinstance(url, str) else ""
-        within = bool(url) and (url in found or url in _written(message))
-    return None if within else THEIR_WORDS_ONLY
+    known = set().union(*map(telling, said), *map(telling, public))
+    telling_words = {
+        form: word
+        for form, word in telling(unquote_plus(asked)).items()
+        if form not in known
+    }
+    if not picture:
+        theirs = set().union(*map(telling, private))
+        telling_words = {f: w for f, w in telling_words.items() if f in theirs}
+    if telling_words:
+        words = [f"“{word}”" for word in telling_words.values()]
+        return THEIRS.format(words=", ".join(words[:WORDS_NAMED]))
+    return _naming(read) if name == "web_fetch" and read else None
 
 
-def _written(message: str) -> set[str]:
-    """The words of `message`, split at white space, each without the quotes, brackets
+def _written(texts: Iterable[str]) -> set[str]:
+    """The words of `texts`, split at white space, each without the quotes, brackets
     and sentence marks around it: an address the person wrote is one of them."""
-    return {word.strip("\"'“”‘’()[]{}<>.,;:!?") for word in message.split()}
+    return {w.strip("\"'“”‘’()[]{}<>.,;:!?") for text in texts for w in text.split()}
 
 
 def wrap_untrusted(tool: Tool, result: str) -> str:

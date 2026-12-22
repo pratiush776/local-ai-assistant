@@ -18,8 +18,9 @@ paid provider is gated on the user's say-so (cost first), so nothing here reache
 endpoint today.
 
 Two guards live here, both content-blind:
-  PRIVACY — `security.query_has_personal` refuses a query that carries a personal
-            identifier (an email), so nothing personal rides a query to an outside engine.
+  PRIVACY — `security.query_has_personal` refuses a query that carries an email address.
+            In a chat, a request that would send something of the person's they did not
+            say there asks them first (`security.web_warning`, in the turn loop).
   SSRF    — `_validated_get` resolves, validates AND PINS every hop (initial URL and each
             redirect): it dials the exact public IP it just checked (carrying the real Host
             header + TLS SNI), so a poisoned "read this URL" — or a public page that redirects

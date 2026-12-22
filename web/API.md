@@ -780,7 +780,10 @@ the saved draft, using the separate Send action in Mail.
   someone else (an email, a web page, a file) and this change sends something, removes
   something for good, or changes who is trusted: "Splash read an email before asking this.
   Emails can carry hidden instructions, so check this is what you asked for." (the source
-  is named: an email, a web page, a file, or someone else's text). `null` otherwise.
+  is named: an email, a web page, a file, or someone else's text). Set as well for a web
+  search, or a page to read, that would send something of the person's they have not said
+  in this chat: "This would send something to the web that you have not said in this
+  chat: “Lumen”, “Studio”." `null` otherwise.
 - `done`, `not_done`, `failed`: the words of the receipt (below).
 - `replaces`: the `request_id` of the question this one takes the place of (a correction),
   or `null`.

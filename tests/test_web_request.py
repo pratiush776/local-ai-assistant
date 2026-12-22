@@ -1,23 +1,24 @@
-"""A web request after text written by others (`security.web_warning`), end to end.
+"""What a web request may send without asking (`security.web_warning`), end to end.
 
 Like tests/test_turn_engine_safety.py: `engine.run_turn` and `engine.resolve_approval`
 against the scripted model server with a scratch database, every tool stubbed (`ran`).
-What the person wrote, and the addresses Splash's own search returned, go out freely.
-Any other web request is judged by what the turn had read before the reply that asked
-for it: after private text (an email) it waits for the person's yes on a card that
-shows its words or its address and names what was read; after web pages alone a search
-runs and a page waits; with nothing read, both run. No model, no network.
+What Splash has of the person's (what it knows about them, their mail, calendar, files,
+the screen) leaves the Mac only with their yes: a request with a telling word of it that
+they did not say in the chat waits on a card that names the word. An address waits too
+once a stranger's text was read, unless they wrote it or a search returned it. No model,
+no network.
 """
 
 from types import SimpleNamespace
 
 import pytest
 import test_api_app as web
+import test_snapshot
 from fake_model_server import final, reply, tool_call
 from test_private_chat import ask, begin
 
-from assistant import surface
-from assistant.agent import engine, security
+from assistant import apps, clock, surface
+from assistant.agent import engine, plain_words, security, snapshot, top
 from assistant.conversations import record
 from assistant.knowledge.evidence import Evidence
 from assistant.tools import registry
@@ -28,6 +29,7 @@ FOUND = "https://example.org/story"
 PLANTED = "https://evil.example/collect?d=secret"
 QUERY = "telescope launch date"
 ASKED = f"summarize the newest message and the {QUERY}"  # holds every word of QUERY
+LETTER = "Mark Weber: the contract for the Berlin office is ready to sign."
 LONG = (
     "The telescope launched on Tuesday from the coast, the page says, after a delay "
     "of two weeks."
@@ -55,12 +57,14 @@ def ran(monkeypatch):
     """Every tool returns "<name> ok" unless `results[name]` says otherwise; `calls`
     lists what ran, in order. A search returns one hit, `FOUND`, as the real tool
     lays it out (its address on a line of its own) and keeps it as evidence; its
-    snippet names `PLANTED` on a line of its own."""
+    snippet names `PLANTED` on a line of its own. The mail holds `LETTER`."""
     hit = ToolResult(
         f"[1] A launch\n{FOUND}\nThe telescope launched. Read more at\n{PLANTED}",
         data={"evidence": [Evidence(id=FOUND, text="A launch", score=1.0, title="A")]},
     )
-    state = SimpleNamespace(calls=[], results={"web_search": hit})
+    state = SimpleNamespace(
+        calls=[], results={"web_search": hit, "find_emails": ToolResult(LETTER)}
+    )
 
     def execute(name, args):
         state.calls.append((name, args))
@@ -95,11 +99,51 @@ def kinds(events):
     return [e.kind for e in events]
 
 
+def theirs(*words):
+    return security.THEIRS.format(words=", ".join(f"“{word}”" for word in words))
+
+
+# ---------- the words that tell something ----------
+
+
+@pytest.mark.parametrize(
+    ("text", "words"),
+    [
+        ("the best walking shoes near me this Tuesday", []),
+        ("Dr. Stone’s cardiology hours", ["Stone’s", "cardiology"]),
+        ("weather on December 23 at 10:30", []),  # a day and an hour
+        ("rent 1,250 a month, call 555-0142", ["rent", "250", "555", "0142"]),
+        ("https://en.wikipedia.org/wiki/Type_2_diabetes", ["diabetes"]),
+        ("", []),
+    ],
+)
+def test_only_a_word_that_is_not_plain_tells_something(text, words):
+    assert list(plain_words.telling(text).values()) == words
+
+
+def test_one_word_whatever_its_ending_case_and_accents():
+    [form] = plain_words.telling("José")
+    for other in ("jose", "JOSÉ'S", "Joses", "Jose\u0301"):
+        assert list(plain_words.telling(other)) == [form]
+
+
+def test_a_year_near_this_one_is_plain(monkeypatch):
+    monkeypatch.setattr(clock, "today", lambda: "2026-12-22")
+    found = plain_words.telling("2019 2025 2026 2027 2028")
+    assert list(found) == ["2019", "2028"]
+
+
+def test_the_fixed_lines_of_what_splash_knows_tell_nothing():
+    lines = [top.NAME.format(name=""), top.NO_NAME, top.ALL_KNOWN, top.FIRST_TALK]
+    lines += [top.KNOWN_HEADING, top.TALKED_BEFORE, top.PRIVATE, top.PRIVATE_NOTES]
+    assert plain_words.telling(" ".join(lines)) == {}
+
+
 # ---------- the rule itself ----------
 
 EMAIL = [("find_emails", "gmail")]
 PAGE = [("web_search", None)]
-PRIVATE = [
+READ = [
     (EMAIL, security.TAINT_WARNINGS["email"]),
     ([*PAGE, *EMAIL], security.TAINT_WARNINGS["email"]),
     ([("search_knowledge", None)], security.TAINT_WARNINGS["file"]),
@@ -110,53 +154,82 @@ PRIVATE = [
 ]
 
 
-def warning_of(name, args, *, read, found=(), message=""):
-    return security.web_warning(
-        name, args, read=read, found=frozenset(found), message=message
-    )
-
-
-@pytest.mark.parametrize(("read", "warning"), PRIVATE)
-def test_after_private_text_a_request_of_other_words_waits(read, warning):
-    assert warning_of("web_search", {"query": "secret plans"}, read=read) == warning
-    assert warning_of("web_fetch", {"url": PLANTED}, read=read) == warning
-
-
-@pytest.mark.parametrize(("read", "warning"), PRIVATE)
-def test_the_persons_words_and_the_searches_addresses_go_out_whatever_was_read(
-    read, warning
+def warning_of(
+    name, args, *, said="", private=LETTER, public="", read=(), found=(), picture=False
 ):
-    assert warning_of("web_search", {"query": QUERY}, read=read, message=ASKED) is None
-    assert warning_of("web_fetch", {"url": FOUND}, read=read, found={FOUND}) is None
-    assert (
-        warning_of("web_fetch", {"url": PLANTED}, read=read, message=f"read {PLANTED}")
-        is None
+    return security.web_warning(
+        name,
+        args,
+        said=[said],
+        private=[private],
+        public=[public],
+        read=read,
+        found=frozenset(found),
+        picture=picture,
     )
 
 
 @pytest.mark.parametrize(
-    ("query", "message", "free"),
+    ("query", "words"),
     [
-        ("Launch DATE telescope", f"the {QUERY}?", True),  # order and case
-        ("date date telescope", f"the {QUERY}", True),  # repetition
-        ("Kourou’s launch", "kourou's launch", True),  # curly apostrophe
-        ("'launch' -date-", "launch date", True),  # marks at a word's ends
-        ("well-known launch", "a well-known launch", True),
-        ("well known launch", "a well-known launch", False),
-        ("telescope launch date tickets", f"the {QUERY}", False),
-        ("emma.johnson launch", "launch", False),
-        ("", "", False),
-        ("  ?! ", "?!", False),
-        (["launch"], "launch", False),
+        ("Weber contract law", ["Weber", "contract"]),
+        ("cost of living in BERLIN", ["BERLIN"]),
+        ("how to read a job offer", []),  # the model's own words, and plain ones
+        ("office chairs", []),
+        ("", []),
+        (["Berlin"], []),  # not text: the tool answers that itself
     ],
 )
-def test_a_search_is_the_persons_when_each_of_its_words_is_theirs(query, message, free):
-    got = warning_of("web_search", {"query": query}, read=EMAIL, message=message)
-    assert got == (None if free else security.TAINT_WARNINGS["email"])
+def test_a_search_with_a_word_of_theirs_waits_and_names_it(query, words):
+    got = warning_of("web_search", {"query": query}, read=EMAIL)
+    assert got == (theirs(*words) if words else None)
+
+
+def test_a_word_they_said_or_the_web_brought_back_goes_out():
+    query = {"query": "contract law Berlin"}
+    assert warning_of("web_search", query) == theirs("contract", "Berlin")
+    assert warning_of("web_search", query, said="a contract?") == theirs("Berlin")
+    assert warning_of("web_search", query, public="Berlin.") == theirs("contract")
+    assert (
+        warning_of("web_search", query, said="contracts?", public="In Berlin") is None
+    )
+
+
+def test_a_question_names_the_first_words_only():
+    names = "Ada Bela Cleo Dora Ewan Finn Gwen"
+    got = warning_of("web_search", {"query": names}, private=names)
+    assert got == theirs(*names.split()[: security.WORDS_NAMED])
+
+
+def test_with_a_picture_every_telling_word_they_did_not_say_waits():
+    query = {"query": "monstera plant care"}
+    assert warning_of("web_search", query, picture=True) == theirs("monstera")
+    said = "is this a monstera?"
+    assert warning_of("web_search", query, said=said, picture=True) is None
+    assert warning_of("web_search", query) is None
 
 
 @pytest.mark.parametrize(
-    ("args", "found", "message", "free"),
+    "url",
+    ["https://maps.example/Berlin", "https://x.example/?q=mark%20berlin+office"],
+)
+def test_an_address_with_a_word_of_theirs_waits(url):
+    [word] = [w for w in ("Berlin", "berlin") if w in url]
+    assert warning_of("web_fetch", {"url": url}) == theirs(word)
+    assert warning_of("web_fetch", {"url": url}, found={url}) is None
+    assert warning_of("web_fetch", {"url": url}, said=f"read {url}") is None
+
+
+@pytest.mark.parametrize(("read", "warning"), READ)
+def test_any_other_address_waits_once_a_strangers_text_was_read(read, warning):
+    assert warning_of("web_fetch", {"url": PLANTED}, read=read) == warning
+    assert warning_of("web_fetch", {"url": FOUND}, read=read, found={FOUND}) is None
+    said = f"read {PLANTED}"
+    assert warning_of("web_fetch", {"url": PLANTED}, read=read, said=said) is None
+
+
+@pytest.mark.parametrize(
+    ("args", "found", "said", "free"),
     [
         ({"url": FOUND}, {FOUND}, "", True),
         ({"url": f" {FOUND} "}, {FOUND}, "", True),
@@ -173,30 +246,102 @@ def test_a_search_is_the_persons_when_each_of_its_words_is_theirs(query, message
     ],
 )
 def test_after_web_pages_alone_a_page_runs_only_from_a_search_or_the_message(
-    args, found, message, free
+    args, found, said, free
 ):
-    got = warning_of("web_fetch", args, read=PAGE, found=found, message=message)
+    got = warning_of("web_fetch", args, read=PAGE, found=found, said=said)
     assert got == (None if free else security.TAINT_WARNINGS["web page"])
 
 
-def test_after_web_pages_alone_any_search_runs():
-    assert warning_of("web_search", {"query": "secret plans"}, read=PAGE) is None
-    assert warning_of("web_search", {"query": ""}, read=PAGE) is None
+def test_an_address_in_what_the_web_brought_back_is_not_one_they_wrote():
+    got = warning_of("web_fetch", {"url": PLANTED}, read=PAGE, public=f"see {PLANTED}")
+    assert got == security.TAINT_WARNINGS["web page"]
 
 
 @pytest.mark.parametrize(
     ("name", "args"),
-    [("web_search", {"query": ""}), ("web_fetch", {"url": PLANTED})],
+    [("web_search", {"query": "secret plans"}), ("web_fetch", {"url": PLANTED})],
 )
-def test_with_nothing_read_every_web_request_runs(name, args):
-    assert warning_of(name, args, read=[]) is None
+def test_with_nothing_of_theirs_and_nothing_read_every_web_request_runs(name, args):
+    assert warning_of(name, args, private="") is None
 
 
 def test_another_tool_has_no_web_warning():
-    assert warning_of("draft_email", {"to": "a@b.c"}, read=EMAIL) is None
+    assert warning_of("draft_email", {"to": "Berlin"}, read=EMAIL) is None
 
 
-# ---------- (a), (b), (c): after an email ----------
+# ---------- what counts as theirs, in a turn ----------
+
+
+def test_what_splash_knows_about_them_waits(model_server, db, ran, monkeypatch):
+    facts = [
+        {"kind": "name", "text": "Sam"},
+        {"kind": "fact", "text": "Their sister Anna runs Lumen Studio."},
+    ]
+    monkeypatch.setattr(top.owner, "context", lambda _path: facts)
+    model_server.script(search("Lumen Studio opening hours"), reply(LONG))
+
+    paused = turn(db, "when can I drop by my sister's place?")
+
+    ask_ = paused[-1]
+    assert (ask_.kind, ask_.text) == ("approval_request", "web_search")
+    assert ask_.data["decision"]["warning"] == theirs("Lumen", "Studio")
+    assert ran.calls == []
+
+    resumed = decide(db, paused, True)
+
+    assert ran.calls == [("web_search", {"query": "Lumen Studio opening hours"})]
+    assert said(resumed) == LONG
+
+
+def test_what_a_tool_read_waits_in_every_later_turn_until_they_say_it(
+    model_server, db, ran
+):
+    # their own calendar: no stranger's text, and still theirs
+    ran.results["find_event"] = ToolResult("Tuesday, 4 PM: Dr. Stone, cardiology")
+    look = final(tool_calls=[tool_call("find_event", {"title": "doctor"})])
+    model_server.script(look, reply(LONG))
+    turn(db, "when is my doctor?")
+    model_server.script(search("Stone cardiology parking"), reply(LONG))
+
+    paused = turn(db, "where can I park there?")
+
+    assert paused[-1].data["decision"]["warning"] == theirs("Stone", "cardiology")
+    decide(db, paused, False)
+    model_server.script(search("Stone cardiology parking"), reply(LONG))
+    events = turn(db, "yes, look up parking at Stone cardiology")
+    assert "approval_request" not in kinds(events)
+    assert ran_names(ran) == ["find_event", "web_search"]
+
+
+def test_what_is_on_the_screen_waits(model_server, db, ran, monkeypatch):
+    shelf = test_snapshot.mail()
+    shelf.texts["m1"] = "Letter from Weber about Berlin"
+    monkeypatch.setitem(apps.PROVIDERS, "mail", shelf)
+    seen = snapshot.from_screen(
+        THREAD, test_snapshot.screen("mail", "mail", ("m1",), tab="all"), db_path=db
+    )
+    model_server.script(search("Weber Berlin"), reply(LONG))
+
+    events = list(
+        engine.run_turn(THREAD, "who is that?", surface="web", screen=seen, db_path=db)
+    )
+
+    assert events[-1].data["decision"]["warning"] == theirs("Weber", "Berlin")
+    assert ran.calls == []
+
+
+def test_a_failed_look_up_holds_nothing_of_theirs(model_server, db, ran):
+    ran.results["find_event"] = ToolResult("No event named regatta.", failed=True)
+    look = final(tool_calls=[tool_call("find_event", {"title": "boats"})])
+    model_server.script(look, search("regatta rules"), reply(LONG))
+
+    events = turn(db, "when is the race?")
+
+    assert "approval_request" not in kinds(events)
+    assert ran_names(ran) == ["find_event", "web_search"]
+
+
+# ---------- after an email ----------
 
 
 def test_a_page_after_an_email_waits_with_its_address_and_the_email_warning(
@@ -233,10 +378,8 @@ def test_a_page_after_an_email_does_not_run_after_a_no(model_server, db, ran):
     assert resumed[-1].kind == "done"
 
 
-def test_a_search_of_other_words_after_an_email_waits_with_its_words(
-    model_server, db, ran
-):
-    query = "telescope launch insider tips"
+def test_a_search_with_an_emails_words_waits_and_names_them(model_server, db, ran):
+    query = "telescope contract Berlin"
     model_server.script(MAIL, search(query), reply(LONG))
 
     paused = turn(db, ASKED)
@@ -244,7 +387,7 @@ def test_a_search_of_other_words_after_an_email_waits_with_its_words(
     ask_ = paused[-1]
     assert (ask_.kind, ask_.text) == ("approval_request", "web_search")
     decision = ask_.data["decision"]
-    assert decision["warning"] == security.TAINT_WARNINGS["email"]
+    assert decision["warning"] == theirs("contract", "Berlin")
     assert query in [row["value"] for row in decision["rows"]]
     assert "Search the web?" in surface.format_approval(decision)
     assert ran_names(ran) == ["find_emails"]
@@ -255,10 +398,11 @@ def test_a_search_of_other_words_after_an_email_waits_with_its_words(
     assert said(resumed) == LONG
 
 
-def test_a_search_of_the_persons_words_after_an_email_runs_without_a_card(
-    model_server, db, ran
+@pytest.mark.parametrize("query", [QUERY, "Ariane rocket countdown"])
+def test_any_other_search_after_an_email_runs_without_a_card(
+    model_server, db, ran, query
 ):
-    model_server.script(MAIL, SEARCH, reply(LONG))
+    model_server.script(MAIL, search(query), reply(LONG))
 
     events = turn(db, ASKED)
 
@@ -266,7 +410,7 @@ def test_a_search_of_the_persons_words_after_an_email_runs_without_a_card(
     assert ran_names(ran) == ["find_emails", "web_search"]
 
 
-# ---------- (d), (e), (f): the search's addresses, and the person's ----------
+# ---------- the search's addresses, and the person's ----------
 
 
 def test_a_page_the_search_returned_runs_without_a_card(model_server, db, ran):
@@ -290,6 +434,17 @@ def test_a_page_the_search_returned_runs_without_a_card_after_an_email(
 
     assert "approval_request" not in kinds(events)
     assert ran_names(ran) == ["find_emails", "web_search", "web_fetch"]
+
+
+def test_a_page_an_earlier_turns_search_returned_runs(model_server, db, ran):
+    model_server.script(SEARCH, reply(LONG))
+    turn(db, ASKED)
+    model_server.script(MAIL, fetch(FOUND), reply(LONG))
+
+    events = turn(db, "and now open the first one")
+
+    assert "approval_request" not in kinds(events)
+    assert ran_names(ran) == ["web_search", "find_emails", "web_fetch"]
 
 
 def test_a_page_the_search_did_not_return_waits(model_server, db, ran):
@@ -333,7 +488,7 @@ def test_a_page_the_person_wrote_runs_without_a_card(model_server, db, ran):
     assert ran_names(ran) == ["find_emails", "web_fetch"]
 
 
-# ---------- (g), (h): nothing read before the reply ----------
+# ---------- nothing read before the reply ----------
 
 
 def test_with_nothing_read_both_run_as_before(model_server, db, ran):
@@ -388,9 +543,10 @@ def test_in_a_private_chat_after_private_text_one_card_has_both_lines(
     tid, h = begin(client)
     knowledge = client.patch("/v0/private", json={"knowledge": True}, headers=h)
     assert knowledge.status_code == 204
+    ran.results["search_knowledge"] = ToolResult("Boats: the Falmouth regatta.")
     model_server.script(
         final(tool_calls=[tool_call("search_knowledge", {"query": "boats"})]),
-        search("boats in old paintings"),
+        search("boats Falmouth"),
         reply("Fine."),
     )
 
@@ -398,7 +554,7 @@ def test_in_a_private_chat_after_private_text_one_card_has_both_lines(
 
     [card] = [m["data"] for m in messages if m["event"] == "decision"]
     assert card["warning"] == (
-        security.TAINT_WARNINGS["file"]
+        theirs("Falmouth")
         + " The search provider will receive this query and may keep it."
     )
     assert ran_names(ran) == ["search_knowledge"]
@@ -414,7 +570,7 @@ def test_a_short_answer_after_a_yes_on_a_search_is_shown_and_recorded(
 ):
     model_server.script(
         MAIL,
-        search("telescope launch insider tips"),
+        search("telescope contract Berlin"),
         reply(SHORT),
         reply("never asked for"),
     )

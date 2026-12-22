@@ -69,12 +69,11 @@ What a real surface may do to a turn, and what the loop guarantees:
   on the summary.
 
 The safety checks: the turn's menu as its scope, the request's shape against the
-tool's schema (`registry.check`), `security.check_call`, a web request held to the words
-of a look-up the person asked for (`security.lookup_limit`), approval for the requests
-that ask (`registry.asks`), for sensitive tools after a stranger's text was read
-(`security.taint_warning`) and for a web request after it that carries more than the
-person's words or the turn's own search results (`security.web_warning`), the fence
-around such text, and the repeat guard. Tools run through `registry.run`; a tool that
+tool's schema (`registry.check`), `security.check_call`, approval for the requests that
+ask (`registry.asks`), for sensitive tools after a stranger's text was read
+(`security.taint_warning`) and for a web request that would send something of the
+person's they did not say in the chat (`security.web_warning`), the fence around a
+stranger's text, and the repeat guard. Tools run through `registry.run`; a tool that
 fails is recorded as an error.
 """
 
@@ -83,7 +82,14 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Collection, Generator, Iterator, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Iterator,
+    Sequence,
+)
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -423,8 +429,8 @@ def cancel(thread_id: str) -> bool:
 
 def _stop_background() -> None:
     """A part of a turn has started: stop every summary being written after a turn,
-    and every read-ahead, on any thread. The model has one slot and there is no
-    pre-emption in the gateway, so either would hold the user's answer back; a stopped
+    and every read-ahead, on any thread. A summary runs beside the answer and would slow
+    it down, and a read-ahead holds the chat's own place on the model server; a stopped
     summary records nothing, and the next turn end plans it again."""
     global _parts_started
     with _background_lock:
@@ -608,15 +614,15 @@ def _read(names: list[str]) -> list[tuple[str, str | None]]:
     return [(name, _source(name).get("source")) for name in names]
 
 
-def _searched(own: list[record.Entry], pieces: Sequence[dict]) -> frozenset[str]:
-    """The page addresses the web searches of the turn whose entries are `own`
-    returned: each web piece the turn read (`pieces`; its id is its address) whose
-    address stands on a line of its own in the result of a ``web_search`` that ran.
-    Only a hit with an address is a piece, so an address inside a snippet is none,
-    and a page the turn only fetched is none either."""
+def _searched(entries: list[record.Entry], pieces: Iterable[dict]) -> frozenset[str]:
+    """The page addresses the web searches among `entries` returned: each web piece the
+    chat read (`pieces`; its id is its address) whose address stands on a line of its
+    own in the result of a ``web_search`` that ran. Only a hit with an address is a
+    piece, so an address inside a snippet is none, and a page the chat only fetched is
+    none either."""
     lines = {
         line.strip()
-        for e in own
+        for e in entries
         if e.kind == "tool"
         and e.payload["tool_name"] == "web_search"
         and e.payload["ms"] is not None
@@ -630,36 +636,21 @@ def _searched(own: list[record.Entry], pieces: Sequence[dict]) -> frozenset[str]
     )
 
 
-def _before_reply(own: list[record.Entry], request: dict) -> list[record.Entry]:
-    """The entries of `own` recorded before the reply that asked for `request` (the
+def _before_reply(entries: list[record.Entry], request: dict) -> list[record.Entry]:
+    """Those of `entries` recorded before the reply that asked for `request` (the
     model's, or a step code made): a reply's requests are all written before any of
-    their results is read, so what the turn had read by then is all that can have
-    shaped them. All of `own` when no reply there asked for it."""
+    their results is read, so what had been read by then is all that can have shaped
+    them. All of `entries` when no reply there asked for it."""
     at = next(
         (
             e.id
-            for e in own
+            for e in entries
             if e.kind == "assistant"
             and any(r["id"] == request["id"] for r in e.payload["requests"])
         ),
         None,
     )
-    return own if at is None else [e for e in own if e.id < at]
-
-
-def _web_warning(
-    request: dict, own: list[record.Entry], pieces: Sequence[dict]
-) -> str | None:
-    """`security.web_warning` of `request` in the turn whose entries are `own`, which
-    has read the pieces of evidence `pieces`: judged by what the turn had read before
-    the reply that asked for it (`_before_reply`)."""
-    return security.web_warning(
-        request["name"],
-        request["arguments"],
-        read=_read(_read_by(_before_reply(own, request))),
-        found=_searched(own, pieces),
-        message=_user_text(own),
-    )
+    return entries if at is None else [e for e in entries if e.id < at]
 
 
 # On no turn's menu: turning a picture into a video needs its first frame, and erasing a
@@ -802,6 +793,12 @@ class _Turn:
             if "read_today" not in self.carried:
                 self.carried.append("read_today")
         return texts
+
+    def on_screen(self, entries: list[record.Entry]) -> list[str]:
+        """The texts of what was on the screen and shown among `entries`, as the model
+        reads them."""
+        texts = list(snapshot.texts(entries, self.render)[0].values())
+        return [*texts, self.today_selection[1]] if self.today_selection else texts
 
     def render(self, shown: snapshot.Snapshot) -> snapshot.Rendered:
         if shown.id not in self.rendered:
@@ -2455,8 +2452,8 @@ def _resolve(
 
     A request is refused, before anybody is asked to approve it, when the turn does not
     allow its tool, when its arguments do not fit the tool's schema (`registry.check`),
-    or when a guard refuses it (`security.check_call`; `security.lookup_limit` for a web
-    request). Its result says why, which the model reads and tells or asks the person.
+    or when a guard refuses it (`security.check_call`). Its result says why, which the
+    model reads and tells or asks the person.
 
     A number in a request names a row of the snapshot its reply was written from
     (`snapshot.number`, under `snapshot.request` while it is checked, asked about and
@@ -2465,8 +2462,8 @@ def _resolve(
 
     A request asks for approval when its tool asks (`registry.asks`), when its tool
     is sensitive and the turn has read text written by others
-    (`security.taint_warning`), or when it is a web request that what the turn had
-    read before its reply holds back (`security.web_warning`)."""
+    (`security.taint_warning`), or when it is a web request that would send something
+    of theirs they did not say in this chat (`_web_warning`)."""
     if allowed is None:
         allowed = turn.allowed()
     for index, request in enumerate(requests):
@@ -2514,26 +2511,55 @@ def _resolve(
             continue
         tool = registry.get(name)
         read = _read_by(own)
-        pieces = _kept_pieces(own) + turn.sources
         blocked = security.check_call(
             tool, args, tainted=bool(read), eligible=turn.trust_eligible()
-        ) or security.lookup_limit(
-            name, args, message=_user_text(own), found=_searched(own, pieces)
         )
         if blocked is not None:
             yield from _result(turn, request, blocked, is_error=True)
             continue
         warning = security.taint_warning(tool, read=_read(read)) or _web_warning(
-            request, own, pieces
+            turn, request
         )
         if registry.asks(name, args) or warning is not None:
-            yield from _ask_approval(turn, request)
+            yield from _ask_approval(turn, request, warning)
             if turn.clarification:
                 yield from _not_run(turn, requests[index:], turn.clarification)
                 return "clarify"
             return "paused"
         yield from _run_tool(turn, request)
     return "done"
+
+
+def _web_warning(turn: _Turn, request: dict) -> str | None:
+    """`security.web_warning` of `request`, judged by what the chat held before the
+    reply that asked for it (`_before_reply`): their messages, the results of every
+    tool that ran, what was on the screen (`_Turn.on_screen`), and what the instruction
+    text says about them (`top.KNOWN_HEADING`)."""
+    if request["name"] not in security.WEB:
+        return None
+    entries = _before_reply(turn.entries(), request)
+    results = [
+        e.payload
+        for e in entries
+        if e.kind == "tool"
+        and e.payload["ms"] is not None
+        and not e.payload["is_error"]
+    ]
+    read = _read_by([e for e in entries if e.turn_id == turn.turn_id])
+    return security.web_warning(
+        request["name"],
+        request["arguments"],
+        said=[e.payload["text"] for e in entries if e.kind == "user"],
+        private=[
+            turn.instructions.rpartition(top.KNOWN_HEADING)[2],
+            *turn.on_screen(entries),
+            *(r["result"] for r in results if r["tool_name"] not in security.WEB),
+        ],
+        public=[r["result"] for r in results if r["tool_name"] in security.WEB],
+        read=_read(read),
+        found=_searched(entries, [*_every_piece(entries), *turn.sources]),
+        picture=snapshot.PICTURE in read,
+    )
 
 
 def _run_tool(
@@ -2732,11 +2758,12 @@ def _not_run(turn: _Turn, requests: list[dict], said: str) -> Iterator[Event]:
         yield from _result(turn, request, said, is_error=True)
 
 
-def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
-    """Pause the turn on `request`. The pause is a note in the record, so it
-    survives a restart; the note also carries what this part of the turn spent that
-    the record does not otherwise hold (model time, calls that left no reply). The
-    thread is free from that note on: the decision is a new part of the turn.
+def _ask_approval(turn: _Turn, request: dict, warning: str | None) -> Iterator[Event]:
+    """Pause the turn on `request`, whose question carries `warning`. The pause is a
+    note in the record, so it survives a restart; the note also carries what this part
+    of the turn spent that the record does not otherwise hold (model time, calls that
+    left no reply). The thread is free from that note on: the decision is a new part of
+    the turn.
 
     The question (`_decision`) is made here, once, and kept in the note: whatever
     is read back later shows what was asked. The event's data is `_approval` (what
@@ -2753,9 +2780,7 @@ def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
         if request["name"] in edits.SOURCE_TOOLS
         else nullcontext(),
     ):
-        decision = _decision(
-            request, turn.own_entries(), turn.entries(), pieces=turn.sources
-        )
+        decision = _decision(request, turn.own_entries(), turn.entries(), warning)
     if request["name"] == memory_actions.NAME and "target_version" not in preview:
         turn.clarification = memory_actions.CHANGED
         return
@@ -2825,35 +2850,26 @@ def _kept_decision(request: dict, entries: list[record.Entry]) -> dict:
     if kept is not None:
         return {**kept, "refs": kept.get("refs", [])}
     own = [e for e in entries if e.turn_id == asked.turn_id and e.id <= asked.id]
-    return _decision(request, own, entries)
+    tool = registry.get(request["name"])
+    read = _read(_read_by(own))
+    warning = security.taint_warning(tool, read=read) if tool else None
+    return _decision(request, own, entries, warning)
 
 
 def _decision(
     request: dict,
     own: list[record.Entry],
     entries: list[record.Entry],
-    *,
-    pieces: Sequence[dict] = (),
+    warning: str | None,
 ) -> dict:
     """The question the user is asked about `request` (web/API.md, Decision): the
-    tool's card (`registry.card`), the warning its turn (`own`, its entries so far)
-    carries once it has read a stranger's text (a web request's, `_web_warning`,
-    reads the pieces of evidence the record keeps for the turn and `pieces`, those of
-    the part asking that the record does not hold yet), and, for a correction of an
-    earlier question (`_replaced`, from the thread's `entries`), that question's id
-    and, on each value the correction changed, what the earlier question said (`was`).
-    Each `was` is trimmed to the words that differ (`_differing`). Its ``refs`` are the
-    items a yes acts on (`Card.refs`), as the page names them."""
+    tool's card (`registry.card`), its `warning` (`_resolve`), and, for a correction of
+    an earlier question (`_replaced`, from the thread's `entries`; `own` are its turn's
+    so far), that question's id and, on each value the correction changed, what the
+    earlier question said (`was`). Each `was` is trimmed to the words that differ
+    (`_differing`). Its ``refs`` are the items a yes acts on (`Card.refs`), as the page
+    names them."""
     card = registry.card(request["name"], request["arguments"])
-    tool = registry.get(request["name"])
-    # A request read back from an older record may name a tool there is no longer:
-    # it carries no warning.
-    read = _read(_read_by(own))
-    warning = None
-    if tool:
-        warning = security.taint_warning(tool, read=read) or _web_warning(
-            request, own, [*_kept_pieces(own), *pieces]
-        )
     if disclosure := registry.consent(request["name"]):
         warning = " ".join(filter(None, (warning, disclosure)))
     replaced = _replaced([e for e in entries if e.id < own[0].id], request)
@@ -3263,22 +3279,25 @@ def _kept_pieces(own: list[record.Entry]) -> list[dict]:
     ]
 
 
-def _numbers(entries: list[record.Entry]) -> dict[str, int]:
-    """The numbers the chat whose entries are `entries` has given its pieces of
-    evidence, by evidence id: from every turn's ``sources`` note, and from the parts
-    of a turn that paused (`_kept_pieces`)."""
-    numbers: dict[str, int] = {}
+def _every_piece(entries: list[record.Entry]) -> Iterator[dict]:
+    """Every piece of evidence the turns among `entries` read, as the record keeps
+    them: from each turn's ``sources`` note, and from the parts of a turn that paused
+    (`_Turn.flush_part`)."""
     for e in entries:
         if e.kind != "note":
             continue
         if e.payload["what"] == SOURCES:
-            kept = e.payload["data"]["sources"]
+            yield from e.payload["data"]["sources"]
         elif e.payload["what"] == "approval_requested":
-            kept = (e.payload["data"].get("segment") or {}).get("sources", [])
-        else:
-            continue
-        for piece in kept:
-            numbers.setdefault(piece["id"], piece["n"])
+            yield from (e.payload["data"].get("segment") or {}).get("sources", [])
+
+
+def _numbers(entries: list[record.Entry]) -> dict[str, int]:
+    """The numbers the chat whose entries are `entries` has given its pieces of
+    evidence, by evidence id."""
+    numbers: dict[str, int] = {}
+    for piece in _every_piece(entries):
+        numbers.setdefault(piece["id"], piece["n"])
     return numbers
 
 
@@ -3312,10 +3331,10 @@ def _after_turn(turn: _Turn) -> Iterator[Event]:
     what is still due is written after the next turn.
 
     When at least one summary was written, the thread's next request is read ahead
-    (`_read_ahead`) under the same slot: a summary changes the top of every later
-    request, and the model's first reading of it is done now, while nobody waits,
-    instead of at the user's next message. A turn that has begun since stops it, or
-    keeps it from starting. No event."""
+    (`_read_ahead`) under the same slot: a summary changes every later request from its
+    first message on, and the model reads that now, while nobody waits, instead of at
+    the user's next message. A turn that has begun since stops it, or keeps it from
+    starting. No event."""
     with _background_slot(turn.thread_id, turn.part.ended_at) as slot:
         written = yield from _summaries_due(turn, slot)
         if written:
