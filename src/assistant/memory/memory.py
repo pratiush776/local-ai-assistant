@@ -66,13 +66,11 @@ def decide_write(
     similar_existing: list[StoredFact],
     *,
     observed_at: datetime,
-    model: str | None = None,
     lane: gateway.Lane = "foreground",
 ) -> WriteDecision:
     """Choose a write for one confirmed fact; application code performs the write.
-    The decision is made by `model`, else by the model chosen in Settings as of this
-    call. `lane` says whether someone is waiting on this decision: the batch distiller
-    passes "background"."""
+    `lane` says whether someone is waiting on this decision: the batch distiller passes
+    "background"."""
     if fact.status != "confirmed":
         return WriteDecision(action="NOOP")
     if observed_at.utcoffset() is None:
@@ -95,15 +93,11 @@ def decide_write(
             ),
         },
     ]
-    # The model's facts decide how the decision comes back (a tool call or constrained
-    # JSON) — see models/local.py. Short input, greedy.
+    # Constrained JSON, greedy (see models/local.py).
     decision = structured_output(
-        model,
         conversation,
         WriteDecision.model_json_schema(),
         WriteDecision.model_validate,
-        tool_name="report_write_decision",
-        description="Propose a memory operation and an existing row ID for an update.",
         purpose="memory_decision",
         lane=lane,
         num_predict=128,

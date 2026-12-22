@@ -70,7 +70,6 @@ def extract_date(text: str) -> str:
                 {"role": "system", "content": _DATE_SYSTEM},
                 {"role": "user", "content": sample},
             ],
-            model=gateway.primary_model(),
             purpose="ingest_date",
             lane="background",  # the ingestion worker: nobody is waiting on a date
             options={"temperature": 0, "num_predict": 16},

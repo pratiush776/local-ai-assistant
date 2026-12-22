@@ -62,10 +62,10 @@ import httpx
 import pytest
 from fake_model_server import FakeModelServer
 
-from assistant import clock, ingest, machine, mcp, storage
+from assistant import clock, ingest, mcp, storage
 from assistant.ingest import blobs
 from assistant.mcp import demo
-from assistant.models import gateway
+from assistant.models import gateway, server
 from assistant.retrieval import sqlite as retrieval_sqlite
 from assistant.trace import recorder
 
@@ -91,6 +91,12 @@ def _no_model_server(request: httpx.Request) -> httpx.Response:
 _OFFLINE = httpx.MockTransport(_no_model_server)
 gateway.use_transport(_OFFLINE)
 gateway.remove_listener(gateway.log_call)
+
+# And it never starts one: Splash's own servers have no engine here, so a test that puts
+# real HTTP back without a server of its own fails instead of loading 6 GB.
+_NO_ENGINE = _SCRATCH / "no-engine"
+server.chat = server.Server(_SCRATCH / "no-model", (), engine=_NO_ENGINE)
+server.embeddings = server.Server(_SCRATCH / "no-model", (), engine=_NO_ENGINE)
 
 
 # ---------- the door: started, not connected ----------
@@ -294,13 +300,9 @@ def _empty_mail_copy(monkeypatch):
 @pytest.fixture(autouse=True)
 def _fresh_gateway(monkeypatch):
     """Every test starts with the gateway's process-wide state as a new process has it:
-    the code's chat models and their default model, the finite keep-alive, nothing
-    loaded, no call holding a gate."""
-    monkeypatch.setattr(gateway, "_chat", machine.Chat())
-    monkeypatch.setattr(gateway, "_primary_model", machine.Chat().default)
-    monkeypatch.setattr(gateway, "_keep_alive", gateway.KEEP_ALIVE_DEFAULT)
-    monkeypatch.setattr(gateway, "_loaded", set())
-    monkeypatch.setattr(gateway, "_gates", {})
+    no call holding the gate, the models not put away."""
+    monkeypatch.setattr(gateway, "_gate", gateway._Gate())
+    monkeypatch.setattr(gateway, "_away", False)
 
 
 @pytest.fixture

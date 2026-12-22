@@ -21,8 +21,7 @@ from assistant.today import (
 from assistant.tools import store
 
 
-def read(messages, *, model):
-    assert model == "test-provider"
+def read(messages):
     texts = {m["id"]: m["text"] for m in messages}
     assert "f8rn" not in texts and all(m["approved"] for m in messages)
     return [
@@ -32,13 +31,13 @@ def read(messages, *, model):
     ]
 
 
-def match(project, goals, notes, *, model):
+def match(project, goals, notes):
     status = "p8fu" if "stars" in project["title"] else "d7yg"
     assert "t5qd" not in {n["id"] for n in notes}
     return {"goal": project["id"], "status": status, "state": "pending"}
 
 
-def choose(goal, notes, *, model):
+def choose(goal, notes):
     return next({"material": m, "technique": t} for _, a, m, t in ACTIONS if a in goal)
 
 
@@ -58,7 +57,7 @@ def owner(tmp_path, monkeypatch):
 
 
 def prepare(owner):
-    return investigation.prepare(owner, model="test-provider", publish_local=True)
+    return investigation.prepare(owner, publish_local=True)
 
 
 def day(owner):

@@ -95,7 +95,7 @@ def test_setup_switches_between_spoken_and_typed_turns(launch, monkeypatch):
         "What kind of help would you prefer?",
     ]
 
-    def follow(_model, messages, _schema, validate, **options):
+    def follow(messages, _schema, validate, **options):
         prompts.append(messages[0]["content"])
         return validate({"question": questions[len(prompts) - 1]})
 

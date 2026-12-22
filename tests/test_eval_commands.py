@@ -20,7 +20,7 @@ NEW = {
     "turn_id": "turn-new",
     "ts": "2026-11-30T09:15:00",
     "query": "what is my copay?",
-    "model": "maternion/spark-x2.6:4b",
+    "model": "qwen4-35b-a3b",
     "answer": "Your copay is $20 [memory:7].",
     "citations": ["memory:7"],
     "steps": [
@@ -74,7 +74,7 @@ def test_a_trace_of_the_turn_loop_shows_its_steps_and_answer(stored, capsys):
     review.show(NEW, 2, 2)
     shown = capsys.readouterr().out
 
-    assert "[2/2]  2026-11-30T09:15:00   model=maternion/spark-x2.6:4b" in shown
+    assert "[2/2]  2026-11-30T09:15:00   model=qwen4-35b-a3b" in shown
     assert "Q: what is my copay?" in shown
     call = shown.index('→ search_knowledge({"query": "copay"})')
     result = shown.index("↳ Your copay is $20 [memory:7] xxx")

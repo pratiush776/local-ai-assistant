@@ -279,10 +279,13 @@ def test_totals_count_only_profile_files_and_known_models_once(client, db, monke
     root = db.parent / "external"
     (root / "linked").hardlink_to(root / "example")
     pictures = chat.engine_at(db.parent / "draw", root)
+    model = db.parent / "model.gguf"
+    model.write_bytes(b"the model")
+    monkeypatch.setattr(storage.gateway, "model_files", lambda: [model])
     info = storage.overview(db, machine.Machine(pictures=pictures))
     assert info["knowledge_bytes"] == len(b"blobs")
     assert info["temporary_bytes"] == len(b"media-scratch")
-    assert info["models_bytes"] == len(b"external")
+    assert info["models_bytes"] == len(b"external" + b"the model")
     assert info["other_bytes"] == db.stat().st_size
     assert info["total_bytes"] == sum(
         info[k]

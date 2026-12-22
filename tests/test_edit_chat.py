@@ -182,10 +182,8 @@ def test_model_can_request_an_edit_but_cannot_name_a_source(db, worker, model_se
 
 
 def test_ordinary_picture_questions_and_restricted_scopes_still_need_vision(
-    db, worker, model_server, monkeypatch
+    db, worker, model_server
 ):
-    monkeypatch.setattr(engine.gateway, "takes", lambda *a, **kw: [])
-    monkeypatch.setattr(engine.gateway, "describe_models", lambda **kw: [])
     image = upload(db)
     for prompt, scope in [
         ("What's in this picture?", None),

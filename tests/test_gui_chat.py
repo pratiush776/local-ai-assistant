@@ -32,7 +32,6 @@ from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 from assistant.trace import recorder
 
-MODEL = "maternion/spark-x2.6:4b"
 REMIND = tool_call("add_reminder", {"text": "call Dana", "date": "2024-05-16"})
 READ_AHEAD_REPLY = reply("Ok", done_reason="length", output_tokens=1)
 
@@ -190,7 +189,7 @@ def test_a_turn_with_one_tool_is_drawn_recorded_and_traced(model_server, db, win
     assert {"model_ms", "tools_ms"} <= set(trace["timings_ms"])
     assert trace["tokens"]["input_tokens"] == 2700
     assert trace["tokens"]["steps"] == 2
-    assert trace["model"] == MODEL
+    assert trace["model"] == gateway.primary_model()
 
 
 def _noted(monkeypatch) -> list:
@@ -335,7 +334,7 @@ def fixed_part():
         [],
         instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
         tools=registry.menu(),
-        settings=engine.context_settings(MODEL),
+        settings=engine.context_settings(),
     ).sizes.before_current_turn
 
 
@@ -502,9 +501,7 @@ def test_a_decision_closes_the_stream_its_pause_left_open(
 
 def apply(**changed):
     fields = {
-        "primary": gateway.primary_model(),
         "escalate": claude.MODEL,
-        "embed": app.rag.EMBED_MODEL,
         "top_k": app.rag.TOP_K,
         "rrf_k": app.rag.RRF_K,
         "thr": app.rag.RERANK_THRESHOLD,
@@ -650,9 +647,7 @@ def test_resume_draws_the_thread_makes_it_current_and_reads_it_ahead_once(
     assert "Hello." in str(ahead.json["messages"])
 
 
-def test_apply_reads_ahead_only_when_thinking_or_the_model_changed(
-    model_server, db, window
-):
+def test_apply_reads_ahead_only_when_thinking_changed(model_server, db, window):
     model_server.script(*[by_purpose([reply("Hello.")])] * 6)
     send("hi")
 
@@ -665,10 +660,6 @@ def test_apply_reads_ahead_only_when_thinking_or_the_model_changed(
     time.sleep(0.2)
     [ahead] = read_aheads(model_server)
     assert ahead.json["think"] == "high"
-
-    apply(primary="another-model:2b")
-    eventually(lambda: len(read_aheads(model_server)) == 2, "the second read-ahead")
-    assert read_aheads(model_server)[-1].json["model"] == "another-model:2b"
 
 
 def wired(component, event):
@@ -756,13 +747,13 @@ def test_settings_show_only_what_something_reads(db, window):
     assert app.s_sys.value == claude.SYSTEM_PROMPT
     assert [c[0] for c in app.s_effort.choices] == ["Off", "Low", "High"]
     assert app.s_effort.value == "Off"  # the default the window starts with
-    for kept in (app.s_primary, app.s_embed, app.s_topk, app.s_rrfk, app.s_thr):
+    for kept in (app.s_topk, app.s_rrfk, app.s_thr):
         assert kept.visible is not False
     assert wired(app.apply_btn, "click") == [app.apply_settings]
 
 
 def test_apply_writes_each_setting_where_it_is_read(db, window, monkeypatch):
-    for name in ("EMBED_MODEL", "TOP_K", "RRF_K", "RERANK_THRESHOLD"):
+    for name in ("TOP_K", "RRF_K", "RERANK_THRESHOLD"):
         monkeypatch.setattr(app.rag, name, getattr(app.rag, name))
     monkeypatch.setattr(claude, "MODEL", claude.MODEL)
     monkeypatch.setattr(claude, "SYSTEM_PROMPT", claude.SYSTEM_PROMPT)
@@ -770,7 +761,6 @@ def test_apply_writes_each_setting_where_it_is_read(db, window, monkeypatch):
     status = apply(
         escalate="  claude-other-1 ",
         sysp="Answer in one line.",
-        embed=" another-embed ",
         top_k=7,
         rrf_k=30,
         thr=0.4,
@@ -782,11 +772,7 @@ def test_apply_writes_each_setting_where_it_is_read(db, window, monkeypatch):
         "claude-other-1",
         "Answer in one line.",
     )
-    assert (app.rag.EMBED_MODEL, app.rag.TOP_K, app.rag.RRF_K) == (
-        "another-embed",
-        7,
-        30,
-    )
+    assert (app.rag.TOP_K, app.rag.RRF_K) == (7, 30)
     assert app.rag.RERANK_THRESHOLD == 0.4
     assert surface.thinking == "high"
     # the next /claude call uses them

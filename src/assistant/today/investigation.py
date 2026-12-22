@@ -357,7 +357,7 @@ def _support(scope, topic, decision):
     ]
 
 
-def _prepare_local(db, at, model):
+def _prepare_local(db, at):
     """Check each task in isolation. A superseded check cannot publish a stale answer."""
     with db:
         db.execute("BEGIN")
@@ -396,10 +396,7 @@ def _prepare_local(db, at, model):
                     outcomes.add("ask" if ask else "local")
                 continue
         decision = investigation_decision.decide(
-            scope.goal["text"],
-            scope.texts,
-            {k: t.label for k, t in TOPICS.items()},
-            model=model,
+            scope.goal["text"], scope.texts, {k: t.label for k, t in TOPICS.items()}
         )
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -434,7 +431,6 @@ def _prepare_local(db, at, model):
 def prepare(
     path: Path,
     *,
-    model: str | None = None,
     allow_public_search: bool = False,
     publish_local: bool = False,
     forget_only: bool = False,
@@ -479,21 +475,21 @@ def prepare(
             if discovery_links.installed(db):
                 from . import continuity
 
-                if not discovery_links.prepare(db, opening[1], model):
+                if not discovery_links.prepare(db, opening[1]):
                     return "changed"
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     if not (current := _open(db)) or current[1] != opening[1]:
                         return "changed"
                     task_updates.retire(db, opening[1])
-                continuity.prepare(path, opening[1], model=model)
-            return _prepare_local(db, opening[1], model)
+                continuity.prepare(path, opening[1])
+            return _prepare_local(db, opening[1])
         if not snapshot:
             return "skip"
         _, scope = snapshot
         goal = scope.goal["text"]
         decision = investigation_decision.decide(
-            goal, scope.texts, {k: t.label for k, t in TOPICS.items()}, model=model
+            goal, scope.texts, {k: t.label for k, t in TOPICS.items()}
         )
 
         def allowed():
@@ -518,9 +514,7 @@ def prepare(
         if not allowed():
             return "changed"
         local = [scope.texts[i] for i in support]
-        result = investigation_evidence.synthesize(
-            topic, goal, local, pages, model=model
-        )
+        result = investigation_evidence.synthesize(topic, goal, local, pages)
         if not result or not investigation_evidence.valid_review(
             topic, goal, local, *result
         ):

@@ -25,7 +25,7 @@ _TARGETS = {"first": "compression and tension", "second": "diagonal brace"}
 
 def test_questions_only_contain_source_text_and_recheck_offline(model_server):
     model_server.script(reply(json.dumps(_TARGETS)))
-    pair = recall.prepare(_NOTES, model="test-selector")
+    pair = recall.prepare(_NOTES)
     assert len(pair) == 2
     for item, note, answer in zip(pair, _NOTES, _TARGETS.values(), strict=True):
         assert item["passage_id"] == note["id"]
@@ -54,7 +54,6 @@ def test_questions_only_contain_source_text_and_recheck_offline(model_server):
 
     (request,) = model_server.chats
     assert (request.lane, request.purpose) == ("background", "prepare_recall")
-    assert request.json["model"] == "test-selector"
     assert request.json["format"]["additionalProperties"] is False
     assert json.loads(request.json["messages"][-1]["content"]) == {
         "first": _BEAM["text"],

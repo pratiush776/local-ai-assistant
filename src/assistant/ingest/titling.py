@@ -38,7 +38,6 @@ def make_title(text: str) -> str:
                 {"role": "system", "content": _TITLE_SYSTEM},
                 {"role": "user", "content": sample},
             ],
-            model=gateway.primary_model(),
             purpose="ingest_title",
             lane="background",  # the ingestion worker: nobody is waiting on a title
             options={"temperature": 0, "num_predict": 40},

@@ -1,0 +1,220 @@
+"""The model server's language (`assistant.models.wire`): what a request looks like to
+the engine, and how its stream is read. The lines are the ones llama.cpp b13597 sent."""
+
+import json
+
+import pytest
+
+from assistant.models import wire
+from assistant.models.wire import Chunk, End
+
+
+def request(messages, **changed):
+    asked = {"tools": None, "think": False, "options": {}, "schema": None, "place": 0}
+    return wire.request(messages, **{**asked, **changed})
+
+
+def delta(said, finish_reason="null"):
+    return (
+        f'data: {{"choices":[{{"finish_reason":{finish_reason},"index":0,'
+        f'"delta":{said}}}],"object":"chat.completion.chunk"}}'
+    )
+
+
+def calls(part):
+    return delta('{"tool_calls":[' + part + "]}")
+
+
+END = (
+    'data: {"choices":[],"usage":{"completion_tokens":86,"prompt_tokens":351,'
+    '"total_tokens":437,"prompt_tokens_details":{"cached_tokens":319}},"timings":'
+    '{"cache_n":319,"prompt_n":32,"prompt_ms":1041.541,"predicted_n":86,'
+    '"predicted_ms":6213.675}}'
+)
+OPENED = delta('{"role":"assistant","content":null}')
+DONE = "data: [DONE]"
+
+
+def test_each_result_is_tied_to_the_call_it_answers():
+    look = {"function": {"name": "list_events", "arguments": {"day": "2026-12-22"}}}
+    note = {"function": {"name": "read_note", "arguments": {}}}
+    body = request(
+        [
+            {"role": "user", "content": "What is on today?"},
+            {"role": "assistant", "content": "", "tool_calls": [look, note]},
+            {"role": "tool", "content": "nothing", "tool_name": "list_events"},
+            {"role": "tool", "content": "a note", "tool_name": "read_note"},
+            {"role": "assistant", "content": "", "tool_calls": [note]},
+            {"role": "tool", "content": "again", "tool_name": "read_note"},
+        ]
+    )
+    _, asked, first, second, asked_again, third = body["messages"]
+    ids = [call["id"] for call in asked["tool_calls"]]
+    assert [first["tool_call_id"], second["tool_call_id"]] == ids
+    assert third["tool_call_id"] == asked_again["tool_calls"][0]["id"]
+    assert len({*ids, third["tool_call_id"]}) == 3
+    # the arguments go as JSON text
+    assert json.loads(asked["tool_calls"][0]["function"]["arguments"]) == {
+        "day": "2026-12-22"
+    }
+    assert set(first) == {"role", "content", "tool_call_id"}
+
+
+def test_the_same_conversation_is_written_the_same_way_every_time():
+    # What the server still knows of it is only what is letter for letter the same.
+    call = {"function": {"name": "read_note", "arguments": {"name": "Café"}}}
+    said = [
+        {"role": "user", "content": "Read it."},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "content": "a note", "tool_name": "read_note"},
+    ]
+    before = json.dumps(request(said)["messages"])
+    longer = [*said, {"role": "assistant", "content": "Done."}]
+    assert json.dumps(request(longer)["messages"]).startswith(before[:-1])
+
+
+def test_a_request_does_not_change_the_messages_it_is_made_of():
+    said = [{"role": "user", "content": "This one", "images": ["aGk="]}]
+    kept = json.dumps(said)
+    request(said)
+    assert json.dumps(said) == kept
+
+
+def test_length_effort_form_and_place():
+    schema = {"type": "object"}
+    body = request(
+        [{"role": "user", "content": "hi"}],
+        think="low",
+        options={"temperature": 0, "num_predict": 40},
+        schema=schema,
+        place=1,
+    )
+    assert (body["max_tokens"], body["temperature"], body["id_slot"]) == (40, 0, 1)
+    assert "num_predict" not in body and "tools" not in body
+    assert body["chat_template_kwargs"] == {
+        "enable_thinking": True,
+        "reasoning_effort": "low",
+    }
+    assert body["response_format"]["json_schema"]["schema"] == schema
+    plain = request([{"role": "user", "content": "hi"}])
+    assert plain["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "response_format" not in plain
+
+
+def test_a_picture_goes_with_its_words():
+    [message] = request([{"role": "user", "content": "This?", "images": ["aGk="]}])[
+        "messages"
+    ]
+    assert message["content"] == [
+        {"type": "text", "text": "This?"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}},
+    ]
+
+
+def test_text_as_it_is_written():
+    said = list(
+        wire.read(
+            [
+                OPENED,
+                "",
+                delta('{"content":"Good"}'),
+                delta('{"content":" morning"}'),
+                delta("{}", '"stop"'),
+                END,
+                DONE,
+            ]
+        )
+    )
+    assert "".join(c.content for c in said[:-1]) == "Good morning"
+    assert said[-1] == End(
+        stop_reason="stop",
+        prompt_tokens=351,
+        cached_tokens=319,
+        output_tokens=86,
+        read_ms=1042,
+        write_ms=6214,
+    )
+
+
+def test_a_call_is_named_at_once_and_comes_whole_at_the_end():
+    said = list(
+        wire.read(
+            [
+                OPENED,
+                calls(
+                    '{"index":0,"id":"ApVV","type":"function",'
+                    '"function":{"name":"set_reminder","arguments":"{"}}'
+                ),
+                calls('{"index":0,"function":{"arguments":"\\"title\\":\\"Call"}}'),
+                calls('{"index":0,"function":{"arguments":" the dentist\\"}"}}'),
+                calls(
+                    '{"index":1,"id":"b2","type":"function",'
+                    '"function":{"name":"list_events","arguments":"{}"}}'
+                ),
+                delta("{}", '"tool_calls"'),
+                END,
+                DONE,
+            ]
+        )
+    )
+    assert [c.calling for c in said[:-1] if c.calling] == [
+        "set_reminder",
+        "list_events",
+    ]
+    assert said[-2] == Chunk(
+        tool_calls=[
+            {
+                "function": {
+                    "name": "set_reminder",
+                    "arguments": {"title": "Call the dentist"},
+                }
+            },
+            {"function": {"name": "list_events", "arguments": {}}},
+        ]
+    )
+    assert said[-1].stop_reason == "stop"
+
+
+def test_a_call_cut_off_inside_is_never_made(caplog):
+    said = list(
+        wire.read(
+            [
+                calls(
+                    '{"index":0,"id":"a","type":"function",'
+                    '"function":{"name":"draft_email","arguments":"{\\"to\\":"}}'
+                ),
+                delta("{}", '"length"'),
+                END,
+                DONE,
+            ]
+        )
+    )
+    assert not any(c.tool_calls for c in said[:-1])
+    assert said[-1].stop_reason == "length"
+    assert "draft_email was cut off" in caplog.text
+
+
+def test_thinking_is_kept_apart():
+    [thought] = [
+        c
+        for c in wire.read([delta('{"reasoning_content":"Hm."}'), END, DONE])
+        if isinstance(c, Chunk)
+    ]
+    assert (thought.thinking, thought.content) == ("Hm.", "")
+
+
+def test_a_stream_that_stops_early_has_no_end():
+    said = list(wire.read([OPENED, delta('{"content":"Good"}')]))
+    assert not any(isinstance(c, End) for c in said)
+
+
+@pytest.mark.parametrize(
+    ("line", "words"),
+    [
+        ('data: {"error":{"code":500,"message":"no memory"}}', "no memory"),
+        ("data: <html>", "not JSON"),
+    ],
+)
+def test_a_server_that_fails_mid_reply_is_an_error(line, words):
+    with pytest.raises(wire.ModelServerError, match=words):
+        list(wire.read([OPENED, line]))

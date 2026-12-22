@@ -1,6 +1,6 @@
 """Thread-safety of the SQLite backend's thread-local connection cache.
 
-Hermetic: a temp DB, fake embeddings (no Ollama), seeded without Docling. Proves
+Hermetic: a temp DB, fake embeddings (no model server), seeded without Docling. Proves
 each thread gets its own connection, concurrent reads are safe, and reads+writes
 overlap without 'database is locked' (WAL + busy_timeout).
 """
@@ -45,7 +45,7 @@ def backend(tmp_path, monkeypatch):
     # isolate: temp DB file + a fresh thread-local store so nothing touches data/rag.db
     monkeypatch.setattr(sq, "DB_PATH", tmp_path / "rag.db")
     monkeypatch.setattr(sq, "_local", threading.local())
-    # fake embed so hybrid_retrieve never calls Ollama
+    # fake embed so hybrid_retrieve never calls a model
     from assistant.knowledge import rag
 
     qv = np.array(_unit_vec(0), dtype="float32")

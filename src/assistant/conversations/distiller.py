@@ -182,16 +182,10 @@ def _conversation_date(thread: Thread) -> datetime:
 
 
 def distill_thread(
-    thread: Thread,
-    messages: list[Message],
-    *,
-    model: str | None = None,
-    path: Path = APP_DB_PATH,
+    thread: Thread, messages: list[Message], *, path: Path = APP_DB_PATH
 ) -> dict:
     """Distil one retired thread into memory + the detail store. Returns a small summary
-    of what was written (for logging/tests). Every model call, the report and each
-    memory write decision, goes to `model`, else to the model chosen in Settings as of
-    that call.
+    of what was written (for logging/tests).
 
     Raises `DistillationError` when no valid report came. Raises the gateway's
     `Preempted` when a person's call took the model from one of its calls: nothing more
@@ -213,15 +207,12 @@ def distill_thread(
     # Calibration (Step 5) caught a silent write-side drop on the longest sessions (~7k
     # tokens): at an 8k context with a 1.2k output cap the model spent its whole budget
     # thinking and the report never emitted. The pass needs room — the transcript plus a 4k
-    # output budget — which the gateway's one window (16k, the same for every caller) gives
-    # it without the model being restarted for this call. The structured output is
-    # occasionally flaky (a missing/stray call for qwen; a rare malformed roll for Spark),
-    # so an automatic save retries on later sweeps. A manual save retries in place. How
-    # each model reliably returns the report (a tool call or constrained JSON, thinking or
-    # not) is one of the model's facts, not the distiller's job — see models/local.py.
+    # output budget — which the gateway's one window (16k, the same for every caller)
+    # gives it. The engine holds the model to the report's shape, but a report can still be
+    # cut off or break a rule the shape can not say, so an automatic save retries on later
+    # sweeps. A manual save retries in place.
     try:
         dist = structured_output(
-            model,
             [
                 {"role": "system", "content": DISTILL_SYSTEM},
                 {
@@ -231,8 +222,6 @@ def distill_thread(
             ],
             DISTILL_SCHEMA,
             Distillation.model_validate,
-            tool_name="report_distillation",
-            description="Report the durable takeaways and an optional reference write-up.",
             purpose="distill",
             lane="background",  # nobody is waiting on a harvest
             num_predict=4000,
@@ -267,7 +256,6 @@ def distill_thread(
             evidence=tk.evidence,
             observed_at=observed,
             source_trace_id=trace,
-            model=model,
             lane="background",
             path=path,
         )

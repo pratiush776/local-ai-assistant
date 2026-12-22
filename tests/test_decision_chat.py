@@ -34,7 +34,6 @@ def trial(tmp_path, monkeypatch):
         (titles, "name"),
         (gateway, "keep_loaded"),
         (gateway, "warm"),
-        (gateway, "describe_models"),
         (recorder, "capture"),
     ):
         monkeypatch.setattr(module, name, outside)
@@ -71,8 +70,6 @@ def test_current_evidence_only_with_real_stream_and_history(trial):
 
     with trial(respond) as client:
         assert client.get("/v0/status").json()["decision_chat"] is True
-        switch = client.put("/v0/models/current", json={"model": "other"})
-        assert switch.status_code == 409
         assert client.post("/v0/prepare").status_code == 204
         thread = web.new_thread(client)
         first = web.whole_turn(client, thread, "Compare my scores.")

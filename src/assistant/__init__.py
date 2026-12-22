@@ -5,7 +5,7 @@ streams the answer; this file only does I/O. The turn loop (`agent/engine.py`) a
 and keeps each run's conversation in a thread of its own in the record.
 """
 
-from . import machine, surface
+from . import surface
 from .agent import engine
 from .conversations import store
 from .models import gateway
@@ -60,9 +60,9 @@ def chat() -> None:
     does not become the window's current thread). The events are read through
     `surface.follow`, so Ctrl-C while an answer arrives stops the turn (the loop
     records it as stopped) and returns to the prompt."""
-    # Keep the local model in memory for as long as this chat runs, start loading it now
-    # on a background thread (the prompt below appears at once; a message typed before the
-    # load finishes simply waits for it), and unload it on a clean exit.
+    # Start the model now, on a background thread: the prompt below appears at once, and
+    # a message typed before the model is ready simply waits for it. It ends with this
+    # process.
     gateway.keep_loaded()
     _trace("loading the local model in the background")
     surface.start()
@@ -121,8 +121,4 @@ def chat() -> None:
 
 
 def main() -> None:
-    # the chat models this Mac's machine file gives, and the one it answers with
-    models = machine.load_or_exit().chat
-    gateway.use_chat(models)
-    gateway.set_primary_model(models.default)
     chat()

@@ -83,7 +83,7 @@ def test_pilot_call_changes_timing_and_laptop_handoff(profile, monkeypatch):
         return result
 
     monkeypatch.setattr(conversation_intents, "discover", discover)
-    worker = daily.Worker(profile, lambda: "test")
+    worker = daily.Worker(profile)
     worker.run()
     day = morning.access(profile, product=True).morning
     assert day.name == "Maya" and day.minutes_free == 97

@@ -221,7 +221,7 @@ def test_withdrawal_while_selecting_never_publishes(trial, demo, ready, monkeypa
 def test_conversation_follows_the_same_project_and_stops(
     trial, ready, demo, monkeypatch
 ):
-    def answer(f, question, *, model):
+    def answer(f, question):
         assert f.personal
         return week_reply.Reply(answer=f.personal.material, sources=f.sources)
 

@@ -50,8 +50,7 @@ def mock(monkeypatch):
         FIT: {"usable": True},
     }
 
-    def ask(model, purpose, instruction, data, fields):
-        assert model == "configurable"
+    def ask(purpose, instruction, data, fields):
         assert "https://" not in str(data)
         if purpose == SINGLE:
             calls.setdefault(purpose, []).append(data)
@@ -64,7 +63,7 @@ def mock(monkeypatch):
 
 
 def run(*pages, goal=GOAL, notes=NOTES, topic=TOPIC):
-    return evidence.synthesize(topic, goal, notes, list(pages), model="configurable")
+    return evidence.synthesize(topic, goal, notes, list(pages))
 
 
 def test_exact_quotes_and_specific_action_are_separate(mock):
@@ -237,7 +236,7 @@ def test_direct_retraction_overrides_a_false_positive_model(mock):
 def test_one_article_cannot_supply_missing_detail_to_the_other(monkeypatch):
     seen = []
 
-    def ask(model, purpose, instruction, data, fields):
+    def ask(purpose, instruction, data, fields):
         if purpose == PICK:
             return {"first": "1.1", "second": "2.1"}
         if purpose == EXPLAIN:
@@ -260,12 +259,12 @@ def test_exact_public_echo_has_one_local_retry_with_full_checks(
     native = evidence.investigate._ask
     attempts = []
 
-    def ask(model, purpose, instruction, data, fields):
+    def ask(purpose, instruction, data, fields):
         if purpose == APPLY:
             attempts.append(data)
             if len(attempts) == 1:
                 return {"step": CLAIM}
-        return native(model, purpose, instruction, data, fields)
+        return native(purpose, instruction, data, fields)
 
     monkeypatch.setattr(evidence.investigate, "_ask", ask)
     result = run(A, B)

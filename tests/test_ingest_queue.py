@@ -2,7 +2,7 @@
 and the worker that drains it crash-safely.
 
 Queue tests hit a real tmp SQLite DB (no model). Worker tests spy the queue + fake
-`rag.ingest`, so the control flow is checked without Docling/Ollama.
+`rag.ingest`, so the control flow is checked without Docling or a model.
 """
 
 import logging
@@ -281,7 +281,7 @@ def test_a_task_whose_model_call_gave_way_is_given_back_with_nothing_written(
 def test_the_worker_claims_no_task_while_a_person_s_call_has_the_model(monkeypatch):
     claims: list[int] = []
     waits: list[float] = []
-    monkeypatch.setattr(gateway, "wanted", lambda model=None: True)
+    monkeypatch.setattr(gateway, "wanted", lambda: True)
     monkeypatch.setattr(worker.queue, "claim_next", lambda: claims.append(1))
 
     class OnePoll(threading.Event):

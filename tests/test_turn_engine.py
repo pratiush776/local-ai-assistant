@@ -22,7 +22,6 @@ import httpx
 import pytest
 import test_snapshot
 from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
-from test_machine import GEMMA_END
 
 from assistant import clock
 from assistant import events as shared_events  # the tests' own `events` are lists
@@ -39,7 +38,6 @@ from assistant.trace import recorder
 
 THREAD = "thread-1"
 CONTACT = "dana@example.org"
-GEMMA = "gemma4-e4b-hauhau:q4_k_m"
 DONE_KEYS = {
     "steps",
     "model_ms",
@@ -290,17 +288,8 @@ def test_the_instruction_text_is_short_and_says_what_the_brief_asks():
         assert name in text and name in menu_names()
 
 
-def test_gemma_reads_its_end_block_between_the_instructions_and_the_date_line():
-    assert engine.instructions_for(GEMMA) == (
-        f"{engine.INSTRUCTIONS}\n\n{GEMMA_END}\n\n{clock.date_line()}"
-    )
-
-
-@pytest.mark.parametrize("model", ["maternion/spark-x2.6:4b", "mystery:7b"])
-def test_a_model_with_no_end_block_reads_the_instructions_and_the_date_line(model):
-    assert engine.instructions_for(model) == (
-        f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}"
-    )
+def test_the_instructions_end_with_the_date_line():
+    assert engine.instructions_for() == f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}"
 
 
 # ---------- W3c-E 1. the events come from the shared module ----------
@@ -1981,7 +1970,7 @@ def fixed_part():
         [],
         instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
         tools=registry.menu(),
-        settings=engine.context_settings("maternion/spark-x2.6:4b"),
+        settings=engine.context_settings(),
     ).sizes.before_current_turn
 
 
@@ -2060,29 +2049,9 @@ def test_every_answering_call_carries_its_output_cap(model_server, db, ran):
     for sent in (low_one, low_two):
         assert sent.json["think"] == "low"
         assert sent.json["options"]["num_predict"] == 4096 + 1024
-        assert sent.json["options"]["temperature"] == 1.0  # the model's own sampling
+        assert local.sampling().items() <= sent.json["options"].items()
     assert off.json["think"] is False
     assert off.json["options"]["num_predict"] == 512
-
-
-def test_a_turn_on_a_model_no_table_drives_asks_the_server_once_with_no_sampling(
-    model_server, db, ran
-):
-    # A model's facts are looked up in memory: the turn's one request to the model
-    # server is its answer, and a model in no table sends the server's own sampling.
-    gateway.set_primary_model("gemma4-e4b-hauhau:q4_k_m")
-    model_server.script(reply("Hi."))
-    turn(db, "hi", thinking="off", output_cap=512)
-
-    assert [(sent.path, sent.purpose) for sent in model_server.requests] == [
-        ("/api/chat", "agent_step")
-    ]
-    [sent] = model_server.chats
-    assert sent.json["model"] == "gemma4-e4b-hauhau:q4_k_m"
-    assert sent.json["options"] == {
-        "num_predict": 512,
-        "num_ctx": gateway.DEFAULT_WINDOW,
-    }
 
 
 def test_thinking_past_its_budget_is_cancelled_and_asked_again_without(
@@ -2206,7 +2175,7 @@ def test_the_trace_of_a_turn_holds_every_model_call(model_server, db, ran, model
     assert [c["id"] for c in rec["model_calls"]] == [c["id"] for c in model_calls]
     assert len(rec["model_calls"]) == 2
     assert {sent.turn for sent in model_server.chats} == {rec["turn_id"]}
-    assert rec["model"] == model_server.chats[0].json["model"]
+    assert rec["model"] == gateway.primary_model()
     assert [s["type"] for s in rec["steps"]] == ["call", "result"]
     assert rec["answer"] == "It will rain."
     assert rec["tokens"]["input_tokens"] == 2700 and rec["tokens"]["steps"] == 2
@@ -3346,7 +3315,7 @@ def test_h7_the_cleared_note_says_how_the_turn_stopped_and_requests_ignore_it(
                 kept,
                 instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
                 tools=menu,
-                settings=engine.context_settings("maternion/spark-x2.6:4b"),
+                settings=engine.context_settings(),
             )
             for kept in (entries(db), plain)
         ]
@@ -3577,6 +3546,8 @@ ENDING_SCRIPTS = {
     "empty": lambda: [reply(""), reply("")],
     "context_overflow": lambda: [overflow(17_000, 16_384)],
     "model_error": lambda: [httpx.ReadTimeout("slow")],
+    "model_in_use": lambda: [gateway.NotRunning("in_use", "another Splash")],
+    "model_missing": lambda: [gateway.NotRunning("missing", "no file")],
 }
 
 
@@ -4123,22 +4094,20 @@ def assert_is_a_read_ahead(sent, think=False):
     assert sent.json["think"] == think and type(sent.json["think"]) is type(think)
     options = sent.json["options"]
     assert options["num_predict"] == 1
-    sampling = local.sampling_for(sent.json["model"])
-    assert {k: v for k, v in options.items() if k in sampling} == sampling
+    assert local.sampling().items() <= options.items()
 
 
 def assert_read_ahead_leads(ahead, answering):
     """What must hold for the read-ahead to be worth anything: the same system message
-    and menu (and model, window and thinking setting: this model's prompt begins with
-    the thinking instruction), and the answering request's messages begin with the
+    and menu (and thinking setting: the model's prompt begins with it), in the chat's
+    own place on the server, and the answering request's messages begin with the
     read-ahead's, unchanged."""
     assert answering.purpose == "agent_step"
     assert ahead.json["think"] == answering.json["think"]
     read, answer = messages(ahead), messages(answering)
     assert read[0]["role"] == "system" and read[0] == answer[0]
     assert ahead.json["tools"] == answering.json["tools"] == registry.menu()
-    assert ahead.json["model"] == answering.json["model"]
-    assert ahead.json["options"]["num_ctx"] == answering.json["options"]["num_ctx"]
+    assert ahead.body["id_slot"] == answering.body["id_slot"]
     assert len(answer) > len(read) and answer[: len(read)] == read
 
 
@@ -4181,24 +4150,6 @@ def test_personal_read_ahead_warms_the_actual_first_introduction(model_server, d
     assert "Full tools hint" not in str(messages(answer))
     assert home.json.get("tools")
     assert "first conversation" not in messages(home)[0]["content"]
-
-
-def test_e5_reading_ahead_on_gemma_sends_the_system_text_its_turn_sends(
-    model_server, db, ran
-):
-    gateway.set_primary_model(GEMMA)
-    model_server.script(READ_AHEAD_REPLY, reply("Hello!"))
-
-    assert engine.read_ahead(db_path=db) is True
-    turn(db, "hello")
-
-    ahead, answering = model_server.chats
-    assert_is_a_read_ahead(ahead)
-    assert_read_ahead_leads(ahead, answering)
-    assert answering.json["model"] == GEMMA
-    assert messages(answering)[0]["content"] == (
-        f"{engine.INSTRUCTIONS}\n\n{GEMMA_END}\n\n{clock.date_line()}"
-    )
 
 
 def test_e5_reading_ahead_for_a_thread_leads_its_next_turn(model_server, db, ran):
@@ -5674,7 +5625,7 @@ def test_the_sources_kept_change_nothing_the_model_reads(model_server, db, ran):
         e for e in kept if e.kind == "note" and e.payload["what"] == engine.SOURCES
     )
     moved = [*plain[: first_result + 1], note, *plain[first_result + 1 :]]
-    settings = engine.context_settings(gateway.primary_model())
+    settings = engine.context_settings()
 
     def sent(these):
         built = builder.build(

@@ -23,7 +23,7 @@ REVISION = "Actually, I sorted the red tray instead of the blue one."
 
 @pytest.fixture
 def web(owner, monkeypatch):
-    def select(goal, notes, *, model):
+    def select(goal, notes):
         material = next(n["id"] for n in notes if n["role"] == "material")
         return {"material": material, "technique": "pairs"}
 
@@ -36,7 +36,7 @@ def web(owner, monkeypatch):
     monkeypatch.setattr(
         update_review,
         "eligible",
-        lambda finding, message, *, model: message in (REPORT, REVISION),
+        lambda finding, message: message in (REPORT, REVISION),
     )
     continuity.prepare(owner, sol.OPENING)
     assert investigation.prepare(owner, publish_local=True) == "local"
@@ -93,7 +93,7 @@ def test_review_is_read_only_and_bound_to_exact_words_and_revision(web):
 
 
 def test_withdrawal_during_review_invalidates_the_offer(web, monkeypatch):
-    def revoke(finding, message, *, model):
+    def revoke(finding, message):
         with store.connect() as db:
             db.execute("UPDATE decision_notes SET approved=0 WHERE id='blue'")
         return True

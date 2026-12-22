@@ -343,7 +343,7 @@ def harvest(thread, report, monkeypatch, db):
     )
     said = " ".join(t["evidence"] for t in report["takeaways"])
     distiller.distill_thread(
-        thread, [Message(1, thread.thread_id, "user", said, "t")], model="m", path=db
+        thread, [Message(1, thread.thread_id, "user", said, "t")], path=db
     )
     return got
 

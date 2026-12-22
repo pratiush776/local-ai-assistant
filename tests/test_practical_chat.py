@@ -86,7 +86,7 @@ def test_deadline_needs_subject_match_even_if_previous_topic_was_logistics(
 def test_timing_then_next_step_are_informational(tmp_path, findings, monkeypatch):
     seen = []
 
-    def step(model, turns, schema, validate, **kwargs):
+    def step(turns, schema, validate, **kwargs):
         payload = json.loads(turns[1]["content"])
         assert payload["subject"] == findings[0].logistics.subject
         assert "step" in schema["properties"]["key"]["enum"]
@@ -106,7 +106,7 @@ def test_provider_question_and_followup_use_current_evidence_only(
 ):
     seen = []
 
-    def choose(model, turns, schema, validate, **kwargs):
+    def choose(turns, schema, validate, **kwargs):
         payload = json.loads(turns[1]["content"])
         assert payload["providers"] == findings[0].logistics.providers
         assert payload["decision"].startswith(findings[0].summary)

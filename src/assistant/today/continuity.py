@@ -209,7 +209,7 @@ def _checked(db, key, goal, notes):
     ).fetchone()
 
 
-def prepare(path: Path, at: datetime, *, model: str | None = None):
+def prepare(path: Path, at: datetime):
     """On a clock step only. A stale or failed selection never replaces evidence."""
     with closing(sqlite3.connect(path)) as db:
         with db:
@@ -218,10 +218,10 @@ def prepare(path: Path, at: datetime, *, model: str | None = None):
                 return
             snapshots = _scopes(db, at)
         for snapshot in snapshots:
-            _prepare_one(db, at, snapshot, model)
+            _prepare_one(db, at, snapshot)
 
 
-def _prepare_one(db, at, snapshot, model):
+def _prepare_one(db, at, snapshot):
     key, goal, notes = snapshot
     if (
         task_updates.paused(db, at, key)
@@ -229,7 +229,7 @@ def _prepare_one(db, at, snapshot, model):
         or snapshot not in _scopes(db, at)
     ):
         return
-    result = personal_match.discover(goal["text"], notes, model=model) if notes else {}
+    result = personal_match.discover(goal["text"], notes) if notes else {}
     if result is None or (
         result and not personal_match.valid(goal["text"], notes, result)
     ):

@@ -29,13 +29,9 @@ def _pick(key):
 def test_one_source_id_via_shared_background_gateway(model_server):
     model_server.script(_pick("e9"), _pick("e9"))
     for order in [[_OTHER, _EXERCISE], [_EXERCISE, _OTHER]]:
-        assert fieldwork.select(_INTERESTS, _TOPIC, order, model="selector") == "e9"
+        assert fieldwork.select(_INTERESTS, _TOPIC, order) == "e9"
         request = model_server.chats[-1]
-        assert (request.lane, request.purpose, request.json["model"]) == (
-            "background",
-            "select_technique",
-            "selector",
-        )
+        assert (request.lane, request.purpose) == ("background", "select_technique")
         messages = request.json["messages"]
         assert "orchard" not in messages[0]["content"]
         assert json.loads(messages[-1]["content"]) == {

@@ -7,9 +7,7 @@ The model is scripted (tests/fake_model_server.py); every test has its own datab
 """
 
 import base64
-import json
 
-import httpx
 import pytest
 from fake_model_server import reply
 
@@ -18,18 +16,12 @@ from assistant.context import builder
 from assistant.conversations import attachments as files
 from assistant.conversations import record
 from assistant.conversations import store as conversations
-from assistant.models import gateway
+from assistant.models import server
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 24
 WEBP = b"RIFF\x1c\x00\x00\x00WEBPVP8 " + b"\x00" * 16
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
-SEES = "qwen3.5:9b-q4_K_M"
-SPARK = gateway.default_model()
-CAPABILITIES = {
-    SPARK: ["tools", "thinking", "completion"],
-    SEES: ["completion", "vision", "tools", "thinking"],
-}
 
 
 @pytest.fixture
@@ -125,35 +117,6 @@ def test_plain_text_marks_each_picture():
     assert files.plain("look", [one]) == "look [picture]"
     assert files.plain("", [one, one]) == "[picture] [picture]"
     assert files.plain("look", []) == "look"
-
-
-# ---------- what a model takes ----------
-
-
-@pytest.mark.parametrize(
-    ("capabilities", "takes"),
-    [
-        (["tools", "thinking", "completion"], []),
-        (["completion", "vision", "tools", "thinking"], ["image"]),
-        (["completion", "vision", "audio", "tools", "thinking"], ["image", "audio"]),
-        (["audio", "completion", "vision"], ["image", "audio"]),  # in one order
-    ],
-)
-def test_what_a_model_takes_comes_from_its_capabilities(
-    model_server, capabilities, takes
-):
-    def route(request):
-        if request.url.path == "/api/tags":
-            listed = [{"name": "m", "size": 1, "capabilities": capabilities}]
-            return httpx.Response(200, json={"models": listed})
-        assert request.url.path == "/api/show"
-        assert json.loads(request.content) == {"model": "m"}
-        return httpx.Response(200, json={"capabilities": capabilities})
-
-    gateway.use_transport(httpx.MockTransport(route))
-    assert gateway.takes("m", purpose="takes") == takes
-    [described] = gateway.describe_models(purpose="list_models")
-    assert described["takes"] == takes
 
 
 # ---------- the record ----------
@@ -366,7 +329,9 @@ def test_a_spoken_message_with_a_picture_keeps_its_hint_last(thread, db):
 
 def seen(thread, db, entries):
     """How the engine reads a chat's pictures for one request to a model that sees."""
-    return engine._pictures(thread, db, entries, lambda: ["image"])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(server, "TAKES", ("image",))
+        return engine._pictures(thread, db, entries)
 
 
 def test_a_picture_whose_file_is_gone_is_left_out_and_said(thread, db, caplog):
@@ -429,16 +394,9 @@ def test_a_file_that_can_not_be_read_is_not_there(thread, db):
 
 @pytest.fixture
 def sight(model_server, monkeypatch):
-    """The model server with `CAPABILITIES`; nobody is a contact."""
+    """A model that sees pictures; nobody is a contact."""
     monkeypatch.setattr(security, "known_contacts", lambda: frozenset())
-
-    def route(request):
-        if request.url.path == "/api/show":
-            model = json.loads(request.content)["model"]
-            return httpx.Response(200, json={"capabilities": CAPABILITIES[model]})
-        return model_server.handle(request)
-
-    gateway.use_transport(httpx.MockTransport(route))
+    monkeypatch.setattr(server, "TAKES", ("image",))
     return model_server
 
 
@@ -456,7 +414,6 @@ def turn(thread, db, text, attached=()):
 
 
 def test_a_read_ahead_sends_the_pictures_as_the_turn_does(sight, thread, db):
-    gateway.set_primary_model(SEES)
     attached = [picture(thread, db)]
     sight.script(reply("A cat."), reply("ok"))
     turn(thread, db, "what is this?", attached)
@@ -473,7 +430,6 @@ def test_a_read_ahead_sends_the_pictures_as_the_turn_does(sight, thread, db):
 
 
 def test_a_chat_whose_picture_file_is_gone_goes_on(sight, thread, db):
-    gateway.set_primary_model(SEES)
     kept, lost = picture(thread, db, PNG), picture(thread, db, JPEG)
     sight.script(reply("A cat."), reply("Still a cat."))
     turn(thread, db, "what are these?", [kept, lost])
@@ -490,33 +446,6 @@ def test_a_chat_whose_picture_file_is_gone_goes_on(sight, thread, db):
         "content": f"what are these?\n{builder.PICTURE_GONE}",
         "images": [base64.b64encode(PNG).decode()],
     }
-
-
-def test_no_model_server_is_asked_what_a_model_takes_for_a_chat_without_pictures(
-    sight, thread, db
-):
-    sight.script(reply("Hello."))
-    turn(thread, db, "hi")
-    assert engine.read_ahead(thread, settings=engine.Settings(), db_path=db)
-    assert [r.path for r in sight.requests if r.path == "/api/show"] == []
-
-
-def test_when_the_model_server_can_not_say_the_turn_is_a_model_error(
-    model_server, thread, db, monkeypatch
-):
-    monkeypatch.setattr(security, "known_contacts", lambda: frozenset())
-    gateway.set_primary_model(SEES)
-
-    def down(model, *, purpose):
-        raise httpx.ConnectError("refused")
-
-    monkeypatch.setattr(gateway, "takes", down)
-    events = turn(thread, db, "what is this?", [picture(thread, db)])
-    [done] = [e for e in events if e.kind == "done"]
-    assert done.data["stopped"] == "model_error"
-    assert model_server.chats == []
-    said = [e for e in record.entries(thread, db_path=db) if e.kind == "user"]
-    assert said[0].payload["attachments"]
 
 
 def test_a_summary_reads_a_picture_as_a_marker(thread, db):

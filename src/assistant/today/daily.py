@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from assistant import clock
 from assistant.jobs import control
+from assistant.models import gateway
 
 from . import decision_notes, project_reader
 from .findings import fingerprint
@@ -272,9 +273,8 @@ def _due(row, now, prefs):
 
 
 class Worker:
-    def __init__(self, path: Path, model: Callable, available: Callable = lambda: True):
+    def __init__(self, path: Path, available: Callable = lambda: True):
         self.path = path
-        self.model = model
         self.available = available
         self.closed = threading.Event()
         self.lock = threading.Lock()
@@ -369,14 +369,12 @@ class Worker:
                 return
             _ensure(db)
             data = sources(db, now, prefs)
-        model = self.model()
+        model = gateway.primary_model()  # another one may read the same notes better
         digest = fingerprint([data, model])
         if digest == row["inputs"] and not force:
             projects = json.loads(row["projects"])
         else:
-            projects = (
-                project_reader.propose(data, model=model) if data["messages"] else []
-            )
+            projects = project_reader.propose(data) if data["messages"] else []
             if projects is not None:
                 # A model can repeat a completed promise. Recheck the same
                 # evidence used when hiding stale projects between runs.
@@ -422,7 +420,7 @@ class Worker:
                 continue
             if not allowed():
                 return
-            found = project_research.research(topic, allowed=allowed, model=model)
+            found = project_research.research(topic, allowed=allowed)
             if found:
                 studies[topic] = {**found, "day": day}
                 with connect(self.path, write=True) as db:

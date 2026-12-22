@@ -46,12 +46,12 @@ def owner(tmp_path, monkeypatch):
     week.seed(path, deeper=True)
     continuity.seed(path, OPENING, discovery=True)
 
-    def pair(goal, notes, *, model):
+    def pair(goal, notes):
         expected = {"prints", "labels"} if "tram" in goal else {"guests", "seating"}
         assert {n["id"] for n in notes} == expected
         return {n["role"]: n["id"] for n in notes}
 
-    def local(goal, notes, topics, *, model):
+    def local(goal, notes, topics):
         (entry,) = notes
         assert ("Kit" in entry) == ("tram" in goal)
         return investigation_decision.Decision("local", evidence=(0,))

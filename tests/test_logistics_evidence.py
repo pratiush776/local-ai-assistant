@@ -37,8 +37,8 @@ BACKUP = {
 def calls(monkeypatch):
     calls = []
 
-    def ask(model, name, task, data, fields):
-        calls.append((model, data, fields))
+    def ask(name, task, data, fields):
+        calls.append((data, fields))
         return {"subject": "rented lanterns"}
 
     monkeypatch.setattr(evidence.investigate, "_ask", ask)
@@ -47,11 +47,7 @@ def calls(monkeypatch):
 
 def check(*updates, goal=GOAL, events=None):
     return evidence.extract(
-        goal,
-        [EVENT] if events is None else events,
-        [NOTICE, *updates],
-        NOW,
-        model="local-test",
+        goal, [EVENT] if events is None else events, [NOTICE, *updates], NOW
     )
 
 
@@ -107,11 +103,8 @@ def test_change_and_alternative_retain_their_own_times(calls):
         ("b", "2026-12-16T16:00:00", "2026-12-17T09:00:00"),
         ("new", "2026-12-16T10:00:00", "2026-12-16T16:00:00"),
     ]
-    model, data, fields = calls[0]
-    assert model == "local-test" and fields["subject"]["enum"] == [
-        "rented lanterns",
-        "none",
-    ]
+    data, fields = calls[0]
+    assert fields["subject"]["enum"] == ["rented lanterns", "none"]
     assert "11:30" not in str(data) and "taper" not in str(data)
     assert len(calls) == 1
 
@@ -265,7 +258,7 @@ def test_one_scoped_phrase_across_short_requests(calls, need):
     goal = dict(GOAL, text=need + " We usually use Lantern Loft.")
     found = check(dict(BACKUP, provider="Loft"), goal=goal)
     assert found["primary"] == "Lantern Loft"
-    assert calls[0][1]["choices"] == ["rented lanterns"]
+    assert calls[0][0]["choices"] == ["rented lanterns"]
 
 
 @pytest.mark.parametrize(

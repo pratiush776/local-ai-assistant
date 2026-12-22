@@ -51,8 +51,7 @@ def post(c, state, action, status=200):
 def ready(demo, monkeypatch):
     calls = []
 
-    def select(model, messages, schema, validate, **kw):
-        assert model == "local-test"
+    def select(messages, schema, validate, **kw):
         assert json.loads(messages[1]["content"]) == {
             k: p["text"]
             for k, p in zip(
@@ -67,8 +66,8 @@ def ready(demo, monkeypatch):
         )
 
     monkeypatch.setattr(recall.local, "structured_output", select)
-    assert mira.prepare(demo, model="local-test")
-    assert mira.prepare(demo, model="local-test")
+    assert mira.prepare(demo)
+    assert mira.prepare(demo)
     assert calls == ["prepare_recall"]
     monkeypatch.setattr(
         recall.local,
@@ -260,7 +259,7 @@ def test_expired_goal_never_authorizes(ready):
 
 
 def test_revocation_while_generating(demo, monkeypatch):
-    def withdraw(model, messages, schema, validate, **kw):
+    def withdraw(messages, schema, validate, **kw):
         execute("UPDATE morning_demo SET granted=0")
         return validate({"first": "compression", "second": "diagonal brace"})
 

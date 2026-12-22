@@ -45,9 +45,7 @@ def _applies(guide: dict, opportunity: set[str], interests: set[str]) -> bool:
     return bool(topic and personal and len(topic | personal) >= 2)
 
 
-def select(
-    interests: list[str], topic: str, passages: list[dict], *, model: str | None = None
-) -> str | None:
+def select(interests: list[str], topic: str, passages: list[dict]) -> str | None:
     """Return the original passage id, '' for no match, None for an incomplete check."""
     if (
         not isinstance(interests, list)
@@ -84,7 +82,6 @@ def select(
         return ""
 
     result = investigate._ask(
-        model,
         "select_technique",
         _PROMPT,
         {

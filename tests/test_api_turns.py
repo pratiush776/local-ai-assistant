@@ -13,6 +13,7 @@ from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 
 from assistant.agent import between_turns, engine, honesty, security
 from assistant.conversations import record
+from assistant.models import gateway
 from assistant.tools import registry, store
 from assistant.tools.tool import ToolResult
 
@@ -28,6 +29,8 @@ ENDING_SCRIPTS = {
     "empty": lambda: [reply(""), reply("")],
     "context_overflow": lambda: [overflow(17_000, 16_384)],
     "model_error": lambda: [httpx.ReadTimeout("slow")],
+    "model_in_use": lambda: [gateway.NotRunning("in_use", "another Splash")],
+    "model_missing": lambda: [gateway.NotRunning("missing", "no file")],
 }
 
 

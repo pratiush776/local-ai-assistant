@@ -323,9 +323,7 @@ def _rows(messages, *, recent=False):
     return rows
 
 
-def discover(
-    messages: list[dict], *, model: str | None = None, recent: bool = False
-) -> list[dict] | None:
+def discover(messages: list[dict], *, recent: bool = False) -> list[dict] | None:
     """Use [] for no active work. None means the check could not be completed."""
     rows = _rows(messages, recent=recent)
     if rows is None:
@@ -354,7 +352,7 @@ def discover(
             if recent and not any(_personal_goal(chat[k]["text"]) for k in labels):
                 continue
             transcript = {k: chat[k] for k in keys}
-            result = _extract(model, labels, transcript, rows)
+            result = _extract(labels, transcript, rows)
             if result is None:
                 return None
             found.extend(result)
@@ -386,7 +384,7 @@ def _words_key(action):
     return tuple(_WORD.findall(action.casefold()))
 
 
-def _extract(model, owners, transcript, rows):
+def _extract(owners, transcript, rows):
     turn = {"type": "string", "enum": ["none", *owners]}
     action = {"type": "string"}
     fields = {
@@ -396,7 +394,7 @@ def _extract(model, owners, transcript, rows):
         "second_action": action,
     }
     answer = investigate._ask(
-        model, "find_owner_intentions", _READ, {"turns": transcript}, fields
+        "find_owner_intentions", _READ, {"turns": transcript}, fields
     )
     if not isinstance(answer, dict) or answer.keys() != fields.keys():
         return None
@@ -419,7 +417,6 @@ def _extract(model, owners, transcript, rows):
             continue
         if changes or not _direct(quote, phrase):
             check = investigate._ask(
-                model,
                 "check_owner_intention",
                 _CHECK,
                 {

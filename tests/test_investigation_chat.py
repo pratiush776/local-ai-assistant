@@ -72,7 +72,7 @@ def findings(monkeypatch):
 
 @pytest.fixture
 def ask(tmp_path):
-    return lambda q, thread="primary": chat.answer(tmp_path, thread, q, model="local")
+    return lambda q, thread="primary": chat.answer(tmp_path, thread, q)
 
 
 @pytest.mark.parametrize(
@@ -155,8 +155,7 @@ def test_action_and_unknown_fact_do_not_supply_authority(findings, ask, monkeypa
     assert "can’t make changes" in ask("Please book this for me")
     assert not week_reply.answer(project, "Save this to my calendar").sources
 
-    def select(model, turns, schema, validate, **kw):
-        assert model == "local"
+    def select(turns, schema, validate, **kw):
         payload = json.loads(turns[1]["content"])
         assert "Woodcuts" not in str(payload)
         assert project.web.insight in payload["answers"]["technique"]
@@ -244,8 +243,8 @@ def test_report_uses_current_practice_without_claiming_to_inspect_it(
     findings[1] = project
     assert project.summary in ask("Tell me about paper lanterns.")
 
-    def judge(model, turns, schema, validate, **kw):
-        assert model == "local" and kw["tool_name"] == "trial_feedback"
+    def judge(turns, schema, validate, **kw):
+        assert kw["purpose"] == "trial_feedback"
         assert json.loads(turns[-1]["content"]) == {
             "trial": practice.start,
             "check": practice.criteria,
@@ -254,7 +253,7 @@ def test_report_uses_current_practice_without_claiming_to_inspect_it(
         return validate({"outcome": outcome})
 
     monkeypatch.setattr(week_reply.local, "structured_output", judge)
-    reply = week_reply.answer(project, report, model="local")
+    reply = week_reply.answer(project, report)
     assert expected in reply.answer
     assert ask(report) == reply.answer
     assert reply.model_dump() == {"answer": reply.answer, "sources": []}
@@ -278,9 +277,9 @@ def test_invalid_trial_feedback_does_not_indicate_success(
     monkeypatch.setattr(
         week_reply.local,
         "structured_output",
-        lambda m, t, s, validate, **kw: validate(result),
+        lambda t, s, validate, **kw: validate(result),
     )
-    reply = week_reply.answer(project, "I had a go just now.", model="local")
+    reply = week_reply.answer(project, "I had a go just now.")
     assert "What happened" in reply.answer and not reply.sources
 
 
@@ -321,8 +320,8 @@ def test_later_problem_takes_precedence_over_partial_success(
     selected = findings[1].model_copy(update={"practice": trial})
     seen = []
 
-    def pick(model, turns, schema, validate, **kw):
-        seen.append(kw["tool_name"])
+    def pick(turns, schema, validate, **kw):
+        seen.append(kw["purpose"])
         return validate({"outcome": "success" if len(seen) == 1 else issue})
 
     monkeypatch.setattr(week_reply.local, "structured_output", pick)
@@ -352,10 +351,10 @@ def test_opposite_adjustments_need_the_observed_symptom(
     )
     selected = findings[1].model_copy(update={"practice": trial})
 
-    def pick(model, turns, schema, validate, **kw):
-        if kw["tool_name"] == "trial_feedback":
+    def pick(turns, schema, validate, **kw):
+        if kw["purpose"] == "trial_feedback":
             return validate({"outcome": "failure"})
-        assert kw["tool_name"] == "trial_symptom"
+        assert kw["purpose"] == "trial_symptom"
         assert "Make it" not in str(turns)
         return validate({"outcome": choice})
 

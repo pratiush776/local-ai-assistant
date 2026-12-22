@@ -266,17 +266,16 @@ def bootstrap(web, *, thinking: str) -> tuple[EngineDriver, dict]:
     """
     settings = settings_for(thinking)
     applied, absent = redirect(web)
-    model = gateway.primary_model()
     driver = EngineDriver(engine.run_turn, engine.resolve_approval, settings=settings)
     # the builder's settings the loop will use (`Settings.context` None means these)
-    context = settings.context or engine.context_settings(model)
+    context = settings.context or engine.context_settings()
     return driver, {
         "redirected": applied,
         "absent": absent,
         "thinking": thinking,
         "engine_settings": dataclasses.asdict(settings),
         "context_settings": dataclasses.asdict(context),
-        "model": model,
+        "model": gateway.primary_model(),
         "model_server": gateway.server_url(),
         "db_path": str(engine.APP_DB_PATH),
     }

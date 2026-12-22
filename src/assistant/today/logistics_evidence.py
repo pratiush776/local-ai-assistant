@@ -368,12 +368,7 @@ def _subjects(sentence, title, provider, texts):
 
 
 def extract(
-    goal: dict,
-    events: list[dict],
-    notices: list[dict],
-    at: datetime,
-    *,
-    model: str | None = None,
+    goal: dict, events: list[dict], notices: list[dict], at: datetime
 ) -> dict | None:
     """None means retry the model. An empty dict means no supported link."""
     if not isinstance(at, datetime) or at.tzinfo or not _valid(goal) or _inactive(goal):
@@ -447,7 +442,6 @@ def extract(
     if not choices or len(choices) > 10:
         return {}
     result = investigate._ask(
-        model,
         "identify_deliverable",
         _TASK,
         {"goal": need, "event": event["title"], "choices": choices},

@@ -131,9 +131,7 @@ def _current(db, revision: int) -> bool:
     return db.execute("SELECT revision FROM morning_demo").fetchone()[0] == revision
 
 
-def prepare(
-    db, at: datetime, data: dict, chosen: str, revision: int, model: str | None
-) -> None:
+def prepare(db, at: datetime, data: dict, chosen: str, revision: int) -> None:
     """Recheck time, price and availability before spending tokens on a usable step."""
     day = at.date().isoformat()
     with db:
@@ -160,7 +158,6 @@ def prepare(
                 data["interests"],
                 job.notice["title"] + ". " + job.notice["text"],
                 guides,
-                model=model,
             )
     result = json.dumps(
         {

@@ -412,7 +412,7 @@ def can_highlight(goal: str, material: str, technique: str) -> bool:
     return bool(common - {"one", "two", "three", "each", "both", "four"})
 
 
-def _verify(goal, choice, model):
+def _verify(goal, choice):
     """Independently test the selection on its own merits, without distractors."""
 
     def numbered(prefix, text):
@@ -450,7 +450,6 @@ def _verify(goal, choice, model):
             **{k: v for k, v in inputs.items() if k not in ("M1", "M2")},
         }
     proof = investigate._ask(
-        model,
         "verify_personal_goal",
         _VERIFY,
         {"goal": goal, "steps": methods, "on_hand": inputs},
@@ -476,7 +475,7 @@ def _verify(goal, choice, model):
     )
 
 
-def discover(goal: str, notes: list[dict], *, model: str | None = None) -> dict | None:
+def discover(goal: str, notes: list[dict]) -> dict | None:
     """Return source IDs, {} for no supported match, or None for a failed check."""
     pairs = _pairs(goal, notes)
     if not pairs:
@@ -486,7 +485,6 @@ def discover(goal: str, notes: list[dict], *, model: str | None = None) -> dict 
         for key, (m, t) in pairs.items()
     }
     answer = investigate._ask(
-        model,
         "match_personal_goal",
         _PROMPT,
         {"goal": goal, "pairs": choices},
@@ -498,7 +496,7 @@ def discover(goal: str, notes: list[dict], *, model: str | None = None) -> dict 
         return {}
     if key not in pairs:
         return None
-    verified = _verify(goal, choices[key], model)
+    verified = _verify(goal, choices[key])
     if verified is not True:
         return {} if verified is False else None
     return _ids(*pairs[key])

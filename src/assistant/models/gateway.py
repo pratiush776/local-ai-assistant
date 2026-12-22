@@ -1,30 +1,28 @@
-"""The model gateway: the one door to the model server.
+"""The model gateway: the one door to the model Splash answers with.
 
-Every request the application makes to the model server goes through this module —
-generation (streamed or not; with tools, a `format` schema, thinking, logprobs),
-embeddings, the model list, warm-up and release. Nothing else under `src/assistant/`
-knows the server's address or its API paths (tests/test_gateway.py scans for that).
+Every request the application makes to a model goes through this module — generation
+(streamed or not; with tools, a `format_schema`, thinking) and embeddings, and starting,
+stopping and putting away the model servers (`server.py`, which runs them; `wire.py`
+speaks their language). Nothing else under `src/assistant/` knows an address or a path
+of theirs (tests/test_gateway.py scans for that).
 
 Why one door:
 
-* The server runs ONE copy of a model, with one slot, and restarts it whenever a request
-  asks for a different load-time setting. Two such settings exist on this server
-  version: the window (`num_ctx`) and `shift`. Both are decided here, once, and a caller
-  cannot pass either. (Callers each choosing their own window cost 216 restarts in three
-  days, 10-18 s apiece.)
-* A prompt larger than the window used to lose its oldest turns silently. Every
-  generation request now says `truncate: false`, so the server refuses it and the caller
-  gets `ContextOverflow`; `shift: false` makes a reply that reaches the end of the window
-  stop with `length` (recorded as `cut_off`) instead of sliding the window.
+* There is one model and it holds two conversations at a time (`PLACES`): the chat, and
+  whatever small job of Splash's own runs beside it. A job never pushes the chat out, so
+  the chat goes on without being read again. A caller says which it is (`place`).
+* A prompt larger than the window is refused by the server and the caller gets
+  `ContextOverflow`; a reply that reaches the end of the window stops with `length`
+  (recorded as `cut_off`). Nothing is trimmed without a word.
 * Every call leaves one record: who asked and why, how long it queued, loaded, read and
   wrote, when the first token arrived, how full the window was, how it stopped. Records
   never hold prompt or reply text.
-* A small in-process gate lets one generation per model run at a time (the server's
-  single slot) and serves waiting foreground calls before background ones. A running
-  stream can be cancelled from another thread, including while the model is still
-  silently reading the prompt. A foreground call that finds a background call holding
-  the gate stops it and takes the slot once it is torn down: the background call's
-  caller gets `Preempted` and does its work later.
+* A small in-process gate lets one generation run at a time (both places share one chip)
+  and serves waiting foreground calls before background ones. A running stream can be
+  cancelled from another thread, including while the model is still silently reading the
+  prompt. A foreground call that finds a background call holding the gate stops it and
+  takes the slot once it is torn down: the background call's caller gets `Preempted` and
+  does its work later.
 
 Transport failures are raised as the `httpx` errors the rest of the app already catches;
 `ContextOverflow` is deliberately NOT one, so it can never be mistaken for a busy model.
@@ -33,7 +31,6 @@ While the models are put away (`put_away`: a video is being made and needs the m
 every call that would load a model fails at once with `Away`, never waiting on a clock.
 """
 
-import atexit
 import contextlib
 import json
 import logging
@@ -46,15 +43,18 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Collection, Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
 import httpx
 
-from assistant import machine, volatile
+from assistant import volatile
 from assistant.trace import lines
+
+from . import server, wire
+from .wire import Chunk, ModelServerError
 
 log = logging.getLogger(__name__)
 log.addFilter(volatile.public_record)
@@ -67,36 +67,17 @@ LANES: tuple[Lane, ...] = ("foreground", "background")
 
 # ============================ settings: the one place ============================
 
+# Set, it is the address of a server somebody else runs: a measuring harness puts its
+# recorder between Splash and the model. Splash then starts none of its own.
 SERVER_URL_ENV = "ASSISTANT_MODEL_SERVER_URL"
-DEFAULT_SERVER_URL = "http://localhost:11434"
-LOOPBACK_SERVER_URL = "http://127.0.0.1:11434"
+_OWN = "http://splash"  # a name only: the server is reached by its socket file
 
-# The chat models (`machine.Chat`): the local model that answers unless Settings picks
-# another (`default_model`, see primary_model()), and what is known of each model the
-# person knows (`model_facts`): its label, its window, its sampling and how it returns a
-# fixed shape. The code's own, until an entry point that reads the machine file hands
-# the gateway the file's merged into them (`use_chat`), once, at its start.
-_chat = machine.Chat()
+# The conversation a generation call belongs to: "chat", the person's, or "side", a job
+# of Splash's own. The server keeps one of each at a time.
+Place = Literal["chat", "side"]
+PLACES: tuple[Place, ...] = ("chat", "side")
 
-# The server-side window ALLOCATION (`num_ctx`): one value per model, sent on every
-# generation request: the model's own window in the chat models, else this one. This
-# is how much the server reserves, not how much conversation the app packs, which is
-# smaller.
-DEFAULT_WINDOW = 16384
-
-# How long the server keeps a model in memory after a generation request. Scripts, evals
-# and tests use the finite default, so a finished process never pins memory for good;
-# an entry point that stays up calls keep_loaded().
-KEEP_ALIVE_DEFAULT = "30m"
-KEEP_ALIVE_FOREVER = -1
-_keep_alive: int | str = KEEP_ALIVE_DEFAULT
-
-# Sent on every generation request (see the module docstring). `shift` is also a
-# load-time setting on this server, so one value for everybody is what avoids restarts.
-_NEVER_TRIM = {"truncate": False, "shift": False}
-
-# What a caller may choose per request: sampling and length. Anything else is a
-# load-time setting this module owns, or something we have never sent.
+# What a caller may choose per request: sampling and length.
 _CALLER_OPTIONS = frozenset(
     {
         "temperature",
@@ -114,55 +95,38 @@ _CALLER_OPTIONS = frozenset(
     }
 )
 
-_primary_model = _chat.default
 
-
-def server_url() -> str:
-    """The model server's address, read from the environment at CALL time (a measuring
-    harness points it at a recording proxy after the app is imported)."""
-    return (os.environ.get(SERVER_URL_ENV) or DEFAULT_SERVER_URL).rstrip("/")
+WINDOW = server.WINDOW  # the tokens one conversation holds, prompt and reply together
 
 
 def primary_model() -> str:
-    """Which local model answers. Read it when you make the call — never keep a copy:
-    a copy taken at import is how the Settings selector once changed nothing."""
-    return _primary_model
+    """The name of the model that answers, as records and traces carry it."""
+    return server.MODEL
 
 
-def set_primary_model(model: str) -> None:
-    """Change which local model answers, effective from the next call."""
-    global _primary_model
-    _primary_model = model.strip()
+def model_label() -> str:
+    """The name of the model that answers, as a person reads it."""
+    return server.LABEL
 
 
-def use_chat(chat: machine.Chat) -> None:
-    """Use the chat models `chat` names (the machine file's) from now on: the default
-    model and what is known of each model. Called once, at an entry point's start."""
-    global _chat
-    _chat = chat
+def model_files() -> list[Path]:
+    """The files of the built-in models."""
+    return [*server.chat.model_files(), *server.embeddings.model_files()]
 
 
-def default_model() -> str:
-    """The model that answers unless Settings picks another."""
-    return _chat.default
+def takes() -> tuple[str, ...]:
+    """The kinds of attachment the model takes (``"image"``, ``"audio"``)."""
+    return server.TAKES
 
 
-def model_facts(model: str) -> machine.Model:
-    """What is known of `model`, looked up by its exact name: its entry in the chat
-    models, else the values every model shares (`machine.Model`). Nothing matches a
-    piece of a name: a model's other tags are other models."""
-    known = _chat.models.get(model)
-    return machine.Model() if known is None else known
-
-
-def window_for(model: str) -> int:
-    """The window allocated for `model` on every generation request: its own when the
-    chat models give it one, else `DEFAULT_WINDOW`."""
-    window = model_facts(model).window
-    return DEFAULT_WINDOW if window is None else window
+def server_url() -> str:
+    """The model server's address, read from the environment at CALL time."""
+    return (os.environ.get(SERVER_URL_ENV) or _OWN).rstrip("/")
 
 
 # ================================== errors ==================================
+
+NotRunning = server.NotRunning  # the model server can not run; `reason` says why
 
 
 class ContextOverflow(Exception):
@@ -176,12 +140,6 @@ class ContextOverflow(Exception):
         self.window = window
         size = "the prompt" if prompt_tokens is None else f"{prompt_tokens} tokens"
         super().__init__(f"{size} will not fit the {window}-token window of {model}")
-
-
-class ModelServerError(httpx.HTTPError):
-    """The server failed in a way that is not an HTTP status: an error in the middle of
-    a stream, or a stream that ended before its final chunk. An `httpx.HTTPError`, so
-    the app's existing "the model didn't respond" paths handle it."""
 
 
 class Away(httpx.HTTPError):
@@ -227,10 +185,10 @@ class CallRecord:
     prompt_tokens: int | None = None  # the whole prompt, as the server counted it
     cached_tokens: int | None = None  # ...of which the server reused without re-reading
     output_tokens: int | None = None
-    # the server's done_reason, or "cancelled" / "preempted" / "error"
+    # "stop" / "length" from the server, or "cancelled" / "preempted" / "error"
     stop_reason: str | None = None
     queue_ms: int = 0  # waiting for this process's lane gate
-    load_ms: int | None = None  # server: loading the model
+    load_ms: int | None = None  # starting the server, when it did not run
     read_ms: int | None = None  # server: reading the prompt (prompt-eval duration)
     write_ms: int | None = None  # server: writing the reply (eval duration)
     # Client clock, from the moment the request is sent: to the first chunk carrying
@@ -306,17 +264,23 @@ def use_transport(transport: httpx.BaseTransport | None) -> None:
     _transport = transport
 
 
-def _client() -> httpx.Client:
-    """A client for ONE request. Each request therefore opens its own connection, which
-    costs nothing on localhost and buys two things: opening it is the moment httpx tells
-    us the socket (see _Call._on_trace), and a call can always be stopped by closing
-    what it alone owns."""
+def _client(
+    which: Callable[[], server.Server] = lambda: server.chat,
+    given_up: Callable[[], bool] = lambda: False,
+) -> httpx.Client:
+    """A client for ONE request to the server `which`, which is started when it does not
+    run (`server.NotRunning` when it can not, or once the caller has `given_up`). Each
+    request opens its own connection, which costs nothing on this Mac and buys two
+    things: opening it is the moment httpx tells us the socket (see _Call._on_trace),
+    and a call can always be stopped by closing what it alone owns."""
     global _tls
     if _transport is not None:
         return httpx.Client(transport=_transport)
-    if _tls is None:
-        _tls = httpx.create_ssl_context()  # nearly all a client costs; build it once
-    return httpx.Client(verify=_tls)
+    if os.environ.get(SERVER_URL_ENV):
+        if _tls is None:
+            _tls = httpx.create_ssl_context()  # nearly all a client costs: built once
+        return httpx.Client(verify=_tls)
+    return httpx.Client(transport=server.transport(which().address(given_up=given_up)))
 
 
 _PURPOSE = re.compile(r"[a-z][a-z0-9_]*")
@@ -341,33 +305,12 @@ def _labels(
     return headers
 
 
-def _options(model: str, options: dict | None) -> dict:
-    """The caller's sampling options plus the one window for `model`."""
+def _checked(options: dict | None) -> dict:
+    """The caller's sampling options, refused when one is not a caller's to choose."""
     chosen = dict(options or {})
-    if "num_ctx" in chosen:
-        raise TypeError(
-            "num_ctx is not a caller's choice: the gateway sends one window per model "
-            "(gateway.window_for), because a second value restarts the model"
-        )
-    unknown = sorted(set(chosen) - _CALLER_OPTIONS)
-    if unknown:
+    if unknown := sorted(set(chosen) - _CALLER_OPTIONS):
         raise TypeError(f"options a caller cannot set through the gateway: {unknown}")
-    return {**chosen, "num_ctx": window_for(model)}
-
-
-def _common(
-    model: str, options: dict | None = None, *, keep_alive: int | str | None = None
-) -> dict:
-    """The fields every request about a generation model shares — a generation call, a
-    warm-up and an unload alike. `num_ctx` and `shift` decide how the server LOADS the
-    model, so one request that says something different (a warm-up, say) would load a
-    configuration the very next request has to restart."""
-    return {
-        "model": model,
-        "options": _options(model, options),
-        "keep_alive": _keep_alive if keep_alive is None else keep_alive,
-        **_NEVER_TRIM,
-    }
+    return chosen
 
 
 def _said(response: httpx.Response) -> str:
@@ -387,9 +330,8 @@ def _status_error(response: httpx.Response, said: str) -> httpx.HTTPStatusError:
     )
 
 
-# The server's refusal of a prompt that does not fit. Seen on this version as
-# `"type":"exceed_context_size_error"` and "request (N tokens) exceeds the available
-# context size (M tokens)"; the pattern also covers the other engines' wordings.
+# The server's refusal of a prompt that does not fit: `"type":"exceed_context_size_error"`
+# and "request (N tokens) exceeds the available context size (M tokens)".
 _OVERFLOW = re.compile(
     r"exceed\w*[ _](?:the |maximum |available )*context[ _](?:size|length|window)",
     re.IGNORECASE,
@@ -401,10 +343,6 @@ def _ms(seconds: float) -> int:
     return round(seconds * 1000)
 
 
-def _ns_to_ms(nanoseconds: int | None) -> int | None:
-    return None if nanoseconds is None else round(nanoseconds / 1e6)
-
-
 def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
@@ -413,14 +351,13 @@ def _now() -> str:
 
 
 class _Gate:
-    """This process's queue for one model: one generation at a time (the server has one
-    slot per model), waiting foreground calls before waiting background ones, first come
-    first served within a lane. A foreground call that finds a background call holding
-    it stops that call (`_Call.preempt`) and holds it as soon as the call is torn down,
-    without waiting for its reply; a foreground call is never stopped for another one,
-    and the background calls waiting stay in line. It is identified by the call that
-    holds it, not by a thread, so a stream may be finished or abandoned on any
-    thread."""
+    """This process's queue for the model: one generation at a time, waiting foreground
+    calls before waiting background ones, first come first served within a lane. A
+    foreground call that finds a background call holding it stops that call
+    (`_Call.preempt`) and holds it as soon as the call is torn down, without waiting for
+    its reply; a foreground call is never stopped for another one, and the background
+    calls waiting stay in line. It is identified by the call that holds it, not by a
+    thread, so a stream may be finished or abandoned on any thread."""
 
     def __init__(self) -> None:
         self._changed = threading.Condition()
@@ -462,7 +399,7 @@ class _Gate:
                     left = give_up - time.monotonic()
                     if left <= 0:
                         raise httpx.PoolTimeout(
-                            f"waited {timeout:g}s for {call.model}: it is busy"
+                            f"waited {timeout:g}s for the model: it is busy"
                         )
                     self._changed.wait(left)
                 if call.cancelled:
@@ -518,26 +455,19 @@ class _Gate:
             return not stop.is_set()
 
 
-_gates: dict[str, _Gate] = {}
-_gates_lock = threading.Lock()
+_gate = _Gate()
 
 
-def _gate_for(model: str) -> _Gate:
-    with _gates_lock:
-        return _gates.setdefault(model, _Gate())
+def waiting() -> dict[str, int]:
+    """How many generation calls are queued for the model, per lane."""
+    return _gate.waiting()
 
 
-def waiting(model: str | None = None) -> dict[str, int]:
-    """How many generation calls are queued for `model`, per lane."""
-    return _gate_for(model or primary_model()).waiting()
-
-
-def wanted(model: str | None = None) -> bool:
-    """Whether a person's call has `model` (default: the primary model as of now): a
-    foreground generation holds its gate or waits for it. A background job asks this
-    before it starts its next piece of work, so it does not start one only to be
-    stopped by that call (`Preempted`)."""
-    return _gate_for(model or primary_model()).wanted()
+def wanted() -> bool:
+    """Whether a person's call has the model: a foreground generation holds the gate or
+    waits for it. A background job asks this before it starts its next piece of work, so
+    it does not start one only to be stopped by that call (`Preempted`)."""
+    return _gate.wanted()
 
 
 # How long a wait for the model (`wait_unwanted`) goes without looking at its stop
@@ -545,27 +475,31 @@ def wanted(model: str | None = None) -> bool:
 _STOP_CHECK_SECONDS = 0.5
 
 
-def wait_unwanted(
-    until: float, stop: threading.Event, model: str | None = None
-) -> bool:
-    """Wait until no person's call has `model` (default: the primary model as of now;
-    see `wanted`). True then; False once `stop` is set or the monotonic clock reaches
-    `until`. For work a person asked for that gave the model to a person's call
-    (`Preempted`) and is to be done as soon as the model is free."""
-    return _gate_for(model or primary_model()).wait_unwanted(until, stop)
+def wait_unwanted(until: float, stop: threading.Event) -> bool:
+    """Wait until no person's call has the model (see `wanted`). True then; False once
+    `stop` is set or the monotonic clock reaches `until`. For work a person asked for
+    that gave the model to a person's call (`Preempted`) and is to be done as soon as
+    the model is free."""
+    return _gate.wait_unwanted(until, stop)
 
 
 # ================================== generation ==================================
 
+# httpx's words for a connection just made: over the socket file, or to an address.
+_CONNECTED = (
+    "connect_unix_socket.complete",
+    "connect_tcp.complete",
+    "start_tls.complete",
+)
 _THINK_TAGS = ("<think>", "</think>")
 _LONGEST_PARTIAL = max(len(tag) for tag in _THINK_TAGS) - 1
 
 
 class _TagStripper:
-    """Remove stray `<think>` / `</think>` tags from streamed text. With thinking off
-    this model leaks a bare `</think>` into roughly one reply in sixteen. Works across
-    chunk boundaries by holding back only a tail that could still become a tag, and
-    gives that tail back untouched if it does not."""
+    """Remove stray `<think>` / `</think>` tags from streamed text. With thinking off a
+    model may still leak a bare `</think>` into a reply (one did in one of sixteen).
+    Works across chunk boundaries by holding back only a tail that could still become a
+    tag, and gives that tail back untouched if it does not."""
 
     def __init__(self) -> None:
         self._held = ""
@@ -589,26 +523,16 @@ class _TagStripper:
 
 
 @dataclass(frozen=True)
-class Chunk:
-    """One piece of a streamed reply. `content` is visible text, already normalised."""
-
-    content: str = ""
-    thinking: str = ""
-    tool_calls: list[dict] | None = None
-
-
-@dataclass(frozen=True)
 class ChatResult:
-    """A finished (or cancelled) generation call. `message` is the assistant turn in the
-    server's own shape — content, plus tool_calls only when there are some — so it can go
-    straight back into a conversation. After a cancel it holds what was delivered; a
-    call stopped for a person's call has none (`Preempted`)."""
+    """A finished (or cancelled) generation call. `message` is the assistant turn —
+    content, plus tool_calls only when there are some — so it can go straight back into
+    a conversation. After a cancel it holds what was delivered; a call stopped for a
+    person's call has none (`Preempted`)."""
 
     message: dict
     thinking: str
-    stop_reason: str  # the server's done_reason, or "cancelled"
+    stop_reason: str  # "stop", "length" or "cancelled"
     cut_off: bool
-    logprobs: list[dict]
     record: dict
 
     @property
@@ -629,7 +553,8 @@ class _Call:
         purpose: str,
         lane: str,
         turn_id: str | None,
-        payload: dict,
+        think: bool | str,
+        body: dict,
         timeout: float,
         total_timeout: float | None,
     ) -> None:
@@ -638,7 +563,8 @@ class _Call:
         self.purpose = purpose
         self.lane = lane
         self.turn_id = turn_id
-        self.payload = payload
+        self.think = think
+        self.body = body
         self.headers = _labels(self.id, purpose, lane, turn_id)
         self.timeout = timeout
         self.total_timeout = total_timeout
@@ -661,7 +587,7 @@ class _Call:
                 return
             self.cancelled = True
             sock, response, client = self._socket, self._response, self._client
-        _gate_for(self.model).nudge()  # if it is still queued, stop waiting
+        _gate.nudge()  # if it is still queued, stop waiting
         self._tear_down(sock, response, client)
 
     def preempt(self) -> None:
@@ -696,7 +622,7 @@ class _Call:
                     owned.close()
 
     def _open(self) -> httpx.Client:
-        client = _client()
+        client = _client(given_up=lambda: self.cancelled)
         with self._lock:
             self._client = client
         return client
@@ -705,7 +631,7 @@ class _Call:
         """httpx's `trace` hook: remember the socket the moment the connection exists,
         which is long before the response does. It only observes: whatever it is handed,
         it must never break the request it is watching."""
-        if not event.endswith(("connect_tcp.complete", "start_tls.complete")):
+        if not event.endswith(_CONNECTED):
             return
         try:
             sock = info["return_value"].get_extra_info("socket")
@@ -747,7 +673,6 @@ def _generate(call: _Call) -> Iterator[Chunk]:
     call stopped for a foreground call (`_Call.preempt`) before its reply was complete
     then raises `Preempted`; one whose reply was complete when it was stopped returns
     it whole."""
-    gate = _gate_for(call.model)
     began = time.perf_counter()
     record = CallRecord(
         id=call.id,
@@ -756,32 +681,32 @@ def _generate(call: _Call) -> Iterator[Chunk]:
         lane=call.lane,
         turn_id=call.turn_id,
         model=call.model,
-        think=call.payload["think"],
-        window=call.payload["options"]["num_ctx"],
+        think=call.think,
+        window=WINDOW,
     )
     strip = _TagStripper()
     content: list[str] = []
     thinking: list[str] = []
     tool_calls: list[dict] = []
-    logprobs: list[dict] = []
-    final: dict = {}
+    final: wire.End | None = None
     error: BaseException | None = None
     entered = preempted = False
     try:
         try:
-            entered = gate.enter(call, call.timeout)
+            entered = _gate.enter(call, call.timeout)
         finally:  # the wait is recorded even when it ends in a timeout
             record.queue_ms = _ms(time.perf_counter() - began)
         # Stopped between taking the gate and sending: nothing is sent. (Stopped while
         # sending, before there is a socket: `_on_trace` shuts it as it is made.)
         if entered and not call.cancelled:
-            sent = time.perf_counter()
-            _loaded.add(call.model)
+            asked = time.perf_counter()
             client = call._open()
+            sent = time.perf_counter()
+            record.load_ms = _ms(sent - asked)  # the server's start, when it had to
             request = client.build_request(
                 "POST",
-                f"{server_url()}/api/chat",
-                json=call.payload,
+                server_url() + wire.CHAT,
+                json=call.body,
                 headers=call.headers,
                 timeout=call.timeout,
                 extensions={"trace": call._on_trace},
@@ -797,37 +722,21 @@ def _generate(call: _Call) -> Iterator[Chunk]:
                         call.model, record.prompt_tokens, record.window
                     )
                 raise _status_error(response, said)
-            for line in lines:
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                except ValueError as exc:
-                    raise ModelServerError(
-                        "the model server sent a line that is not JSON"
-                    ) from exc
-                if "error" in data:
-                    raise ModelServerError(
-                        f"the model server failed mid-reply: {str(data['error'])[:300]}"
-                    )
-                message = data.get("message") or {}
-                thought = message.get("thinking") or ""
-                raw = message.get("content") or ""
-                calls = message.get("tool_calls") or None
-                if (thought or raw or calls) and record.first_token_ms is None:
+            for piece in wire.read(lines):
+                if isinstance(piece, wire.End):
+                    final = piece
+                    break
+                wrote = piece.content or piece.thinking or piece.calling
+                if wrote and record.first_token_ms is None:
                     record.first_token_ms = _ms(time.perf_counter() - sent)
-                visible = strip.feed(raw) if raw else ""
+                visible = strip.feed(piece.content) if piece.content else ""
                 if visible and record.first_content_ms is None:
                     record.first_content_ms = _ms(time.perf_counter() - sent)
-                logprobs.extend(data.get("logprobs") or [])
-                if visible or thought or calls:
+                if visible or piece.thinking or piece.calling or piece.tool_calls:
                     content.append(visible)
-                    thinking.append(thought)
-                    tool_calls.extend(calls or [])
-                    yield Chunk(visible, thought, calls)
-                if data.get("done"):
-                    final = data
-                    break
+                    thinking.append(piece.thinking)
+                    tool_calls.extend(piece.tool_calls or [])
+                    yield replace(piece, content=visible)
                 if call.cancelled:
                     break
                 if (
@@ -858,24 +767,23 @@ def _generate(call: _Call) -> Iterator[Chunk]:
     finally:
         call._close()  # an unfinished stream closed here: the server stops generating
         if entered:
-            gate.leave(call)
+            _gate.leave(call)
         # A reply that was complete when the stop came is the reply: it is kept.
         preempted = error is None and not final and call.preempted
         if error is not None:
             record.stop_reason, record.error = "error", type(error).__name__
         elif final:
-            record.stop_reason = final.get("done_reason") or "stop"
+            record.stop_reason = final.stop_reason
         elif preempted:
             record.stop_reason = "preempted"
         else:
             record.stop_reason = "cancelled"
         if final:
-            record.prompt_tokens = final.get("prompt_eval_count")
-            record.cached_tokens = final.get("prompt_eval_cached_count")
-            record.output_tokens = final.get("eval_count")
-            record.load_ms = _ns_to_ms(final.get("load_duration"))
-            record.read_ms = _ns_to_ms(final.get("prompt_eval_duration"))
-            record.write_ms = _ns_to_ms(final.get("eval_duration"))
+            record.prompt_tokens = final.prompt_tokens
+            record.cached_tokens = final.cached_tokens
+            record.output_tokens = final.output_tokens
+            record.read_ms = final.read_ms
+            record.write_ms = final.write_ms
         if record.prompt_tokens is not None and record.window:
             record.window_fill = round(record.prompt_tokens / record.window, 4)
         record.cut_off = record.stop_reason == "length"
@@ -890,7 +798,6 @@ def _generate(call: _Call) -> Iterator[Chunk]:
                 thinking="".join(thinking),
                 stop_reason=record.stop_reason,
                 cut_off=record.cut_off,
-                logprobs=logprobs,
                 record=call.record,
             )
     # Reached only when the call ended without raising: a stop is swallowed above.
@@ -940,40 +847,32 @@ def _start(
     messages: list[dict],
     *,
     purpose: str,
-    model: str | None,
+    place: Place,
     lane: str,
     turn_id: str | None,
     tools: list[dict] | None,
     think: bool | str,
     options: dict | None,
     format_schema: dict | None,
-    logprobs: bool,
-    top_logprobs: int | None,
     timeout: float,
     total_timeout: float | None,
 ) -> ChatStream:
-    model = model or primary_model()
-    payload: dict = {
-        **_common(model, options),
-        "messages": messages,
-        "think": think,
-        "stream": True,
-    }
-    if tools is not None:
-        payload["tools"] = tools
-    if format_schema is not None:
-        payload["format"] = format_schema
-    if logprobs:
-        payload["logprobs"] = True
-        if top_logprobs is not None:
-            payload["top_logprobs"] = top_logprobs
+    body = wire.request(
+        messages,
+        tools=tools,
+        think=think,
+        options=_checked(options),
+        schema=format_schema,
+        place=PLACES.index(place),
+    )
     return ChatStream(
         _Call(
-            model=model,
+            model=primary_model(),
             purpose=purpose,
             lane=lane,
             turn_id=turn_id,
-            payload=payload,
+            think=think,
+            body=body,
             timeout=timeout,
             total_timeout=total_timeout,
         )
@@ -984,35 +883,32 @@ def stream_chat(
     messages: list[dict],
     *,
     purpose: str,
-    model: str | None = None,
+    place: Place = "side",
     lane: Lane = "foreground",
     turn_id: str | None = None,
     tools: list[dict] | None = None,
     think: bool | str = False,
     options: dict | None = None,
     format_schema: dict | None = None,
-    logprobs: bool = False,
-    top_logprobs: int | None = None,
     timeout: float = 120.0,
 ) -> ChatStream:
     """Start a streamed generation call; see `ChatStream`.
 
     `purpose` says why the call is made (a short snake_case word: "agent_step",
-    "summary", ...). `model` defaults to the primary model as of now. `options` are
-    sampling options only. `timeout` bounds the wait for the gate, and then each silence
-    — the wait for the next piece — rather than the whole reply."""
+    "summary", ...), and `place` which conversation it belongs to: "chat" only for the
+    person's chat, so that no job of Splash's own pushes it out of the server's memory.
+    `options` are sampling options only. `timeout` bounds the wait for the gate, and
+    then each silence — the wait for the next piece — rather than the whole reply."""
     return _start(
         messages,
         purpose=purpose,
-        model=model,
+        place=place,
         lane=lane,
         turn_id=turn_id,
         tools=tools,
         think=think,
         options=options,
         format_schema=format_schema,
-        logprobs=logprobs,
-        top_logprobs=top_logprobs,
         timeout=timeout,
         total_timeout=None,
     )
@@ -1022,34 +918,30 @@ def chat(
     messages: list[dict],
     *,
     purpose: str,
-    model: str | None = None,
+    place: Place = "side",
     lane: Lane = "foreground",
     turn_id: str | None = None,
     tools: list[dict] | None = None,
     think: bool | str = False,
     options: dict | None = None,
     format_schema: dict | None = None,
-    logprobs: bool = False,
-    top_logprobs: int | None = None,
     timeout: float = 120.0,
 ) -> ChatResult:
     """One generation call, returned whole. Same arguments as `stream_chat`, except that
     `timeout` also bounds the whole reply once the request is sent.
 
     On the wire this is the same streamed request, read to the end here: one code path,
-    and a first-token time for every call, including the one-token classifiers."""
+    and a first-token time for every call."""
     stream = _start(
         messages,
         purpose=purpose,
-        model=model,
+        place=place,
         lane=lane,
         turn_id=turn_id,
         tools=tools,
         think=think,
         options=options,
         format_schema=format_schema,
-        logprobs=logprobs,
-        top_logprobs=top_logprobs,
         timeout=timeout,
         total_timeout=timeout,
     )
@@ -1061,34 +953,34 @@ def chat(
 # ===================== everything that is not generation =====================
 
 
-def _request(
-    method: str,
+def _exchange(
+    which: Callable[[], server.Server],
     path: str,
     body: dict | None,
     *,
     purpose: str,
     lane: str,
-    model: str | None,
     turn_id: str | None = None,
     timeout: float,
 ) -> dict:
-    """One plain request/response exchange — an embedding, the model list, a load or an
-    unload. Not gated: none of these occupies the generation slot. Leaves a record."""
+    """One plain request/response exchange with the server `which`: an embedding, or its
+    start. Not gated: neither occupies the model. Leaves a record."""
     record = CallRecord(
         id=uuid.uuid4().hex[:12],
         ts=_now(),
         purpose=purpose,
         lane=lane,
         turn_id=turn_id,
-        model=model,
+        model=None,
     )
     headers = _labels(record.id, purpose, lane, turn_id)
     began = time.perf_counter()
     try:
-        with _client() as client:
+        with _client(which) as client:
+            record.load_ms = _ms(time.perf_counter() - began)
             response = client.request(
-                method,
-                f"{server_url()}{path}",
+                "GET" if body is None else "POST",
+                server_url() + path,
                 json=body,
                 headers=headers,
                 timeout=timeout,
@@ -1096,9 +988,7 @@ def _request(
             if response.status_code != 200:
                 raise _status_error(response, _said(response))
             data = response.json()
-        record.stop_reason = data.get("done_reason")
-        record.prompt_tokens = data.get("prompt_eval_count")
-        record.load_ms = _ns_to_ms(data.get("load_duration"))
+        record.prompt_tokens = (data.get("usage") or {}).get("prompt_tokens")
         return data
     except BaseException as exc:
         record.stop_reason, record.error = "error", type(exc).__name__
@@ -1108,239 +998,105 @@ def _request(
         _emit(record)
 
 
+# The server's refusal of a text longer than the embedding model reads.
+_TOO_LONG = re.compile(r"input \((\d+) tokens\) is too large")
+
+
 def embed(
     inputs: list[str],
     *,
-    model: str,
     purpose: str,
     lane: Lane = "foreground",
     turn_id: str | None = None,
     timeout: float = 120.0,
 ) -> list[list[float]]:
-    """One vector per input. The embedding model is a different model with its own slot,
-    so these never queue behind generation. They follow the server's own defaults for
-    how long the embedding model stays loaded and for over-long inputs. `Away` while
-    the models are put away."""
+    """One vector per input, from the small embedding model. It has a server of its own,
+    so these never queue behind generation. A text longer than the model reads
+    (`server.EMBEDDING_TOKENS`) counts by its beginning. `Away` while the models are put
+    away."""
     if _away:
         raise Away()
-    data = _request(
-        "POST",
-        "/api/embed",
-        {"model": model, "input": inputs},
-        purpose=purpose,
-        lane=lane,
-        model=model,
-        turn_id=turn_id,
-        timeout=timeout,
-    )
-    return data["embeddings"]
-
-
-def list_models(*, purpose: str, timeout: float = 5.0) -> list[str]:
-    """The names of the models the server has."""
-    data = _request(
-        "GET",
-        "/api/tags",
-        None,
-        purpose=purpose,
-        lane="foreground",
-        model=None,
-        timeout=timeout,
-    )
-    return [m["name"] for m in data.get("models", [])]
-
-
-def label(name: str) -> str:
-    """The name a person reads for the model `name`; the name itself stays the model's
-    key everywhere else (the switch, the saved setting, traces and logs). A model the
-    chat models give a label is named by it. Any other is named from what follows the
-    last ``/``, cut at the first ``:``, with ``-`` and ``_`` as spaces, a space between
-    a leading run of letters and the digit that follows it, and its first letter
-    capitalised: ``qwen3.5:9b-q4_K_M`` reads ``Qwen 3.5``. The rest stays as
-    written."""
-    known = model_facts(name).label
-    if known is not None:
-        return known
-    words = name.rsplit("/", 1)[-1].split(":", 1)[0]
-    words = re.sub(r"[-_]", " ", words)
-    words = re.sub(r"^([A-Za-z]+)(?=\d)", r"\1 ", words)
-    return words[:1].upper() + words[1:]
-
-
-# The server's capabilities that say what a model takes besides text, and the kind of
-# attachment each one takes, in the order `takes` lists them.
-TAKES = {"vision": "image", "audio": "audio"}
-
-
-def _takes(capabilities: list[str]) -> list[str]:
-    """The kinds of attachment a model with `capabilities` takes, in `TAKES` order."""
-    return [kind for capability, kind in TAKES.items() if capability in capabilities]
-
-
-def takes(model: str, *, purpose: str, timeout: float = 5.0) -> list[str]:
-    """The kinds of attachment `model` takes (``"image"``, ``"audio"``), from the
-    server's own capabilities for it (`TAKES`): one `/api/show` request."""
-    shown = _request(
-        "POST",
-        "/api/show",
-        {"model": model},
-        purpose=purpose,
-        lane="foreground",
-        model=model,
-        timeout=timeout,
-    )
-    return _takes(shown.get("capabilities") or [])
-
-
-def describe_models(*, purpose: str, timeout: float = 5.0) -> list[dict]:
-    """The models the server has that write text (their capabilities include
-    `completion`: an embedding model does not), in the server's order, each as
-    ``{"name", "label", "size_bytes", "parameters", "tools", "takes"}``: the name a
-    person reads for it (`label`), its size on disk, its parameter count as the server
-    writes it ("4.4B"), whether it can call tools, and the kinds of attachment it takes
-    (`_takes`). One request
-    for the list, then one per model whose entry in it does not carry its capabilities
-    (the list does from Ollama 0.40). A name the list holds twice (one model on each of
-    the server's engines) is described once, from its first entry: a request names a
-    model by its name alone."""
-    data = _request(
-        "GET",
-        "/api/tags",
-        None,
-        purpose=purpose,
-        lane="foreground",
-        model=None,
-        timeout=timeout,
-    )
-    described = []
-    seen = set()
-    for listed in data.get("models", []):
-        name = listed["name"]
-        if name in seen:
-            continue
-        seen.add(name)
-        shown = listed
-        if "capabilities" not in listed:
-            shown = _request(
-                "POST",
-                "/api/show",
-                {"model": name},
+    texts = list(inputs)
+    while True:
+        try:
+            data = _exchange(
+                lambda: server.embeddings,
+                wire.EMBEDDINGS,
+                {"input": texts},
                 purpose=purpose,
-                lane="foreground",
-                model=name,
+                lane=lane,
+                turn_id=turn_id,
                 timeout=timeout,
             )
-        if (
-            os.environ.get("ASSISTANT_OFFLINE") == "1"
-            or os.environ.get("ASSISTANT_LOCAL_MODELS_ONLY") == "1"
-        ) and any(
-            item.get("remote_model") or item.get("remote_host")
-            for item in (listed, shown)
-        ):
+        except httpx.HTTPStatusError as refused:
+            found = _TOO_LONG.search(str(refused))
+            if found is None:
+                raise
+            # The refusal gives the size of one text: the longest is cut to fit by it.
+            # A little shorter each time, so it ends.
+            fits = server.EMBEDDING_TOKENS / int(found.group(1)) * 0.95
+            longest = max(range(len(texts)), key=lambda n: len(texts[n]))
+            texts[longest] = texts[longest][
+                : int(len(texts[longest]) * min(fits, 0.95))
+            ]
             continue
-        capabilities = shown.get("capabilities") or []
-        if "completion" not in capabilities:
-            continue
-        details = shown.get("details") or listed.get("details") or {}
-        described.append(
-            {
-                "name": name,
-                "label": label(name),
-                "size_bytes": listed.get("size"),
-                "parameters": details.get("parameter_size") or None,
-                "tools": "tools" in capabilities,
-                "takes": _takes(capabilities),
-            }
-        )
-    return described
+        return [row["embedding"] for row in sorted(data["data"], key=_index)]
 
 
-# ====================== kept loaded, warmed, released ======================
-
-_loaded: set[str] = set()  # models this process has asked the server to load
-_warming = 0  # warm-ups under way (`warm`), guarded by `_gates_lock`
+def _index(row: dict) -> int:
+    return row["index"]
 
 
-def warm(model: str | None = None, *, timeout: float = 120.0) -> None:
-    """Load `model` (default: the primary model) into memory now, with exactly the
-    load-time settings every later call sends, so the first real call pays no load and
-    triggers no restart. An empty conversation makes the server load and return. The
-    model counts as loaded by this process from the request on, and again once the
-    load is done: a `release_model` sent while the load was under way does not keep the
-    server from finishing it. `Away` while the models are put away."""
+# ====================== started, kept, stopped ======================
+
+_warming = 0  # starts under way (`warm`), guarded by `_away_lock`
+
+
+def warm(*, timeout: float = server.START_SECONDS) -> None:
+    """Start the models' servers now, so that neither the first search nor the first
+    reply waits for one. Returns once the model that answers does. `Away` while the
+    models are put away."""
     global _warming
-    model = model or primary_model()
-    with _gates_lock:
+    with _away_lock:
         if _away:
             raise Away()
-        _loaded.add(model)
         _warming += 1
     try:
-        _request(
-            "POST",
-            "/api/chat",
-            {**_common(model), "messages": [], "stream": False},
-            purpose="warm",
-            lane="background",
-            model=model,
-            timeout=timeout,
-        )
+        # The small one is there in a moment, and a message searches the memory before it
+        # is answered. Splash can talk without it: its failure is the next search's.
+        with contextlib.suppress(httpx.HTTPError):
+            _start_now(lambda: server.embeddings, timeout)
+        _start_now(lambda: server.chat, timeout)
     finally:
-        with _gates_lock:
+        with _away_lock:
             _warming -= 1
-    _loaded.add(model)
 
 
-def release_model(model: str, *, timeout: float = 10.0) -> None:
-    """Ask the server to unload `model` (`keep_alive: 0`) when this process loaded it;
-    a model this process never loaded is left as it is (another program may use it).
-    Never raises: a failure is logged."""
-    try:
-        _loaded.remove(model)
-    except KeyError:
-        return
-    try:
-        _request(
-            "POST",
-            "/api/chat",
-            {**_common(model, keep_alive=0), "messages": [], "stream": False},
-            purpose="release",
-            lane="background",
-            model=model,
-            timeout=timeout,
-        )
-    except (httpx.HTTPError, ValueError) as exc:
-        log.warning("could not release %s: %s", model, exc)
+def _start_now(which: Callable[[], server.Server], timeout: float) -> None:
+    _exchange(
+        which, wire.HEALTH, None, purpose="warm", lane="background", timeout=timeout
+    )
 
 
-def release(*, timeout: float = 10.0) -> None:
-    """Ask the server to unload every model this process loaded (`release_model`).
-    Never raises: it runs at exit, where there is nobody left to tell."""
-    while _loaded:
-        release_model(next(iter(_loaded)), timeout=timeout)
+def release() -> None:
+    """Stop the model servers this process runs: their memory is free when this returns.
+    The next call starts what it needs again. They also end by themselves with this
+    process, however it ends (`server.py`)."""
+    server.chat.stop()
+    server.embeddings.stop()
 
 
 def _warm_quietly() -> None:
     try:
         warm()
     except (httpx.HTTPError, ValueError) as exc:
-        log.warning("model warm-up failed (the first reply will pay the load): %s", exc)
+        log.warning("the model did not start (the first reply tries again): %s", exc)
 
 
 def keep_loaded() -> threading.Thread:
-    """For an entry point that stays up (the GUI, the CLI chat). Three things:
-
-    * from now on every generation request asks the server to keep the model in memory
-      (`keep_alive: -1`), instead of letting it unload after an idle spell;
-    * the primary model is warmed right away, on a background thread, so start-up is not
-      held up (the thread is returned for callers that want to wait for it);
-    * on a clean exit the models this process loaded are released.
-
-    A process killed without a clean exit leaves the model loaded until the next app
-    exit or a manual unload — the price of `-1`."""
-    global _keep_alive
-    _keep_alive = KEEP_ALIVE_FOREVER
-    atexit.register(release)
+    """For an entry point that stays up: start the model right away, on a background
+    thread, so its own start is not held up. The thread is returned for callers that
+    want to wait for it."""
     thread = threading.Thread(target=_warm_quietly, name="model-warm", daemon=True)
     thread.start()
     return thread
@@ -1348,36 +1104,34 @@ def keep_loaded() -> threading.Thread:
 
 # ================================ put away ================================
 
-_away = False  # the models are put away (`put_away`); set under `_gates_lock`
+_away = False  # the models are put away (`put_away`); set under `_away_lock`
+_away_lock = threading.Lock()
 
 
 def put_away() -> None:
     """Put the models away, for a video that needs the memory: from now on a generation
     (also one already waiting at the gate), a warm-up and an embedding fail at once with
     `Away`. What is under way already finishes (`settled` says when); then `release`
-    unloads the models. Until `bring_back`."""
+    stops their servers. Until `bring_back`."""
     global _away
-    with _gates_lock:
+    with _away_lock:
         _away = True
-        gates = list(_gates.values())
-    for gate in gates:
-        gate.nudge()  # a call waiting at the gate is refused now
+    _gate.nudge()  # a call waiting at the gate is refused now
 
 
 def settled() -> bool:
-    """Whether no generation holds a gate and no warm-up is under way: once the models
+    """Whether no generation holds the gate and no start is under way: once the models
     are put away, nothing will load them again from here."""
-    with _gates_lock:
+    with _away_lock:
         if _warming:
             return False
-        gates = list(_gates.values())
-    return not any(gate.busy() for gate in gates)
+    return not _gate.busy()
 
 
 def bring_back() -> None:
     """End `put_away`: model calls are made again. Nothing is loaded here."""
     global _away
-    with _gates_lock:
+    with _away_lock:
         _away = False
 
 

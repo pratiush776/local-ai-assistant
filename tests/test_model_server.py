@@ -1,5 +1,6 @@
 """The model server Splash runs itself (`assistant.models.server`), with a stand-in for
-the engine (`stand_in_engine.py`): how it starts, is shared, ends and fails."""
+the engine (`stand_in_engine.py`): how it starts, is shared, ends and fails, and the
+gateway's calls to it."""
 
 import os
 import signal
@@ -14,7 +15,7 @@ import httpx
 import pytest
 
 import assistant
-from assistant.models import server
+from assistant.models import gateway, server
 
 ENGINE = Path(__file__).with_name("stand_in_engine.py")
 
@@ -188,6 +189,16 @@ def test_a_missing_model_is_named(make):
     assert one.model.name in str(missing.value)
 
 
+def test_a_model_in_parts_needs_every_part(tmp_path):
+    parts = [tmp_path / f"big-0000{n}-of-00002.gguf" for n in (1, 2)]
+    one = server.Server(parts[0], (), engine=ENGINE)
+    assert one.model_files() == parts
+    parts[0].touch()
+    assert one.missing() == "big-00002-of-00002.gguf"
+    parts[1].touch()
+    assert one.missing() is None
+
+
 def test_stop_ends_a_start_and_its_wait(make):
     one, ended = make("loading"), []
 
@@ -237,3 +248,98 @@ def test_the_engine_gets_nothing_from_the_environment(make, monkeypatch):
     monkeypatch.setattr(server.subprocess, "Popen", popen)
     make().address()
     assert seen == [{"LLAMA_MOE_CACHE_DIRECT_IO": "1"}]
+
+
+# ---------- the gateway's calls to it ----------
+
+MSG = [{"role": "user", "content": "hi"}]
+
+
+@pytest.fixture
+def own(make, real_http, monkeypatch):
+    """Gives the gateway a server of its own that behaves as the given words say."""
+
+    def one(behaviour=""):
+        monkeypatch.setattr(server, "chat", make(behaviour))
+        return server.chat
+
+    return one
+
+
+def said(engine, words):
+    """Wait until the engine has printed `words`."""
+    until = time.monotonic() + 5
+    while engine._run is None or not any(words in x for x in tuple(engine._run._said)):
+        assert time.monotonic() < until, f"the engine never said {words!r}"
+        time.sleep(0.01)
+
+
+def reading_on_a_thread(stream):
+    chunks = []
+    thread = threading.Thread(target=lambda: chunks.extend(stream), daemon=True)
+    thread.start()
+    return thread, chunks
+
+
+def test_the_first_message_starts_the_model(own, model_calls):
+    engine = own()
+    assert not engine.running()
+    assert gateway.chat(MSG, purpose="eval").content == "ok"
+    assert gateway.chat(MSG, purpose="eval").content == "ok"
+    first, second = (record["load_ms"] for record in model_calls)
+    assert first > second
+
+
+def test_a_stop_reaches_the_model_while_it_reads(own):
+    # It has not sent one byte yet: only the connection, a socket file, can tell it.
+    engine = own("reading")
+    stream = gateway.stream_chat(MSG, purpose="agent_step")
+    reader, chunks = reading_on_a_thread(stream)
+    said(engine, "a message came")
+    assert stream._call._socket is not None  # httpx still tells the gateway of it
+
+    stream.cancel()
+
+    reader.join(2)
+    assert not reader.is_alive()
+    assert chunks == []
+    assert stream.result.stop_reason == "cancelled"
+    said(engine, "the caller left")
+
+
+def test_a_message_taken_back_while_the_model_starts_ends_at_once(own):
+    engine = own("loading")
+    stream = gateway.stream_chat(MSG, purpose="agent_step")
+    reader, _ = reading_on_a_thread(stream)
+    until = time.monotonic() + 5
+    while not engine.running() and time.monotonic() < until:
+        time.sleep(0.01)
+
+    stream.cancel()
+
+    reader.join(2)
+    assert not reader.is_alive()
+    assert stream.result.stop_reason == "cancelled"
+    assert engine.running()  # the start goes on, for the next message
+
+
+def test_a_model_that_is_not_there_did_not_respond(real_http, model_calls):
+    # The shared setup gives every test servers without an engine.
+    for call in (gateway.chat, gateway.embed):
+        with pytest.raises(httpx.HTTPError) as missing:
+            call(MSG, purpose="eval")
+        assert missing.value.reason == "missing"
+    assert {record["error"] for record in model_calls} == {"NotRunning"}
+
+
+def test_release_ends_both_and_the_next_message_starts_one(own, make, monkeypatch):
+    engine = own()
+    monkeypatch.setattr(server, "embeddings", make())
+    gateway.chat(MSG, purpose="eval")
+    server.embeddings.address()
+
+    gateway.release()
+
+    assert not engine.running()
+    assert not server.embeddings.running()
+    assert gateway.chat(MSG, purpose="eval").content == "ok"

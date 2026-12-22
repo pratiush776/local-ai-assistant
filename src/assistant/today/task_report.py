@@ -33,9 +33,9 @@ _PARTIAL = re.compile(
 )
 
 
-def assess(item: Finding, message: str, others: list[str], *, model: str | None) -> str:
+def assess(item: Finding, message: str, others: list[str]) -> str:
     if not others:
-        return "keep" if update_review.eligible(item, message, model=model) else "open"
+        return "keep" if update_review.eligible(item, message) else "open"
     if not (
         item.record
         and item.kind == "investigation"
@@ -49,7 +49,7 @@ def assess(item: Finding, message: str, others: list[str], *, model: str | None)
         return issue
     return (
         "keep"
-        if update_review.eligible(item, message, model=model, completion_only=True)
+        if update_review.eligible(item, message, completion_only=True)
         else "open"
     )
 

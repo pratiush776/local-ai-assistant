@@ -2,17 +2,15 @@
 
 import argparse
 import json
-import os
 import time
 from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..knowledge.rag import EMBED_MODEL
 from ..memory.store import RECALL_MAX_DISTANCE, rank_memories
 from ..models import gateway
-from ..models.local import sampling_for
+from ..models.local import sampling
 
 PROBES = Path("data/assets/memory/longmemeval_32.json")
 OUT_DIR = Path("data/evals")
@@ -57,23 +55,7 @@ def _parse_date(date: str) -> datetime:
     return datetime.strptime(date, "%Y/%m/%d (%a) %H:%M").replace(tzinfo=UTC)
 
 
-def _turns(row: dict):
-    dates = [_parse_date(s) for s in row["haystack_dates"]]
-    sessions = zip(
-        dates, row["haystack_session_ids"], row["haystack_sessions"], strict=True
-    )
-    for recorded_at, session_id, messages in sorted(sessions, key=lambda item: item[0]):
-        for index, message in enumerate(messages):
-            if message["role"] != "user":
-                continue
-            # The dataset has session timestamps; preserve turn order within each minute.
-            observed_at = recorded_at + timedelta(microseconds=index)
-            yield f"{session_id}#{index}", observed_at, message["content"]
-
-
-def _replay_sqlite(
-    row: dict, directory: Path, writer: str
-) -> tuple[list[dict], list[dict], list[dict]]:
+def _replay(row: dict, directory: Path) -> tuple[list[dict], list[dict], list[dict]]:
     """Seed memory through the REAL write pipeline (Step 5): each haystack session is a
     retired thread, distilled into L2 by the batch distiller — the same path production
     uses. We measure the durable fact/preference recall that the distiller's **takeaway
@@ -133,9 +115,7 @@ def _replay_sqlite(
                 for index, message in enumerate(messages)
             ]
             try:
-                written = distiller_mod.distill_thread(
-                    thread, msgs, model=writer, path=path
-                )
+                written = distiller_mod.distill_thread(thread, msgs, path=path)
                 writes.append({"session": session_id, **written})
             except Exception as exc:  # noqa: BLE001 — a bad session is an error, not a crash
                 ingestion_errors.append(
@@ -155,91 +135,6 @@ def _replay_sqlite(
         for match in rank_memories(row["question"], path=path)
     ]
     return ranked, writes, ingestion_errors
-
-
-def _replay_mem0(
-    row: dict, directory: Path, writer: str
-) -> tuple[list[dict], list[dict], list[dict]]:
-    os.environ["MEM0_TELEMETRY"] = "false"
-    os.environ["MEM0_DIR"] = str(directory)
-    from mem0 import Memory
-    from ollama import Client
-
-    # mem0 talks to the model server through its own client, so these calls are the one
-    # path that does NOT go through the gateway: not gated, not recorded. It takes the
-    # address and the window from the gateway so it at least asks for the same window.
-    # (It cannot send `shift: false`, which on this server version means the model is
-    # restarted whenever its calls interleave with gateway calls.)
-    endpoint = gateway.server_url()
-    memory = Memory.from_config(
-        {
-            "llm": {
-                "provider": "ollama",
-                "config": {
-                    "model": writer,
-                    "ollama_base_url": endpoint,
-                    "temperature": 0,
-                    "max_tokens": 420,
-                },
-            },
-            "embedder": {
-                "provider": "ollama",
-                "config": {
-                    "model": EMBED_MODEL,
-                    "ollama_base_url": endpoint,
-                    "embedding_dims": 768,
-                },
-            },
-            "vector_store": {
-                "provider": "qdrant",
-                "config": {
-                    "embedding_model_dims": 768,
-                    "path": str(directory / "vectors"),
-                    "on_disk": False,
-                },
-            },
-            "history_db_path": str(directory / "history.db"),
-        }
-    )
-    # The provider sets sampling but omits these two Ollama request options.
-    # Use the same context and thinking settings as the SQLite writer.
-    native_chat = Client(host=endpoint, timeout=120).chat
-
-    def bounded_chat(**request):
-        options = {
-            **request.get("options", {}),
-            "num_ctx": gateway.window_for(writer),
-        }
-        return native_chat(**{**request, "think": False, "options": options})
-
-    memory.llm.client.chat = bounded_chat
-    writes = []
-    for source, observed_at, text in _turns(row):
-        result = memory.add(
-            [{"role": "user", "content": text}],
-            user_id="case",
-            prompt=(
-                f"This historical user message was written on {observed_at.date().isoformat()}. "
-                "Resolve relative dates such as 'now' from the message date."
-            ),
-            metadata={
-                "session": source.split("#", 1)[0],
-                "created_at": observed_at.isoformat(),
-            },
-        )
-        writes.extend({"source": source, **write} for write in result["results"])
-    hits = memory.search(row["question"], filters={"user_id": "case"}, top_k=3)[
-        "results"
-    ]
-    ranked = [
-        {
-            "text": hit["memory"],
-            "score": hit.get("score"),
-            "session": (hit.get("metadata") or {}).get("session"),
-        }
-        for hit in hits
-    ]
-    return ranked, writes, []
 
 
 def _grade(row: dict, answer: str, memories: tuple[str, ...]) -> dict:
@@ -272,7 +167,7 @@ def _grade(row: dict, answer: str, memories: tuple[str, ...]) -> dict:
                 ),
             },
         ],
-        purpose="eval",  # graded by the model chosen in Settings
+        purpose="eval",
         options={"temperature": 0, "num_predict": 120},
     ).content
     lines = [line.strip() for line in reply.splitlines() if line.strip()]
@@ -287,9 +182,7 @@ def _grade(row: dict, answer: str, memories: tuple[str, ...]) -> dict:
     }
 
 
-def _answer(row: dict, memories: tuple[str, ...], answer_model: str) -> dict:
-    # The model's free-generation sampling (its facts), else greedy.
-    sampling = sampling_for(answer_model) or {"temperature": 0}
+def _answer(row: dict, memories: tuple[str, ...]) -> dict:
     answer = gateway.chat(
         [
             {"role": "system", "content": ANSWER_SYSTEM},
@@ -305,34 +198,25 @@ def _answer(row: dict, memories: tuple[str, ...], answer_model: str) -> dict:
                 ),
             },
         ],
-        model=answer_model,
         purpose="eval",
-        options={**sampling, "num_predict": 192},
+        options={**sampling(), "num_predict": 192},
     ).content
     return _grade(row, answer, memories)
 
 
-def run_probe(
-    row: dict, *, backend: str, writer: str, answer_model: str, policies: dict
-) -> dict:
+def run_probe(row: dict) -> dict:
     started = time.perf_counter()
     with TemporaryDirectory(prefix="assistant-memory-eval-") as directory:
-        replay = _replay_mem0 if backend == "mem0" else _replay_sqlite
-        ranked, writes, errors = replay(row, Path(directory), writer)
+        ranked, writes, errors = _replay(row, Path(directory))
     answers = {}
     cache = {}
-    for name, cutoff in policies.items():
+    for name, cutoff in POLICIES.items():
         kept = [fact for fact in ranked if cutoff is None or fact["distance"] <= cutoff]
         # Tag each memory with the date it is about so the reader can tell a current value
-        # from a previous one (Step 5 history retention). mem0's ranked rows carry no date.
-        texts = tuple(
-            f"{fact['text']} (as of {fact['date']})"
-            if fact.get("date")
-            else fact["text"]
-            for fact in kept
-        )
+        # from a previous one (Step 5 history retention).
+        texts = tuple(f"{fact['text']} (as of {fact['date']})" for fact in kept)
         if texts not in cache:
-            cache[texts] = _answer(row, texts, answer_model)
+            cache[texts] = _answer(row, texts)
         kept_sessions = {fact["session"] for fact in kept}
         answers[name] = {
             **cache[texts],
@@ -356,7 +240,7 @@ def run_probe(
     }
 
 
-def scoreboard(results: list[dict], policies: dict) -> dict:
+def scoreboard(results: list[dict]) -> dict:
     groups = defaultdict(list)
     for result in results:
         groups[result["group"]].append(result)
@@ -388,7 +272,7 @@ def scoreboard(results: list[dict], policies: dict) -> dict:
                     ]
                 ),
             }
-            for policy in policies
+            for policy in POLICIES
         }
         for group, rows in groups.items()
     }
@@ -406,13 +290,6 @@ def run(argv: list[str]) -> None:
     parser.add_argument(
         "--resume", action="store_true", help="Reuse completed probes in --output."
     )
-    parser.add_argument("--backend", choices=("sqlite", "mem0"), default="sqlite")
-    parser.add_argument("--writer-model", default=gateway.primary_model())
-    parser.add_argument(
-        "--answer-model",
-        default=gateway.primary_model(),
-        help="Model that writes the answer from the recalled memories.",
-    )
     args = parser.parse_args(argv)
     rows = json.loads(args.dataset.read_text())
     if not rows:
@@ -425,22 +302,15 @@ def run(argv: list[str]) -> None:
         rows = [by_id[probe] for probe in dict.fromkeys(args.probe)]
     out = args.output or OUT_DIR / f"memory-{datetime.now():%Y%m%dT%H%M%S}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    policies = {"mem0-top-three": None} if args.backend == "mem0" else POLICIES
     settings = {
-        "answer_model": args.answer_model,
-        "backend": args.backend,
-        "writer_model": args.writer_model,
-        "judge": gateway.primary_model(),
-        # the window the server really allocates for the answering model (the gateway's)
-        "context_window": gateway.window_for(args.answer_model),
+        "model": gateway.primary_model(),  # writes, answers and grades
+        "context_window": gateway.WINDOW,
         "answer_system": ANSWER_SYSTEM,
         "rubrics": RUBRICS,
-        "policies": policies,
+        "policies": POLICIES,
         "planned_n": len(rows),
         "probe_ids": [row["question_id"] for row in rows],
     }
-    if args.backend == "mem0":
-        settings["mem0_dates"] = "historical date supplied in the extraction prompt"
     results = []
     if args.resume:
         if args.output is None or not out.is_file():
@@ -459,18 +329,12 @@ def run(argv: list[str]) -> None:
             f"[{index}/{len(rows)}] {row['question_id']} {row['probe_group']}",
             flush=True,
         )
-        result = run_probe(
-            row,
-            backend=args.backend,
-            writer=args.writer_model,
-            answer_model=args.answer_model,
-            policies=policies,
-        )
+        result = run_probe(row)
         results.append(result)
         artifact = {
             **settings,
             "results": results,
-            "scoreboard": scoreboard(results, policies),
+            "scoreboard": scoreboard(results),
         }
         temporary = out.with_suffix(".tmp")
         temporary.write_text(json.dumps(artifact, ensure_ascii=False, indent=2) + "\n")
@@ -484,5 +348,5 @@ def run(argv: list[str]) -> None:
             + f" · {len(result['ingestion_errors'])} ingestion errors",
             flush=True,
         )
-    print(json.dumps(scoreboard(results, policies), indent=2))
+    print(json.dumps(scoreboard(results), indent=2))
     print(out)

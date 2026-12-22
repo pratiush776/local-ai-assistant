@@ -915,7 +915,7 @@ def access(
         ) from exc
 
 
-def decision_answer(path: Path, text: str, *, model: str | None = None) -> str:
+def decision_answer(path: Path, text: str) -> str:
     """Same scope and current evidence as Today. Never feed old turns to the model."""
     if not text.strip() or len(text) > 500:
         return "Ask one short question about the comparison in Today."
@@ -927,7 +927,7 @@ def decision_answer(path: Path, text: str, *, model: str | None = None) -> str:
     item = current()
     if not item:
         return "There’s no current comparison to discuss. Check Today for what’s available."
-    reply = week_reply.answer(item, text, model=model)
+    reply = week_reply.answer(item, text)
     if current() != item:
         return "The evidence changed while I was checking. Open Today for the latest comparison."
     return reply.answer
@@ -958,11 +958,7 @@ def install(app: FastAPI, prefix: str, path: Path, *, product: bool = False) -> 
                 and current.revision == body.revision
                 and current.phase != "active"
             ):
-                week.prepare(
-                    path,
-                    date.fromisoformat(current.next_date),
-                    model=getattr(app.state, "week_model", None),
-                )
+                week.prepare(path, date.fromisoformat(current.next_date))
         result = access(path, body, product=product)
         opening = body.action in ("next_day", "reset")
         if (opening or body.action == "advance") and hasattr(app.state, "pin_morning"):
@@ -982,20 +978,14 @@ def install(app: FastAPI, prefix: str, path: Path, *, product: bool = False) -> 
                 practical.prepare,
                 continuity.prepare,
             ):
-                prepare(
-                    path,
-                    datetime.fromisoformat(result.morning.at),
-                    model=getattr(app.state, "week_model", None),
-                )
+                prepare(path, datetime.fromisoformat(result.morning.at))
             result = access(
                 path, after_prepare=result.morning.revision, product=product
             )
         if (opening or body.action == "advance") and getattr(
             app.state, "local_project", False
         ):
-            investigation.prepare(
-                path, model=getattr(app.state, "week_model", None), publish_local=True
-            )
+            investigation.prepare(path, publish_local=True)
             result = access(path, product=product)
         return result
 
@@ -1016,7 +1006,6 @@ def install(app: FastAPI, prefix: str, path: Path, *, product: bool = False) -> 
             raise HTTPException(409, "This finding changed. Check the latest brief.")
 
         item, others = resolve()
-        model = getattr(app.state, "week_model", None)
         report = task_report.clarified_text(
             item, others, body.prior_report, body.question
         )
@@ -1026,11 +1015,7 @@ def install(app: FastAPI, prefix: str, path: Path, *, product: bool = False) -> 
         outcome = (
             "keep"
             if direct
-            else (
-                task_report.assess(item, report, others, model=model)
-                if item.record
-                else None
-            )
+            else (task_report.assess(item, report, others) if item.record else None)
         )
         if outcome == "keep":
             result = week_reply.Reply(
@@ -1057,7 +1042,7 @@ def install(app: FastAPI, prefix: str, path: Path, *, product: bool = False) -> 
                 sources=[],
             )
         else:
-            result = week_reply.answer(item, body.question, model=model)
+            result = week_reply.answer(item, body.question)
         # Never hold a database transaction while waiting for the model.
         if resolve() != (item, others):
             raise HTTPException(409, "The projects changed. Check the latest brief.")

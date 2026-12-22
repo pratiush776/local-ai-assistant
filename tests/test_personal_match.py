@@ -53,23 +53,15 @@ def test_only_eligible_excerpts_enter_the_background_lane(model_server):
         T,
         M,
     ]
-    assert match.discover(GOAL, notes, model="local-test") == PAIR
+    assert match.discover(GOAL, notes) == PAIR
     call, check = model_server.chats
-    assert (check.lane, check.purpose, check.json["model"]) == (
-        "background",
-        "verify_personal_goal",
-        "local-test",
-    )
+    assert (check.lane, check.purpose) == ("background", "verify_personal_goal")
     evidence = json.loads(check.json["messages"][1]["content"])
     assert list(evidence) == ["goal", "steps", "on_hand"]
     assert evidence["goal"] == GOAL
     assert " ".join(evidence["steps"].values()) == T["text"].split(". ", 1)[1]
     assert " ".join(evidence["on_hand"].values()) == M["text"]
-    assert (call.lane, call.purpose, call.json["model"]) == (
-        "background",
-        "match_personal_goal",
-        "local-test",
-    )
+    assert (call.lane, call.purpose) == ("background", "match_personal_goal")
     system, data = call.json["messages"]
     assert "tree" not in system["content"]
     assert json.loads(data["content"]) == {
@@ -542,7 +534,6 @@ def test_verifier_starts_with_actual_steps_after_a_repeated_goal(model_server):
             "technique": "Draw a pocket map. Trace the tree walks. Mark each turn.",
             "material": M["text"],
         },
-        "local-test",
     )
     evidence = json.loads(model_server.chats[-1].json["messages"][1]["content"])
     assert evidence["steps"] == {"S1": "Trace the tree walks.", "S2": "Mark each turn."}
@@ -561,7 +552,7 @@ def test_verifier_keeps_a_real_first_instruction(model_server):
 def test_short_inventory_heading_stays_with_the_actual_items(model_server, heading):
     material = heading + " Two hilltops, three bridges. Only in pencil."
     model_server.script(_proof())
-    match._verify(GOAL, {"technique": T["text"], "material": material}, "local-test")
+    match._verify(GOAL, {"technique": T["text"], "material": material})
     check = model_server.chats[-1]
     evidence = json.loads(check.json["messages"][1]["content"])
     assert evidence["on_hand"] == {

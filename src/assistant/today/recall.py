@@ -105,22 +105,19 @@ def _build(passages: list[dict], choices: dict) -> list[dict]:
     return items
 
 
-def prepare(passages: list[dict], *, model: str | None = None) -> list[dict]:
+def prepare(passages: list[dict]) -> list[dict]:
     """Ask once during preparation. Withhold both questions if either fails."""
     if not _usable(passages):
         return []
     notes = {key: p["text"] for key, p in zip(_FIELDS, passages, strict=True)}
     try:
         return local.structured_output(
-            model,
             [
                 {"role": "system", "content": _SYSTEM},
                 {"role": "user", "content": json.dumps(notes, ensure_ascii=False)},
             ],
             _SCHEMA,
             lambda raw: _build(passages, raw),
-            tool_name="select_recall_targets",
-            description="Copy one key term or phrase from each note for recall practice.",
             purpose="prepare_recall",
             lane="background",
             num_predict=256,

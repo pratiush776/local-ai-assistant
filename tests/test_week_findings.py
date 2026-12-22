@@ -34,7 +34,7 @@ def investigation(ready, demo, monkeypatch):
     week.seed(demo)
     seen = []
 
-    def work(kind, data, model):
+    def work(kind, data):
         seen.append(kind)
         if kind == "study":
             if len(data["passages"]) == 3:
@@ -116,7 +116,7 @@ def test_read_only_question_rejects_stale_evidence_before_and_after_inference(
 ):
     state = api.get(ready)
 
-    def select(model, messages, schema, validate, **kwargs):
+    def select(messages, schema, validate, **kwargs):
         payload = json.loads(messages[1]["content"])
         assert "connection" in payload["answers"] and "guide" not in str(payload)
         return validate({"key": "details"})

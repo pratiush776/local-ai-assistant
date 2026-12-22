@@ -538,7 +538,6 @@ def _tailor(focus, step, spoken):
         else "It's a typed turn. Ask one concise question."
     )
     response = local.structured_output(
-        None,
         [
             {
                 "role": "system",
@@ -559,8 +558,6 @@ def _tailor(focus, step, spoken):
             "required": ["question"],
         },
         lambda value: value,
-        tool_name="next_intro_question",
-        description="Ask a natural follow-up question.",
         purpose="intro_question",
         num_predict=64,
         timeout=7,

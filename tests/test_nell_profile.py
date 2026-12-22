@@ -43,7 +43,7 @@ def test_current_project_material_is_approved_supported_and_day_bound(
 ):
     calls = []
 
-    def decide(goal, notes, topics, *, model):
+    def decide(goal, notes, topics):
         calls.append(goal)
         assert "Five quilt photos" in goal
         assert len(notes) == 2
@@ -65,7 +65,7 @@ def test_current_project_material_is_approved_supported_and_day_bound(
 
 
 def test_nells_tag_is_optional_and_uses_only_travel_materials(owner, monkeypatch):
-    def plan(goal, notes, *, model):
+    def plan(goal, notes):
         assert "luggage tag" in goal
         assert {n["space"] for n in notes} == {"Travel kit", "Color workshop"}
         return {"material": "scraps", "technique": "palette"}

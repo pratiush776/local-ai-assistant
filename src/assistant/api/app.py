@@ -1,9 +1,9 @@
 """The calls the web app's screens use (`web/API.md`, version v0), and the web app
 itself.
 
-`create_app` makes the app; `python -m assistant.api` serves it. At start-up it keeps
-the model loaded, warms it up for the status call (`ModelStatus`), starts the door to
-the outside servers (mail is read through it), brings the copy of the mail up to date
+`create_app` makes the app; `python -m assistant.api` serves it. At start-up it starts
+the model, which the status call follows (`ModelStatus`), starts the door to the outside
+servers (mail is read through it), brings the copy of the mail up to date
 in the background (`_sync_mail`), has the model read ahead the part every request
 begins with, and starts the two sweeps that save chats to memory: idle chats are
 retired, retired chats are harvested (`_sweeps`). The same scheduler checks for
@@ -19,46 +19,44 @@ the app starts at start-up and stops at shutdown. The front door, the reader and
 Knowledge's list all keep files in the default places (`storage.APP_DB_PATH`, the
 knowledge index, `ingest.blobs.store`), whatever `db_path` the app is made with.
 
-The model that answers is the one chosen in Settings, kept in `SETTINGS_FILE` beside
-the database and read when the app is made (the machine file's default model when
-there is none). A switch (`PUT /v0/models/current`) unloads the model before it and
-warms the new one, which the status call follows. Settings also keeps which answers the
-page has read aloud (`SPOKEN_REPLIES`) and the voice they are read in
-(`VOICE_SETTINGS`, one of what the speech engine offers), in the same file, and signs
-the outside servers of this copy's connections settings in and out (`Connections`).
+Settings keeps, in `SETTINGS_FILE` beside the database, which answers the page has read
+aloud (`SPOKEN_REPLIES`) and the voice they are read in (`VOICE_SETTINGS`, one of what
+the speech engine offers), and signs the outside servers of this copy's connections
+settings in and out (`Connections`).
 
 Voice and pictures are each switched on and off while the app runs (`/v0/features`):
 a feature the machine file installs starts off until the person switches it on, and
 the switch is kept in the same file (`SWITCHES`). A switch waits for a moment when no
-turn runs, as the model switch does.
+turn runs.
 
 A message can carry pictures: each is uploaded to its chat first
 (`/v0/threads/{id}/attachments`, at most `MAX_ATTACHMENT_BYTES`, kept beside the
 database by `attachments`), then named by its id in the message (at most
-`MAX_ATTACHMENTS`). The model that answers sees them when the model server says it can
-(`gateway.takes`); when it can not, the turn says so (`engine.UNSUPPORTED`).
+`MAX_ATTACHMENTS`). The model is sent them when it sees pictures (`gateway.takes`); when
+it does not, the turn says so (`engine.UNSUPPORTED`).
 
 With a picture engine (the machine file's `[pictures]`) and pictures switched on, the
-model can make a picture: the turn that asks starts a job and ends at once, the app's one
-worker draws the jobs one after another, and a done job's picture is a file of its chat
-(`media_jobs`). The worker runs while the app runs, whatever the switch: switched off,
-a stand-in takes the tool's place on the menu (`picture_tools.switched_off`), and the
-pictures already asked for are still drawn. A job starts only once the turn that asked
-for it has ended and the chat's answer is no longer being spoken (`runs.Runs.job_held`; the
-page says when it finished playing an answer, `/v0/threads/{id}/speech/played`). Once a
-job ended done or failed, what Splash says of it is recorded in its chat
-(`engine.add_said`), and read aloud when the page asks (`/v0/jobs/{id}/speech`). A turn
-read back carries the jobs made in it (`/v0/jobs/{id}` reads one, and cancels it). At
-start-up the jobs an earlier run left unfinished are failed.
+model can make a picture: the turn that asks starts a job and ends at once, the app's
+one worker draws the jobs one after another, and a done job's picture is a file of its
+chat (`media_jobs`). The worker runs while the app runs, whatever the switch: switched
+off, a stand-in takes the tool's place on the menu (`picture_tools.switched_off`), and
+the pictures already asked for are still drawn. A job starts only once the turn that
+asked for it has ended and the chat's answer is no longer being spoken
+(`runs.Runs.job_held`; the page says when it finished playing an answer,
+`/v0/threads/{id}/speech/played`). Once a job ended done or failed, what Splash says of
+it is recorded in its chat (`engine.add_said`), and read aloud when the page asks
+(`/v0/jobs/{id}/speech`). A turn read back carries the jobs made in it (`/v0/jobs/{id}`
+reads one, and cancels it). At start-up the jobs an earlier run left unfinished are
+failed.
 
 With a video engine (the machine file's `[video]`) the model can ask for a video, always
 asking first (`tools.videos`); the same worker makes it. While a video is made Splash is
-away (`media.keeper.Keeper`): the door closes (a new message, a decision's answer and a
-model switch are refused with `409 {"error": "away"}`, and the sweeps, the mail sync,
-the model's read-ahead and its warm-ups skip their turn), the running turns end,
-then the chat models and the voice are put away; all of it comes back when the video
-ends in any way. `GET /v0/status` says while it is (`away`). A chat's file is read in
-pieces too (`Range`), as a video player seeks.
+away (`media.keeper.Keeper`): the door closes (a new message and a decision's answer are
+refused with `409 {"error": "away"}`, and the sweeps, the mail sync, the model's
+read-ahead and its warm-ups skip their turn), the running turns end, then the model and
+the voice are put away; all of it comes back when the video ends in any way. `GET
+/v0/status` says while it is (`away`). A chat's file is read in pieces too (`Range`), as
+a video player seeks.
 
 When the built web app is there (`web_dist`), its files are served at `/`, and any
 other `GET` outside `/v0` gets its `index.html`: the app routes in the browser.
@@ -158,7 +156,7 @@ log = logging.getLogger(__name__)
 VERSION = importlib.metadata.version("assistant")
 API = "/v0"
 WEB_DIST_ENV = "ASSISTANT_WEB_DIST"
-# The least time between two warm-ups while the model is unreachable.
+# The least time between two warm-ups while the model could not start.
 HEAL_SECONDS = 10.0
 # The names a browser on this Mac reaches the server by.
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
@@ -179,8 +177,8 @@ FILE_KINDS = (".pdf", ".md", ".txt")
 FORM_ROOM = 64 * 1024
 # The stopwatch of each spoken turn, one JSON line each, beside the database.
 TIMINGS_FILE = "voice-timings.jsonl"
-# What was chosen in Settings (`{"model", "spoken_replies", "voice", "voice_style",
-# "voice_pace", "voice_on", "pictures_on", "picture_quality"}`), beside the database.
+# What was chosen in Settings (`{"spoken_replies", "voice", "voice_style", "voice_pace",
+# "voice_on", "pictures_on", "picture_quality"}`), beside the database.
 SETTINGS_FILE = "settings.json"
 # Each feature switched on and off (`/v0/features`), and its switch in `SETTINGS_FILE`:
 # true or false, false when missing.
@@ -192,7 +190,7 @@ SPOKEN_REPLIES = ("spoken", "always", "never")
 # own), each one of those the speech engine offers (`tts.choices`); their defaults are
 # the installed voice's (`_voice_defaults`).
 VOICE_SETTINGS = ("voice", "voice_style", "voice_pace")
-# What a Mac with no machine file runs: the code's chat models, no pictures, no voice.
+# What a Mac with no machine file runs: no pictures, no video, no voice.
 NO_MACHINE_FILE = Machine()
 # What the voice preview (`/v0/voice/preview`) says.
 PREVIEW_LINE = "Hi, I'm Splash. This is how I sound, and this is how fast I talk."
@@ -212,12 +210,11 @@ def _default_dist() -> Path:
 
 
 class ModelStatus:
-    """Is the model ready: "waking" while a warm-up of the primary model runs (at
-    start-up, or after the model was switched), then "ready" or "unreachable" by how it
-    went. While it is unreachable, reading it starts one more warm-up in the
-    background, at most one every `HEAL_SECONDS`, so it heals by itself. Only the
-    latest warm-up's outcome is kept: one begun before it (for the model before a
-    switch) ends unheard."""
+    """Is the model ready: "waking" while a warm-up runs (at start-up, or after a video
+    was made), then "ready", or why not: "in_use" by another Splash, "missing" from this
+    Mac, or "unreachable". While it is not ready, reading it starts one more warm-up in
+    the background, at most one every `HEAL_SECONDS`, so it heals by itself. Only the
+    latest warm-up's outcome is kept: one begun before it ends unheard."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -227,32 +224,29 @@ class ModelStatus:
         self._round = 0  # the latest warm-up's number
 
     def warm_up(self) -> None:
-        """Start a warm-up on a thread of its own (`waking`, then `warm`)."""
-        self._start(self.waking())
-
-    def waking(self) -> int:
-        """Mark the model "waking" for a warm-up about to run, and return that warm-up's
-        number for `warm`."""
+        """Start a warm-up on a thread of its own."""
         with self._lock:
             self._round += 1
             self._state, self._warming = "waking", True
             self._tried_at = time.monotonic()
-            return self._round
+            number = self._round
+        self._start(number)
 
     def _start(self, number: int) -> None:
         threading.Thread(
-            target=self.warm, args=(number,), name="model-status", daemon=True
+            target=self._warm, args=(number,), name="model-status", daemon=True
         ).start()
 
-    def warm(self, number: int) -> None:
-        """Warm the primary model up, on the calling thread, and keep the outcome when
-        this is still the latest warm-up (`number`)."""
+    def _warm(self, number: int) -> None:
+        """Start the model, on the calling thread, and keep the outcome when this is
+        still the latest warm-up (`number`)."""
         state = "ready"
         try:
             gateway.warm()
         except (httpx.HTTPError, ValueError) as exc:
-            log.warning("the model did not load: %s", exc)
-            state = "unreachable"
+            log.warning("the model did not start: %s", exc)
+            reason = getattr(exc, "reason", None)
+            state = reason if reason in ("in_use", "missing") else "unreachable"
         except Exception:
             log.exception("the model warm-up failed")
             state = "unreachable"
@@ -261,13 +255,13 @@ class ModelStatus:
                 self._state, self._warming = state, False
 
     def read(self, *, heal: bool = True) -> str:
-        """The state; while it is unreachable, one more warm-up may start, unless
+        """The state; while the model could not start, one more warm-up may, unless
         `heal` is false (Splash is away: nothing is loaded)."""
         with self._lock:
             state = self._state
             heal = (
                 heal
-                and state == "unreachable"
+                and state not in ("ready", "waking")
                 and not self._warming
                 and time.monotonic() - self._tried_at >= HEAL_SECONDS
             )
@@ -709,11 +703,10 @@ def _voice_defaults(installed: Voice | None) -> dict:
 
 def _saved_settings(db_path: Path, offered: dict | None, voice_defaults: dict) -> dict:
     """What was chosen in Settings, from `SETTINGS_FILE` beside the database:
-    `{"model", "spoken_replies", "voice", "voice_style", "voice_pace", "voice_on",
-    "pictures_on", "picture_quality"}`. Missing or unreadable choices fall back to
-    `gateway.default_model`, `SPOKEN_REPLIES[0]`, `voice_defaults`, switches off
-    and `media_jobs.DEFAULT_QUALITY` for a new picture. A
-    file that can not be read at all uses the defaults.
+    `{"spoken_replies", "voice", "voice_style", "voice_pace", "voice_on", "pictures_on",
+    "picture_quality"}`. Missing or unreadable choices fall back to
+    `SPOKEN_REPLIES[0]`, `voice_defaults`, switches off and `media_jobs.DEFAULT_QUALITY`
+    for a new picture. A file that can not be read at all uses the defaults.
     The voice's are checked against what the speech engine `offered` (`tts.choices`),
     read whether voice is switched on or not; when the app can not speak
     (`offered` None) there is nothing to check them against, and they are kept as saved
@@ -721,7 +714,6 @@ def _saved_settings(db_path: Path, offered: dict | None, voice_defaults: dict) -
     them."""
     path = db_path.parent / SETTINGS_FILE
     chosen = {
-        "model": gateway.default_model(),
         "spoken_replies": SPOKEN_REPLIES[0],
         **voice_defaults,
         **dict.fromkeys(SWITCHES.values(), False),
@@ -736,11 +728,6 @@ def _saved_settings(db_path: Path, offered: dict | None, voice_defaults: dict) -
     if not isinstance(saved, dict):
         log.warning("the settings in %s are not an object", path)
         return chosen
-    model = saved.get("model")
-    if isinstance(model, str) and model.strip():
-        chosen["model"] = model
-    else:
-        log.warning("the settings in %s name no model: %r", path, model)
     spoken = saved.get("spoken_replies", SPOKEN_REPLIES[0])
     if spoken in SPOKEN_REPLIES:
         chosen["spoken_replies"] = spoken
@@ -1102,10 +1089,6 @@ class Timings(BaseModel):
     output_latency_ms: float | None = None
 
 
-class ModelChoice(BaseModel):
-    model: str
-
-
 class Answer(BaseModel):
     client_id: str | None = None
     answer: object = None  # checked by the call: anything but "yes" or "no" is a 422
@@ -1336,7 +1319,6 @@ def create_app(
         else None
     )
     dist = web_dist if web_dist is not None else _default_dist()
-    gateway.use_chat(machine.chat)
     voice = machine.voice
     if voice is not None:
         speech_engines.use(voice)
@@ -1358,7 +1340,6 @@ def create_app(
         and not (db_path.parent / SETTINGS_FILE).exists()
     ):
         chosen["voice_on"] = True
-    gateway.set_primary_model(chosen["model"])  # before anything is warmed
 
     def voice_ready() -> bool:
         """Voice is installed, switched on, and its engines are loaded (not held)."""
@@ -1425,7 +1406,6 @@ def create_app(
     said_aloud: set[str] = set()  # the jobs whose line was read aloud (`job_speech`)
     said_aloud_lock = threading.Lock()
     choosing = threading.Lock()  # one change of Settings (and its file) at a time
-    switching = threading.Lock()  # one switch's unload and warm-up at a time
     adding = threading.Lock()  # one file added to Knowledge at a time
     pictures = machine.pictures
     can_draw = pictures is not None and media_jobs.usable(pictures)
@@ -1514,7 +1494,7 @@ def create_app(
             and not (sessions and sessions.any_running())
         )
 
-    worker = daily.Worker(db_path, lambda: chosen["model"], idle_for_review)
+    worker = daily.Worker(db_path, idle_for_review)
 
     if introductions is not None:
         from assistant.owner.reflection import Worker as IntroReview
@@ -1551,7 +1531,6 @@ def create_app(
             )
         if voice is not None and chosen["voice_on"]:
             speech_engines.load()  # on the speech engines' own thread: returns at once
-        gateway.keep_loaded()
         status.warm_up()
         # Read-ahead needs the final tool menu. A personal desktop with no
         # configured mailbox should offer local drafts only.
@@ -1776,10 +1755,11 @@ def create_app(
         the picture jobs made in it (`media_jobs`, oldest first), and the picture of
         each one done after the files its replies carry, and with its steps, in the
         lines its stream gave them (`labels.steps`). A turn that is waiting on a
-        question (a tool that asks before it changes something) reads as stopped with ``needs_decision``, as its stream ended; it is the
-        thread's last turn, until the question is answered or the next message is
-        sent. A change that was said yes to and has no result while no turn is
-        `running` in the chat reads ``uncertain``: Splash stopped while making it."""
+        question (a tool that asks before it changes something) reads as stopped with
+        ``needs_decision``, as its stream ended; it is the thread's last turn, until the
+        question is answered or the next message is sent. A change that was said yes to
+        and has no result while no turn is `running` in the chat reads ``uncertain``:
+        Splash stopped while making it."""
         db_path, _ = runtime()
         found = engine.turns(thread_id, db_path=db_path)
         made: dict[str, list[media_jobs.Job]] = {}
@@ -1810,6 +1790,7 @@ def create_app(
         return {
             # The scoped handler is ready without warming the general model.
             "model": "ready" if scoped_chat else status.read(heal=held is None),
+            "model_label": gateway.model_label(),
             **({scoped_chat: True} if scoped_chat else {}),
             **(
                 {"demo_at": clock.local_now().replace(tzinfo=None).isoformat()}
@@ -1821,89 +1802,6 @@ def create_app(
             # Configuration only. macOS owns whether a person sees an alert.
             "reminder_alerts": reminder_alerts.enabled(),
         }
-
-    @app.get(f"{API}/models")
-    def get_models():
-        """The models that can answer (`gateway.describe_models`, with what each
-        takes besides text) and the one that does. 503 when the model server can not
-        be reached."""
-        try:
-            models = gateway.describe_models(purpose="list_models")
-        except (httpx.HTTPError, ValueError) as exc:
-            log.warning("the models could not be listed: %s", exc)
-            return JSONResponse({"error": "unreachable"}, status_code=503)
-        return {"current": gateway.primary_model(), "models": models}
-
-    def switch(previous: str, number: int) -> None:
-        """On a thread of its own, after the model was switched from `previous`: unload
-        it, warm the new one up (`ModelStatus.warm`, the warm-up `number`), then read
-        ahead what a new chat begins with. Once the new model is loaded, `previous` is
-        unloaded once more when this process holds it again: a warm-up of it that was
-        still under way at the first unload (the start-up's) loads it after all. One
-        switch at a time (`switching`): a quick second switch unloads this one's model
-        only once it is loaded. A model that answers again by then is left loaded."""
-
-        def unload() -> None:
-            if gateway.primary_model() != previous:
-                gateway.release_model(previous)  # nothing when this process holds none
-
-        with switching:
-            unload()
-            status.warm(number)
-            unload()
-        _read_ahead(None, db_path, keeper, turn_settings())
-
-    @app.put(f"{API}/models/current")
-    def set_model(body: ModelChoice):
-        """Switch the model that answers to one of `get_models`'s, and keep the choice
-        across restarts (`SETTINGS_FILE`). Answered at once; the status reads "waking"
-        until the new model is loaded. Refused: a model not offered (404), one that can
-        not use tools (422: Splash acts through tools), any switch while a turn runs
-        or a chat is held for its save or its delete (409 ``busy``): the model never
-        changes under a turn, and any switch while Splash is away (409 ``away``). The
-        model that answers already: nothing happens."""
-        if scoped_chat:
-            return JSONResponse({"error": scoped_chat}, status_code=409)
-        try:
-            models = gateway.describe_models(purpose="list_models")
-        except (httpx.HTTPError, ValueError) as exc:
-            log.warning("the models could not be listed: %s", exc)
-            return JSONResponse({"error": "unreachable"}, status_code=503)
-        offered = next((m for m in models if m["name"] == body.model), None)
-        if offered is None:
-            return JSONResponse({"error": "unknown"}, status_code=404)
-        if not offered["tools"]:
-            return JSONResponse({"error": "no_tools"}, status_code=422)
-        with choosing:
-            previous = gateway.primary_model()
-            if body.model == previous:
-                return {"current": previous}
-            started: list[int] = []
-
-            def change() -> None:
-                """Under the turns' lock (`runs.Runs.when_idle`): no turn starts
-                between the check and the change, so none runs on the old model.
-                Nothing while Splash is away: it looks at the turns after it closed
-                its door, under this lock, so no switch is made after that."""
-                if away():
-                    return
-                _save_settings({**chosen, "model": body.model}, db_path)
-                chosen["model"] = body.model
-                gateway.set_primary_model(body.model)
-                # before the answer: the page's next read of the status is "waking"
-                started.append(status.waking())
-
-            if not live.when_idle(change):
-                return JSONResponse({"error": "busy"}, status_code=409)
-            if not started:
-                return JSONResponse({"error": "away"}, status_code=409)
-            threading.Thread(
-                target=switch,
-                args=(previous, started[0]),
-                name="model-switch",
-                daemon=True,
-            ).start()
-        return {"current": body.model}
 
     def settable(key: str, value: object) -> bool:
         if key in ("review_voice", "expressive"):
@@ -2151,7 +2049,7 @@ def create_app(
             "created_at": thread.created_at,
             "stats": {
                 **record.stats(thread_id, db_path=db_path),
-                "window_tokens": gateway.window_for(gateway.primary_model()),
+                "window_tokens": gateway.WINDOW,
             },
         }
 

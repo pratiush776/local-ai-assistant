@@ -18,8 +18,8 @@ Each task is one request through the turn loop the app runs (agent_eval.drive), 
 whole tool menu on every call, on a disposable tools database; every write it proposes is
 declined.
 
-Live web + local model + local judge => free, but it needs the network + Ollama, so it is a
-manual dev eval, never offline CI.
+Live web + local model + local judge => free, but it needs the network and the model, so it
+is a manual dev eval, never offline CI.
 """
 
 import json

@@ -9,14 +9,14 @@ from assistant.events import Event
 from assistant.trace import recorder
 
 REMOVED = {"route", "label", "retrieved", "kept", "not_found", "memory_recall"}
-SPARK = "maternion/spark-x2.6:4b"
+MODEL = "a-model"
 
 
 def _loop_turn() -> list[Event]:
     """What one turn of the turn loop emits: a look-up, two model calls, the citations
     and `done` with the turn's totals (which name no model)."""
-    first = {"id": "c1", "turn_id": "turn-1", "model": SPARK, "purpose": "agent_step"}
-    second = {"id": "c2", "turn_id": "turn-1", "model": SPARK, "purpose": "agent_step"}
+    first = {"id": "c1", "turn_id": "turn-1", "model": MODEL, "purpose": "agent_step"}
+    second = {"id": "c2", "turn_id": "turn-1", "model": MODEL, "purpose": "agent_step"}
     return [
         Event("model_call", data=first),
         Event("tool_call", text="search_knowledge", data={"args": {"query": "copay"}}),
@@ -73,7 +73,7 @@ def test_a_turn_of_the_loop_folds_into_one_record():
         "stop_reason": "stop",
         "cut_off": False,
     }
-    assert rec["model"] == SPARK  # `done` names none: the one its calls name
+    assert rec["model"] == MODEL  # `done` names none: the one its calls name
     assert not REMOVED & set(rec)
 
 

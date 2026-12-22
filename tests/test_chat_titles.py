@@ -9,7 +9,6 @@ import pytest
 from fake_model_server import reply
 
 from assistant.conversations import record, store, titles
-from assistant.models import gateway
 
 
 @pytest.fixture
@@ -63,10 +62,7 @@ def test_a_name_is_kept_when_it_is_one_line_of_one_to_sixty_characters(raw, kept
 # ---------- the call ----------
 
 
-def test_the_name_is_asked_for_with_thinking_off_and_a_json_reply(
-    db, model_server, monkeypatch
-):
-    monkeypatch.setattr(gateway, "_primary_model", "some/other-model:1b")
+def test_the_name_is_asked_for_with_thinking_off_and_a_json_reply(db, model_server):
     tid = chat(db, "When is the boiler service?", "It is booked for Tuesday.")
     model_server.script(named("Boiler service."))
 
@@ -77,7 +73,6 @@ def test_the_name_is_asked_for_with_thinking_off_and_a_json_reply(
     assert call.json["format"] == titles.SCHEMA
     assert call.json["format"]["required"] == ["title"]
     assert call.json["options"]["num_predict"] == titles.TITLE_TOKENS
-    assert call.json["model"] == "some/other-model:1b"  # the model that answers
     assert (call.purpose, call.lane) == ("chat_title", "background")
     system, user = call.json["messages"]
     assert system == {"role": "system", "content": titles.INSTRUCTIONS}

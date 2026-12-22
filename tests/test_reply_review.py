@@ -5,11 +5,10 @@ import pytest
 import test_mail_view as mailbox
 from fake_model_server import final, reply, tool_call
 
-from assistant import machine, mail_view
+from assistant import mail_view
 from assistant.agent import chat_intent, engine, reply_target
 from assistant.ingest import documents
 from assistant.knowledge import evidence, rag
-from assistant.models import gateway
 from assistant.tools import mail as drafts
 from assistant.tools import store
 
@@ -36,35 +35,6 @@ def no_card(events, thread, db):
     assert not any(e.kind == "approval_request" for e in events)
     assert engine.pending_approval(thread, db_path=db) is None
     assert not drafts.drafts()
-
-
-def test_tool_format_can_select_phrasing_only(
-    mail, db, thread, model_server, monkeypatch
-):
-    monkeypatch.setattr(
-        gateway, "model_facts", lambda _: machine.Model(structured="tool_call")
-    )
-    model_server.script(
-        final(tool_calls=[tool_call("choose_reply", {"version": "warm", "source": 0})])
-    )
-    events = mailbox.turn(thread, db, REQUEST)
-    [call] = model_server.chats
-    assert [tool["function"]["name"] for tool in call.json["tools"]] == ["choose_reply"]
-    assert "format" not in call.json
-    assert events[-1].kind == "approval_request"
-    pending = engine.pending_approval(thread, db_path=db)
-    assert pending["args"] == {
-        "to": "mark@example.com",
-        "subject": "Re: Hiking trip Saturday",
-        "reply_to": mailbox.IDS[0],
-        "body": "Thank you. I'll attend.",
-    }
-    assert not drafts.drafts()
-    declined = list(
-        engine.resolve_approval(thread, pending["request_id"], False, db_path=db)
-    )
-    no_card(declined, thread, db)
-    assert len(model_server.chats) == 1
 
 
 @pytest.mark.parametrize(

@@ -20,7 +20,6 @@ from assistant.models import gateway
 from assistant.retrieval import get_backend
 
 # --- config (single source of truth, backend-agnostic) ---
-EMBED_MODEL = "nomic-embed-text"
 RERANKER_NAME = "BAAI/bge-reranker-v2-m3"
 RRF_K = 60
 # recall-favouring pre-filter, not the honesty gate: no single threshold separates
@@ -51,7 +50,6 @@ def embed(
     the distiller's writes), "foreground" for a lookup a user is waiting on."""
     vectors = gateway.embed(
         [f"{task_prefix}: {text}" for text in texts],
-        model=EMBED_MODEL,
         purpose="embed",
         lane=lane,
     )

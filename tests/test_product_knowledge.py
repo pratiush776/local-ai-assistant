@@ -5,7 +5,6 @@ import pytest
 import test_decision_notes as notes
 from test_ren_profile import OPENING, PROFILE
 
-from assistant.knowledge import rag
 from assistant.knowledge_view import Knowledge
 from assistant.memory import store as memory
 from assistant.models import gateway
@@ -20,15 +19,13 @@ demo = notes.demo
 def batches(monkeypatch):
     calls = []
 
-    def local(inputs, *, model, **_):
-        assert model == rag.EMBED_MODEL
+    def local(inputs, **_):
         calls.append(inputs)
         vectors = np.zeros((len(inputs), 768))
         for row, text in zip(vectors, inputs, strict=True):
             row[int("gold thread" in text)] = 1
         return vectors
 
-    monkeypatch.setenv(gateway.SERVER_URL_ENV, "http://127.0.0.1:11434")
     monkeypatch.setattr(gateway, "embed", local)
     return calls
 
@@ -94,14 +91,12 @@ def test_product_refuses_existing_trial(demo, batches):
     assert not batches
 
 
-@pytest.mark.parametrize("failure", ["remote", "bad", "missing"])
+@pytest.mark.parametrize("failure", ["bad", "missing"])
 def test_embedding_failure_cannot_publish_placeholder(
     demo, monkeypatch, batches, failure
 ):
     decision_notes.seed(demo, notes.ROWS, product=True)
-    if failure == "remote":
-        monkeypatch.setenv(gateway.SERVER_URL_ENV, "https://remote.invalid")
-    elif failure == "bad":
+    if failure == "bad":
         monkeypatch.setattr(gateway, "embed", lambda *a, **kw: np.zeros((2, 768)))
     else:
 

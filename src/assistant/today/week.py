@@ -137,14 +137,14 @@ def _inputs(db, target: date) -> dict:
     return targets
 
 
-def _investigate(kind: str, data: dict, model: str | None):
+def _investigate(kind: str, data: dict):
     if kind == "study":
-        return investigate.compare(data["guide"], data["passages"], model=model)
+        return investigate.compare(data["guide"], data["passages"])
     notices = [{k: n[k] for k in ("id", "title", "text")} for n in data["notices"]]
-    return investigate.discover(data["interests"], notices, model=model)
+    return investigate.discover(data["interests"], notices)
 
 
-def prepare(path: Path, target: date, *, model: str | None = None) -> None:
+def prepare(path: Path, target: date) -> None:
     """One durable checkpoint per task. Never hold SQLite while awaiting inference."""
     if not FIRST <= target <= LAST or target == MISSED:
         return
@@ -171,7 +171,7 @@ def prepare(path: Path, target: date, *, model: str | None = None) -> None:
             if cached:
                 payload = cached[0]
             else:
-                result = _investigate(kind, data, model)
+                result = _investigate(kind, data)
                 if result is None:
                     continue
                 payload = json.dumps(result)
@@ -199,7 +199,7 @@ def prepare(path: Path, target: date, *, model: str | None = None) -> None:
                 and (chosen := json.loads(payload))
             ):
                 research.prepare(
-                    db, datetime.combine(target, OPENING), data, chosen, revision, model
+                    db, datetime.combine(target, OPENING), data, chosen, revision
                 )
 
 

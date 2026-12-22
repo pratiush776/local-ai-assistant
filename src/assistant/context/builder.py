@@ -185,9 +185,9 @@ MIN_RESULT_CAP_CHARS = 1_000  # below this a fenced result would have no room le
 class Settings:
     """The budget and the estimate's assumptions. Sizes are in tokens.
 
-    `window` is what the gateway allocates for the model (`gateway.window_for`); it has
-    no default so that it is never guessed. The other defaults are the ones chosen for
-    a 16,384-token window.
+    `window` is what the model server allocates for a conversation (`gateway.WINDOW`);
+    it has no default so that it is never guessed. The other defaults are the ones
+    chosen for a 16,384-token window.
     """
 
     window: int

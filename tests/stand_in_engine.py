@@ -1,8 +1,9 @@
 """Stands in for `llama-server` in the tests of `assistant.models.server`: it takes the
-same command line, listens on the socket file after `--host` and answers `/health` with
-its process id. The words in its "model file" say how it behaves: `fail` (it ends at
-once), `loading` (it never gets ready), `slowly` (it prints the line about the chip's
-cache)."""
+same command line, listens on the socket file after `--host`, answers `/health` with its
+process id and every message with "ok". The words in its "model file" say how it behaves:
+`fail` (it ends at once), `loading` (it never gets ready), `slowly` (it prints the line
+about the chip's cache), `reading` (it says nothing to a message, as while it reads a
+long one, and prints `the caller left` when the connection is closed)."""
 
 import json
 import os
@@ -19,6 +20,18 @@ class Answer(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        if "reading" in behaviour:
+            print("a message came", file=sys.stderr, flush=True)
+            self.connection.recv(1)
+            print("the caller left", file=sys.stderr, flush=True)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'data: {"choices": [{"delta": {"content": "ok"}}]}\n\n')
+        self.wfile.write(b"data: [DONE]\n\n")
 
     def log_message(self, *_):
         pass

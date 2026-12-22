@@ -49,7 +49,7 @@ def test_new_owner_has_their_own_grants_and_project_revisions(owner, monkeypatch
     assert not morning_one.mail_available
     before = []
 
-    def decide(goal, notes, topics, *, model):
+    def decide(goal, notes, topics):
         before.append((goal, notes))
         return investigation_decision.Decision("skip")
 
@@ -88,7 +88,7 @@ def test_no_templates_or_foreign_calendar_on_unknown_profile(owner):
 
 
 def test_requested_idea_does_not_imply_permission_to_nudge(owner, monkeypatch):
-    def plan(goal, notes, *, model):
+    def plan(goal, notes):
         assert "reminders" in goal and len(notes) == 2
         return {"material": "counts", "technique": "labels"}
 
@@ -107,7 +107,7 @@ def test_name_changes_the_greeting_but_not_the_reasoning_input(
     """Compare separate consented profiles with identical project evidence."""
     seen = []
 
-    def record(goal, notes, topics, *, model):
+    def record(goal, notes, topics):
         seen.append((goal, notes, topics))
         return investigation_decision.Decision("skip")
 

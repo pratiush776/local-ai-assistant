@@ -200,9 +200,8 @@ def runs_of(engine_) -> list[dict]:
 
 @pytest.fixture
 def start(monkeypatch, tmp_path):
-    """The app's start-up without the model: nothing kept loaded, no read-ahead sent;
-    nobody is a contact; traces in the test's folder."""
-    monkeypatch.setattr(gateway, "keep_loaded", lambda: None)
+    """The app's start-up without the model: no read-ahead sent; nobody is a contact;
+    traces in the test's folder."""
     monkeypatch.setattr(engine, "read_ahead", lambda *a, **k: True)
     monkeypatch.setattr(security, "known_contacts", lambda: frozenset())
     monkeypatch.setattr(recorder, "TRACE_DIR", tmp_path / "traces")
@@ -249,11 +248,7 @@ def switched_on(db):
     """The settings file beside `db`, with pictures switched on, as a person left it."""
     path = db.parent / api.SETTINGS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    saved = (
-        json.loads(path.read_text())
-        if path.exists()
-        else {"model": gateway.default_model()}
-    )
+    saved = json.loads(path.read_text()) if path.exists() else {}
     path.write_text(json.dumps({**saved, "pictures_on": True}))
 
 

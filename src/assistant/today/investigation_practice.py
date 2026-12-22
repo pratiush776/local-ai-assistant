@@ -115,13 +115,7 @@ def _photos(local: str, step: str) -> Practice | None:
 
 
 def prepare(
-    topic: str,
-    goal: str,
-    notes: list[str],
-    note: WebNote,
-    links: list[Source],
-    *,
-    model: str | None = None,
+    topic: str, goal: str, notes: list[str], note: WebNote, links: list[Source]
 ) -> Practice | None:
     """Offer a trial only for a technique shared by the two reviewed excerpts."""
     subject = TOPICS.get(topic)

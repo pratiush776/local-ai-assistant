@@ -56,11 +56,11 @@ def seeded(ready, demo, monkeypatch):
     week.seed(demo, deeper=True)
     calls = []
 
-    def nominate(kind, data, model):
+    def nominate(kind, data):
         calls.append(kind)
         return "k6" if kind == "discovery" else ["diagonal brace"]
 
-    def select(interests, topic, passages, *, model):
+    def select(interests, topic, passages):
         assert {p["id"] for p in passages} == {"s38", "s14", "s65"}
         assert "Ash Lane" not in str((interests, topic, passages))
         calls.append("technique")
@@ -285,7 +285,7 @@ def test_replaced_report_can_correct_prior_advice_without_retaining_old_text(
 def test_only_permitted_question_topics_currently_available(
     ready, demo, prepared, monkeypatch
 ):
-    def choose(model, messages, schema, validate, **kw):
+    def choose(messages, schema, validate, **kw):
         payload = json.loads(messages[1]["content"])
         assert "unknown" in payload["topics"]
         assert list(payload["topics"]) == schema["properties"]["key"]["enum"]

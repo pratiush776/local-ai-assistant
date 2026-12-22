@@ -1,6 +1,6 @@
 """The durable conversation store + the retirement sweep.
 
-Hermetic: a temp application DB (no Ollama). Proves threads and messages persist, the
+Hermetic: a temp application DB (no model server). Proves threads and messages persist, the
 live-chat cursor appends turns, a returning user reactivates a retired thread, and the
 sweep retires an idle chat once, with no model call.
 

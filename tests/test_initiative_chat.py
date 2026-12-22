@@ -107,15 +107,14 @@ def test_sse_topic_switch_and_followups_without_crossing_threads(
     path = tmp_path / "preview.db"
     messages = []
 
-    def select(model, turns, schema, validate, **kw):
-        assert model == "test"
+    def select(turns, schema, validate, **kw):
         messages.append(json.loads(turns[1]["content"]))
         return validate({"key": "scores" if len(messages) == 1 else "technique"})
 
     monkeypatch.setattr(week_reply.local, "structured_output", select)
 
     def answer(thread, text):
-        return chat.answer(path, thread, text, model="test")
+        return chat.answer(path, thread, text)
 
     with web.serving(path, morning_demo=True, initiative_answer=answer) as client:
         status = client.get("/v0/status").json()

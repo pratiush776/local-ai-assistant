@@ -147,7 +147,6 @@ def _classify(passages: list[str]) -> list[str]:
         "required": ["labels"],
     }
     result = local.structured_output(
-        None,
         [
             {
                 "role": "system",
@@ -165,8 +164,6 @@ def _classify(passages: list[str]) -> list[str]:
         ],
         schema,
         lambda value: value,
-        tool_name="choose_notes",
-        description="Classify each passage for optional owner review.",
         purpose="owner_notes",
         lane="background",
         num_predict=96,

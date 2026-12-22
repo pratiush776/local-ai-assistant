@@ -1,6 +1,6 @@
 """Step 3.2 — the deliberate distiller + memory-aware consolidation.
 
-Hermetic: a fake model (no Ollama) and a fake embedder for the store. Proves the
+Hermetic: a fake model (no model server) and a fake embedder for the store. Proves the
 distiller grounds every takeaway in a thread quote (dropping anything it can't quote),
 reconciles takeaways into memory, and files a reference write-up as a conversation
 document; and that `consolidate` adds / updates / no-ops by the model's decision.
@@ -40,11 +40,7 @@ def db(tmp_path, monkeypatch):
 
 def test_consolidate_adds_then_noops_then_keeps_previous_on_supersede(db, monkeypatch):
     added = memory.consolidate(
-        "The user owns a Civic",
-        observed_at=OBSERVED,
-        source_trace_id="t",
-        model="m",
-        path=db,
+        "The user owns a Civic", observed_at=OBSERVED, source_trace_id="t", path=db
     )
     assert added == "ADD" and len(memory.list_memories(path=db)) == 1
 
@@ -54,11 +50,7 @@ def test_consolidate_adds_then_noops_then_keeps_previous_on_supersede(db, monkey
     )
     assert (
         memory.consolidate(
-            "The user has a Honda",
-            observed_at=OBSERVED,
-            source_trace_id="t",
-            model="m",
-            path=db,
+            "The user has a Honda", observed_at=OBSERVED, source_trace_id="t", path=db
         )
         == "NOOP"
     )
@@ -77,7 +69,6 @@ def test_consolidate_adds_then_noops_then_keeps_previous_on_supersede(db, monkey
             "The user owns a 2019 Civic",
             observed_at=NEWER,
             source_trace_id="t2",
-            model="m",
             path=db,
         )
         == "ADD"
@@ -156,7 +147,7 @@ def test_distiller_grounds_takeaways_and_files_a_reference(monkeypatch):
         ),
     )
 
-    out = distiller.distill_thread(_thread(), _messages(), model="m")
+    out = distiller.distill_thread(_thread(), _messages())
 
     # only the grounded takeaway was written; the unquotable one was dropped
     assert consolidated == ["The user's Civic threw a P0420 code"]
@@ -225,9 +216,7 @@ def test_distiller_routes_user_facts_to_memory_and_person_facts_to_the_floor(
             1, "th1", "user", "I prefer tea. Sam got a dog. Jenny loves pottery.", "t"
         )
     ]
-    out = distiller.distill_thread(
-        _thread(), messages, model="m", path=tmp_path / "a.db"
-    )
+    out = distiller.distill_thread(_thread(), messages, path=tmp_path / "a.db")
 
     # only person-facts reach the floor; Sam is asked, Jenny falls back
     assert routed == ["Sam", "Jenny"]
@@ -270,7 +259,7 @@ def test_distiller_drops_a_takeaway_carrying_injection_scaffolding(monkeypatch):
         Message(1, "th1", "user", "I drink tea in the morning", "t"),
         Message(2, "th1", "user", poison, "t"),  # the poison IS quoted in the thread
     ]
-    out = distiller.distill_thread(_thread(), msgs, model="m")
+    out = distiller.distill_thread(_thread(), msgs)
 
     # only the clean descriptive takeaway was stored; the scaffolding one was dropped
     assert consolidated == ["The user prefers tea in the morning"]
@@ -311,7 +300,7 @@ def test_distiller_stamps_takeaways_with_the_conversation_date(monkeypatch):
         lambda essence, **kw: seen.update(observed_at=kw["observed_at"]) or "ADD",
     )
     msgs = [Message(1, "th1", "user", "I use Trader Joe's shampoo", "t")]
-    distiller.distill_thread(thread, msgs, model="m")
+    distiller.distill_thread(thread, msgs)
     assert seen["observed_at"] == datetime(2023, 5, 23, 14, 30, tzinfo=UTC)
 
 
@@ -360,7 +349,7 @@ def test_distill_raises_on_extraction_failure(monkeypatch):
 
     monkeypatch.setattr(distiller, "structured_output", boom)
     with pytest.raises(distiller.DistillationError):
-        distiller.distill_thread(_thread(), _messages(), model="m")
+        distiller.distill_thread(_thread(), _messages())
 
 
 def test_a_report_that_gave_the_model_to_a_person_writes_nothing_and_is_no_failure(
@@ -429,7 +418,7 @@ def test_a_memory_decision_stopped_for_a_person_is_harvested_again_without_dupli
     messages = [Message(1, "th1", "user", "I prefer tea. I walk at six.", "t")]
 
     with pytest.raises(gateway.Preempted):
-        distiller.distill_thread(_thread(), messages, model="m", path=db)
+        distiller.distill_thread(_thread(), messages, path=db)
     assert [r.essence for r in memory.list_memories(path=db)] == [
         "The user prefers tea"
     ]
@@ -437,7 +426,7 @@ def test_a_memory_decision_stopped_for_a_person_is_harvested_again_without_dupli
     monkeypatch.setattr(
         memory, "decide_write", lambda *a, **k: WriteDecision(action="ADD")
     )
-    distiller.distill_thread(_thread(), messages, model="m", path=db)
+    distiller.distill_thread(_thread(), messages, path=db)
     assert sorted(r.essence for r in memory.list_memories(path=db)) == [
         "The user prefers tea",
         "The user walks at six",
@@ -456,7 +445,7 @@ def test_distiller_writes_nothing_for_chitchat(monkeypatch):
         distiller.memory, "consolidate", lambda *a, **k: calls.append(1)
     )
     monkeypatch.setattr(distiller, "ingest_text", lambda *a, **k: calls.append(1))
-    out = distiller.distill_thread(_thread(), _messages(), model="m")
+    out = distiller.distill_thread(_thread(), _messages())
     assert calls == [] and out == {
         "takeaways": 0,
         "reference": None,
@@ -468,9 +457,7 @@ def test_distiller_writes_nothing_for_chitchat(monkeypatch):
 # ---------- the distiller's model call, as it goes on the wire ----------
 
 
-def test_the_distiller_uses_the_shared_window_and_the_background_lane(model_server):
-    # It used to ask for its own 16k window among 8k callers, and every switch restarted
-    # the model. Now it sends what everyone sends, and says nobody is waiting on it.
+def test_nobody_waits_on_the_distiller_and_it_leaves_the_chat_where_it_is(model_server):
     model_server.script(reply('{"takeaways": [], "reference": null}'))
     out = distiller.distill_thread(_thread(), _messages())
 
@@ -482,7 +469,7 @@ def test_the_distiller_uses_the_shared_window_and_the_background_lane(model_serv
     }
     sent = model_server.chats[-1]
     assert (sent.purpose, sent.lane) == ("distill", "background")
-    assert sent.json["options"]["num_ctx"] == gateway.DEFAULT_WINDOW
+    assert sent.body["id_slot"] == gateway.PLACES.index("side")
     assert sent.json["options"]["num_predict"] == 4000  # its output budget is its own
 
 

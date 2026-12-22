@@ -58,7 +58,7 @@ def photos(gear):
 
 def test_chord_order_follows_the_owner_and_the_check_is_a_question():
     args = guitar("Found the little metronome in my case.")
-    plan = investigation_practice.prepare(*args, model="any-model")
+    plan = investigation_practice.prepare(*args)
     assert plan.start.index("Am") < plan.start.index(" C ")
     assert "metronome" in plan.start and "click" in plan.check
     assert "C" in plan.check and plan.check.endswith("?")

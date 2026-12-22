@@ -116,7 +116,7 @@ def _cached(db, snapshot):
     ).fetchone()
 
 
-def prepare(path: Path, at: datetime, *, model: str | None = None) -> None:
+def prepare(path: Path, at: datetime) -> None:
     with closing(sqlite3.connect(path)) as db:
         with db:
             db.execute("BEGIN")
@@ -130,7 +130,7 @@ def prepare(path: Path, at: datetime, *, model: str | None = None) -> None:
                 "SELECT revision FROM morning_demo WHERE id=1"
             ).fetchone()[0]
         key, goal, events, notices = snapshot
-        checked = logistics_evidence.extract(goal, events, notices, at, model=model)
+        checked = logistics_evidence.extract(goal, events, notices, at)
         if checked is None:
             return
         with db:

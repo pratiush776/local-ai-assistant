@@ -44,12 +44,12 @@ def seeded(ready, demo, monkeypatch):
     monkeypatch.setattr(
         week,
         "_investigate",
-        lambda kind, data, model: ["diagonal brace"] if kind == "study" else "",
+        lambda kind, data: ["diagonal brace"] if kind == "study" else "",
     )
     week.prepare(demo, week.FIRST)
     calls = []
 
-    def select(model, name, instruction, data, fields):
+    def select(name, instruction, data, fields):
         assert "lighthouse" not in str(data) and "interval drills" not in str(data)
         calls.append(name)
         if name == "find_comparison":
@@ -168,8 +168,8 @@ def test_permissions_and_revisions_checked_after_slow_discovery(
 ):
     check = initiative._check
 
-    def delayed(message, notes, model):
-        result = check(message, notes, model)
+    def delayed(message, notes):
+        result = check(message, notes)
         if result:
             api.execute("UPDATE morning_demo SET revision=revision+1")
         return result

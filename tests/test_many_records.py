@@ -147,7 +147,7 @@ def test_reapproval_does_not_resurrect_an_update_or_clear_other_tasks(
 
 
 def test_revocation_during_first_call_does_not_block_other_task(owner, checks):
-    def revoke(goal, notes, topics, *, model):
+    def revoke(goal, notes, topics):
         if "blue tray" in notes[0]:
             with store.connect() as db:
                 db.execute("UPDATE decision_notes SET approved=0 WHERE id='blue'")
@@ -231,5 +231,5 @@ def test_one_explicit_pending_entry_can_answer_a_status_question(
     assert result.action == expected
     assert result.evidence == ((0,) if expected == "local" else ())
     if expected == "local":
-        assert route.call_args.args[1] == "check_outstanding_step"
-        assert route.call_args.args[3]["entry"] == entry
+        assert route.call_args.args[0] == "check_outstanding_step"
+        assert route.call_args.args[2]["entry"] == entry

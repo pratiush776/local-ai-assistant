@@ -25,12 +25,12 @@ def checked(ready, demo, monkeypatch):
     monkeypatch.setattr(
         week,
         "_investigate",
-        lambda kind, data, model: ["diagonal brace"] if kind == "study" else "",
+        lambda kind, data: ["diagonal brace"] if kind == "study" else "",
     )
     week.prepare(demo, week.FIRST)
     calls = []
 
-    def select(model, name, instruction, data, fields):
+    def select(name, instruction, data, fields):
         assert name == "observation_match"
         assert "lighthouse" not in str(data) and "speed test" not in str(data)
         calls.append(data["note"])
@@ -165,7 +165,7 @@ def test_main_and_island_select_same_verified_answer(ready, demo, checked, monke
     f = find(state)
     assert "only compare" in morning.decision_answer(demo, "Please forward these notes")
 
-    def select(model, messages, *a, **kw):
+    def select(messages, *a, **kw):
         assert "8/10" not in str(messages) and "lighthouse" not in str(messages)
         return "scores"
 

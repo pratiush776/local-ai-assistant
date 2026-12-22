@@ -33,14 +33,14 @@ def execute(path, sql):
 
 
 def run(path):
-    return project.prepare(path, allow_public_search=True, model="demo-model")
+    return project.prepare(path, allow_public_search=True)
 
 
 @pytest.fixture
 def fixture(opening, monkeypatch):
     events = []
 
-    def route(goal, notes, topics, *, model):
+    def route(goal, notes, topics):
         assert "metronome" in str(notes) and "private rehearsal" not in str(notes)
         assert "G to Em" in notes[0] and "D to A" not in str(notes)
         events.append("decide")
@@ -55,8 +55,8 @@ def fixture(opening, monkeypatch):
         events.append("search")
         return []
 
-    def summarize(topic, goal, notes, pages, *, model):
-        assert model == "demo-model" and "poster" not in str(notes)
+    def summarize(topic, goal, notes, pages):
+        assert "poster" not in str(notes)
         events.append("check")
         return WebNote(
             insight="Practice switching between two chords.",

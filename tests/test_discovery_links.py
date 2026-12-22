@@ -26,7 +26,7 @@ SWAP = "project-j6ak"
 BIRDS = "project-a7wt"
 
 
-def relate(project, goals, notes, *, model):
+def relate(project, goals, notes):
     # These references are the independent test labels. The matcher itself
     # receives two owner statements and the full eligible pool.
     assert all(set(g) == {"id", "text"} for g in goals)
@@ -49,7 +49,7 @@ def relate(project, goals, notes, *, model):
     }
 
 
-def choose(goal, notes, *, model):
+def choose(goal, notes):
     m, t = ("g1hq", "d9me") if "library" in goal else ("r7jb", "z4sw")
     if {m, t} <= {n["id"] for n in notes}:
         return {"material": m, "technique": t}
@@ -71,7 +71,7 @@ def owner(tmp_path, monkeypatch):
 
 
 def prepare(owner):
-    return investigation.prepare(owner, model="test-provider", publish_local=True)
+    return investigation.prepare(owner, publish_local=True)
 
 
 def revoke(note):

@@ -289,15 +289,12 @@ def _infer(items, *, background):
         '{"ideas":[{"kind":"project","text":"I am learning pottery on weekends.","evidence":[1,2],"space":"Pottery"}]}'
     )
     result = local.structured_output(
-        None,
         [
             {"role": "system", "content": instruction},
             {"role": "user", "content": json.dumps(items, ensure_ascii=False)},
         ],
         schema,
         lambda x: x,
-        tool_name="review_introduction",
-        description="Explain the user's priorities with evidence.",
         purpose="profile_synthesis",
         lane="background" if background else "foreground",
         num_predict=650,

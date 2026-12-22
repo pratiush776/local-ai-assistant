@@ -1,8 +1,9 @@
-"""The model gateway: the one door to the model server.
+"""The model gateway: the one door to the model.
 
 Model-free. Every test talks to a scripted server behind `httpx.MockTransport`
 (fake_model_server.py), or — for the two that must prove something about real sockets —
-to a bare listener the test opens on localhost. No test needs a model server.
+to a bare listener the test opens on localhost. No test needs a model server. The
+gateway over a server process of its own is in test_model_server.py.
 """
 
 import importlib.util
@@ -16,21 +17,11 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fake_model_server import (
-    Stalled,
-    final,
-    label_logprobs,
-    overflow,
-    piece,
-    reply,
-    tool_call,
-)
+from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 
-from assistant import machine
-from assistant.models import gateway
+from assistant.models import gateway, server
 
 MSG = [{"role": "user", "content": "hi"}]
-SPARK = "maternion/spark-x2.6:4b"
 FIELDS = {
     "id",
     "ts",
@@ -90,133 +81,61 @@ def _hold_the_slot(model_server, purpose: str = "agent_step"):
 
 
 # ---------------------------------------------------------------------------
-# 1. One window, one keep-alive, never trimmed — whatever the caller passes
+# 1. A caller chooses sampling, length and the conversation; the rest is the server's
 # ---------------------------------------------------------------------------
 
 
-def test_every_generation_request_carries_the_window_and_the_keep_alive(model_server):
-    gateway.chat(MSG, purpose="eval")
-    gateway.chat(
-        MSG,
-        purpose="distill",
-        lane="background",
-        options={"temperature": 0, "num_predict": 4000},
-        format_schema={"type": "object"},
-        timeout=600,
-    )
-    list(gateway.stream_chat(MSG, purpose="agent_step", tools=[], think="low"))
-    gateway.chat(MSG, purpose="route", logprobs=True, top_logprobs=8)
-
-    assert len(model_server.chats) == 4
-    for seen in model_server.chats:
-        assert seen.json["options"]["num_ctx"] == gateway.DEFAULT_WINDOW == 16384
-        assert seen.json["keep_alive"] == "30m"
-        assert seen.json["truncate"] is False and seen.json["shift"] is False
-    # the caller's sampling rides next to the window, it does not replace it
-    assert model_server.chats[1].json["options"] == {
-        "temperature": 0,
-        "num_predict": 4000,
-        "num_ctx": 16384,
-    }
+def test_a_job_of_splash_s_own_never_takes_the_chat_s_place(model_server):
+    gateway.chat(MSG, purpose="title")
+    list(gateway.stream_chat(MSG, purpose="agent_step", place="chat"))
+    job, talk = (seen.body["id_slot"] for seen in model_server.chats)
+    assert job != talk
+    assert {job, talk} == set(range(server.PLACES))
 
 
 def test_a_caller_cannot_choose_the_window(model_server):
-    with pytest.raises(TypeError, match="num_ctx"):
-        gateway.chat(MSG, purpose="eval", options={"num_ctx": 8192})
-    with pytest.raises(TypeError, match="num_ctx"):  # not even the "right" value
-        gateway.stream_chat(MSG, purpose="eval", options={"num_ctx": 16384})
-    with pytest.raises(TypeError, match="num_batch"):  # nor any other load-time option
-        gateway.chat(MSG, purpose="eval", options={"num_batch": 256})
+    with pytest.raises(TypeError, match="n_ctx"):
+        gateway.chat(MSG, purpose="eval", options={"n_ctx": 8192})
+    with pytest.raises(TypeError, match="id_slot"):  # nor the conversation, as a number
+        gateway.stream_chat(MSG, purpose="eval", options={"id_slot": 0})
     assert model_server.requests == []  # refused before anything was sent
 
 
-def test_the_window_table_is_the_one_place_a_window_is_decided(
-    model_server, monkeypatch
+def test_keep_loaded_starts_both_models_before_the_first_call(model_server):
+    gateway.keep_loaded().join(5)  # on its own thread
+    starts = [(seen.purpose, seen.method, seen.path) for seen in model_server.requests]
+    assert starts == [("warm", "GET", "/health")] * 2
+
+
+def test_the_model_that_answers_starts_without_the_one_that_searches(
+    monkeypatch, model_server
 ):
-    assert gateway.window_for(SPARK) == 16384
-    assert gateway.window_for("some-other-model:1b") == 16384
-    small = machine.Model(window=4096)
-    monkeypatch.setattr(gateway, "_chat", machine.Chat(models={"small:1b": small}))
-    assert gateway.window_for("small:1b") == 4096  # a model's own entry
+    started = []
 
-    gateway.chat(MSG, purpose="eval", model="small:1b")
-    assert model_server.chats[-1].json["options"]["num_ctx"] == 4096
+    def address(which):
+        def answer(**_):
+            started.append(which)
+            if which == "searches":
+                raise gateway.NotRunning("failed", "its file is broken")
+            return "/nowhere.sock"
 
+        return answer
 
-def test_every_request_about_a_model_carries_the_same_load_time_settings(
-    model_server,
-):
-    # `num_ctx` and `shift` decide how the server LOADS the model; a request that says
-    # anything else makes it restart. So the warm-up, every kind of generation call and
-    # the unload must all say the same thing — or the warm-up itself would load a
-    # configuration the first real call then has to restart.
-    tool = {"type": "function", "function": {"name": "t", "parameters": {}}}
+    gateway.use_transport(None)
+    monkeypatch.delenv(gateway.SERVER_URL_ENV, raising=False)
+    monkeypatch.setattr(server.embeddings, "address", address("searches"))
+    monkeypatch.setattr(server.chat, "address", address("answers"))
+    scripted = httpx.MockTransport(model_server.handle)
+    monkeypatch.setattr(server, "transport", lambda _: scripted)
     gateway.warm()
-    gateway.chat(MSG, purpose="route", logprobs=True, top_logprobs=8)  # classifier
-    gateway.chat(MSG, purpose="distill", format_schema={"type": "object"})  # structured
-    gateway.chat(MSG, purpose="suggest", tools=[tool], lane="background")
-    list(gateway.stream_chat(MSG, purpose="agent_step", tools=[tool], think="low"))
-    list(gateway.stream_chat(MSG, purpose="agent_step", think="high"))
-    gateway.release()
-
-    about_the_model = [r for r in model_server.requests if r.path == "/api/chat"]
-    assert [r.purpose for r in about_the_model] == [
-        "warm",
-        "route",
-        "distill",
-        "suggest",
-        "agent_step",
-        "agent_step",
-        "release",
-    ]
-    settings = {
-        (r.json["options"]["num_ctx"], r.json["shift"]) for r in about_the_model
-    }
-    assert settings == {(16384, False)}
-    assert all(r.json["truncate"] is False for r in about_the_model)
+    assert started == ["searches", "answers"]
 
 
-def test_keep_loaded_pins_the_model_warms_it_and_releases_it_at_exit(
-    model_server, monkeypatch
-):
-    at_exit = []
-    monkeypatch.setattr(gateway.atexit, "register", at_exit.append)
-
-    gateway.keep_loaded().join(5)  # the warm-up runs on its own thread
-
-    warm = model_server.requests[0]
-    assert warm.purpose == "warm" and warm.json["messages"] == []
-    assert warm.json["model"] == SPARK and warm.json["keep_alive"] == -1
-
-    gateway.chat(MSG, purpose="eval")
-    assert model_server.chats[-1].json["keep_alive"] == -1  # every request from now on
-
-    assert at_exit == [gateway.release]
-    at_exit[0]()  # what a clean exit runs
-    unload = model_server.requests[-1]
-    assert unload.purpose == "release"
-    assert unload.json["model"] == SPARK and unload.json["keep_alive"] == 0
-    assert unload.json["messages"] == []
-
-
-def test_release_unloads_every_model_this_process_loaded_and_only_once(model_server):
-    gateway.chat(MSG, purpose="eval", model="judge:9b")
-    gateway.chat(MSG, purpose="eval")
-    gateway.release()
-    gateway.release()  # nothing left to unload
-    unloaded = [
-        r.json["model"] for r in model_server.requests if r.purpose == "release"
-    ]
-    assert sorted(unloaded) == ["judge:9b", SPARK]
-
-
-def test_warm_up_and_release_never_raise_when_the_server_is_down():
+def test_a_start_that_fails_is_told_only_to_who_asked_for_it():
     # The conftest transport refuses every connection, like a stopped model server.
     gateway._warm_quietly()
-    gateway._loaded.add(SPARK)
-    gateway.release()
     with pytest.raises(httpx.ConnectError):
-        gateway.warm()  # the plain call still tells its caller
+        gateway.warm()
 
 
 # ---------------------------------------------------------------------------
@@ -231,16 +150,15 @@ def test_the_address_is_read_from_the_environment_at_call_time(
     gateway.chat(MSG, purpose="eval")
     monkeypatch.setenv("ASSISTANT_MODEL_SERVER_URL", "http://tap.test:9999/")
     gateway.chat(MSG, purpose="eval")
-    gateway.embed(["x"], model="nomic-embed-text", purpose="embed")
-    gateway.list_models(purpose="list_models")
+    gateway.embed(["x"], purpose="embed")
     gateway.warm()
 
     assert [seen.url for seen in model_server.requests] == [
-        "http://localhost:11434/api/chat",
-        "http://tap.test:9999/api/chat",
-        "http://tap.test:9999/api/embed",
-        "http://tap.test:9999/api/tags",
-        "http://tap.test:9999/api/chat",
+        "http://splash/v1/chat/completions",  # Splash's own, by its socket file
+        "http://tap.test:9999/v1/chat/completions",
+        "http://tap.test:9999/v1/embeddings",
+        "http://tap.test:9999/health",
+        "http://tap.test:9999/health",
     ]
 
 
@@ -248,8 +166,7 @@ def test_every_request_says_who_is_asking_and_why(model_server, model_calls):
     gateway.chat(MSG, purpose="summary", lane="background", turn_id="turn-1")
     list(gateway.stream_chat(MSG, purpose="agent_step", turn_id="turn-2"))
     gateway.chat(MSG, purpose="route")
-    gateway.embed(["x"], model="nomic-embed-text", purpose="embed", lane="background")
-    gateway.list_models(purpose="list_models")
+    gateway.embed(["x"], purpose="embed", lane="background")
     gateway.warm()
 
     labels = [(r.purpose, r.lane, r.turn) for r in model_server.requests]
@@ -258,8 +175,8 @@ def test_every_request_says_who_is_asking_and_why(model_server, model_calls):
         ("agent_step", "foreground", "turn-2"),
         ("route", "foreground", None),  # no turn id supplied -> no turn header
         ("embed", "background", None),
-        ("list_models", "foreground", None),
-        ("warm", "background", None),
+        ("warm", "background", None),  # the model that searches
+        ("warm", "background", None),  # the model that answers
     ]
     assert "x-assistant-turn" not in model_server.requests[2].headers
     # each request also names its own record, so a wire tap can join the two exactly
@@ -271,7 +188,7 @@ def test_purpose_and_lane_are_required_and_checked(model_server):
     with pytest.raises(TypeError):
         gateway.chat(MSG)  # no purpose
     with pytest.raises(TypeError):
-        gateway.embed(["x"], model="nomic-embed-text")
+        gateway.embed(["x"])
     with pytest.raises(ValueError, match="purpose"):
         gateway.chat(MSG, purpose="Agent Step")
     with pytest.raises(ValueError, match="lane"):
@@ -293,7 +210,6 @@ def test_one_record_per_call_with_every_field(model_server, model_calls):
             prompt_tokens=4096,
             cached_tokens=4000,
             output_tokens=7,
-            load_ms=6,
             read_ms=210,
             write_ms=54,
         )
@@ -315,10 +231,14 @@ def test_one_record_per_call_with_every_field(model_server, model_calls):
         "background",
         "turn-9",
     )
-    assert (record["model"], record["think"], record["window"]) == (SPARK, "low", 16384)
+    assert (record["model"], record["think"], record["window"]) == (
+        server.MODEL,
+        "low",
+        16384,
+    )
     assert (record["prompt_tokens"], record["cached_tokens"]) == (4096, 4000)
     assert record["output_tokens"] == 7 and record["window_fill"] == 0.25
-    assert (record["load_ms"], record["read_ms"], record["write_ms"]) == (6, 210, 54)
+    assert (record["read_ms"], record["write_ms"]) == (210, 54)
     assert record["queue_ms"] >= 0
     assert 0 <= record["first_token_ms"] <= record["first_content_ms"]
     assert record["first_content_ms"] <= record["total_ms"]
@@ -348,23 +268,15 @@ def test_a_streamed_call_leaves_the_same_record(model_server, model_calls):
 
 
 def test_every_request_leaves_a_record_not_only_generation(model_server, model_calls):
-    gateway.embed(["a", "b"], model="nomic-embed-text", purpose="embed")
-    gateway.list_models(purpose="list_models")
+    gateway.embed(["a", "b"], purpose="embed")
     gateway.warm()
-    gateway.release()
 
-    assert [r["purpose"] for r in model_calls] == [
-        "embed",
-        "list_models",
-        "warm",
-        "release",
-    ]
+    assert [r["purpose"] for r in model_calls] == ["embed", "warm", "warm"]
     assert all(set(r) == FIELDS for r in model_calls)
-    embed, listing, warm, release = model_calls
-    assert embed["model"] == "nomic-embed-text" and embed["prompt_tokens"] == 6
+    embed, _, warm = model_calls
+    assert embed["prompt_tokens"] == 6
     assert embed["window"] is None and embed["queue_ms"] == 0  # not gated
-    assert listing["model"] is None
-    assert warm["stop_reason"] == "load" and release["stop_reason"] == "unload"
+    assert warm["error"] is None
 
 
 def test_a_failed_call_still_leaves_a_record(model_server, model_calls):
@@ -387,7 +299,7 @@ def test_a_failed_call_still_leaves_a_record(model_server, model_calls):
 
 def test_embedding_failures_are_recorded_too(model_calls):
     with pytest.raises(httpx.ConnectError):  # the offline conftest transport
-        gateway.embed(["x"], model="nomic-embed-text", purpose="embed")
+        gateway.embed(["x"], purpose="embed")
     [record] = model_calls
     assert (record["stop_reason"], record["error"]) == ("error", "ConnectError")
 
@@ -395,7 +307,7 @@ def test_embedding_failures_are_recorded_too(model_calls):
 def test_an_error_inside_the_stream_is_raised_not_swallowed(model_server, model_calls):
     # The server can fail after it has started answering. Before the gateway this chunk
     # was skipped and the half-reply came back as a normal answer.
-    model_server.script(piece("half a rep") + b'{"error": "runner crashed"}\n')
+    model_server.script(piece("half a rep") + b'data: {"error": "runner crashed"}\n\n')
     stream = gateway.stream_chat(MSG, purpose="agent_step")
     delivered = []
     with pytest.raises(gateway.ModelServerError, match="runner crashed"):
@@ -418,7 +330,7 @@ def test_a_stream_that_ends_without_its_final_chunk_is_an_error(model_server):
 def test_a_garbled_line_is_a_server_failure_not_a_malformed_answer(model_server):
     # It must not surface as a ValueError: callers treat THAT as "the model's output was
     # malformed, ask again" (structured output) or "no recap, fall back" (compaction).
-    model_server.script(piece("fine so far") + b"<html>502 Bad Gateway</html>\n")
+    model_server.script(piece("fine so far") + b"data: <html>502 Bad Gateway</html>\n")
     with pytest.raises(gateway.ModelServerError, match="not JSON") as caught:
         gateway.chat(MSG, purpose="eval")
     assert not isinstance(caught.value, ValueError)
@@ -434,7 +346,7 @@ def test_a_failing_listener_never_fails_the_call(model_server):
     gateway.add_listener(seen.append)
     try:
         assert gateway.chat(MSG, purpose="eval").content == "ok"
-        assert gateway.embed(["x"], model="nomic-embed-text", purpose="embed")
+        assert gateway.embed(["x"], purpose="embed")
     finally:
         gateway.remove_listener(broken)
         gateway.remove_listener(seen.append)
@@ -454,7 +366,7 @@ def test_the_default_listener_appends_json_lines_per_day(
     gateway.add_listener(gateway.log_call)
     try:
         gateway.chat(MSG, purpose="eval")
-        gateway.embed(["x"], model="nomic-embed-text", purpose="embed")
+        gateway.embed(["x"], purpose="embed")
     finally:
         gateway.remove_listener(gateway.log_call)
 
@@ -478,15 +390,16 @@ def test_a_log_that_cannot_be_written_never_fails_a_call(
         gateway.remove_listener(gateway.log_call)
 
 
-def test_a_new_process_logs_calls_and_uses_the_finite_keep_alive():
+def test_a_new_process_logs_calls():
     # conftest switches the file listener off for the suite; a fresh copy of the module
     # shows what a real process starts with.
-    spec = importlib.util.spec_from_file_location("gateway_fresh", gateway.__file__)
+    spec = importlib.util.spec_from_file_location(
+        "assistant.models.gateway_fresh", gateway.__file__
+    )
     fresh = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fresh)
     assert fresh._listeners == [fresh.log_call]
     assert fresh.CALL_LOG_DIR == Path("data/traces/model_calls")
-    assert fresh._keep_alive == "30m" and fresh.primary_model() == SPARK
 
 
 # ---------------------------------------------------------------------------
@@ -553,17 +466,10 @@ def test_calls_in_the_same_lane_are_served_in_arrival_order(model_server):
     ]
 
 
-def test_only_generation_for_the_same_model_queues(model_server):
+def test_only_generation_queues(model_server):
     first, body = _hold_the_slot(model_server)
-    # While the chat model's slot is held: embeddings (a different model), the model
-    # list, and generation on another model all go straight through.
-    assert gateway.embed(["x"], model="nomic-embed-text", purpose="embed") == [
-        [0.0, 1.0, 0.0]
-    ]
-    assert SPARK in gateway.list_models(purpose="list_models")
-    assert (
-        gateway.chat(MSG, purpose="eval", model="judge:9b", timeout=2).content == "ok"
-    )
+    # The small embedding model has a server of its own.
+    assert gateway.embed(["x"], purpose="embed") == [[0.0, 1.0, 0.0]]
 
     body.finish()
     list(first)
@@ -592,7 +498,7 @@ def test_the_gate_is_released_on_error(model_server):
     model_server.script(
         httpx.Response(500, json={"error": "boom"}),
         httpx.ReadTimeout("stalled"),
-        piece("half") + b'{"error": "died"}\n',
+        piece("half") + b'data: {"error": "died"}\n\n',
         overflow(20000, 16384),
     )
     with pytest.raises(httpx.HTTPStatusError):
@@ -1115,7 +1021,6 @@ def test_wanted_says_whether_a_person_s_call_has_the_model(model_server, monkeyp
     assert isinstance(box["error"], gateway.Preempted) and stream.result is None
     assert first_box["value"].content == "ok"
     assert gateway.wanted() is False
-    assert gateway.wanted("judge:9b") is False  # another model's gate
 
 
 def test_wait_unwanted_returns_once_no_person_s_call_has_the_model(model_server):
@@ -1168,7 +1073,7 @@ def test_overflow_is_an_error_carrying_the_real_sizes(model_server, model_calls)
         list(gateway.stream_chat(MSG, purpose="agent_step"))
 
     error = caught.value
-    assert (error.model, error.prompt_tokens, error.window) == (SPARK, 17250, 16384)
+    assert (error.prompt_tokens, error.window) == (17250, 16384)
     assert "17250" in str(error) and "16384" in str(error)
     # deliberately NOT a busy-model error, and not a "malformed output, retry" error
     assert not isinstance(error, (httpx.HTTPError, ValueError))
@@ -1250,7 +1155,11 @@ def test_a_reply_that_is_only_a_stray_tag_has_no_visible_content(
     stream = gateway.stream_chat(MSG, purpose="agent_step")
     chunks = list(stream)
 
-    assert [chunk.content for chunk in chunks] == [""]  # only the tool-call chunk
+    # what is being called is known seconds before the whole call is written
+    assert [(c.content, c.calling, c.tool_calls) for c in chunks] == [
+        ("", "list_events", None),
+        ("", "", [call]),
+    ]
     assert stream.result.message == {
         "role": "assistant",
         "content": "",
@@ -1265,60 +1174,32 @@ def test_a_reply_that_is_only_a_stray_tag_has_no_visible_content(
 # ---------------------------------------------------------------------------
 
 
-def test_tools_format_think_and_logprobs_pass_through(model_server):
+def test_tools_format_and_think_pass_through(model_server):
     tool = {"type": "function", "function": {"name": "list_events", "parameters": {}}}
     schema = {"type": "object", "properties": {"x": {"type": "integer"}}}
     call = tool_call("list_events", {"date": "2024-05-15"})
     model_server.script(
-        piece("Let me look.") + final(tool_calls=[call]),
-        reply('{"x": 7}'),
-        label_logprobs({"chat": 0.7, "fact": 0.2, "action": 0.1}),
+        piece("Let me look.") + final(tool_calls=[call]), reply('{"x": 7}')
     )
 
     with_tools = gateway.chat(MSG, purpose="suggest", tools=[tool], think="high")
-    structured = gateway.chat(MSG, purpose="distill", format_schema=schema)
-    classified = gateway.chat(
-        MSG,
-        purpose="route",
-        logprobs=True,
-        top_logprobs=8,
-        options={"temperature": 0, "num_predict": 1},
+    structured = gateway.chat(
+        MSG, purpose="distill", format_schema=schema, options={"temperature": 0}
     )
 
-    sent_tools, sent_format, sent_logprobs = (seen.json for seen in model_server.chats)
+    sent_tools, sent_format = (seen.json for seen in model_server.chats)
     assert sent_tools["tools"] == [tool] and sent_tools["think"] == "high"
-    assert "format" not in sent_tools and "logprobs" not in sent_tools
+    assert "format" not in sent_tools and sent_tools["options"] == {}
     assert sent_format["format"] == schema and sent_format["think"] is False
-    assert "tools" not in sent_format
-    assert sent_logprobs["logprobs"] is True and sent_logprobs["top_logprobs"] == 8
+    assert "tools" not in sent_format and sent_format["options"] == {"temperature": 0}
 
-    # the assistant turn comes back in the server's own shape, ready to re-send
+    # the assistant turn comes back in the shape it is sent in again
     assert with_tools.message == {
         "role": "assistant",
         "content": "Let me look.",
         "tool_calls": [call],
     }
     assert structured.message == {"role": "assistant", "content": '{"x": 7}'}
-    tokens = {t["token"] for t in classified.logprobs[0]["top_logprobs"]}
-    assert tokens == {"chat", "fact", "action"}
-    # a one-token classifier stops at its own cap: "length" here is by design
-    assert classified.stop_reason == "length" and classified.cut_off is True
-
-
-def test_the_model_is_the_primary_model_as_of_the_call(model_server):
-    gateway.chat(MSG, purpose="eval")
-    gateway.set_primary_model("  another-model:2b ")
-    gateway.chat(MSG, purpose="eval")
-    list(gateway.stream_chat(MSG, purpose="agent_step"))
-    gateway.chat(MSG, purpose="eval", model="named:1b")  # an explicit model still wins
-
-    assert [seen.json["model"] for seen in model_server.chats] == [
-        SPARK,
-        "another-model:2b",
-        "another-model:2b",
-        "named:1b",
-    ]
-    assert gateway.primary_model() == "another-model:2b"
 
 
 class _Drip(httpx.SyncByteStream):
@@ -1342,69 +1223,45 @@ def test_a_non_streaming_call_is_bounded_as_a_whole(model_server, model_calls):
     assert gateway.chat(MSG, purpose="eval", timeout=1).content == "ok"  # gate is free
 
 
-def test_embeddings_and_the_model_list(model_server):
-    vectors = gateway.embed(
-        ["search_query: a", "search_query: b"],
-        model="nomic-embed-text",
-        purpose="embed",
-    )
-    assert vectors == [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
-    sent = model_server.requests[-1].json
-    # An embedding request names no window and no keep-alive: the embedding model keeps
-    # the server's defaults.
-    assert sent == {
-        "model": "nomic-embed-text",
-        "input": ["search_query: a", "search_query: b"],
-    }
+def test_embeddings_come_back_in_the_order_they_were_asked(model_server):
+    def back_to_front(request):
+        texts = json.loads(request.content)["input"]
+        rows = [{"index": n, "embedding": [float(n)]} for n in range(len(texts))]
+        return httpx.Response(200, json={"data": rows[::-1]})
 
-    assert gateway.list_models(purpose="list_models") == model_server.models
-    assert model_server.requests[-1].method == "GET"
+    gateway.use_transport(httpx.MockTransport(back_to_front))
+    assert gateway.embed(["a", "b", "c"], purpose="embed") == [[0.0], [1.0], [2.0]]
 
 
-@pytest.mark.parametrize(
-    "flag", ["ASSISTANT_OFFLINE", "ASSISTANT_LOCAL_MODELS_ONLY", None]
-)
-def test_local_only_model_picker_filters_cloud_tags_and_details(
-    model_server, monkeypatch, flag
-):
-    def route(request):
-        completion = {"capabilities": ["completion"]}
-        if request.url.path == "/api/tags":
-            models = [
-                {"name": SPARK, **completion},
-                {"name": "hosted", "remote_host": "example.com", **completion},
-                {"name": "remote"},
-            ]
-            return httpx.Response(200, json={"models": models})
-        assert request.url.path == "/api/show"
-        return httpx.Response(200, json={"remote_model": "cloud", **completion})
+def test_a_text_the_embedding_model_can_not_read_whole_counts_by_its_beginning():
+    asked = []
 
-    for key in ("ASSISTANT_OFFLINE", "ASSISTANT_LOCAL_MODELS_ONLY"):
-        monkeypatch.delenv(key, raising=False)
-    if flag:
-        monkeypatch.setenv(flag, "1")
-    gateway.use_transport(httpx.MockTransport(route))
-    names = [item["name"] for item in gateway.describe_models(purpose="list_models")]
-    assert names == ([SPARK] if flag else [SPARK, "hosted", "remote"])
+    def of_one_token_a_letter(request):
+        texts = json.loads(request.content)["input"]
+        asked.append(texts)
+        if (size := max(map(len, texts))) > server.EMBEDDING_TOKENS:
+            said = f"input ({size} tokens) is too large to process. increase the "
+            said += "physical batch size (current batch size: 2048)"
+            return httpx.Response(400, json={"error": {"code": 400, "message": said}})
+        rows = [{"index": n, "embedding": [1.0]} for n in range(len(texts))]
+        return httpx.Response(200, json={"data": rows})
+
+    gateway.use_transport(httpx.MockTransport(of_one_token_a_letter))
+    long, longer = "b" * 5000, "c" * 9000
+    assert len(gateway.embed(["short", long, longer], purpose="embed")) == 3
+
+    short, kept, kept_too = asked[-1]
+    assert short == "short"
+    assert long.startswith(kept) and longer.startswith(kept_too)
+    assert len(asked) == 3  # each long text is cut once, by the size the server gave
+    assert min(len(kept), len(kept_too)) > server.EMBEDDING_TOKENS * 0.9
 
 
-@pytest.mark.parametrize(
-    ("name", "label"),
-    [
-        (SPARK, "Spark"),
-        ("gemma4:e4b", "Gemma 4"),
-        ("gemma3:12b", "Gemma 3"),
-        ("qwen3.5:9b-q4_K_M", "Qwen 3.5"),
-        (
-            "hf.co/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive:Q4_K_M",
-            "Gemma 4 E4B Uncensored HauhauCS Aggressive",
-        ),
-        ("gemma4-e4b-hauhau:q4_k_m", "Gemma 4"),  # a name the product knows
-        ("gemma4-e4b-other:q4_k_m", "Gemma 4 e4b other"),
-    ],
-)
-def test_a_model_is_shown_by_a_readable_name(name, label):
-    assert gateway.label(name) == label
+def test_another_refusal_of_a_text_is_an_error(model_server):
+    refuse = httpx.MockTransport(lambda _: httpx.Response(400, json={"error": "no"}))
+    gateway.use_transport(refuse)
+    with pytest.raises(httpx.HTTPStatusError):
+        gateway.embed(["x"], purpose="embed")
 
 
 # ---------------------------------------------------------------------------
@@ -1414,7 +1271,7 @@ def test_a_model_is_shown_by_a_readable_name(name, label):
 SRC = Path(gateway.__file__).parents[1]  # src/assistant
 # evals/replay/ is the measuring instrument: a wire tap that sits BETWEEN the app and
 # the model server, so it is the one other place that may name the server.
-EXEMPT = ("models/gateway.py", "evals/replay/")
+EXEMPT = ("models/", "evals/replay/")
 
 
 def _offenders(pattern: str) -> list[str]:
@@ -1430,10 +1287,12 @@ def _offenders(pattern: str) -> list[str]:
 
 
 def test_only_the_gateway_knows_the_model_server():
-    assert _offenders(r"11434|/api/|ASSISTANT_MODEL_SERVER_URL") == []
-    # ...and the scan would notice: the gateway itself holds all three
-    own = (SRC / "models" / "gateway.py").read_text()
-    assert "11434" in own and "/api/chat" in own and "ASSISTANT_MODEL_SERVER_URL" in own
+    module = r"models import .*\b(server|wire)\b|models\.(server|wire)\b"
+    known = rf"/v1/|/health|MODEL_SERVER_URL|{module}"
+    assert _offenders(known) == []
+    # ...and the scan would notice: the paths are where it does not look
+    assert re.search(known, (SRC / "models" / "wire.py").read_text())
+    assert re.search(known, (SRC / "models" / "gateway.py").read_text())
 
 
 def test_only_the_gateway_and_the_web_reader_make_http_requests():
@@ -1442,13 +1301,3 @@ def test_only_the_gateway_and_the_web_reader_make_http_requests():
         line for line in _offenders(calls) if not line.startswith("tools/web.py")
     ]
     assert elsewhere == []
-
-
-def test_the_one_known_bypass_is_the_opt_in_mem0_baseline():
-    # `evals --memory --backend mem0` compares against the mem0 library, which brings its
-    # own client for the model server; those calls cannot go through the gateway (not
-    # gated, not recorded). It is opt-in and its packages are not project dependencies.
-    # Listed here so the exception is explicit, and so a SECOND bypass fails this test.
-    third_party = r"^\s*(import ollama\b|from ollama\b|import mem0\b|from mem0\b)"
-    where = sorted({line.split(":", 1)[0] for line in _offenders(third_party)})
-    assert where == ["evals/memory_eval.py"]

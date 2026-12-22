@@ -9,7 +9,6 @@ import httpx
 from fake_model_server import reply
 
 from assistant.ingest import blobs, contextual, documents, titling
-from assistant.models import gateway
 
 
 # ---- blob seam ----
@@ -113,7 +112,6 @@ def test_make_title_cleans_the_model_output(model_server):
     # the model call, as it goes on the wire: background work, a short greedy reply
     sent = model_server.chats[-1]
     assert (sent.purpose, sent.lane) == ("ingest_title", "background")
-    assert sent.json["model"] == gateway.primary_model()
     assert sent.json["options"]["temperature"] == 0
     assert sent.json["options"]["num_predict"] == 40
     assert sent.json["messages"][1]["content"] == "some document text"

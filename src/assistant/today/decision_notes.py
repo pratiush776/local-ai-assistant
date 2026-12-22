@@ -15,7 +15,6 @@ import numpy as np
 import sqlite_vec
 
 from assistant.memory import store as memory
-from assistant.models import gateway
 from assistant.spaces import store as spaces
 
 from . import demo_profiles
@@ -140,11 +139,6 @@ def add_fixture_notes(db: sqlite3.Connection, notes: list[dict]) -> None:
 
 def _embeddings(texts: list[str]) -> list[bytes]:
     """Use the local Knowledge writer's document prefix and vector format."""
-    if gateway.server_url() not in (
-        gateway.LOOPBACK_SERVER_URL,
-        gateway.DEFAULT_SERVER_URL,
-    ):
-        raise ValueError("The product demo needs the local model server.")
     try:
         vectors = np.asarray(memory.embed(texts, "search_document"), dtype=np.float32)
     except Exception as exc:

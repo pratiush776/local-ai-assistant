@@ -46,7 +46,7 @@ def trial(tmp_path, monkeypatch):
     )
 
     def ask(text, thread="home"):
-        return chat.answer(tmp_path, thread, text, model="test")
+        return chat.answer(tmp_path, thread, text)
 
     assert finding.summary in ask("Tell me about the gift wrapper.")
     return ask, day, exercise
@@ -87,8 +87,8 @@ def test_unrelated_report_does_not_keep_the_exercise_in_focus(trial, monkeypatch
     ask, _, exercise = trial
     calls = []
 
-    def other(model, turns, schema, validate, **kw):
-        calls.append(kw["tool_name"])
+    def other(turns, schema, validate, **kw):
+        calls.append(kw["purpose"])
         return validate({"outcome": "other"})
 
     monkeypatch.setattr(week_reply.local, "structured_output", other)

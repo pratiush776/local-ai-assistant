@@ -53,7 +53,7 @@ def test_decide_write_checks_the_model_proposal(
     )
     row = StoredFact(id=7, essence="The user added 17 postcards.", observed_at=OLDER)
 
-    assert decide_write(fact, [row], observed_at=observed_at, model="test") == expected
+    assert decide_write(fact, [row], observed_at=observed_at) == expected
 
 
 def test_store_replaces_value_and_rejects_superseded_snapshot(tmp_path):

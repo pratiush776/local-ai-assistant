@@ -822,7 +822,7 @@ def test_the_small_call_reads_the_message_alone_after_its_sampled_instruction(
     model_server,
 ):
     model_server.script(reply(" Question.\n"))
-    kind = asked_show_or_question("did Lily email me?", model="m", turn_id="t")
+    kind = asked_show_or_question("did Lily email me?", turn_id="t")
 
     assert kind == "question"
     assert engine.SHOW_OR_QUESTION == SAMPLED_SHOW_OR_QUESTION
@@ -849,7 +849,7 @@ def test_the_small_call_reads_the_message_alone_after_its_sampled_instruction(
 )
 def test_any_reply_but_question_is_show(model_server, answer):
     model_server.script(answer)
-    kind = asked_show_or_question("did Lily email me?", model="m", turn_id="t")
+    kind = asked_show_or_question("did Lily email me?", turn_id="t")
     assert kind == "show"
 
 
@@ -860,7 +860,7 @@ def test_any_reply_but_question_is_show(model_server, answer):
 def test_a_call_that_could_not_be_made_is_question(model_server, answer):
     # An answer said over a list costs a sentence; a question left unanswered costs the answer.
     model_server.script(answer)
-    kind = asked_show_or_question("did Lily email me?", model="m", turn_id="t")
+    kind = asked_show_or_question("did Lily email me?", turn_id="t")
     assert kind == "question"
 
 

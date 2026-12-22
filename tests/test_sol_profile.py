@@ -39,12 +39,12 @@ def step(path, action):
 def test_same_task_until_the_replacement_arrives(owner, monkeypatch):
     matches = []
 
-    def pair(goal, notes, *, model):
+    def pair(goal, notes):
         (material,) = [n for n in notes if n["role"] == "material"]
         matches.append(material["id"])
         return {"material": material["id"], "technique": "pairs"}
 
-    def decide(goal, notes, topics, *, model):
+    def decide(goal, notes, topics):
         other, rota = notes
         assert "sewing class" in other and "clothing swap" in rota
         return investigation_decision.Decision("local", evidence=(1,))

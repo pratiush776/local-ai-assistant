@@ -1,6 +1,6 @@
 """C2: memory is the second fuzzy source behind the one retrieval layer.
 
-Deterministic — the two sources are stubbed, so nothing touches Ollama, the retrieval
+Deterministic — the two sources are stubbed, so nothing touches a model, the retrieval
 backend or the memory DB. We assert the layer's contract: memory maps to uniform
 Evidence (ids namespaced `memory:<row>`), each source keeps its own kept-policy, and
 retrieve_all fans out so the caller never picks a source.

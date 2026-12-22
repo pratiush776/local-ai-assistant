@@ -65,9 +65,8 @@ from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 from assistant.trace import recorder
 
-# The fixtures taken from the app's tests (`names` is the one `sight` uses) and from the
-# pictures' tests.
-start, names, sight = test_api_app.start, test_api_app.names, test_api_app.sight
+# The fixtures taken from the app's tests and from the pictures' tests.
+start, names = test_api_app.start, test_api_app.names
 picture_engine = test_pictures.picture_engine
 video_engine, ffmpeg = test_video.engine, test_video.ffmpeg
 
@@ -116,7 +115,7 @@ def tools(monkeypatch):
 
 
 @pytest.fixture
-def app(db, data, sight, tools, picture_engine):
+def app(db, data, names, tools, picture_engine):
     saved = []
     test_pictures.switched_on(db)
     with serving(
@@ -199,21 +198,21 @@ def picture_ids(db: Path, thread_id: str) -> set[str]:
 
 
 def summary_due_after_each_turn(monkeypatch):
-    """The builder's settings for every model, with the summary planned once the part
+    """The builder's settings, with the summary planned once the part
     before the current turn passes a little more than the instructions and the menu:
     a summary is written after each turn, while nobody waits."""
     fixed = builder.build(
         [],
         instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
         tools=registry.menu(),
-        settings=engine.context_settings(gateway.primary_model()),
+        settings=engine.context_settings(),
     ).sizes.before_current_turn
     real = engine.context_settings
     monkeypatch.setattr(
         engine,
         "context_settings",
-        lambda model: replace(
-            real(model),
+        lambda: replace(
+            real(),
             summarise_above=fixed + 500,
             summarise_down_to=fixed + 150,
             summary_allowance=60,

@@ -333,7 +333,6 @@ def consolidate(
     evidence: str | None = None,
     observed_at: datetime,
     source_trace_id: str,
-    model: str | None = None,
     lane: gateway.Lane = "foreground",
     path: Path = APP_DB_PATH,
 ) -> str:
@@ -341,8 +340,7 @@ def consolidate(
     consolidation: shortlist the nearest existing essences and let the model decide
     ADD / UPDATE / NOOP, then write. This is what keeps the batch distiller (Step 3.2)
     from duplicating or contradicting what memory already holds. Returns the action.
-    The decision is made by `model`, else by the model chosen in Settings as of its
-    call. `lane` labels the model calls: the distiller, which nobody waits on, passes
+    `lane` labels the model calls: the distiller, which nobody waits on, passes
     "background"."""
     essence = essence.strip()
     if not meaningful(essence) or (evidence is not None and not meaningful(evidence)):
@@ -354,9 +352,7 @@ def consolidate(
     candidate = FactCandidate(
         text=essence, evidence=evidence or essence, status="confirmed"
     )
-    decision = decide_write(
-        candidate, similar, observed_at=observed_at, model=model, lane=lane
-    )
+    decision = decide_write(candidate, similar, observed_at=observed_at, lane=lane)
     if decision.action == "ADD":
         wrote = _save(path, essence, vector, observed_at, source_trace_id, None)
         return "ADD" if wrote is not None else "NOOP"

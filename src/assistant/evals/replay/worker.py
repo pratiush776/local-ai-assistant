@@ -30,9 +30,8 @@ from pathlib import Path
 
 from gmail_double.mailbox import message_id
 
-from ... import machine, mcp
+from ... import mcp
 from ...mcp import demo
-from ...models import gateway
 from ...tools.tool import ToolResult
 from . import contract, threads
 from .driver import THINKING_SETTINGS
@@ -163,10 +162,6 @@ def main(argv: list[str] | None = None) -> int:
         help="run every scripted read turn's look-up through the tools, print the rows, exit",
     )
     args = parser.parse_args(argv)
-    # the chat models this Mac's machine file gives, and the one it answers with
-    models = machine.load_or_exit().chat
-    gateway.use_chat(models)
-    gateway.set_primary_model(models.default)
 
     protocol = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)

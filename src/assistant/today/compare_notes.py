@@ -76,12 +76,7 @@ def observation(text: str, options: list[str], metric: str) -> dict | None:
 
 
 def select(
-    question: str,
-    options: list[str],
-    metric: str,
-    notes: list[dict],
-    *,
-    model: str | None = None,
+    question: str, options: list[str], metric: str, notes: list[dict]
 ) -> list[dict] | None:
     """Return distinct supported observations, [] for none or None to retry the check.
 
@@ -126,7 +121,6 @@ def select(
     accepted = []
     for note, candidate in candidates:
         result = investigate._ask(
-            model,
             "observation_match",
             _TASK,
             {

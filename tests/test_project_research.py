@@ -48,8 +48,7 @@ def run(monkeypatch):
         state.pages.append(url)
         return state.readings[url]
 
-    def ask(model, task, instruction, data, fields):
-        assert model == "test"
+    def ask(task, instruction, data, fields):
         state.model_calls.append((task, data))
         result = state.replies[task]
         return result.pop(0) if isinstance(result, list) else result
@@ -59,7 +58,7 @@ def run(monkeypatch):
     monkeypatch.setattr(web, "_safe_url", lambda url: (True, ""))
     monkeypatch.setattr(web, "_relevant", lambda text, query: text)
     monkeypatch.setattr(investigate, "_ask", ask)
-    state.go = lambda: research(QUERY, allowed=lambda: state.enabled, model="test")
+    state.go = lambda: research(QUERY, allowed=lambda: state.enabled)
     return state
 
 
@@ -111,7 +110,7 @@ def test_topic_is_not_limited_to_a_catalog(run):
     run.replies["suggest_public_exercise"] = {
         "step": "Knit a small sample and count the rows with a marker.",
     }
-    result = research("knitting a scarf", allowed=lambda: True, model="test")
+    result = research("knitting a scarf", allowed=lambda: True)
     assert result and run.searches == ["knitting a scarf"]
 
 
@@ -141,7 +140,7 @@ def test_grant_and_offline_boundaries(run, monkeypatch, action):
         monkeypatch.setattr(web, "_provider_fetch", revoke_in_page)
     else:
 
-        def revoke_in_model(model, task, *args):
+        def revoke_in_model(task, *args):
             if task == "verify_public_topic":
                 run.enabled = False
             return run.replies[task]

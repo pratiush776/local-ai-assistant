@@ -22,6 +22,7 @@ from assistant.jobs import control
 from assistant.machine import Machine
 from assistant.media import editing, jobs
 from assistant.media.keeper import Keeper
+from assistant.models import gateway
 from assistant.volatile import PrivatePath
 
 KEPT = "kept-media"
@@ -121,7 +122,8 @@ def _amount(paths: Iterable[Path]) -> int:
 
 
 def _model_paths(machine: Machine) -> Iterator[Path]:
-    """Data for engines installed on this host. The chat server manages its own files."""
+    """The files of the built-in models, and of the engines installed on this Mac."""
+    yield from gateway.model_files()
     if machine.video:
         yield machine.video.model
     if machine.pictures:

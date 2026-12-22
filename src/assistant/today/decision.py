@@ -79,7 +79,7 @@ def _cached(db, spec: dict, note: dict) -> bool | None:
     return bool(row[0]) if row else None
 
 
-def prepare(path: Path, at: datetime, *, model: str | None = None) -> None:
+def prepare(path: Path, at: datetime) -> None:
     """Check only changed entries. Never hold the database while waiting on the model."""
     with closing(sqlite3.connect(path)) as db:
         with db:
@@ -96,7 +96,6 @@ def prepare(path: Path, at: datetime, *, model: str | None = None) -> None:
                 spec["options"],
                 spec["metric"],
                 [{"id": note["id"], "text": note["text"]}],
-                model=model,
             )
             if selected is None:
                 # Leave this entry pending. Incomplete coverage cannot select a winner.

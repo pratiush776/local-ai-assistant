@@ -1,16 +1,32 @@
 """A scripted model server for tests, behind `httpx.MockTransport`: no network, no model.
 
 The `model_server` fixture (conftest.py) installs one as the gateway's transport. A test
-scripts the replies it wants and then reads back exactly what the gateway put on the
-wire — the body and the headers — which is the seam every model call now shares.
+scripts the replies it wants and then reads back what the gateway put on the wire: the
+headers, the body as it was sent (`Seen.body`), and the same request in the shapes the
+rest of Splash speaks (`Seen.json`), which is what nearly every test asks about.
 """
 
 import json
 import threading
 from collections import deque
 from dataclasses import dataclass
+from functools import cached_property
 
 import httpx
+
+from assistant.models import wire
+
+# What the body of a request says besides the sampling options.
+_NOT_OPTIONS = {
+    "messages",
+    "stream",
+    "stream_options",
+    "id_slot",
+    "chat_template_kwargs",
+    "max_tokens",
+    "tools",
+    "response_format",
+}
 
 
 @dataclass
@@ -21,7 +37,28 @@ class Seen:
     url: str
     path: str
     headers: httpx.Headers
-    json: dict | None
+    body: dict | None
+
+    @cached_property
+    def json(self) -> dict | None:
+        """The request as a caller of the gateway wrote it: `messages`, `think`,
+        `options`, and `tools` and `format` when it had them."""
+        if self.path != wire.CHAT:
+            return self.body
+        options = {k: v for k, v in self.body.items() if k not in _NOT_OPTIONS}
+        if "max_tokens" in self.body:
+            options["num_predict"] = self.body["max_tokens"]
+        template = self.body["chat_template_kwargs"]
+        asked = {
+            "messages": _plain(self.body["messages"]),
+            "think": template.get("reasoning_effort", template["enable_thinking"]),
+            "options": options,
+        }
+        if "tools" in self.body:
+            asked["tools"] = self.body["tools"]
+        if "response_format" in self.body:
+            asked["format"] = self.body["response_format"]["json_schema"]["schema"]
+        return asked
 
     @property
     def purpose(self) -> str | None:
@@ -36,19 +73,76 @@ class Seen:
         return self.headers.get("x-assistant-turn")
 
 
-def _line(obj: dict) -> bytes:
-    return json.dumps(obj).encode() + b"\n"
+def _plain(sent: list[dict]) -> list[dict]:
+    """The messages `wire.request` wrote, in Splash's own shape again."""
+    messages, names = [], {}
+    for message in sent:
+        message = dict(message)
+        if calls := message.get("tool_calls"):
+            names = {call["id"]: call["function"]["name"] for call in calls}
+            message["tool_calls"] = [
+                {
+                    "function": {
+                        "name": call["function"]["name"],
+                        "arguments": json.loads(call["function"]["arguments"]),
+                    }
+                }
+                for call in calls
+            ]
+        if call_id := message.pop("tool_call_id", None):
+            message["tool_name"] = names[call_id]
+        if isinstance(message["content"], list):
+            words, *pictures = message["content"]
+            message["content"] = words["text"]
+            message["images"] = [
+                picture["image_url"]["url"].partition("base64,")[2]
+                for picture in pictures
+            ]
+        messages.append(message)
+    return messages
 
 
-def piece(content: str = "", *, thinking: str = "", logprobs: list | None = None):
+def _event(said: dict) -> bytes:
+    return b"data: " + json.dumps(said).encode() + b"\n\n"
+
+
+def _choice(delta: dict, finish_reason: str | None = None) -> bytes:
+    return _event(
+        {"choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}
+    )
+
+
+def piece(content: str = "", *, thinking: str = "") -> bytes:
     """One mid-reply chunk, as the server streams it."""
-    message = {"role": "assistant", "content": content}
+    delta = {"content": content}
     if thinking:
-        message["thinking"] = thinking
-    chunk: dict = {"message": message, "done": False}
-    if logprobs is not None:
-        chunk["logprobs"] = logprobs
-    return _line(chunk)
+        delta["reasoning_content"] = thinking
+    return _choice(delta)
+
+
+def calling(calls: list[dict]) -> bytes:
+    """Tool calls as the server streams them: the name first, then the arguments in
+    pieces."""
+    sent = b""
+    for index, call in enumerate(calls):
+        function = call["function"]
+        written = json.dumps(function["arguments"], ensure_ascii=False)
+        opening = {"name": function["name"], "arguments": written[:1]}
+        sent += _choice(
+            {
+                "tool_calls": [
+                    {
+                        "index": index,
+                        "id": f"call-{index}",
+                        "type": "function",
+                        "function": opening,
+                    }
+                ]
+            }
+        ) + _choice(
+            {"tool_calls": [{"index": index, "function": {"arguments": written[1:]}}]}
+        )
+    return sent
 
 
 def final(
@@ -58,33 +152,39 @@ def final(
     prompt_tokens: int = 10,
     cached_tokens: int = 0,
     output_tokens: int = 5,
-    load_ms: int = 5,
     read_ms: int = 20,
     write_ms: int = 30,
 ) -> bytes:
-    """The last chunk of a reply: the stop reason and the server's own counters. Like
-    the real server, tool calls ride on it."""
-    message: dict = {"role": "assistant", "content": ""}
-    if tool_calls:
-        message["tool_calls"] = tool_calls
-    return _line(
-        {
-            "message": message,
-            "done": True,
-            "done_reason": done_reason,
-            "prompt_eval_count": prompt_tokens,
-            "prompt_eval_cached_count": cached_tokens,
-            "eval_count": output_tokens,
-            "load_duration": load_ms * 1_000_000,
-            "prompt_eval_duration": read_ms * 1_000_000,
-            "eval_duration": write_ms * 1_000_000,
-        }
+    """The end of a reply: its tool calls, the stop reason and the server's own
+    counters."""
+    stopped = "tool_calls" if tool_calls and done_reason == "stop" else done_reason
+    return (
+        calling(tool_calls or [])
+        + _choice({}, stopped)
+        + _event(
+            {
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": output_tokens,
+                    "total_tokens": prompt_tokens + output_tokens,
+                },
+                "timings": {
+                    "cache_n": cached_tokens,
+                    "prompt_n": prompt_tokens - cached_tokens,
+                    "prompt_ms": read_ms,
+                    "predicted_n": output_tokens,
+                    "predicted_ms": write_ms,
+                },
+            }
+        )
+        + b"data: [DONE]\n\n"
     )
 
 
 def reply(content: str = "", *, pieces: list[str] | None = None, **end) -> bytes:
-    """A whole streamed reply: `content` as one chunk (or `pieces` as several), then the
-    final chunk built from `end` (see `final`)."""
+    """A whole streamed reply: `content` as one chunk (or `pieces` as several), then its
+    end built from `end` (see `final`)."""
     parts = pieces if pieces is not None else ([content] if content else [])
     return b"".join(piece(p) for p in parts) + final(**end)
 
@@ -93,32 +193,22 @@ def tool_call(name: str, arguments: dict) -> dict:
     return {"function": {"name": name, "arguments": arguments}}
 
 
-def label_logprobs(probs: dict[str, float]) -> bytes:
-    """The reply to a one-token classifier call: `probs` as the first token's
-    alternatives (the router and the effort classifier read exactly this)."""
-    import math
-
-    top = [{"token": tok, "logprob": math.log(p)} for tok, p in probs.items()]
-    first = max(probs, key=probs.get)
-    return piece(first, logprobs=[{"token": first, "top_logprobs": top}]) + final(
-        done_reason="length", output_tokens=1
-    )
-
-
 def overflow(prompt_tokens: int, window: int) -> httpx.Response:
-    """The server's refusal of a prompt that does not fit, verbatim from Ollama 0.40.0
-    with `truncate: false` (experiments/project-9c-gateway/overflow_probe.py)."""
-    inner = {
-        "error": {
-            "code": 400,
-            "message": f"request ({prompt_tokens} tokens) exceeds the available context "
-            f"size ({window} tokens), try increasing it",
-            "type": "exceed_context_size_error",
-            "n_prompt_tokens": prompt_tokens,
-            "n_ctx": window,
-        }
-    }
-    return httpx.Response(400, json={"error": json.dumps(inner)})
+    """The server's refusal of a prompt that does not fit, verbatim from llama.cpp
+    b13597."""
+    return httpx.Response(
+        400,
+        json={
+            "error": {
+                "code": 400,
+                "message": f"request ({prompt_tokens} tokens) exceeds the available "
+                f"context size ({window} tokens), try increasing it",
+                "type": "exceed_context_size_error",
+                "n_prompt_tokens": prompt_tokens,
+                "n_ctx": window,
+            }
+        },
+    )
 
 
 class Stalled(httpx.SyncByteStream):
@@ -157,7 +247,6 @@ class FakeModelServer:
 
     def __init__(self) -> None:
         self.requests: list[Seen] = []
-        self.models = ["maternion/spark-x2.6:4b", "nomic-embed-text:latest"]
         self._script: deque = deque()
         self._lock = threading.Lock()
 
@@ -170,10 +259,8 @@ class FakeModelServer:
 
     @property
     def chats(self) -> list[Seen]:
-        """The generation requests (not loads, unloads, embeddings or listings)."""
-        return [
-            r for r in self.requests if r.path == "/api/chat" and r.json["messages"]
-        ]
+        """The generation requests (not the starts, nor the embeddings)."""
+        return [r for r in self.requests if r.path == wire.CHAT]
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
@@ -182,24 +269,22 @@ class FakeModelServer:
         )
         with self._lock:
             self.requests.append(seen)
-            is_chat = seen.path == "/api/chat" and bool(body["messages"])
+            is_chat = seen.path == wire.CHAT
             scripted = self._script.popleft() if is_chat and self._script else None
-        if seen.path == "/api/tags":
-            return httpx.Response(
-                200, json={"models": [{"name": n} for n in self.models]}
-            )
-        if seen.path == "/api/embed":
+        if seen.path == wire.HEALTH:
+            return httpx.Response(200, json={"status": "ok"})
+        if seen.path == wire.EMBEDDINGS:
             return httpx.Response(
                 200,
                 json={
-                    "embeddings": [[0.0, 1.0, 0.0] for _ in body["input"]],
-                    "prompt_eval_count": 3 * len(body["input"]),
-                    "load_duration": 2_000_000,
+                    "data": [
+                        {"index": n, "embedding": [0.0, 1.0, 0.0]}
+                        for n in range(len(body["input"]))
+                    ],
+                    "usage": {"prompt_tokens": 3 * len(body["input"])},
                 },
             )
-        if not is_chat:  # an empty conversation: a load, or an unload
-            reason = "unload" if body.get("keep_alive") == 0 else "load"
-            return httpx.Response(200, json={"done": True, "done_reason": reason})
+        assert is_chat, f"no such path on the model server: {seen.path}"
         answer = scripted if scripted is not None else reply("ok")
         if callable(answer) and not isinstance(answer, Stalled):
             answer = answer(seen)

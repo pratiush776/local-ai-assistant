@@ -37,20 +37,14 @@ def test_compare_rechecks_every_passage_without_a_preset_answer(model_server):
         _reply(method="block printing", conflict=False),
         _reply(method="screen printing", conflict=False),
     )
-    assert investigate.compare(_GUIDE, _NOTES[:2], model="selector") == [
-        "block printing"
-    ]
-    assert investigate.compare(_GUIDE, _NOTES, model="selector") == [
+    assert investigate.compare(_GUIDE, _NOTES[:2]) == ["block printing"]
+    assert investigate.compare(_GUIDE, _NOTES) == [
         "block printing",
         "screen printing",
     ]
-    assert investigate.compare(_GUIDE, _NOTES[:1], model="selector") == []
+    assert investigate.compare(_GUIDE, _NOTES[:1]) == []
     first, second, last = model_server.chats
-    assert (first.lane, first.purpose, first.json["model"]) == (
-        "background",
-        "compare_notes",
-        "selector",
-    )
+    assert (first.lane, first.purpose) == ("background", "compare_notes")
     assert "block printing" not in first.json["messages"][0]["content"]
     for call, passage in zip((second, last), _NOTES[1:], strict=True):
         data = json.loads(call.json["messages"][-1]["content"])
@@ -119,15 +113,11 @@ def test_a_quote_cannot_overrule_a_dispute(model_server):
 
 def test_discover_verifies_id_no_matter_where_the_notice_appears(model_server):
     model_server.script(_reply(id="b"), _reply(id="b"), _reply(id="b"))
-    assert investigate.discover(_INTERESTS, _NOTICES, model="selector") == "b"
+    assert investigate.discover(_INTERESTS, _NOTICES) == "b"
     assert investigate.discover(_INTERESTS, _NOTICES[1:]) == "b"
     assert investigate.discover(_INTERESTS, _NOTICES[::2]) is None
     request = model_server.chats[0]
-    assert (request.lane, request.purpose, request.json["model"]) == (
-        "background",
-        "discover_opportunity",
-        "selector",
-    )
+    assert (request.lane, request.purpose) == ("background", "discover_opportunity")
     assert "photography" not in request.json["messages"][0]["content"]
     assert json.loads(request.json["messages"][-1]["content"]) == {
         "interests": _INTERESTS,

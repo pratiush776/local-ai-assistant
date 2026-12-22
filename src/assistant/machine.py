@@ -1,24 +1,22 @@
-"""What this Mac runs: the chat models the person knows, the picture engine, the video
-engine and the speech engines. It is written in one file per Mac (`PATH`, or the file
-`ASSISTANT_MACHINE` names), which the app reads once, at its start (`load`), and never
-writes; `docs/machine.example.toml` shows every key. What the product does with them
-(the sizes and qualities a person can ask for, limits, wording) stays in the code.
+"""What this Mac runs besides the built-in model (`models/server.py`): the picture
+engine, the video engine and the speech engines. It is written in one file per Mac
+(`PATH`, or the file `ASSISTANT_MACHINE` names), which the app reads once, at its start
+(`load`), and never writes; `docs/machine.example.toml` shows every key. What the
+product does with them (the sizes and qualities a person can ask for, limits, wording)
+stays in the code.
 
 The file's sections are the features: a section left out is a feature not installed
-(`Machine.pictures`, `Machine.video`, `Machine.voice` are None), and a chat value left
-out keeps its default (`Chat`). The file's models are merged into the code's, model by
-model and key by key: a key the file gives replaces the code's, a key it leaves out
-keeps the code's, and a model the code does not know starts from the values every model
-shares (`Model`). With no file at `PATH` the app runs on the code's values, with no
-pictures, no video and no voice. A file that can not be read, or is not shaped as the
-example shows (a key it does not know included), stops the start with one sentence that
-names the file, the key and what was expected (`MachineError`).
+(`Machine.pictures`, `Machine.video`, `Machine.voice` are None). With no file at `PATH`
+the app has no pictures, no video and no voice. A file that can not be read, or is not
+shaped as the example shows (a key it does not know included), stops the start with one
+sentence that names the file, the key and what was expected (`MachineError`). A `[chat]`
+section, from when the chat model was this file's to choose, is not read.
 """
 
 import os
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import NoReturn
@@ -30,108 +28,6 @@ PATH_ENV = "ASSISTANT_MACHINE"
 # offered: the file gives each its side in pixels and its steps.
 SIZES = ("small", "medium", "large")
 QUALITIES = ("quick", "normal")
-
-# How a model returns a fixed shape: as JSON the server constrains to the shape, or as
-# the arguments of a call to a tool shaped like it.
-STRUCTURED = ("json", "tool_call")
-# The server's sampling options a model's `sampling` may set, each a number.
-SAMPLING = (
-    "temperature",
-    "top_p",
-    "top_k",
-    "min_p",
-    "typical_p",
-    "repeat_penalty",
-    "repeat_last_n",
-    "presence_penalty",
-    "frequency_penalty",
-)
-
-
-@dataclass(frozen=True)
-class Model:
-    """What is known of one chat model, by the model server's exact name for it: the
-    name a person reads for it (`label`); the window the model server allocates for it
-    (`window`, in tokens); the sampling options sent with its free generation
-    (`sampling`); how it returns a fixed shape (`structured`, one of `STRUCTURED`), and
-    whether it thinks while it does (`structured_think`); and text appended to the
-    shared instructions, after them and before the date line, for this model only
-    (`instructions_end`).
-
-    The values here are the ones a model gets for a key no table sets, the same for
-    every model: no label (the gateway makes one from the model's name), the gateway's
-    default window, no sampling (the server's own), JSON the server constrains (its main
-    engine does so for any model), no thinking, and nothing appended to the
-    instructions."""
-
-    label: str | None = None
-    window: int | None = None
-    sampling: Mapping[str, float] = field(default_factory=lambda: MappingProxyType({}))
-    structured: str = "json"
-    structured_think: bool = False
-    instructions_end: str | None = None
-
-
-def _known_models() -> Mapping[str, Model]:
-    """The models the code knows, by exact name, before a machine file adds to them."""
-    return MappingProxyType(
-        {
-            # Greedy decoding makes Spark loop, so its free generation uses its card's
-            # sampling. Its thinking never converges on a long single-shot input, so a
-            # fixed shape comes back as constrained JSON with thinking off.
-            "maternion/spark-x2.6:4b": Model(
-                label="Spark",
-                window=16384,
-                sampling=MappingProxyType(
-                    {"temperature": 1.0, "top_p": 0.95, "top_k": 0}
-                ),
-                structured="json",
-                structured_think=False,
-            ),
-            # Measured 9 December: with this end block Gemma 4 scores 126 of 128 on the
-            # screening set (91 without it); worked examples backfired on Gemma (it
-            # copied them). Windows of 8k, 16k and 32k answered at the same speed: 16k.
-            "gemma4-e4b-hauhau:q4_k_m": Model(
-                label="Gemma 4",
-                window=16384,
-                instructions_end=(
-                    "Five things to get right every time:\n"
-                    '- A question about the user themselves ("What\'s my name?"): '
-                    'answer from "What you know about the user" if it is given below; '
-                    "if it is not, say you do not know and ask. Never call a tool for "
-                    "it.\n"
-                    # Measured 2026-12-11 (7 walkthrough cases x 10, Gemma): told to
-                    # answer "whether you can send an email" with the fixed question,
-                    # it gave that question to every request to write one (8 of 70
-                    # passed); with these two lines 29 of 70. It still asks which
-                    # reminder for "mark that reminder as done" (0 of 10).
-                    "- Asked only whether you are able to send email "
-                    '("can you send emails?"), reply: "I can write a draft for you to '
-                    'send. Who is it to, and what should it say?" Asked to write, '
-                    "reply to or send an email: call draft_email in this reply.\n"
-                    "- The user names one of their reminders or events that you "
-                    'cannot see ("the dentist reminder", "that reminder"): call '
-                    "list_reminders or list_events to find it, then make the change. "
-                    "Never ask which one before you have looked.\n"
-                    "- Asked what you can do: answer in two or three short sentences. "
-                    "No list.\n"
-                    "- Telling the user about an email they opened: one or two short "
-                    "sentences, who it is from and what it wants. Never read the email "
-                    "out."
-                ),
-            ),
-        }
-    )
-
-
-@dataclass(frozen=True)
-class Chat:
-    """The chat models: the one that answers unless Settings picks another
-    (`default`), and what is known of the models the person knows, by the model
-    server's exact name (`models`)."""
-
-    default: str = "maternion/spark-x2.6:4b"
-    models: Mapping[str, Model] = field(default_factory=_known_models)
 
 
 @dataclass(frozen=True)
@@ -213,7 +109,6 @@ class Voice:
 class Machine:
     """What this Mac runs. A feature is installed when its value is not None."""
 
-    chat: Chat = field(default_factory=Chat)
     pictures: Pictures | None = None
     video: Video | None = None
     voice: Voice | None = None
@@ -272,72 +167,14 @@ class _Reader:
 
     def machine(self, data: dict) -> Machine:
         self.only(data, "", ("chat", "pictures", "video", "voice"))
-        chat = self.table(data, "", "chat", required=False)
         pictures = self.table(data, "", "pictures", required=False)
         video = self.table(data, "", "video", required=False)
         voice = self.table(data, "", "voice", required=False)
         return Machine(
-            chat=Chat() if chat is None else self.chat(chat),
             pictures=None if pictures is None else self.pictures(pictures),
             video=None if video is None else self.video(video),
             voice=None if voice is None else self.voice(voice),
         )
-
-    def chat(self, data: dict) -> Chat:
-        self.only(data, "chat", ("default", "models"))
-        default = Chat()
-        named = self.text(data, "chat", "default", required=False)
-        models = self.table(data, "chat", "models", required=False)
-        known = dict(default.models)
-        for name in models or {}:
-            key = f"chat.models.{_quoted(name)}"
-            known[name] = self.model(models, key, name, known.get(name, Model()))
-        return Chat(
-            default=default.default if named is None else named,
-            models=MappingProxyType(known),
-        )
-
-    def model(self, models: dict, key: str, name: str, known: Model) -> Model:
-        """The model `name` as the file gives it: each key the file sets replaces that
-        key of `known` (a `sampling` table replaces the whole of `known.sampling`)."""
-        data = models[name]
-        if not isinstance(data, dict):
-            self.wrong(key, "a table", data)
-        self.only(
-            data,
-            key,
-            (
-                "label",
-                "window",
-                "sampling",
-                "structured",
-                "structured_think",
-                "instructions_end",
-            ),
-        )
-        given = {
-            "label": self.text(data, key, "label", required=False),
-            "window": self.count(data, key, "window", required=False),
-            "sampling": self.sampling(data, key),
-            "structured": self.choice(data, key, "structured", STRUCTURED),
-            "structured_think": self.flag(data, key, "structured_think"),
-            "instructions_end": self.text(
-                data, key, "instructions_end", required=False
-            ),
-        }
-        return replace(known, **{fact: given[fact] for fact in given if fact in data})
-
-    def sampling(self, data: dict, at: str) -> Mapping[str, float] | None:
-        table = self.table(data, at, "sampling", required=False)
-        if table is None:
-            return None
-        key = f"{at}.sampling"
-        self.only(table, key, SAMPLING)
-        for option, value in table.items():
-            # a TOML true or false is a bool, which Python also counts as an int
-            if not isinstance(value, int | float) or isinstance(value, bool):
-                self.wrong(_joined(key, option), "a number", value)
-        return MappingProxyType(dict(table))
 
     def pictures(self, data: dict) -> Pictures:
         keys = ("command", "model", "base_model", "schedule", "addon_flags", "flags")

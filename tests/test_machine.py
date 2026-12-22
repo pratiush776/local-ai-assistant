@@ -4,7 +4,6 @@ mean, the one sentence a bad file stops the start with, and that the file is rea
 once, at the start, and never again while the app serves."""
 
 import threading
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -13,12 +12,10 @@ import test_pictures
 from fastapi.testclient import TestClient
 from test_pictures import FOX, HERE, ended, engine_at, picture_started, read_thread
 
-from assistant import clock, machine
-from assistant.agent import engine
+from assistant import machine
 from assistant.api import __main__ as main
 from assistant.api import app as api
 from assistant.media import jobs
-from assistant.models import gateway, local
 from assistant.tools import pictures
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "docs" / "machine.example.toml"
@@ -30,16 +27,6 @@ names = test_pictures.names
 # This Mac's file, as the example is, with the engine at {command} and its model folder
 # at {model}.
 THIS_MAC = """
-[chat]
-default = "maternion/spark-x2.6:4b"
-
-[chat.models."maternion/spark-x2.6:4b"]
-label = "Spark"
-window = 16384
-
-[chat.models."gemma4-e4b-hauhau:q4_k_m"]
-label = "Gemma 4"
-
 [pictures]
 command = "{command}"
 model = "{model}"
@@ -67,30 +54,6 @@ voice = "nina"
 style = "warm"
 listening_model = "mlx-community/parakeet-tdt-0.6b-v3"
 """
-SPARK = machine.Model(
-    label="Spark",
-    window=16384,
-    sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 0},
-    structured="json",
-    structured_think=False,
-)
-# Gemma 4's own end block of the instructions, as it was measured on 9 and 11 December.
-GEMMA_END = (
-    "Five things to get right every time:\n"
-    '- A question about the user themselves ("What\'s my name?"): answer from "What '
-    'you know about the user" if it is given below; if it is not, say you do not know '
-    "and ask. Never call a tool for it.\n"
-    '- Asked only whether you are able to send email ("can you send emails?"), reply: '
-    '"I can write a draft for you to send. Who is it to, and what should it say?" '
-    "Asked to write, reply to or send an email: call draft_email in this reply.\n"
-    "- The user names one of their reminders or events that you cannot see "
-    '("the dentist reminder", "that reminder"): call list_reminders or list_events to '
-    "find it, then make the change. Never ask which one before you have looked.\n"
-    "- Asked what you can do: answer in two or three short sentences. No list.\n"
-    "- Telling the user about an email they opened: one or two short sentences, who it "
-    "is from and what it wants. Never read the email out."
-)
-GEMMA = machine.Model(label="Gemma 4", window=16384, instructions_end=GEMMA_END)
 VOICE = machine.Voice(
     speaking_model="Ekam/Libra-TTS",
     voice="nina",
@@ -135,40 +98,14 @@ def this_mac(command="/engine/draw", model="/engine/model") -> str:
 # ---------- what the file says ----------
 
 
-def test_no_file_is_the_codes_chat_models_with_no_pictures_and_no_voice(
-    tmp_path, monkeypatch
-):
+def test_no_file_is_a_mac_with_no_pictures_and_no_voice(tmp_path, monkeypatch):
     monkeypatch.delenv(machine.PATH_ENV)
     monkeypatch.setattr(machine, "PATH", tmp_path / "nowhere" / "machine.toml")
 
     found = machine.load()
 
     assert found == machine.Machine()
-    assert found.pictures is None and found.voice is None
-    assert found.chat.default == "maternion/spark-x2.6:4b"
-    assert dict(found.chat.models) == {
-        "maternion/spark-x2.6:4b": SPARK,
-        # Gemma has a label, a window and an end block, and the shared values for
-        # the rest
-        "gemma4-e4b-hauhau:q4_k_m": GEMMA,
-    }
-    # the values every model shares, for a key no table sets
-    assert machine.Model() == machine.Model(
-        label=None,
-        window=None,
-        sampling={},
-        structured="json",
-        structured_think=False,
-        instructions_end=None,
-    )
-    # the gateway, as a process that loads no file has it
-    assert gateway.default_model() == gateway.primary_model() == found.chat.default
-    assert gateway.label("maternion/spark-x2.6:4b") == "Spark"
-    assert gateway.label("gemma4-e4b-hauhau:q4_k_m") == "Gemma 4"
-    assert gateway.label("qwen3.5:9b-q4_K_M") == "Qwen 3.5"
-    assert gateway.window_for("maternion/spark-x2.6:4b") == 16384
-    # Qwen 3.5 was removed from this Mac (7 December): its name is a model in no table
-    assert gateway.window_for("qwen3.5:9b") == gateway.DEFAULT_WINDOW
+    assert found.pictures is None and found.video is None and found.voice is None
 
 
 def test_the_default_path_is_the_macs_own():
@@ -184,7 +121,6 @@ def test_a_full_file_is_read(named):
     found = machine.load()
 
     assert found == machine.Machine(
-        chat=machine.Chat(),
         pictures=engine_at(Path("/engine/draw"), Path("/engine/model")),
         voice=VOICE,
     )
@@ -220,7 +156,6 @@ def test_the_committed_example_is_this_macs_file_with_placeholder_paths(
     python, pack = found.video.python, found.video.model
     assert str(python).startswith("/path/to/") and str(pack).startswith("/path/to/")
     assert found == machine.Machine(
-        chat=machine.Chat(),
         pictures=engine_at(command, model),
         video=machine.Video(
             python=python,
@@ -252,136 +187,31 @@ def test_the_file_orders_nothing_the_person_is_offered(named):
 
 
 def test_a_section_left_out_is_a_feature_not_installed(named):
-    named('[chat]\ndefault = "gemma4-e4b-hauhau:q4_k_m"\n')
-
+    named(this_mac().split("[voice]")[0])
     found = machine.load()
-
-    assert found.pictures is None and found.voice is None
-    # a chat value left out keeps its default
-    assert found.chat == machine.Chat(default="gemma4-e4b-hauhau:q4_k_m")
-
-
-def test_an_empty_file_is_the_defaults(named):
+    assert found.pictures is not None and found.voice is None
     named("")
     assert machine.load() == machine.Machine()
 
 
-def test_a_model_is_one_table_and_all_of_its_keys_are_optional(named):
-    named(
-        '[chat]\ndefault = "a/b:1"\n'
-        '[chat.models."a/b:1"]\nlabel = "Ab"\nwindow = 4096\n'
-        'structured = "tool_call"\nstructured_think = true\n'
-        '[chat.models."a/b:1".sampling]\ntemperature = 0.7\nmin_p = 0.05\n'
-        '[chat.models."c:2"]\n'
-    )
-
+def test_a_file_that_still_names_chat_models_is_read_for_the_rest(named):
+    # The chat model was the file's to choose once: such a file still opens.
+    old = '[chat]\ndefault = "a:1"\n[chat.models."a:1"]\nlabel = "A"\n'
+    named(old + this_mac())
     found = machine.load()
-
-    # the file's models are added to the code's; one the code does not know has the
-    # keys the file gives and the shared values for the rest
-    assert dict(found.chat.models) == {
-        **machine.Chat().models,
-        "a/b:1": machine.Model(
-            label="Ab",
-            window=4096,
-            sampling={"temperature": 0.7, "min_p": 0.05},
-            structured="tool_call",
-            structured_think=True,
-        ),
-        "c:2": machine.Model(),
-    }
-    gateway.use_chat(found.chat)
-    assert gateway.default_model() == "a/b:1"
-    assert (gateway.label("a/b:1"), gateway.window_for("a/b:1")) == ("Ab", 4096)
-    assert (gateway.label("c:2"), gateway.window_for("c:2")) == ("C", 16384)
-    assert gateway.model_facts("c:2") == machine.Model()
-    assert gateway.label("maternion/spark-x2.6:4b") == "Spark"
-    assert gateway.window_for("maternion/spark-x2.6:4b") == 16384
-
-
-def test_a_file_that_gives_spark_only_a_label_keeps_its_sampling_and_shape(named):
-    # This Mac's own file names Spark with a label and nothing else.
-    named('[chat.models."maternion/spark-x2.6:4b"]\nlabel = "Spark (this Mac)"\n')
-
-    found = machine.load()
-
-    spark = found.chat.models["maternion/spark-x2.6:4b"]
-    assert spark == machine.Model(
-        label="Spark (this Mac)",
-        window=SPARK.window,
-        sampling=SPARK.sampling,
-        structured=SPARK.structured,
-        structured_think=SPARK.structured_think,
-    )
-    gateway.use_chat(found.chat)
-    assert local.sampling_for("maternion/spark-x2.6:4b") == dict(SPARK.sampling)
-    # the models the file does not name are the code's
-    assert found.chat.models["gemma4-e4b-hauhau:q4_k_m"] == GEMMA
-
-
-def test_a_key_the_file_gives_replaces_the_codes_and_the_rest_stay(named):
-    named(
-        '[chat.models."gemma4-e4b-hauhau:q4_k_m"]\nstructured_think = true\n'
-        '[chat.models."maternion/spark-x2.6:4b".sampling]\ntemperature = 0.8\n'
-    )
-
-    found = machine.load()
-
-    assert found.chat.models["gemma4-e4b-hauhau:q4_k_m"] == replace(
-        GEMMA, structured_think=True
-    )
-    # a sampling table is one key: it replaces the whole of the code's
-    assert found.chat.models["maternion/spark-x2.6:4b"] == machine.Model(
-        label="Spark", window=16384, sampling={"temperature": 0.8}, structured="json"
-    )
-
-
-def test_a_file_gives_a_model_its_own_end_block_of_the_instructions(named):
-    named(
-        '[chat.models."gemma4-e4b-hauhau:q4_k_m"]\ninstructions_end = "Be brief."\n'
-        '[chat.models."c:2"]\ninstructions_end = "Answer in French."\n'
-    )
-
-    found = machine.load()
-
-    # the file's block replaces the code's; the rest of Gemma's facts stay
-    assert found.chat.models["gemma4-e4b-hauhau:q4_k_m"] == replace(
-        GEMMA, instructions_end="Be brief."
-    )
-    assert found.chat.models["c:2"] == machine.Model(
-        instructions_end="Answer in French."
-    )
-    gateway.use_chat(found.chat)
-    today = clock.date_line()
-    assert engine.instructions_for("gemma4-e4b-hauhau:q4_k_m") == (
-        f"{engine.INSTRUCTIONS}\n\nBe brief.\n\n{today}"
-    )
-    assert engine.instructions_for("c:2") == (
-        f"{engine.INSTRUCTIONS}\n\nAnswer in French.\n\n{today}"
-    )
-    assert engine.instructions_for("maternion/spark-x2.6:4b") == (
-        f"{engine.INSTRUCTIONS}\n\n{today}"
-    )
-
-
-def test_the_example_names_every_key_of_a_model(named):
-    text = EXAMPLE.read_text()
-    keys = ("label", "window", "structured", "structured_think", "instructions_end")
-    for key in keys:
-        assert f"\n{key} = " in text
-    assert '[chat.models."maternion/spark-x2.6:4b".sampling]' in text
+    assert found.voice == VOICE and found.pictures is not None
 
 
 def test_assistant_machine_is_honoured_over_the_macs_file(tmp_path, monkeypatch, named):
     own = tmp_path / "own.toml"
-    own.write_text('[chat]\ndefault = "from-the-macs-file"\n')
+    own.write_text(this_mac("/own/draw"))
     monkeypatch.setattr(machine, "PATH", own)
-    named('[chat]\ndefault = "from-the-named-file"\n')
+    named(this_mac("/named/draw"))
 
-    assert machine.load().chat.default == "from-the-named-file"
+    assert machine.load().pictures.command == Path("/named/draw")
 
     monkeypatch.delenv(machine.PATH_ENV)
-    assert machine.load().chat.default == "from-the-macs-file"
+    assert machine.load().pictures.command == Path("/own/draw")
 
 
 # ---------- a bad file: one sentence, and no start ----------
@@ -481,80 +311,6 @@ def test_a_file_that_is_not_utf8_text_is_an_error(named):
             ('voice = "nina"', 'voice = ""'),
             "In the machine file FILE, voice.voice must be text, not ''.",
         ),
-        (
-            ("window = 16384", "window = 16384.0"),
-            (
-                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".window must be a whole '
-                "number above 0, not 16384.0."
-            ),
-        ),
-        (
-            ('label = "Spark"', "label = 4"),
-            (
-                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".label must '
-                "be text, not 4."
-            ),
-        ),
-        (
-            ('default = "maternion/spark-x2.6:4b"', "default = []"),
-            "In the machine file FILE, chat.default must be text, not [].",
-        ),
-        (
-            ("window = 16384", "instructions_end = 5"),
-            (
-                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".'
-                "instructions_end must be text, not 5."
-            ),
-        ),
-        (
-            ("window = 16384", "instructions_end = ' '"),
-            (
-                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".'
-                "instructions_end must be text, not ' '."
-            ),
-        ),
-        (
-            ("window = 16384", "structured = 'xml'"),
-            (
-                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".structured must be '
-                '"json" or "tool_call", not \'xml\'.'
-            ),
-        ),
-        (
-            ("window = 16384", "structured = true"),
-            (
-                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".structured must be '
-                '"json" or "tool_call", not True.'
-            ),
-        ),
-        (
-            ("window = 16384", "structured_think = 'yes'"),
-            (
-                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".structured_think '
-                "must be true or false, not 'yes'."
-            ),
-        ),
-        (
-            ("window = 16384", "sampling = 1.0"),
-            (
-                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".sampling must be a '
-                "table, not 1.0."
-            ),
-        ),
-        (
-            ("window = 16384", "sampling = {temperature = 'hot'}"),
-            (
-                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".sampling.temperature '
-                "must be a number, not 'hot'."
-            ),
-        ),
-        (
-            ("window = 16384", "sampling = {top_k = false}"),
-            (
-                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".sampling.top_k must '
-                "be a number, not False."
-            ),
-        ),
     ],
 )
 def test_a_value_of_the_wrong_kind_is_an_error(named, change, sentence):
@@ -579,31 +335,6 @@ def test_a_value_of_the_wrong_kind_is_an_error(named, change, sentence):
         (
             ("large = 1024", "large = 1024\nhuge = 2048"),
             "The machine file FILE has a key it can not have: pictures.sizes.huge.",
-        ),
-        (
-            ("window = 16384", "window = 16384\nprovider = 'x'"),
-            (
-                "The machine file FILE has a key it can not have: "
-                'chat.models."maternion/spark-x2.6:4b".provider.'
-            ),
-        ),
-        (
-            ('default = "maternion/spark-x2.6:4b"', 'default = "a"\nwindows = 1'),
-            "The machine file FILE has a key it can not have: chat.windows.",
-        ),
-        (
-            ("window = 16384", "sampling = {num_ctx = 4096}"),
-            (
-                "The machine file FILE has a key it can not have: "
-                'chat.models."maternion/spark-x2.6:4b".sampling.num_ctx.'
-            ),
-        ),
-        (
-            ("window = 16384", "sampling = {seed = 1}"),
-            (
-                "The machine file FILE has a key it can not have: "
-                'chat.models."maternion/spark-x2.6:4b".sampling.seed.'
-            ),
         ),
     ],
 )

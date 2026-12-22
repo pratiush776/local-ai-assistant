@@ -40,7 +40,7 @@ def step(path, action):
 def test_only_the_current_screening_log_reaches_the_local_check(owner, monkeypatch):
     snapshots = []
 
-    def decide(goal, notes, topics, *, model):
+    def decide(goal, notes, topics):
         assert len(notes) == 3
         assert "flyers" in notes[0] and "Book group" in notes[1]
         assert "director" not in str(notes)
@@ -107,7 +107,7 @@ def test_withdrawn_update_cannot_restore_the_old_check(owner):
 
 
 def test_bus_poem_is_optional_and_independent_of_the_screening(owner, monkeypatch):
-    def pair(goal, notes, *, model):
+    def pair(goal, notes):
         assert "bus tickets" in goal
         assert {n["space"] for n in notes} == {"Pocket finds", "Writing group"}
         return {"material": "stubs", "technique": "lines"}

@@ -24,7 +24,7 @@ def message(path, text="I need to practice landscape photography."):
     return thread
 
 
-def propose(data, *, model):
+def propose(data):
     source = data["messages"][0]
     return [
         project_reader._proposal(
@@ -141,9 +141,9 @@ def test_extraction_race_never_republishes_withdrawn_sources(setup):
     path, _, web, thread, infer = setup
     configure(web)
 
-    def change(data, *, model):
+    def change(data):
         store.delete_chat(thread, discard=True, db_path=path)
-        return propose(data, model=model)
+        return propose(data)
 
     infer.side_effect = change
     worker = web.app.state.daily_worker
@@ -192,7 +192,7 @@ def test_changed_grants_stop_lookup_and_stale_tabs_cannot_restart_it(
     path, _, web, _, _ = setup
     worker = web.app.state.daily_worker
 
-    def revoke(topic, *, allowed, model):
+    def revoke(topic, *, allowed):
         assert allowed()
         configure(web, enabled=False)
         assert not allowed()
@@ -231,7 +231,7 @@ def test_interrupted_run_keeps_finished_work_and_retries_only_missing_topics(
     assert research.call_count == 2
     with daily.connect(path, write=True) as db:
         db.execute("UPDATE today_preparation SET retry_at='2000-01-01'")
-    retry = daily.Worker(path, worker.model)
+    retry = daily.Worker(path)
     retry.run()
     assert retry.state()["state"] == "ready" and retry.state()["count"] == 3
     assert research.call_count == 3 and infer.call_count == 1
@@ -248,7 +248,7 @@ def test_invalid_input_shutdown_and_busy_model_do_not_publish(setup):
         ).status_code
         == 422
     )
-    worker = daily.Worker(path, lambda: None, lambda: False)
+    worker = daily.Worker(path, lambda: False)
     worker.run(force=True)
     assert not infer.called
     worker.available = lambda: True
@@ -275,15 +275,15 @@ def test_sample_and_new_conversation_share_the_product_overview(
         daily.configure(db, daily.Preferences(enabled=True, knowledge=True))
     thread = message(path)
 
-    def discover(data, *, model):
+    def discover(data):
         assert any("stars" in m["text"] for m in data["messages"])
         assert any("gold thread" in n["text"] for n in data["notes"])
         source = next(m for m in data["messages"] if m["thread"] == thread)
-        return propose({"messages": [source], "notes": data["notes"]}, model=model)
+        return propose({"messages": [source], "notes": data["notes"]})
 
     infer = Mock(side_effect=discover)
     monkeypatch.setattr(project_reader, "propose", infer)
-    worker = daily.Worker(path, lambda: "test")
+    worker = daily.Worker(path)
     worker.run()
     assert infer.call_count == 1 and worker.state()["state"] == "ready"
     view = morning.access(path, product=True).morning
@@ -303,9 +303,9 @@ def test_completion_in_new_chat_survives_refresh_and_unrelated_deletion(setup):
     worker = web.app.state.daily_worker
     other = message(path, "I need to repair a birdhouse.")
 
-    def stale(data, *, model):
+    def stale(data):
         source = next(m for m in data["messages"] if m["thread"] == other)
-        return propose(data, model=model) + [
+        return propose(data) + [
             project_reader._proposal(
                 {
                     "action": "repair a birdhouse",

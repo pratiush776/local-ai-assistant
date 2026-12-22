@@ -25,8 +25,8 @@ EXPECTED = {
 def calls(monkeypatch):
     seen = []
 
-    def ask(model, name, instruction, data, fields):
-        seen.append((model, data))
+    def ask(name, instruction, data, fields):
+        seen.append(data)
         return NOMINATION
 
     monkeypatch.setattr(inquiry.investigate, "_ask", ask)
@@ -35,12 +35,9 @@ def calls(monkeypatch):
 
 def test_grounded_lead_keeps_target_separate_from_observation_delays(calls):
     distraction = {"id": "c", "text": "The gallery is closed until Thursday."}
-    assert inquiry.discover([WISH], [SECOND, distraction, FIRST], model="local") == [
-        EXPECTED
-    ]
+    assert inquiry.discover([WISH], [SECOND, distraction, FIRST]) == [EXPECTED]
     # The model gets the comparison context. The delay and scores belong in verification.
-    ((model, data),) = calls
-    assert model == "local"
+    (data,) = calls
     assert set(data) == {"goal", "notes"}
     assert "linen" in str(data).lower() and "gloss" in str(data).lower()
     for omitted in (
@@ -58,7 +55,7 @@ def test_grounded_lead_keeps_target_separate_from_observation_delays(calls):
 def test_alternatives_can_come_only_from_notes(calls):
     goal = WISH | {"text": "I want better print quality after 2 hours."}
     assert inquiry.discover([goal], [FIRST, SECOND]) == [EXPECTED]
-    assert "gloss" not in calls[0][1]["goal"]
+    assert "gloss" not in calls[0]["goal"]
 
 
 def test_missing_metric_or_observation_does_not_create_a_lead(calls):
@@ -192,7 +189,7 @@ def test_stable_labels_when_different_material_follows_each_method(monkeypatch):
         },
     ]
 
-    def select(model, name, instruction, data, fields):
+    def select(name, instruction, data, fields):
         choices = fields["first"]["enum"]
         assert "projection" in choices and "printing" in choices
         assert "projection test" not in choices and "printing images" not in choices

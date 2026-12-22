@@ -80,7 +80,7 @@ def _spans(messages, selected):
     return spans
 
 
-def prepare(db, at, model):
+def prepare(db, at):
     """Do not take a writer lock for inference or publish a stale batch."""
     from . import conversation_intents, investigation
 
@@ -95,7 +95,7 @@ def prepare(db, at, model):
             "SELECT 1 FROM conversation_work WHERE proof=?", (proof,)
         ).fetchone():
             return True
-    selected = conversation_intents.discover(messages, model=model)
+    selected = conversation_intents.discover(messages)
     if selected is None or (spans := _spans(messages, selected)) is None:
         return False
     with db:

@@ -30,7 +30,7 @@ import pytest
 from fake_model_server import FakeModelServer, Stalled, final, piece, reply, tool_call
 from fastapi.testclient import TestClient
 
-from assistant import machine, mail_copy, mcp, voice
+from assistant import mail_copy, mcp, voice
 from assistant.agent import engine, security, snapshot
 from assistant.api import app as api
 from assistant.api import labels, runs, speech
@@ -43,7 +43,7 @@ from assistant.knowledge.evidence import Evidence
 from assistant.machine import Machine, Voice
 from assistant.mcp import keychain, signin
 from assistant.mcp import settings as connection_settings
-from assistant.models import gateway
+from assistant.models import gateway, server
 from assistant.tools import registry
 from assistant.tools import store as tool_store
 from assistant.tools.tool import ToolResult
@@ -59,18 +59,14 @@ def db(tmp_path):
 
 @pytest.fixture
 def start(monkeypatch, tmp_path):
-    """What the app's start-up and the opening of a thread reach for, recorded: the
-    model kept loaded, the read-aheads. Traces go to a folder of this test."""
-    seen = SimpleNamespace(keep_loaded=0, read_ahead=[])
-
-    def keep_loaded():
-        seen.keep_loaded += 1
+    """The read-aheads that the app's start-up and the opening of a thread ask for,
+    recorded. Traces go to a folder of this test."""
+    seen = SimpleNamespace(read_ahead=[])
 
     def read_ahead(thread_id=None, *, settings, db_path):
         seen.read_ahead.append((thread_id, settings, db_path))
         return True
 
-    monkeypatch.setattr(gateway, "keep_loaded", keep_loaded)
     monkeypatch.setattr(engine, "read_ahead", read_ahead)
     monkeypatch.setattr(security, "known_contacts", lambda: frozenset())
     monkeypatch.setattr(recorder, "TRACE_DIR", tmp_path / "traces")
@@ -232,6 +228,7 @@ def test_status_is_waking_while_the_start_up_warm_up_runs_then_ready(
     with serving(db) as client:
         assert client.get("/v0/status").json() == {
             "model": "waking",
+            "model_label": "Qwen 4",
             "version": api.VERSION,
             "away": None,
             "reminder_alerts": False,
@@ -241,7 +238,6 @@ def test_status_is_waking_while_the_start_up_warm_up_runs_then_ready(
         release.set()
         until(lambda: client.get("/v0/status").json()["model"] == "ready", "ready")
     assert warmed == [True]
-    assert start.keep_loaded == 1
     assert api.VERSION == importlib.metadata.version("assistant")
 
 
@@ -262,6 +258,24 @@ def test_a_failed_warm_up_is_unreachable_and_a_later_status_call_heals_it(
         assert status() == "unreachable"  # this call starts one warm-up...
         until(lambda: status() == "ready", "the healing warm-up")
         assert loads == [True]  # ...and only one, however many calls came meanwhile
+
+
+@pytest.mark.parametrize("reason", ["in_use", "missing"])
+def test_the_status_says_why_the_model_can_not_start(db, start, monkeypatch, reason):
+    def refused():
+        raise gateway.NotRunning(reason, "not now")
+
+    monkeypatch.setattr(gateway, "warm", refused)
+    with serving(db) as client:
+
+        def status():
+            return client.get("/v0/status").json()
+
+        until(lambda: status()["model"] == reason, "the refused warm-up")
+        assert status()["model_label"] == "Qwen 4"
+        monkeypatch.setattr(gateway, "warm", lambda: None)
+        monkeypatch.setattr(api, "HEAL_SECONDS", 0)
+        until(lambda: status()["model"] == "ready", "the healing warm-up")
 
 
 def test_start_up_reads_ahead_with_a_web_turns_settings(db, start, model_server):
@@ -320,7 +334,7 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
         "created_at": conversations.get_thread(first, db_path=db).created_at,
         "stats": {
             "context_tokens": None,
-            "window_tokens": gateway.window_for(gateway.primary_model()),
+            "window_tokens": gateway.WINDOW,
             "turns": 0,
             "summaries": 0,
         },
@@ -541,7 +555,6 @@ def test_product_demo_keeps_real_chat_and_today_together(
     monkeypatch.setenv("ASSISTANT_TODAY", "2026-12-16")
     monkeypatch.setenv("ASSISTANT_LOCAL_TIME", "08:48:00")
     with serving(db, morning_demo=True, product_demo=True) as client:
-        assert start.keep_loaded == 1
         status = client.get("/v0/status").json()
         assert status["demo_at"] == "2026-12-16T08:48:00"
         assert "initiative_chat" not in status and "decision_chat" not in status
@@ -1699,7 +1712,7 @@ def test_memory_is_shown_in_the_list_and_in_the_chat(client, db, model_server):
 
 def test_stats_are_the_servers_counts_of_the_latest_answer(client, db, model_server):
     thread_id = new_thread(client)
-    window = gateway.window_for(gateway.primary_model())
+    window = gateway.WINDOW
     assert read_thread(client, thread_id)["stats"] == {
         "context_tokens": None,
         "window_tokens": window,
@@ -1724,14 +1737,6 @@ def test_stats_are_the_servers_counts_of_the_latest_answer(client, db, model_ser
         thread_id, None, "summary", {"text": "hi", "through": first.id}, db_path=db
     )
     assert read_thread(client, thread_id)["stats"]["summaries"] == 1
-
-
-def test_the_window_is_the_answering_models_at_each_call(client, monkeypatch):
-    thread_id = new_thread(client)
-    small = machine.Model(window=4096)
-    monkeypatch.setattr(gateway, "_chat", machine.Chat(models={"small:1b": small}))
-    monkeypatch.setattr(gateway, "_primary_model", "small:1b")
-    assert read_thread(client, thread_id)["stats"]["window_tokens"] == 4096
 
 
 # ---------- deleting a chat: the contract's table, cell by cell ----------
@@ -2179,9 +2184,9 @@ def test_a_save_that_gave_the_model_to_a_person_waits_until_the_model_is_free(
     waiting = threading.Event()
     wait_unwanted = gateway.wait_unwanted
 
-    def noted(until, stop, model=None):
+    def noted(until, stop):
         waiting.set()
-        return wait_unwanted(until, stop, model)
+        return wait_unwanted(until, stop)
 
     monkeypatch.setattr(gateway, "wait_unwanted", noted)
     with serving(db, distill=distill) as client:
@@ -2669,11 +2674,7 @@ def switched_on(db, *switches):
     """The settings file beside `db`, with each of `switches` ("voice_on",
     "pictures_on") on, as a person left them."""
     path = db.parent / api.SETTINGS_FILE
-    saved = (
-        json.loads(path.read_text())
-        if path.exists()
-        else {"model": gateway.default_model()}
-    )
+    saved = json.loads(path.read_text()) if path.exists() else {}
     path.write_text(json.dumps({**saved, **dict.fromkeys(switches, True)}))
 
 
@@ -3479,383 +3480,6 @@ def test_timings_take_only_the_stopwatchs_numbers(voiced, db, timings):
     assert not (db.parent / "voice-timings.jsonl").exists()
 
 
-# ---------- Settings: the model that answers ----------
-
-SPARK = gateway.default_model()
-QWEN = "qwen3.5:9b-q4"
-GEMMA = "gemma3:12b"
-# The model server's catalogue, as `/api/tags` and `/api/show` describe each model:
-# size in bytes, parameters, capabilities.
-CATALOGUE = {
-    SPARK: (3_500_000_000, "4.4B", ["completion", "tools", "thinking"]),
-    QWEN: (6_600_000_000, "9.7B", ["completion", "tools", "thinking"]),
-    GEMMA: (8_100_000_000, "12.2B", ["completion", "vision"]),
-    "nomic-embed-text:latest": (274_000_000, "137M", ["embedding"]),
-}
-
-
-@pytest.fixture
-def catalogue(model_server, monkeypatch):
-    """The model server with `CATALOGUE` installed. A load of a model in the returned
-    dict waits until the test sets that model's event. The primary model and the
-    models this process loaded are put back after the test."""
-    monkeypatch.setattr(gateway, "_primary_model", SPARK)
-    monkeypatch.setattr(gateway, "_loaded", set())
-    held: dict[str, threading.Event] = {}
-
-    def route(request):
-        path = request.url.path
-        body = json.loads(request.content) if request.content else {}
-        if path == "/api/tags":
-            listed = [
-                {"name": name, "size": size, "details": {"parameter_size": params}}
-                for name, (size, params, _) in CATALOGUE.items()
-            ]
-            return httpx.Response(200, json={"models": listed})
-        if path == "/api/show":
-            _, params, capabilities = CATALOGUE[body["model"]]
-            return httpx.Response(
-                200,
-                json={
-                    "capabilities": capabilities,
-                    "details": {"parameter_size": params},
-                },
-            )
-        loading = path == "/api/chat" and not body["messages"]
-        if loading and body.get("keep_alive") != 0 and body["model"] in held:
-            assert held[body["model"]].wait(5)
-        return model_server.handle(request)
-
-    gateway.use_transport(httpx.MockTransport(route))
-    return held  # the `model_server` fixture puts the offline transport back
-
-
-@pytest.fixture
-def chooser(db, start, catalogue, ran):
-    """The app, with the start-up warm-up over."""
-    with serving(db) as client:
-        until(lambda: status_of(client) == "ready", "the start-up warm-up")
-        yield client
-
-
-def status_of(client):
-    return client.get("/v0/status").json()["model"]
-
-
-def choose(client, model):
-    return client.put("/v0/models/current", json={"model": model})
-
-
-def loads_and_unloads(model_server):
-    return [
-        (r.purpose, r.json["model"])
-        for r in model_server.requests
-        if r.purpose in ("warm", "release")
-    ]
-
-
-def test_the_models_are_those_that_write_text_marked_by_whether_they_use_tools(
-    chooser,
-):
-    listed = chooser.get("/v0/models")
-    assert listed.status_code == 200
-    assert listed.json() == {
-        "current": SPARK,
-        "models": [
-            {
-                "name": SPARK,
-                "label": "Spark",
-                "size_bytes": 3_500_000_000,
-                "parameters": "4.4B",
-                "tools": True,
-                "takes": [],
-            },
-            {
-                "name": QWEN,
-                "label": "Qwen 3.5",
-                "size_bytes": 6_600_000_000,
-                "parameters": "9.7B",
-                "tools": True,
-                "takes": [],
-            },
-            {
-                "name": GEMMA,
-                "label": "Gemma 3",
-                "size_bytes": 8_100_000_000,
-                "parameters": "12.2B",
-                "tools": False,
-                "takes": ["image"],
-            },
-        ],
-    }
-
-
-def test_a_name_listed_twice_is_one_model(model_server):
-    # Ollama 0.40.0 lists a name twice when it has the model on both its engines.
-    def route(request):
-        if request.url.path == "/api/tags":
-            twice = [{"name": QWEN, "size": 1}, {"name": QWEN, "size": 2}]
-            return httpx.Response(200, json={"models": twice})
-        capabilities = {"capabilities": ["completion", "tools"], "details": {}}
-        return httpx.Response(200, json=capabilities)
-
-    gateway.use_transport(httpx.MockTransport(route))
-    described = gateway.describe_models(purpose="list_models")
-    assert described == [
-        {
-            "name": QWEN,
-            "label": "Qwen 3.5",
-            "size_bytes": 1,
-            "parameters": None,
-            "tools": True,
-            "takes": [],
-        }
-    ]
-
-
-def test_without_the_model_server_the_models_are_unreachable(db, start, monkeypatch):
-    monkeypatch.setattr(gateway, "_primary_model", SPARK)
-    with serving(db) as client:  # no model server
-        listed = client.get("/v0/models")
-        assert listed.status_code == 503 and listed.json() == {"error": "unreachable"}
-        refused = choose(client, QWEN)
-        assert refused.status_code == 503 and refused.json() == {"error": "unreachable"}
-    assert gateway.primary_model() == SPARK
-
-
-@pytest.mark.parametrize(
-    ("model", "code", "error"),
-    [
-        ("llama9:70b", 404, "unknown"),
-        ("nomic-embed-text:latest", 404, "unknown"),  # writes no text: not offered
-        (GEMMA, 422, "no_tools"),
-    ],
-)
-def test_a_model_not_offered_or_without_tools_is_refused(
-    chooser, db, model_server, model, code, error
-):
-    refused = choose(chooser, model)
-    assert refused.status_code == code and refused.json() == {"error": error}
-    assert gateway.primary_model() == SPARK
-    assert not (db.parent / api.SETTINGS_FILE).exists()
-    assert status_of(chooser) == "ready"
-    assert loads_and_unloads(model_server) == [("warm", SPARK)]  # the start-up's
-
-
-def test_no_switch_while_a_turn_runs(chooser, db, model_server):
-    stalled = Stalled(before=piece("Working "), after=piece("on it.") + final())
-    model_server.script(stalled)
-    thread_id = new_thread(chooser)
-    with send(chooser, thread_id, "summarise my week") as response:
-        stream = parse(response)
-        next(stream), next(stream)  # turn, then the first delta
-        refused = choose(chooser, QWEN)
-        stalled.finish()
-        list(stream)
-    assert refused.status_code == 409 and refused.json() == {"error": "busy"}
-    assert gateway.primary_model() == SPARK
-    assert not (db.parent / api.SETTINGS_FILE).exists()
-    assert {c.json["model"] for c in model_server.chats} == {SPARK}
-
-
-def test_no_switch_while_a_chat_is_held_for_its_save(
-    db, start, catalogue, ran, model_server
-):
-    distill = HeldDistiller()
-    with serving(db, distill=distill) as client:
-        until(lambda: status_of(client) == "ready", "the start-up warm-up")
-        thread_id = chat_in(client, db, "pending")
-        assert save(client, thread_id).status_code == 202
-        until(lambda: distill.calls, "the distiller")
-        refused = choose(client, QWEN)
-        distill.release()
-        until(lambda: listed(client, thread_id)["memory"] == "saved", "the save")
-    assert refused.status_code == 409 and refused.json() == {"error": "busy"}
-    assert gateway.primary_model() == SPARK
-
-
-def test_a_switch_saves_the_choice_unloads_the_old_model_and_warms_the_new(
-    chooser, db, start, catalogue, model_server
-):
-    catalogue[QWEN] = loaded = threading.Event()
-    start.read_ahead.clear()
-
-    switched = choose(chooser, QWEN)
-
-    assert switched.status_code == 200 and switched.json() == {"current": QWEN}
-    assert gateway.primary_model() == QWEN
-    saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {"model": QWEN, **DEFAULTS, **SWITCHED_OFF}
-    assert status_of(chooser) == "waking"  # from the switch's answer on
-    assert chooser.get("/v0/models").json()["current"] == QWEN
-    loaded.set()
-    until(lambda: status_of(chooser) == "ready", "the new model's warm-up")
-    until(lambda: start.read_ahead, "the read-ahead after the switch")
-    assert loads_and_unloads(model_server) == [
-        ("warm", SPARK),  # the start-up's
-        ("release", SPARK),
-        ("warm", QWEN),
-    ]
-    unload = next(r for r in model_server.requests if r.purpose == "release")
-    assert unload.json["keep_alive"] == 0
-    [(thread_id, _, db_path)] = start.read_ahead
-    assert (thread_id, db_path) == (None, db)
-
-
-def test_a_warm_up_begun_before_a_switch_does_not_say_ready(
-    db, start, catalogue, ran, model_server
-):
-    catalogue[SPARK] = spark_loaded = threading.Event()
-    catalogue[QWEN] = qwen_loaded = threading.Event()
-    with serving(db) as client:
-        assert status_of(client) == "waking"  # the start-up warm-up of Spark
-        assert choose(client, QWEN).status_code == 200
-        until(
-            lambda: ("release", SPARK) in loads_and_unloads(model_server),
-            "the switch's unload",
-        )
-        spark_loaded.set()
-        until(
-            lambda: ("warm", SPARK) in loads_and_unloads(model_server),
-            "the start-up's load",
-        )
-        time.sleep(0.1)  # the start-up warm-up's outcome would be written by now
-        assert status_of(client) == "waking"
-        qwen_loaded.set()
-        until(lambda: status_of(client) == "ready", "the new model's warm-up")
-        until(lambda: len(start.read_ahead) == 2, "the read-ahead after the switch")
-    # The start-up's load of Spark ended after the switch's unload: Spark is unloaded
-    # once more after Qwen's warm-up, so it is not left pinned.
-    assert loads_and_unloads(model_server) == [
-        ("release", SPARK),
-        ("warm", SPARK),
-        ("warm", QWEN),
-        ("release", SPARK),
-    ]
-    assert gateway._loaded == {QWEN}
-
-
-def test_a_failed_warm_up_after_a_switch_is_unreachable(chooser, start, monkeypatch):
-    def down():
-        raise httpx.ConnectError("refused")
-
-    monkeypatch.setattr(gateway, "warm", down)
-    start.read_ahead.clear()
-    assert choose(chooser, QWEN).status_code == 200
-    until(lambda: start.read_ahead, "the read-ahead after the switch")
-    assert status_of(chooser) == "unreachable"
-
-
-def test_the_model_that_answers_already_changes_nothing(
-    chooser, db, start, model_server
-):
-    start.read_ahead.clear()
-    same = choose(chooser, SPARK)
-    assert same.status_code == 200 and same.json() == {"current": SPARK}
-    assert not (db.parent / api.SETTINGS_FILE).exists()
-    assert status_of(chooser) == "ready"
-    time.sleep(0.1)
-    assert start.read_ahead == []
-    assert loads_and_unloads(model_server) == [("warm", SPARK)]
-
-
-def test_the_saved_choice_answers_after_a_restart(db, start, catalogue, model_server):
-    with serving(db) as client:
-        until(lambda: status_of(client) == "ready", "the start-up warm-up")
-        assert choose(client, QWEN).status_code == 200
-        until(lambda: len(start.read_ahead) == 2, "the read-ahead after the switch")
-    gateway.set_primary_model(SPARK)  # a new process starts on the default
-    model_server.requests.clear()
-
-    with serving(db) as client:
-        assert gateway.primary_model() == QWEN
-        until(lambda: status_of(client) == "ready", "the start-up warm-up")
-        assert client.get("/v0/models").json()["current"] == QWEN
-    assert loads_and_unloads(model_server)[0] == ("warm", QWEN)
-
-
-@pytest.mark.parametrize(
-    "written", ["{not json", "[]", '{"model": 7}', '{"model": "  "}', "{}"]
-)
-def test_an_unreadable_settings_file_means_the_default_model(
-    db, start, monkeypatch, written
-):
-    monkeypatch.setattr(gateway, "_primary_model", QWEN)
-    (db.parent / api.SETTINGS_FILE).write_text(written)
-    api.create_app(db_path=db, web_dist=db.parent / "no-dist")
-    assert gateway.primary_model() == SPARK
-
-
-def test_without_a_settings_file_the_model_is_the_default(db, start, monkeypatch):
-    monkeypatch.setattr(gateway, "_primary_model", QWEN)
-    api.create_app(db_path=db, web_dist=db.parent / "no-dist")
-    assert gateway.primary_model() == SPARK
-
-
-def test_tags_that_carry_capabilities_need_no_show(model_server):
-    def route(request):
-        assert request.url.path == "/api/tags", "no /api/show for a listed capability"
-        listed = [
-            {"name": SPARK, "size": 1, "capabilities": ["completion", "tools"]},
-            {
-                "name": "nomic-embed-text:latest",
-                "size": 2,
-                "capabilities": ["embedding"],
-            },
-            {"name": GEMMA, "size": 3, "capabilities": ["completion"]},
-        ]
-        listed[0]["details"] = {"parameter_size": "4.4B"}
-        return httpx.Response(200, json={"models": listed})
-
-    gateway.use_transport(httpx.MockTransport(route))
-    assert gateway.describe_models(purpose="list_models") == [
-        {
-            "name": SPARK,
-            "label": "Spark",
-            "size_bytes": 1,
-            "parameters": "4.4B",
-            "tools": True,
-            "takes": [],
-        },
-        {
-            "name": GEMMA,
-            "label": "Gemma 3",
-            "size_bytes": 3,
-            "parameters": None,
-            "tools": False,
-            "takes": [],
-        },
-    ]
-
-
-def test_a_turn_sent_during_a_switch_waits_for_it_and_runs_on_the_new_model(
-    chooser, model_server, monkeypatch
-):
-    changing, go_on = threading.Event(), threading.Event()
-    set_model = gateway.set_primary_model
-
-    def slow(model):
-        changing.set()
-        assert go_on.wait(5)
-        set_model(model)
-
-    monkeypatch.setattr(gateway, "set_primary_model", slow)
-    thread_id = new_thread(chooser)
-    with ThreadPoolExecutor(2) as pool:
-        switched = pool.submit(choose, chooser, QWEN)
-        assert changing.wait(5)  # the switch is between its check and its change
-        sent = pool.submit(whole_turn, chooser, thread_id, "hi")
-        time.sleep(0.2)
-        assert not sent.done()  # the turn waits for the switch...
-        assert model_server.chats == []
-        go_on.set()
-        assert switched.result(5).status_code == 200
-        sent.result(5)
-    assert {c.json["model"] for c in model_server.chats} == {
-        QWEN
-    }  # ...and runs on Qwen
-
-
 # ---------- Settings: what the page applies ----------
 
 # What Settings holds when nothing was chosen.
@@ -3869,37 +3493,19 @@ DEFAULTS = {
 SWITCHED_OFF = {"voice_on": False, "pictures_on": False}
 
 
-def test_spoken_replies_are_kept_beside_the_model_and_survive_a_restart(
-    chooser, db, start, catalogue, ran
-):
-    assert chooser.get("/v0/settings").json() == DEFAULTS
-    changed = chooser.put("/v0/settings", json={"spoken_replies": "always"})
+def test_spoken_replies_survive_a_restart(client, db, start, model_server, names, ran):
+    assert client.get("/v0/settings").json() == DEFAULTS
+    changed = client.put("/v0/settings", json={"spoken_replies": "always"})
     assert changed.status_code == 200
     assert changed.json() == {**DEFAULTS, "spoken_replies": "always"}
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {
-        "model": SPARK,
-        **DEFAULTS,
-        "spoken_replies": "always",
-        **SWITCHED_OFF,
-    }
-    assert choose(chooser, QWEN).status_code == 200
-    saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {
-        "model": QWEN,
-        **DEFAULTS,
-        "spoken_replies": "always",
-        **SWITCHED_OFF,
-    }
-    until(lambda: len(start.read_ahead) == 2, "the read-ahead after the switch")
+    assert saved == {**DEFAULTS, "spoken_replies": "always", **SWITCHED_OFF}
 
-    gateway.set_primary_model(SPARK)  # a new process starts on the default
-    with serving(db) as client:
-        assert client.get("/v0/settings").json() == {
+    with serving(db) as again:
+        assert again.get("/v0/settings").json() == {
             **DEFAULTS,
             "spoken_replies": "always",
         }
-        assert gateway.primary_model() == QWEN
 
 
 @pytest.mark.parametrize(
@@ -3913,18 +3519,18 @@ def test_spoken_replies_are_kept_beside_the_model_and_survive_a_restart(
     ],
 )
 def test_a_setting_or_value_it_does_not_know_is_422_and_nothing_changes(
-    chooser, db, body
+    client, db, body
 ):
-    assert chooser.put("/v0/settings", json=body).status_code == 422
-    assert chooser.get("/v0/settings").json() == DEFAULTS
+    assert client.put("/v0/settings", json=body).status_code == 422
+    assert client.get("/v0/settings").json() == DEFAULTS
     assert not (db.parent / api.SETTINGS_FILE).exists()
 
 
-def test_a_settings_file_with_only_the_model_still_loads(db, start, monkeypatch):
-    monkeypatch.setattr(gateway, "_primary_model", SPARK)
-    (db.parent / api.SETTINGS_FILE).write_text(json.dumps({"model": QWEN}))
+@pytest.mark.parametrize("written", ["{not json", "[]", "{}", '{"model": "old:9b"}'])
+def test_a_settings_file_that_says_nothing_known_means_the_defaults(db, start, written):
+    # an earlier version kept the chosen model in it
+    (db.parent / api.SETTINGS_FILE).write_text(written)
     with serving(db) as client:
-        assert gateway.primary_model() == QWEN
         assert client.get("/v0/settings").json() == DEFAULTS
 
 
@@ -3943,12 +3549,7 @@ def test_the_voice_is_kept_beside_the_other_settings_and_survives_a_restart(
     assert changed.status_code == 200
     assert changed.json() == {**DEFAULTS, **chosen}
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {
-        "model": gateway.primary_model(),
-        **DEFAULTS,
-        **chosen,
-        **SWITCHED_OFF,
-    }
+    assert saved == {**DEFAULTS, **chosen, **SWITCHED_OFF}
     # back to the voice's own pace
     paced = voice_off.put("/v0/settings", json={"voice_pace": None})
     assert paced.json() == {**DEFAULTS, **chosen, "voice_pace": None}
@@ -3989,9 +3590,9 @@ def test_a_voice_the_engine_does_not_offer_is_422_and_nothing_changes(
 @pytest.mark.parametrize(
     "body", [{"voice": "nina"}, {"voice_style": "warm"}, {"voice_pace": None}]
 )
-def test_without_speech_any_voice_setting_is_422(chooser, db, body):
-    assert chooser.put("/v0/settings", json=body).status_code == 422
-    assert chooser.get("/v0/settings").json() == DEFAULTS
+def test_without_speech_any_voice_setting_is_422(client, db, body):
+    assert client.put("/v0/settings", json=body).status_code == 422
+    assert client.get("/v0/settings").json() == DEFAULTS
     assert not (db.parent / api.SETTINGS_FILE).exists()
 
 
@@ -4510,9 +4111,7 @@ def test_the_switch_survives_a_restart(db, start, model_server, names, ran, engi
 def test_a_saved_switch_that_is_not_true_or_false_is_off(
     db, start, model_server, names, ran, engines, caplog, value
 ):
-    (db.parent / api.SETTINGS_FILE).write_text(
-        json.dumps({"model": gateway.default_model(), "voice_on": value})
-    )
+    (db.parent / api.SETTINGS_FILE).write_text(json.dumps({"voice_on": value}))
     with caplog.at_level("WARNING", logger="assistant.api.app"):
         with serving(db, machine=VOICED) as client:
             assert features_of(client)["voice"]["on"] is False
@@ -5219,15 +4818,6 @@ def test_mail_says_it_is_not_connected_and_its_drafts_are_still_read(
 
 # ---------- pictures ----------
 
-SEES = "qwen3.5:9b-q4_K_M"  # sees pictures, uses tools
-HEARS = "gemma4:e4b"  # sees and hears, uses tools
-# The model server's capabilities for each model, as `/api/show` gives them.
-SIGHT = {
-    SPARK: ["tools", "thinking", "completion"],
-    SEES: ["completion", "vision", "tools", "thinking"],
-    HEARS: ["completion", "vision", "audio", "tools", "thinking"],
-    "nomic-embed-text:latest": ["embedding"],
-}
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 24
 WEBP = b"RIFF\x1c\x00\x00\x00WEBPVP8 " + b"\x00" * 16
@@ -5235,33 +4825,10 @@ SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
 
 
 @pytest.fixture
-def sight(model_server, names, monkeypatch):
-    """The model server with `SIGHT` (the returned dict: a test may change it), the
-    naming calls answered apart (`names`)."""
-    monkeypatch.setattr(gateway, "_primary_model", SPARK)
-    capabilities = {name: list(found) for name, found in SIGHT.items()}
-
-    def route(request):
-        path = request.url.path
-        if path == "/api/tags":
-            listed = [{"name": name, "size": 1} for name in capabilities]
-            return httpx.Response(200, json={"models": listed})
-        if path == "/api/show":
-            model = json.loads(request.content)["model"]
-            return httpx.Response(200, json={"capabilities": capabilities[model]})
-        if request.headers.get("x-assistant-purpose") == titles.PURPOSE:
-            return names.handle(request)
-        return model_server.handle(request)
-
-    gateway.use_transport(httpx.MockTransport(route))
-    return capabilities
-
-
-@pytest.fixture
-def seeing(db, start, sight, ran):
-    """The app, on `sight`'s model server; Spark answers."""
-    with serving(db) as client:
-        yield client
+def seeing(client, monkeypatch):
+    """The app, with a model that sees pictures."""
+    monkeypatch.setattr(server, "TAKES", ("image",))
+    return client
 
 
 def upload(client, thread_id, data, media_type="image/png"):
@@ -5399,7 +4966,6 @@ def test_a_file_is_read_back_only_from_its_own_chat(client, db):
 def test_a_model_that_sees_is_sent_the_pictures_on_this_turn_and_the_next(
     seeing, db, model_server
 ):
-    gateway.set_primary_model(SEES)
     thread_id = new_thread(seeing)
     first = uploaded(seeing, thread_id, PNG)
     second = uploaded(seeing, thread_id, JPEG, "image/jpeg")
@@ -5426,7 +4992,6 @@ def test_a_model_that_sees_is_sent_the_pictures_on_this_turn_and_the_next(
 
 
 def test_a_voice_hint_keeps_the_picture_and_drops_out_of_history(seeing, model_server):
-    gateway.set_primary_model(SEES)
     thread = new_thread(seeing)
     picture = uploaded(seeing, thread)
     model_server.script(reply("A dog."), reply("The ears."))
@@ -5451,17 +5016,14 @@ def test_a_voice_hint_keeps_the_picture_and_drops_out_of_history(seeing, model_s
 
 
 def test_a_model_that_can_not_see_says_so_without_a_model_call(
-    seeing, db, model_server
+    client, db, model_server
 ):
-    thread_id = new_thread(seeing)
-    picture = uploaded(seeing, thread_id)
+    thread_id = new_thread(client)
+    picture = uploaded(client, thread_id)
 
-    sent = send_pictures(seeing, thread_id, "", [picture])
+    sent = send_pictures(client, thread_id, "", [picture])
 
-    sentence = (
-        "Spark can't see pictures. In Settings, under Model, pick one that can: "
-        "Qwen 3.5, Gemma 4."
-    )
+    sentence = "I can't see pictures yet."
     assert [m["event"] for m in sent] == ["turn", "delta", "done"]
     assert sent[1]["data"] == {"text": sentence, "ending": True}
     assert sent[2]["data"] == {"stopped": "unsupported"}
@@ -5469,23 +5031,25 @@ def test_a_model_that_can_not_see_says_so_without_a_model_call(
     attached = [{"id": picture, "kind": "image", "media_type": "image/png"}]
     [said] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "user"]
     assert said.payload == {"text": "", "surface": "web", "attachments": attached}
-    [turn] = read_thread(seeing, thread_id)["turns"]
+    [turn] = read_thread(client, thread_id)["turns"]
     assert turn["stopped"] == "unsupported" and turn["ending"] == sentence
     assert (turn["user"], turn["user_attachments"]) == ("", attached)
     assert turn["parts"] == [] and turn["reply_attachments"] == []
-    assert listed(seeing, thread_id)["title"] == "[picture]"
+    assert listed(client, thread_id)["title"] == "[picture]"
     assert engine.history(thread_id, db_path=db) == [
         {"role": "user", "content": "[picture]"},
         {"role": "assistant", "content": sentence},
     ]
 
 
-def test_the_sentence_reads_back_after_the_run_is_gone(db, start, sight, ran):
+def test_the_sentence_reads_back_after_the_run_is_gone(
+    db, start, model_server, names, ran
+):
     with serving(db) as first:
         thread_id = new_thread(first)
         sent = send_pictures(first, thread_id, "look", [uploaded(first, thread_id)])
     sentence = sent[1]["data"]["text"]
-    assert sentence.startswith("Spark can't see pictures.")
+    assert sentence == engine.CANT_SEE
 
     with serving(db) as restarted:  # a new app: no run of that turn is held
         [turn] = read_thread(restarted, thread_id)["turns"]
@@ -5494,58 +5058,21 @@ def test_the_sentence_reads_back_after_the_run_is_gone(db, start, sight, ran):
     assert turn["parts"] == []
 
 
-def test_when_no_model_sees_the_sentence_says_so(seeing, db, model_server, sight):
-    for name in (SEES, HEARS):
-        sight[name].remove("vision")
-    thread_id = new_thread(seeing)
-
-    sent = send_pictures(seeing, thread_id, "look", [uploaded(seeing, thread_id)])
-
-    assert sent[1]["data"]["text"] == (
-        "Spark can't see pictures. No model on this Mac can see pictures."
-    )
-    assert sent[-1]["data"] == {"stopped": "unsupported"}
-    assert model_server.chats == []
-
-
-def test_every_model_that_sees_is_named_tools_or_not(seeing, db, sight):
-    sight[SEES].remove("tools")
-    thread_id = new_thread(seeing)
-
-    sent = send_pictures(seeing, thread_id, "look", [uploaded(seeing, thread_id)])
-
-    assert sent[1]["data"]["text"] == (
-        "Spark can't see pictures. In Settings, under Model, pick one that can: "
-        "Qwen 3.5, Gemma 4."
-    )
-
-
-def test_a_picture_sent_to_a_model_that_can_not_see_is_seen_after_a_switch(
-    seeing, db, model_server, start
+def test_a_picture_sent_before_the_model_could_see_is_seen_once_it_can(
+    client, model_server, monkeypatch
 ):
-    thread_id = new_thread(seeing)
-    picture = uploaded(seeing, thread_id)
-    send_pictures(seeing, thread_id, "what is this?", [picture])
+    thread_id = new_thread(client)
+    picture = uploaded(client, thread_id)
+    send_pictures(client, thread_id, "what is this?", [picture])
+    whole_turn(client, thread_id, "describe it", "c2")
+    monkeypatch.setattr(server, "TAKES", ("image",))
+    whole_turn(client, thread_id, "and now?", "c3")
 
-    assert choose(seeing, SEES).status_code == 200
-    until(lambda: status_of(seeing) == "ready", "the switch's warm-up")
-    model_server.script(reply("A cat."))
-    whole_turn(seeing, thread_id, "and now?", "c2")
-
-    [seen] = model_server.chats
-    assert seen.json["model"] == SEES
-    assert message_saying(seen, "what is this?")["images"] == [encoded(PNG)]
-
-    assert choose(seeing, SPARK).status_code == 200
-    until(lambda: status_of(seeing) == "ready", "the switch back")
-    model_server.script(reply("I can't see it."))
-    whole_turn(seeing, thread_id, "describe it", "c3")
-
-    blind = model_server.chats[-1]
-    assert blind.json["model"] == SPARK
+    blind, seen = model_server.chats
     assert not any("images" in m for m in blind.json["messages"])
     told = f"what is this?\n{builder.CANNOT_SEE}"
     assert message_saying(blind, told)["role"] == "user"
+    assert message_saying(seen, "what is this?")["images"] == [encoded(PNG)]
 
 
 @pytest.mark.parametrize("bad", ["five", "unknown", "another_chats", "twice"])
@@ -5612,7 +5139,7 @@ def test_four_pictures_with_no_text_make_a_message(seeing, db):
     thread_id = new_thread(seeing)
     ids = [uploaded(seeing, thread_id) for _ in range(api.MAX_ATTACHMENTS)]
     sent = send_pictures(seeing, thread_id, "  ", ids)
-    assert sent[-1]["data"] == {"stopped": "unsupported"}
+    assert sent[-1]["data"] == {"stopped": None}
     [said] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "user"]
     assert [a["id"] for a in said.payload["attachments"]] == ids
 
@@ -5662,7 +5189,9 @@ def test_a_chat_deleted_after_its_save_loses_its_files(saving_client, db):
     distill.release()
 
     until(lambda: listed(client, thread_id) is None, "the delete")
-    assert not (db.parent / "attachments" / thread_id).exists()
+    # its files go right after its row
+    folder = db.parent / "attachments" / thread_id
+    until(lambda: not folder.exists(), "the files' delete")
 
 
 def paused_chat(client, db):

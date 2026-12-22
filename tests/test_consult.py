@@ -1,7 +1,7 @@
 """Step 4: the knowledge-layer router — L2 is the front door, L3 is depth behind it.
 
 Deterministic: the two sources (memory L2, files L3) are stubbed, so nothing touches
-Ollama, the retrieval backend or the memory DB. We assert the router's contract:
+a model, the retrieval backend or the memory DB. We assert the router's contract:
   - a self-contained card answers from its essence alone — no L3 search runs;
   - a pointer card is WALKED into a scoped L3 search of only the documents it names;
   - several pointer cards union their scopes into one scoped search;

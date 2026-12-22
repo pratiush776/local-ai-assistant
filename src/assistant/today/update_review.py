@@ -75,9 +75,7 @@ def valid_text(message: str) -> bool:
     )
 
 
-def eligible(
-    finding: Finding, message: str, *, model: str | None, completion_only: bool = False
-) -> bool:
+def eligible(finding: Finding, message: str, *, completion_only: bool = False) -> bool:
     if not (
         finding.kind == "investigation"
         and finding.record
@@ -105,7 +103,6 @@ def eligible(
         ):
             return (
                 investigation_feedback._pick(
-                    model,
                     "review_choice",
                     _CHOICE,
                     {"question": question, "message": message},
@@ -114,7 +111,6 @@ def eligible(
                 == "yes"
             )
         outcome = investigation_feedback._pick(
-            model,
             "review_task_update",
             _COMPLETION if completion_only else _INSTRUCTION,
             {"requested_work": finding.sources[0].text, "report": message}
@@ -130,7 +126,6 @@ def eligible(
         if outcome != "yes":
             return False
         owner = investigation_feedback._pick(
-            model,
             "review_result_owner",
             _OWNER,
             {"question": finding.sources[0].text, "new_message": message},

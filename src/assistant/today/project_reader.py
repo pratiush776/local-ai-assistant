@@ -309,14 +309,14 @@ def _proposal(candidate: dict, source: dict, notes: list[dict]) -> dict:
     }
 
 
-def propose(snapshot: dict, *, model: str | None = None) -> list[dict] | None:
+def propose(snapshot: dict) -> list[dict] | None:
     """Outside the transaction. None means interrupted, [] means no open work."""
     messages = [
         m
         for m in snapshot["messages"]
         if m.get("approved") is True and m["author"] == "owner"
     ][-conversation_intents.RECENT_MESSAGES :]
-    discovered = conversation_intents.discover(messages, model=model, recent=True)
+    discovered = conversation_intents.discover(messages, recent=True)
     if discovered is None:
         return None
     sources = {m["id"]: m for m in messages}

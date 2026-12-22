@@ -6,7 +6,7 @@ from assistant.knowledge import rag
 
 def _stub(monkeypatch, hits, scores, *, rerank=True):
     """Make rag_search deterministic: canned hits + a reranker returning canned scores,
-    so we test the sort/threshold logic without Postgres, Ollama, or the real model.
+    so we test the sort/threshold logic without Postgres or a real model.
     `hits` are (cid, text); hybrid_retrieve now also carries an rrf score, stubbed here."""
     monkeypatch.setattr(rag, "RERANK_ENABLED", rerank)
     monkeypatch.setattr(
@@ -64,19 +64,8 @@ def test_embed_sends_the_prefixed_texts_through_the_gateway(model_server):
 
     assert vectors.shape == (2, 3)  # one vector per text, as an array
     sent = model_server.requests[-1]
-    assert sent.path == "/api/embed"
-    assert sent.json == {
-        "model": rag.EMBED_MODEL,
-        "input": ["search_query: copay", "search_query: deductible"],
-    }
+    assert sent.body == {"input": ["search_query: copay", "search_query: deductible"]}
     assert (sent.purpose, sent.lane) == ("embed", "foreground")
-
-
-def test_embed_follows_the_embedding_model_setting(model_server, monkeypatch):
-    monkeypatch.setattr(rag, "EMBED_MODEL", "another-embedder")  # the Settings field
-    rag.embed(["a passage"], "search_document", lane="background")
-    sent = model_server.requests[-1]
-    assert sent.json["model"] == "another-embedder" and sent.lane == "background"
 
 
 def test_an_unreachable_embedder_is_still_an_httpx_error():
@@ -100,7 +89,6 @@ def test_background_writers_label_their_embeddings_background(model_server, tmp_
         "The user owns a Civic",
         observed_at=when,
         source_trace_id="t",
-        model="m",
         lane="background",
         path=db,
     )
@@ -110,7 +98,7 @@ def test_background_writers_label_their_embeddings_background(model_server, tmp_
     )
     store.rank_memories("what do I drink?", path=db)  # a lookup someone waits on
 
-    lanes = [r.lane for r in model_server.requests if r.path == "/api/embed"]
+    lanes = [r.lane for r in model_server.requests if r.purpose == "embed"]
     assert lanes == [
         "background",
         "background",

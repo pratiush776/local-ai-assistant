@@ -84,8 +84,8 @@ def _question(lead):
     return f"Which helps more with {lead['metric']} after {lead['condition']}, {a.lower()} or {b.lower()}?"
 
 
-def _check(message, notes, model):
-    proposals = inquiry.discover([message], notes, model=model)
+def _check(message, notes):
+    proposals = inquiry.discover([message], notes)
     if not proposals:
         return proposals
     lead = proposals[0]
@@ -94,7 +94,6 @@ def _check(message, notes, model):
         lead["options"],
         lead["metric"],
         [{"id": n["id"], "text": n["text"]} for n in notes],
-        model=model,
     )
     if matches is None:
         return None
@@ -110,7 +109,7 @@ def _cached(db, key, message, notes):
     ).fetchone()
 
 
-def prepare(path: Path, at: datetime, *, model: str | None = None) -> None:
+def prepare(path: Path, at: datetime) -> None:
     with closing(sqlite3.connect(path)) as db:
         with db:
             db.execute("BEGIN")
@@ -125,7 +124,7 @@ def prepare(path: Path, at: datetime, *, model: str | None = None) -> None:
             if _snapshot(db, at) != (messages, notes):
                 return
             message = messages[key]
-            result = _check(message, notes, model)
+            result = _check(message, notes)
             if result is None:
                 continue
             with db:

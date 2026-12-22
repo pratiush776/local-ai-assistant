@@ -223,7 +223,7 @@ def test_automatic_extraction_uses_one_report_attempt_but_save_keeps_retries(
     monkeypatch.setattr(distiller, "structured_output", invalid)
 
     def run(thread, messages):
-        distiller.distill_thread(thread, messages, model="scripted", path=db)
+        distiller.distill_thread(thread, messages, path=db)
 
     harvest.harvest_pending(NOW, distill=run, db_path=db)
     with pytest.raises(distiller.DistillationError):
@@ -292,7 +292,7 @@ def test_a_harvest_that_gave_the_model_to_a_person_waits_for_the_next_sweep(db, 
 
 def test_a_sweep_starts_no_thread_while_a_person_s_call_has_the_model(db, monkeypatch):
     tid = _retired_thread(db)
-    monkeypatch.setattr(gateway, "wanted", lambda model=None: True)
+    monkeypatch.setattr(gateway, "wanted", lambda: True)
     seen: list[str] = []
 
     harvested = harvest.harvest_pending(

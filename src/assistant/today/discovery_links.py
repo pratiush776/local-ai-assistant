@@ -215,12 +215,12 @@ def resolved(db, at, *, retain=False):
     return pool, links, missing
 
 
-def prepare(db, at, model):
+def prepare(db, at):
     """Recheck the whole candidate pool before publishing a batch atomically."""
     from . import connections, investigation
 
     chat = conversation_plan.installed(db)
-    if chat and not conversation_plan.prepare(db, at, model):
+    if chat and not conversation_plan.prepare(db, at):
         return False
     match = connections.progress if chat else connections.discover
     with db:
@@ -240,7 +240,7 @@ def prepare(db, at, model):
     for key, project in pool.projects.items():
         question = {k: project[k] for k in ("id", "title", "text")}
         result = (
-            match(question, goals, notes, model=model)
+            match(question, goals, notes)
             if goals
             else {"goal": None, "status": None, "state": "unrelated"}
         )

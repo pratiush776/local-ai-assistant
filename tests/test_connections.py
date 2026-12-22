@@ -58,18 +58,18 @@ def test_labels_follow_text_and_only_permitted_candidates_reach_the_model(ask, s
     if swap:
         goals.reverse()
         notes.reverse()
-    result = connections.discover(PROJECT, goals, notes, model="local-test-double")
+    result = connections.discover(PROJECT, goals, notes)
     assert result == {"goal": GOAL["id"], "status": REPORT["id"], "state": "pending"}
     calls = [c.args for c in ask.call_args_list]
-    assert [c[1] for c in calls] == [
+    assert [c[0] for c in calls] == [
         "connect_intention",
         "confirm_intention",
         "match_progress",
         "verify_progress",
     ]
-    assert all(c[0] == "local-test-double" and "hidden" not in str(c[3]) for c in calls)
-    assert calls[0][3]["intentions"] == {"A": other["text"], "B": GOAL["text"]}
-    assert calls[2][3]["entries"] == {"A": REPORT["text"]}
+    assert all("hidden" not in str(c[2]) for c in calls)
+    assert calls[0][2]["intentions"] == {"A": other["text"], "B": GOAL["text"]}
+    assert calls[2][2]["entries"] == {"A": REPORT["text"]}
 
 
 def test_only_a_verified_result_gets_a_citation(ask):
@@ -87,7 +87,7 @@ def test_only_a_verified_result_gets_a_citation(ask):
         "status": REPORT["id"],
         "state": "done",
     }
-    assert ask.call_args.args[3] == {
+    assert ask.call_args.args[2] == {
         "question": PROJECT["text"],
         "entry": report["text"],
     }
@@ -143,7 +143,7 @@ def test_only_verified_reports_can_dispute_an_answer(ask):
         "status": "w",
         "state": "done",
     }
-    assert [c.args[3]["entry"] for c in ask.call_args_list[-2:]] == [
+    assert [c.args[2]["entry"] for c in ask.call_args_list[-2:]] == [
         finished["text"],
         unrelated["text"],
     ]
@@ -164,7 +164,7 @@ def test_a_missed_explicit_remainder_gets_a_second_look_without_assuming(
         {"supported": supported},
     ]
     result = connections.discover(PROJECT, [GOAL], [report])
-    assert ask.call_args.args[3]["entry"] == report["text"]
+    assert ask.call_args.args[2]["entry"] == report["text"]
     if supported == "yes":
         assert result == {
             "goal": GOAL["id"],

@@ -9,11 +9,14 @@ model, started when the model is first needed.
 * What the server prints is read here and kept in memory only: its last lines go to the
   log when it fails. It prints nothing of a conversation.
 
-The engine's files are in `ENGINE` (`macos/model_engine.py` puts them there) and the
-models' in `MODELS`."""
+The engine and the small embedding model are in `ENGINE`'s folder, where
+`macos/model_engine.py` puts them. The model that answers, 29 GB, is in `MODELS`."""
 
 import contextlib
 import logging
+import os
+import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -21,8 +24,9 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal
 
 import httpx
@@ -33,7 +37,11 @@ log = logging.getLogger(__name__)
 
 # Next to `src` in a checkout and in the Mac app alike.
 ENGINE = Path(__file__).resolve().parents[3] / "engine" / "llama-server"
-MODELS = Path.home() / "Library/Application Support/Splash/Models"
+# In the user's own home folder, also for a sample profile that has `HOME` elsewhere: the
+# model is on this Mac once.
+MODELS = (
+    Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/Application Support/Splash/Models"
+)
 
 # From the start to the first answer: 13 s on the M3 Pro, longer while the Mac is short
 # of memory.
@@ -109,6 +117,23 @@ class Server:
         run.wait(timeout, given_up)
         return run.socket
 
+    def model_files(self) -> list[Path]:
+        """The files its model is in: a big one comes in parts, and `model` names the
+        first, `...-00001-of-00002.gguf`."""
+        split = re.fullmatch(r"(.+)-00001-of-(\d{5})\.gguf", self.model.name)
+        if split is None:
+            return [self.model]
+        name, count = split.groups()
+        return [
+            self.model.with_name(f"{name}-{part:05d}-of-{count}.gguf")
+            for part in range(1, int(count) + 1)
+        ]
+
+    def missing(self) -> str | None:
+        """The name of a file it needs that is not on this Mac, or None."""
+        files = (self.engine, *self.model_files())
+        return next((file.name for file in files if not file.is_file()), None)
+
     def running(self) -> bool:
         """Whether the server's process runs, answering or still starting."""
         with self._changing:
@@ -123,9 +148,8 @@ class Server:
             run.end()
 
     def _start(self) -> "_Run":
-        for file in (self.engine, self.model):
-            if not file.is_file():
-                raise NotRunning("missing", f"{file.name} is not on this Mac")
+        if name := self.missing():
+            raise NotRunning("missing", f"{name} is not on this Mac")
         command = (str(self.engine), "-m", str(self.model), *self.flags, *_ALWAYS)
         return _Run(command, self.lock)
 
@@ -214,17 +238,31 @@ class _Run:
             log.error("the model server did not end within 10 s")
 
 
-# ============================== the built-in model ==============================
+# ============================== the built-in models ==============================
+
+# The one model that answers, by the name records and traces carry and the name a person
+# reads.
+MODEL = "qwen4-35b-a3b"
+LABEL = "Qwen 4"
+
+# Its maker's settings for answering without a long thought first.
+SAMPLING: Mapping[str, float] = MappingProxyType(
+    {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}
+)
+
+# The kinds of attachment it takes besides text. The model has a part that sees
+# pictures, in a file of its own that is not used yet.
+TAKES: tuple[str, ...] = ()
 
 # Two places, so that a small job of Splash's own (a title, a summary) does not push the
 # conversation out of the server's memory; the second costs 0.6 GB.
 WINDOW = 16384  # tokens, each place's own
 PLACES = 2
 
-# Qwen4-35B-A3B: its experts stay on the disk and in ordinary memory, and the graphics
-# chip keeps the 3,500 MiB of them used most. Long texts are read 2,048 tokens at a
-# time. `-ctxcp`, `-cms` and `--cache-ram` bound what the server remembers besides the
-# two conversations; without them its memory grows with every call.
+# Its experts stay on the disk and in ordinary memory, and the graphics chip keeps the
+# 3,500 MiB of them used most. Long texts are read 2,048 tokens at a time. `-ctxcp`,
+# `-cms` and `--cache-ram` bound what the server remembers besides the two
+# conversations; without them its memory grows with every call.
 chat = Server(
     MODELS / "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
     (
@@ -234,4 +272,17 @@ chat = Server(
         *("-ctxcp", "8", "-cms", "512", "--cache-ram", "0"),
     ),
     lock=MODELS / ".in-use",
+)
+
+# The small model that turns a text into 768 numbers, so that saved things are found by
+# what they mean. It is packed with the engine, starts in 0.2 s, and runs on the
+# processor: the chip is the voice's and the big model's.
+EMBEDDING_TOKENS = 2048  # the longest text it reads
+embeddings = Server(
+    ENGINE.with_name("nomic-embed-text-v1.5.f16.gguf"),
+    (
+        *("--embedding", "--pooling", "mean", "-ngl", "0", "-np", "1"),
+        *("-c", str(EMBEDDING_TOKENS), "-b", str(EMBEDDING_TOKENS)),
+        *("-ub", str(EMBEDDING_TOKENS)),
+    ),
 )

@@ -23,13 +23,12 @@ def assess(monkeypatch):
     def run(*replies, goal=GOAL, notes=NOTES, topics=TOPICS):
         calls = []
 
-        def ask(model, task, prompt, data, fields):
-            assert model == "configured-model"
+        def ask(task, prompt, data, fields):
             calls.append((task, data, fields))
             return replies[len(calls) - 1]
 
         monkeypatch.setattr(routing.investigate, "_ask", ask)
-        result = routing.decide(goal, notes, topics, model="configured-model")
+        result = routing.decide(goal, notes, topics)
         assert len(calls) == len(replies)
         return result, calls
 

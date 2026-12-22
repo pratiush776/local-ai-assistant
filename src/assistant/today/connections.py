@@ -141,7 +141,7 @@ def _supports_completion(question, anchors, report):
     return False
 
 
-def _status(model, question, intent, reports, anchors):
+def _status(question, intent, reports, anchors):
     """Classify bounded batches. A conflicting result must still count across batches."""
     answers = []
     for start in range(0, len(reports), 6):
@@ -149,7 +149,6 @@ def _status(model, question, intent, reports, anchors):
         rows = {ascii_uppercase[i]: n for i, n in enumerate(selected)}
         choices = ["other", "pending", "done"]
         labels = investigate._ask(
-            model,
             "match_progress",
             _PROGRESS,
             {
@@ -191,7 +190,6 @@ def _status(model, question, intent, reports, anchors):
         if state == "pending":
             prompt = _PARTIAL if remainder else decision._OUTSTANDING
         check = decision._choose(
-            model,
             "verify_progress",
             prompt,
             {"question": question, "entry": note["text"]},
@@ -205,9 +203,7 @@ def _status(model, question, intent, reports, anchors):
     return next(iter(verified.items())) if len(verified) == 1 else ("unclear", None)
 
 
-def discover(
-    project: dict, goals: list[dict], notes: list[dict], *, model: str | None = None
-) -> dict | None:
+def discover(project: dict, goals: list[dict], notes: list[dict]) -> dict | None:
     """Return one checked relationship, or None when the check needs a retry."""
     if (
         not isinstance(project, dict)
@@ -234,7 +230,6 @@ def discover(
     options = {ascii_uppercase[i]: goal for i, goal in enumerate(related)}
     texts = {ref: g["text"] for ref, g in options.items()}
     choice = decision._choose(
-        model,
         "connect_intention",
         _INTENT,
         {"project": title, "question": question, "intentions": texts},
@@ -251,7 +246,6 @@ def discover(
     anchors = investigate._terms(title) & investigate._terms(question)
     if not _direct_intent(question, goal["text"], anchors):
         check = decision._choose(
-            model,
             "confirm_intention",
             _CONFIRM,
             {"intention": goal["text"], "question": question},
@@ -265,10 +259,10 @@ def discover(
     alternatives = [
         investigate._terms(text) for label, text in texts.items() if label != choice
     ]
-    return _progress(subject, question, goal, entries, alternatives, anchors, model)
+    return _progress(subject, question, goal, entries, alternatives, anchors)
 
 
-def progress(project, goals, notes, *, model=None):
+def progress(project, goals, notes):
     """A generated question and intention come from the same action.
     Only the independent reports still need matching and verification."""
     intentions, entries = _options(goals), _options(notes)
@@ -285,14 +279,14 @@ def progress(project, goals, notes, *, model=None):
     subject = investigate._terms(title + " " + question)
     anchors = investigate._terms(title) & investigate._terms(question)
     alternatives = [investigate._terms(g["text"]) for g in intentions if g != goal]
-    return _progress(subject, question, goal, entries, alternatives, anchors, model)
+    return _progress(subject, question, goal, entries, alternatives, anchors)
 
 
-def _progress(subject, question, goal, entries, alternatives, anchors, model):
+def _progress(subject, question, goal, entries, alternatives, anchors):
     reports = list(
         _reports(subject | investigate._terms(goal["text"]), entries, alternatives)
     )
-    status = _status(model, question, goal["text"], reports, anchors)
+    status = _status(question, goal["text"], reports, anchors)
     if status is None:
         return None
     state, ref = status

@@ -167,9 +167,7 @@ def _supported(text, result, notes, methods, metrics):
     return options, metric
 
 
-def discover(
-    messages: list[dict], notes: list[dict], *, model: str | None = None
-) -> list[dict] | None:
+def discover(messages: list[dict], notes: list[dict]) -> list[dict] | None:
     """Return grounded leads, [] when unsupported, or None for a failed check."""
     scored = [
         n["text"]
@@ -204,7 +202,6 @@ def discover(
         }
         fields["outcome"] = {"type": "string", "enum": metrics}
         result = investigate._ask(
-            model,
             "find_comparison",
             _TASK,
             {"goal": compare_notes._TARGET.sub("", text), "notes": evidence},

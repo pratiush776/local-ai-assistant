@@ -7,6 +7,7 @@ import pytest
 import test_today_api as planner
 
 from assistant.conversations import record, store
+from assistant.models import gateway
 from assistant.today import chat_context, daily, decision_notes, together
 
 profile = planner.profile
@@ -31,7 +32,7 @@ def change(path, note, action, **extra):
     )
 
 
-def test_dated_idea_survives_relaunch_no_inference_or_prep_grant(profile):
+def test_dated_idea_survives_relaunch_no_inference_or_prep_grant(profile, monkeypatch):
     path, now = profile
     web = planner.client(profile)
     original = planner.overview(web)
@@ -78,7 +79,8 @@ def test_dated_idea_survives_relaunch_no_inference_or_prep_grant(profile):
     assert not planner.overview(web)["findings"]
     assert not chat_context.selected(path, ref, live=True)
     assert together.review(path, thread) == []
-    worker = daily.Worker(path, lambda *_: pytest.fail("No model should run"))
+    monkeypatch.setattr(gateway, "chat", lambda *_, **_k: pytest.fail("a model ran"))
+    worker = daily.Worker(path)
     worker.lock.acquire()
     worker._work(False)
     with daily.connect(path) as db:

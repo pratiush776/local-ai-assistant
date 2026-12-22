@@ -20,7 +20,7 @@ def _observed(flag=True):
 
 
 def _check(*notes):
-    return select(QUESTION, OPTIONS, METRIC, list(notes), model="selector")
+    return select(QUESTION, OPTIONS, METRIC, list(notes))
 
 
 def test_preserves_different_delays_and_opposing_results(model_server):
@@ -51,11 +51,7 @@ def test_preserves_different_delays_and_opposing_results(model_server):
         },
     ]
     for call, note in zip(model_server.chats, notes, strict=True):
-        assert (call.lane, call.purpose, call.json["model"]) == (
-            "background",
-            "observation_match",
-            "selector",
-        )
+        assert (call.lane, call.purpose) == ("background", "observation_match")
         messages = call.json["messages"]
         assert METRIC not in messages[0]["content"]
         assert json.loads(messages[1]["content"])["note"] == note["text"]

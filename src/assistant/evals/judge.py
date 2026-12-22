@@ -7,9 +7,8 @@ labels (method 5.4). Local model first; escalate to Haiku only if TPR or TNR < 0
 from ..models import gateway
 from ..models.claude import client as claude_client
 
-# The judge is the model chosen in Settings, as for every other call (the PM, 8 December:
-# one chosen model for everything, no separate setups). Haiku only when asked for by
-# name: a paid call.
+# The judge is the built-in model, as for every other call (the PM, 8 December: one model
+# for everything, no separate setups). Haiku only when asked for by name: a paid call.
 HAIKU_JUDGE = "claude-haiku-5-5"
 
 
@@ -29,7 +28,6 @@ def _complete(system: str, user: str, model: str | None = None) -> str:
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        model=model,
         purpose="eval",
         think=False,
         options={"temperature": 0},

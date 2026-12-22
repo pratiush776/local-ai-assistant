@@ -47,7 +47,7 @@ def tools(monkeypatch, trial):
             data={"evidence": [SimpleNamespace(id=url, text={A: LEFT, B: RIGHT}[url])]},
         )
 
-    def ask(model, task, instruction, data, fields):
+    def ask(task, instruction, data, fields):
         return replies[task]
 
     replies = {

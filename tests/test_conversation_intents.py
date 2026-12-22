@@ -50,7 +50,7 @@ def test_turn_labels_only_and_verbatim_source(ask):
         {"outstanding": "yes"},
         picks("C", "sweep the porch"),
     ]
-    assert reader.discover(messages, model="test-model") == [
+    assert reader.discover(messages) == [
         {
             "message_id": "private_ref_1",
             "quote": first,
@@ -58,24 +58,23 @@ def test_turn_labels_only_and_verbatim_source(ask):
         },
         {"message_id": "private_ref_2", "quote": second, "action": "sweep the porch"},
     ]
-    assert [c.args[1] for c in ask.call_args_list] == [
+    assert [c.args[0] for c in ask.call_args_list] == [
         "find_owner_intentions",
         "check_owner_intention",
         "find_owner_intentions",
     ]
-    assert all(c.args[0] == "test-model" for c in ask.call_args_list)
     assert all(
         "private_" not in str(c) and "side_chat" not in str(c)
         for c in ask.call_args_list
     )
-    data, fields = ask.call_args_list[0].args[3:]
+    data, fields = ask.call_args_list[0].args[2:]
     assert set(data["turns"]) == {"A", "B"}
     assert fields["first_turn"]["enum"] == ["none", "B"]
-    data = ask.call_args_list[1].args[3]
+    data = ask.call_args_list[1].args[2]
     assert data["later"] == {}
     assert data["statement"] == messages[2]["text"]
     assert second not in str(data)
-    assert set(ask.call_args_list[2].args[3]["turns"]) == {"C"}
+    assert set(ask.call_args_list[2].args[2]["turns"]) == {"C"}
 
 
 @pytest.mark.parametrize(
@@ -125,8 +124,8 @@ def test_verifier_sees_later_corrections_even_in_another_thread(ask, latest):
         turn(latest, "next", thread="corrections"),
     ]
     assert reader.discover(messages) == []
-    assert ask.call_args_list[1].args[3]["later"]["B"] == latest
-    assert ask.call_args_list[1].args[3]["owner_turn"] == "A"
+    assert ask.call_args_list[1].args[2]["later"]["B"] == latest
+    assert ask.call_args_list[1].args[2]["owner_turn"] == "A"
 
 
 def test_other_job_stays_active_after_revision(ask):
@@ -295,7 +294,7 @@ def test_grounded_change_applies_across_threads(ask, change):
         )
         == []
     )
-    assert all(call.args[1] == "find_owner_intentions" for call in ask.call_args_list)
+    assert all(call.args[0] == "find_owner_intentions" for call in ask.call_args_list)
 
 
 def test_partial_progress_preserves_the_remaining_amount(ask):
@@ -356,9 +355,9 @@ def test_condition_omitted_by_model_is_preserved_for_judgment(ask):
     ]
     assert reader.discover([message]) == []
     check = ask.call_args_list[1].args
-    assert check[1] == "check_owner_intention"
-    assert check[3]["statement"] == message["text"]
-    assert check[3]["action"] == "book a double room for Tariq"
+    assert check[0] == "check_owner_intention"
+    assert check[2]["statement"] == message["text"]
+    assert check[2]["action"] == "book a double room for Tariq"
 
 
 def test_change_in_same_message_reaches_verifier(ask):
@@ -366,7 +365,7 @@ def test_change_in_same_message_reaches_verifier(ask):
     assert (
         reader.discover([turn("I'll return the kettle. Actually scratch that.")]) == []
     )
-    assert ask.call_args_list[1].args[3]["later"] == {"A": "Actually scratch that."}
+    assert ask.call_args_list[1].args[2]["later"] == {"A": "Actually scratch that."}
 
 
 def test_time_reference_is_not_a_cancellation_of_another_job(ask):

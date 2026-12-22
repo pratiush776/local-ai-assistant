@@ -65,15 +65,12 @@ def _short(value: str, limit: int) -> bool:
     )
 
 
-def _ask(
-    model: str | None, name: str, instruction: str, data: dict, fields: dict
-) -> dict | None:
+def _ask(name: str, instruction: str, data: dict, fields: dict) -> dict | None:
     def validate(raw: dict) -> dict | None:
         return raw if isinstance(raw, dict) and raw.keys() == fields.keys() else None
 
     try:
         return local.structured_output(
-            model,
             [
                 {"role": "system", "content": instruction},
                 {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
@@ -85,8 +82,6 @@ def _ask(
                 "additionalProperties": False,
             },
             validate,
-            tool_name=name,
-            description=instruction,
             purpose=name,
             lane="background",
             num_predict=256,
@@ -98,9 +93,7 @@ def _ask(
         return None
 
 
-def compare(
-    guide: str, passages: list[str], *, model: str | None = None
-) -> list[str] | None:
+def compare(guide: str, passages: list[str]) -> list[str] | None:
     """Find up to two examples in short notes, one method per passage.
 
     [] means no example verified, None means the check could not be completed.
@@ -126,7 +119,6 @@ def compare(
         if 3 * len(topic & _terms(note)) < len(topic):
             continue
         result = _ask(
-            model,
             "compare_notes",
             _COMPARE,
             {"topic": question, "note": note},
@@ -160,9 +152,7 @@ def compare(
     return verified[:2]
 
 
-def discover(
-    interests: list[str], notices: list[dict], *, model: str | None = None
-) -> str | None:
+def discover(interests: list[str], notices: list[dict]) -> str | None:
     """Return a verified notice ID, '' for no match, None for an incomplete check."""
     if (
         not isinstance(interests, list)
@@ -188,7 +178,6 @@ def discover(
     if not by_id:
         return ""
     result = _ask(
-        model,
         "discover_opportunity",
         _DISCOVER,
         {"interests": interests, "notices": notices},

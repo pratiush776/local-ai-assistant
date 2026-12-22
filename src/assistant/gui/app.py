@@ -20,9 +20,8 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 import gradio as gr
-import httpx
 
-from .. import machine, surface
+from .. import surface
 from ..conversations import harvest as conv_harvest
 from ..conversations import retirement as conv_retirement
 from ..conversations import store as conversations
@@ -169,15 +168,6 @@ button.primary { background: #15130f !important; color: #faf8f4 !important; }
 """
 
 
-# ---------------- settings data ----------------
-def _ollama_models() -> list[str]:
-    """The models the model server has, for the Settings dropdowns ([] if it is down)."""
-    try:
-        return gateway.list_models(purpose="list_models")
-    except (httpx.HTTPError, ValueError, KeyError):
-        return []
-
-
 # ---------------- the navigable Memory rail ----------------
 def go_pick(source, nav, last_cite):
     if source:
@@ -207,24 +197,20 @@ def open_sources(turn_cites, cur_cite, nav, evt: gr.SelectData):
 
 
 # ---------------- settings ----------------
-def apply_settings(primary, escalate, embed, top_k, rrf_k, thr, sysp, thinking):
-    """Apply Settings; each takes effect on the next message. The gateway holds which
-    local model answers and the loop reads it at every call; the paid model and its
+def apply_settings(escalate, top_k, rrf_k, thr, sysp, thinking):
+    """Apply Settings; each takes effect on the next message. The paid model and its
     system prompt are the paid-model command's (`models/claude.py`); the retrieval
-    values are read by the look-up tools. The thinking setting and the primary model
-    change the start of every request the model reads, so when either changes the
-    model reads the current thread's next request again now, not during the next
-    message."""
-    before = (gateway.primary_model(), surface.thinking)
-    gateway.set_primary_model(primary)
+    values are read by the look-up tools. The thinking setting changes the start of
+    every request the model reads, so when it changes the model reads the current
+    thread's next request again now, not during the next message."""
+    before = surface.thinking
     surface.thinking = thinking.lower()
     claude.MODEL = escalate.strip()
     claude.SYSTEM_PROMPT = sysp
-    rag.EMBED_MODEL = embed.strip()
     rag.TOP_K = int(top_k)
     rag.RRF_K = int(rrf_k)
     rag.RERANK_THRESHOLD = float(thr)
-    if (gateway.primary_model(), surface.thinking) != before:
+    if surface.thinking != before:
         surface.read_ahead_soon(chat.current_thread(), db_path=chat.DB_PATH)
     return "✅ Applied — effective on the next message."
 
@@ -394,18 +380,10 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
                     drafts_out = gr.HTML("")
                     drafts_refresh = gr.Button("Refresh", size="sm", scale=0)
                 with gr.Tab("Settings", id="settings"):
-                    ollama = _ollama_models()
                     with gr.Accordion("Models", open=True):
-                        s_primary = gr.Dropdown(
-                            ollama,
-                            value=gateway.primary_model(),
-                            allow_custom_value=True,
-                            label="Primary local model",
-                        )
                         s_escalate = gr.Textbox(
                             claude.MODEL, label="Paid model (/claude only)"
                         )
-                        s_embed = gr.Textbox(rag.EMBED_MODEL, label="Embedding model")
                         s_effort = gr.Dropdown(
                             ["Off", "Low", "High"],
                             value=surface.thinking.capitalize(),
@@ -555,7 +533,7 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
     back_btn.click(go_back, [nav_state, cite_state], [nav_state, *render_out])
     apply_btn.click(
         apply_settings,
-        [s_primary, s_escalate, s_embed, s_topk, s_rrfk, s_thr, s_sys, s_effort],
+        [s_escalate, s_topk, s_rrfk, s_thr, s_sys, s_effort],
         apply_status,
     )
     # the thinking control shows the value in use, also after a page reload
@@ -569,13 +547,8 @@ def main() -> None:
     # day by exporting ASSISTANT_TODAY=YYYY-MM-DD before launch (e.g. to reproduce a dated
     # scenario); a stale data/assistant.db keeps its already-seeded dates, so delete it to
     # re-seed onto the current window.
-    # What this Mac's machine file says of each chat model. The model that answers stays
-    # the one the Settings panel was built showing (the gateway's at import).
-    gateway.use_chat(machine.load_or_exit().chat)
-    # Keep the local model in memory for as long as the app is up, start loading it now on
-    # a background thread (the UI comes up meanwhile), and unload it on a clean exit. Before
-    # this the GUI never warmed the model, and the server dropped it after five idle
-    # minutes — so the first message after start-up or after a pause paid the whole load.
+    # Start the model now, on a background thread: the UI comes up meanwhile, and the
+    # first message does not wait for it. It ends with this process.
     gateway.keep_loaded()
     # Say where the conversations live, start the door to the outside servers (mail),
     # and have the model read the current thread's next request while the window comes

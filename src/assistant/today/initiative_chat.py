@@ -292,7 +292,7 @@ def _schedule(day: morning.Morning, question: str) -> str | None:
     return f"You have {day.minutes_free} {unit} before {reason} at {_clock(stop)}."
 
 
-def answer(path: Path, thread_id: str, text: str, *, model: str | None = None) -> str:
+def answer(path: Path, thread_id: str, text: str) -> str:
     """Keep only topic identity and version. Each reply rechecks current evidence."""
     text = " ".join(text.split())
     if not text or len(text) > 500:
@@ -412,7 +412,7 @@ def answer(path: Path, thread_id: str, text: str, *, model: str | None = None) -
     if introduction and _plain_topic(item, question[introduction.end() :]):
         result = item.summary
     else:
-        reply = week_reply.answer(item, question, model=model)
+        reply = week_reply.answer(item, question)
         result = reply.answer
         clear_focus = reply.clear_focus
     latest = morning.access(path).morning

@@ -18,8 +18,8 @@ tool menu on every call: there is no router in front whose mistake could keep a 
 question away from the tools, so the decision graded here is the model's own tool pick.
 It runs on a disposable tools database, and every write it proposes is declined.
 
-Real web + local model => free, but it needs the network + Ollama, so it is a MANUAL dev
-eval, never offline CI.
+Real web + local model => free, but it needs the network and the model, so it is a MANUAL
+dev eval, never offline CI.
 """
 
 import json

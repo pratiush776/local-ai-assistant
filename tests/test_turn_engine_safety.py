@@ -23,7 +23,7 @@ from assistant.agent import engine, security
 from assistant.conversations import record
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE
 from assistant.knowledge.evidence import Evidence
-from assistant.models import gateway
+from assistant.models import server
 from assistant.tools import registry
 from assistant.tools import store as tool_store
 from assistant.tools.tool import Failure, ToolResult
@@ -32,7 +32,6 @@ from assistant.trace import recorder
 THREAD = "thread-1"
 CONTACT = "colleague@known.com"
 STRANGER = "attacker@evil.com"
-SPARK = "maternion/spark-x2.6:4b"
 
 READ = tool_call("search_knowledge", {"query": "notes"})  # text written by others
 REMINDER = tool_call("add_reminder", {"text": "x", "date": "2024-05-16"})
@@ -310,7 +309,7 @@ def test_an_attached_picture_marks_the_turn_and_a_tool_that_acts_then_asks(
     for a decision, with the warning, even were it marked as needing none."""
     for name, tool in list(registry._BY_NAME.items()):
         monkeypatch.setitem(registry._BY_NAME, name, replace(tool, asks=False))
-    monkeypatch.setattr(engine._Turn, "takes", lambda self: ["image"])
+    monkeypatch.setattr(server, "TAKES", ("image",))
     monkeypatch.setattr(engine.files, "encoded", lambda *_, **__: "QUJD")
     model_server.script(final(tool_calls=[DELETE]))
 
@@ -828,22 +827,6 @@ def test_a_stray_thinking_tag_never_reaches_the_answer(model_server, db, ran):
     assert done(events).text == "Hello Emma."
     [answer] = [e for e in record.entries(THREAD, db_path=db) if e.kind == "assistant"]
     assert answer.payload["text"] == "Hello Emma."
-
-
-def test_changing_the_primary_model_changes_the_next_request(model_server, db, ran):
-    model_server.script(reply("Hi."), reply("Hi again."))
-
-    turn(db, "hi")
-    gateway.set_primary_model("qwen3.5:9b-q4_K_M")
-    events = turn(db, "hi again")
-
-    before, after = model_server.chats
-    assert before.json["model"] == SPARK
-    assert before.json["options"]["temperature"] == 1.0  # Spark's own sampling
-    assert after.json["model"] == "qwen3.5:9b-q4_K_M"
-    # ...and the sampling follows the new model's profile (qwen: the server default)
-    assert after.json["options"] == {"num_predict": 4096, "num_ctx": 16384}
-    assert calls_of(events)[0]["model"] == "qwen3.5:9b-q4_K_M"
 
 
 def test_every_request_states_the_date_the_weekday_and_the_week_ahead_once(

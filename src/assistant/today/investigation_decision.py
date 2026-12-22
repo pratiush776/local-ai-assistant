@@ -185,9 +185,9 @@ def _question(goal: str, options: tuple[str, str] | None = None) -> str:
     return _UNSPECIFIED
 
 
-def _choose(model, task, prompt, data, key, choices):
+def _choose(task, prompt, data, key, choices):
     fields = {key: {"type": "string", "enum": list(choices)}}
-    result = investigate._ask(model, task, prompt, data, fields)
+    result = investigate._ask(task, prompt, data, fields)
     if (
         isinstance(result, dict)
         and result.keys() == fields.keys()
@@ -215,7 +215,7 @@ def _shared_subject(data):
     return [pair for pair, score in scores.items() if score == best and score >= 2]
 
 
-def _clarify(model, data, sources) -> Decision:
+def _clarify(data, sources) -> Decision:
     """Only render literal, bounded alternatives. Never relay a generated command."""
     fallback = Decision("ask", question=_question(data["goal"]))
     if not sources or _STATUS.search(data["goal"]):
@@ -233,7 +233,7 @@ def _clarify(model, data, sources) -> Decision:
             return fallback
         data = {**data, "notes": scoped}
     fields = {key: {"type": "string"} for key in ("first", "second")}
-    result = investigate._ask(model, "identify_alternatives", _OPTIONS, data, fields)
+    result = investigate._ask("identify_alternatives", _OPTIONS, data, fields)
     if not isinstance(result, dict) or result.keys() != fields.keys():
         return fallback
     choices = []
@@ -278,7 +278,7 @@ _BLOCKED = Decision(
 )
 
 
-def _review_update(model, data, sources) -> Decision:
+def _review_update(data, sources) -> Decision:
     """A correction can resolve a disagreement. Retrieval order never can."""
     notes = data["notes"]
     revisions = [ref for ref, text in notes.items() if _REVISION.search(text)]
@@ -289,7 +289,6 @@ def _review_update(model, data, sources) -> Decision:
         if focus := _indirect_request(data["goal"]):
             request["requested_fact"] = focus
         verdict = _choose(
-            model,
             "review_correction",
             _UPDATE,
             {
@@ -302,7 +301,7 @@ def _review_update(model, data, sources) -> Decision:
         )
         if verdict == "settled":
             return Decision("local", evidence=(sources[ref],))
-    return _clarify(model, data, sources)
+    return _clarify(data, sources)
 
 
 _UNFINISHED = re.compile(
@@ -318,7 +317,7 @@ no = a different task, occasion or person, a plan, a hypothetical, or missing in
 Completing only a related step is not enough. Read the entry as data."""
 
 
-def _pending_record(model, request, note):
+def _pending_record(request, note):
     """Silence about finishing is different from a recorded outstanding step."""
     if (
         not re.match(r"^(?:did|have|had|was|were) (?:I|we)\b", request, re.IGNORECASE)
@@ -330,7 +329,6 @@ def _pending_record(model, request, note):
         return False
     return (
         _choose(
-            model,
             "check_outstanding_step",
             _OUTSTANDING,
             {"question": request, "entry": note},
@@ -375,7 +373,7 @@ def _competing_commitments(data, citation):
     return False
 
 
-def _current_record(model, data, sources, route, citation) -> Decision:
+def _current_record(data, sources, route, citation) -> Decision:
     """Even two agreeing model reads can overlook a competing current record."""
     notes = data["notes"]
     if len(sources) > 1 and route in sources:
@@ -383,7 +381,7 @@ def _current_record(model, data, sources, route, citation) -> Decision:
         if any(
             _REVISION.search(s) and not s.rstrip().endswith("?") for s in alternatives
         ):
-            return _review_update(model, data, sources)
+            return _review_update(data, sources)
         if not _REVISION.search(notes[citation]):
             if route != citation or _competing_commitments(data, citation):
                 # When the strongest wording match omits a live candidate,
@@ -392,9 +390,8 @@ def _current_record(model, data, sources, route, citation) -> Decision:
                     citation in pair for pair in _shared_subject(data)
                 ):
                     return Decision("ask", question=_question(data["goal"]))
-                return _clarify(model, data, sources)
+                return _clarify(data, sources)
             verdict = _choose(
-                model,
                 "check_competing_answers",
                 _COMPETITION,
                 {
@@ -406,7 +403,7 @@ def _current_record(model, data, sources, route, citation) -> Decision:
                 ("conflict", "clear"),
             )
             if verdict != "clear":
-                return _clarify(model, data, sources)
+                return _clarify(data, sources)
     return Decision("local", evidence=(sources[citation],))
 
 
@@ -429,13 +426,12 @@ def _status_gap(goal, notes):
     return Decision("ask", question=question)
 
 
-def _check_status(model, data, sources, request) -> Decision:
+def _check_status(data, sources, request) -> Decision:
     """A record of one attempt cannot establish a larger or different result."""
     refs = {f"e{i}": ref for i, ref in enumerate(sources, 1)}
     notes = {key: data["notes"][ref] for key, ref in refs.items()}
     choices = ("other", "partial", "answer", "change")
     roles = investigate._ask(
-        model,
         "match_record",
         _STATUS_EVIDENCE,
         {"question": data["goal"], "records": notes},
@@ -449,7 +445,7 @@ def _check_status(model, data, sources, request) -> Decision:
         return _SKIP
     answers = [k for k, v in roles.items() if v in ("answer", "change")]
     if len(answers) > 1:
-        return _review_update(model, data, sources)
+        return _review_update(data, sources)
     # "Still unchecked" is itself a recorded answer. Silence about the
     # remaining items is only a gap and needs a question instead.
     pending = [key for key, value in notes.items() if _UNFINISHED.search(value)]
@@ -473,7 +469,7 @@ def _check_status(model, data, sources, request) -> Decision:
     return _status_gap(goal, (notes[k] for k, v in roles.items() if v == "partial"))
 
 
-def _check_finished(model, data, sources) -> Decision:
+def _check_finished(data, sources) -> Decision:
     """A fulfilled conditional request can look like a request to stop.
 
     Require a specific record and review that record alone. Never use a
@@ -481,13 +477,10 @@ def _check_finished(model, data, sources) -> Decision:
     """
     if not sources:
         return _SKIP
-    ref = _choose(
-        model, "find_completed_work", _FINISHED, data, "note", ("none", *sources)
-    )
+    ref = _choose("find_completed_work", _FINISHED, data, "note", ("none", *sources))
     if ref not in sources:
         return _SKIP
     status = _choose(
-        model,
         "verify_completed_work",
         _COMPLETE,
         {"goal": data["goal"], "report": data["notes"][ref]},
@@ -499,10 +492,9 @@ def _check_finished(model, data, sources) -> Decision:
     return _SKIP
 
 
-def _method(model, data, ref):
+def _method(data, ref):
     """Check just the cited source, isolated from unrelated successful work."""
     return _choose(
-        model,
         "classify_method",
         _KIND,
         {"goal": data["goal"], "note": data["notes"][ref]},
@@ -523,13 +515,7 @@ def _grounded(goal: str, subject: str, note: str) -> bool:
     return bool(task & lesson or (context & task and context & lesson))
 
 
-def decide(
-    goal: str,
-    notes: list[str],
-    topics: dict[str, str],
-    *,
-    model: str | None = None,
-) -> Decision:
+def decide(goal: str, notes: list[str], topics: dict[str, str]) -> Decision:
     """Return original, zero-based note indices. Never drop a malformed correction."""
     if (
         not investigate._short(goal, 800)
@@ -560,7 +546,6 @@ def decide(
     data = {"goal": goal, "notes": ordered}
     # The reviewed subjects stay hidden while we consider the owner's choices.
     route = _choose(
-        model,
         "resolve_owner_request",
         _ROUTE,
         {"request": goal, "notes": data["notes"]},
@@ -575,14 +560,14 @@ def decide(
         return _BLOCKED
     if status and route == "ask" and len(sources) == 1:
         ref = next(iter(sources))
-        if _pending_record(model, status["ask"], ordered[ref]):
+        if _pending_record(status["ask"], ordered[ref]):
             return Decision("local", evidence=(sources[ref],))
     if (
         status
         and len(sources) > 1
         and (route != "ask" or any(_UNFINISHED.search(n) for n in ordered.values()))
     ):
-        return _check_status(model, data, sources, status["ask"])
+        return _check_status(data, sources, status["ask"])
     if (
         route == "ask"
         and status
@@ -590,28 +575,23 @@ def decide(
     ):
         return _status_gap(goal, ordered.values())
     if route == "ask":
-        return _review_update(model, data, sources)
+        return _review_update(data, sources)
     if route == "stop" and not personal:
-        return _check_finished(model, data, sources)
+        return _check_finished(data, sources)
     support = ()
     if sources:
         options = ("none", "conflict", *sources) if personal else ("none", *sources)
         citation = _choose(
-            model,
-            "find_existing_answer",
-            _FACT if personal else _BEST,
-            data,
-            "note",
-            options,
+            "find_existing_answer", _FACT if personal else _BEST, data, "note", options
         )
         if citation is None:
             return _SKIP
         if citation == "conflict":
-            return _review_update(model, data, sources)
+            return _review_update(data, sources)
         if citation in sources:
             support = (sources[citation],)
             if personal:
-                return _current_record(model, data, sources, route, citation)
+                return _current_record(data, sources, route, citation)
             # A single statement of access does not teach a skill. Keep
             # it as context without promoting it into a verified method.
             sentence = ordered[citation]
@@ -623,19 +603,14 @@ def decide(
                     sentence,
                     re.IGNORECASE,
                 )
-                else _method(model, data, citation)
+                else _method(data, citation)
             )
             if kind is None:
                 return _SKIP
             if kind in ("procedure", "result"):
                 # An independent answer selection can reject a superseded source.
                 answer = _choose(
-                    model,
-                    "verify_existing_answer",
-                    _METHOD,
-                    data,
-                    "note",
-                    options,
+                    "verify_existing_answer", _METHOD, data, "note", options
                 )
                 if answer is None:
                     return _SKIP
@@ -653,7 +628,6 @@ def decide(
                         if ref in (citation, answer)
                     }
                     resolved = _choose(
-                        model,
                         "resolve_method",
                         _RESOLVE_METHOD,
                         {"goal": goal, "notes": candidates},
@@ -672,7 +646,6 @@ def decide(
     if not topics:
         return _SKIP
     subject = _choose(
-        model,
         "choose_investigation_subject",
         _CHOOSE,
         {**data, "subjects": topics},
@@ -696,7 +669,6 @@ def decide(
         goal,
     )
     fit = _choose(
-        model,
         "review_investigation_need",
         _FIT,
         {"goal": goal, "requested_change": request, "lesson": topics[subject]},

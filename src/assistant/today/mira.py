@@ -130,7 +130,7 @@ def authorized_notes(
     return note["passages"]
 
 
-def prepare(path: Path, *, model: str | None = None) -> bool:
+def prepare(path: Path) -> bool:
     """Prepare once with the night snapshot. Publish only if the grant still holds."""
 
     def read(db):
@@ -148,7 +148,7 @@ def prepare(path: Path, *, model: str | None = None) -> bool:
                 return False
             if before["exercise"]:
                 return recall.valid(json.loads(before["exercise"]), notes)
-        items = recall.prepare(notes, model=model)
+        items = recall.prepare(notes)
         if not recall.valid(items, notes):
             return False
         with db:

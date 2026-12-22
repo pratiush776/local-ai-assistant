@@ -1,6 +1,6 @@
 """Step 2 — the unified knowledge shape (essence · date · points_to?).
 
-Hermetic: a temp app DB and a fake embedder (no Ollama). Proves a memory entry can be
+Hermetic: a temp app DB and a fake embedder (no model server). Proves a memory entry can be
 self-contained or a pointer, that a pointer's scope is surfaced on recall and carried
 onto Evidence, that scopes merge rather than replace, and that a pre-Step-2 DB migrates
 in place (text -> essence, date backfilled, points_to added).

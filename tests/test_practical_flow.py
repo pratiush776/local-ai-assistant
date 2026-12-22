@@ -21,12 +21,12 @@ def trial(ready, demo, monkeypatch):
     monkeypatch.setattr(
         week,
         "_investigate",
-        lambda kind, data, model: ["diagonal brace"] if kind == "study" else "",
+        lambda kind, data: ["diagonal brace"] if kind == "study" else "",
     )
     monkeypatch.setattr(initiative, "_check", lambda *a, **kw: [])
     calls = []
 
-    def pick(model, name, instruction, data, fields):
+    def pick(name, instruction, data, fields):
         assert all(
             s not in str(data)
             for s in ("Private supplier", "Oak Lane", "Design studio")
@@ -192,7 +192,7 @@ def test_answer_cannot_follow_a_different_goal_or_event(ready, demo, trial):
 def equipment(demo, monkeypatch):
     save(json.loads(practical.EQUIPMENT.read_text()))
 
-    def select(model, name, instruction, data, fields):
+    def select(name, instruction, data, fields):
         assert all(
             label not in str(data)
             for label in [
