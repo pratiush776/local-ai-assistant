@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import date as Day
 from pathlib import Path
 
-from assistant import app_view, calendar_view, clock, reminders_view
+from assistant import app_view, calendar_view, clock, reminders_view, volatile
 from assistant.tools import calendar, store, when
 from assistant.tools.tool import Tool, ToolResult, not_shown, turn
 
@@ -144,10 +144,13 @@ def _today_plan(day: Day) -> list[_Entry]:
 
 
 def _idea(day: Day) -> str | None:
-    """The idea Today suggests for now, with its reason, as one line."""
+    """The idea Today suggests for now, with its reason, as one line. It is drawn from
+    their notes and talks: none in a private chat without their Knowledge."""
     from assistant.today import chat_context
 
-    if store.in_memory() or day != _now().date():
+    privacy = volatile.current.get()
+    closed = privacy is not None and not privacy.knowledge
+    if closed or store.in_memory() or day != _now().date():
         return None
     idea = chat_context.suggestion(Path(store.DB_PATH), day)
     if idea is None:

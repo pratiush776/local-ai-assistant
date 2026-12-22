@@ -416,7 +416,7 @@ def test_protected_calls_do_not_echo_failures_or_retain_thread_ids(
     assert not session.live.get(tid)
 
 
-def test_private_approved_search_and_declined_today_are_isolated(
+def test_a_private_search_asks_and_the_day_is_read_without_a_question(
     client, model_server, ran
 ):
     tid, h = begin(client)
@@ -434,7 +434,6 @@ def test_private_approved_search_and_declined_today_are_isolated(
     messages = ask(
         client, tid, h, "What's happening on my schedule today?", client_id="2"
     )
-    [card] = [m["data"] for m in messages if m["event"] == "decision"]
-    assert "Today" in card["warning"]
+    assert not [m for m in messages if m["event"] == "decision"]
+    assert ran.calls[1:] == [("day", {})]
     assert client.delete("/v0/private", headers=h).status_code == 204
-    assert len(ran.calls) == 1

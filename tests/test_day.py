@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from fake_model_server import final, reply, tool_call
 
+from assistant import volatile
 from assistant.agent import engine
 from assistant.conversations import store as conversations
 from assistant.today import chat_context, live, service
@@ -197,6 +198,23 @@ def test_the_plan_they_accepted_and_the_idea_for_now(monkeypatch):
     assert "their plan" not in str(told(date="2026-12-24"))
     assert "their plan" not in str(told(date=TODAY, until="2026-12-23"))
     assert asked == [0, 1]
+
+
+@pytest.mark.parametrize("knowledge", [False, True])
+def test_a_private_chat_reads_the_day_and_the_idea_with_their_knowledge_alone(
+    monkeypatch, tmp_path, knowledge
+):
+    event("1", "Dentist", "16:30", "17:00")
+    idea = {"activity": "A walk", "minutes": 20, "why": "You said you like it."}
+    monkeypatch.setattr(chat_context, "suggestion", lambda *_: idea)
+    token = volatile.current.set(volatile.Privacy(tmp_path, knowledge=knowledge))
+    try:
+        read = str(told())
+        assert not registry.asks("day", {})
+    finally:
+        volatile.current.reset(token)
+    assert "4:30 to 5:00 PM  Dentist" in read
+    assert ("Today suggests for now: A walk" in read) is knowledge
 
 
 def test_in_a_chat_the_calendar_shows_the_day_and_a_note_answers_a_question(

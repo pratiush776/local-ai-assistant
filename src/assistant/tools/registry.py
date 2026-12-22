@@ -210,8 +210,6 @@ def consent(name: str) -> str | None:
     tool = get(name)
     if not tool or tool.source in {"pictures", "videos"}:
         return None
-    if name == day.NAME:
-        return "This brings Today into this private chat for the rest of this session."
     if name == "web_search":
         return "The search provider will receive this query and may keep it."
     if name == "web_fetch":
