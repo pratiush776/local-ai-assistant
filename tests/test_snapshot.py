@@ -12,7 +12,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 import pytest
-from fake_model_server import reply
+from fake_model_server import reply, untimed
 from test_context_builder import MemoryThread, make
 
 from assistant import app_view, apps
@@ -143,7 +143,9 @@ def turn(db, text, on_screen=None):
 
 
 def first_user_message(seen):
-    return next(m for m in seen.json["messages"] if m["role"] == "user")["content"]
+    return next(m for m in untimed(seen.json["messages"]) if m["role"] == "user")[
+        "content"
+    ]
 
 
 # ---------- a message's screen ----------

@@ -10,11 +10,10 @@ import sqlite3
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 
-from assistant.agent import day_schedule
-from assistant.agent.day_types import Block as Slot
-from assistant.agent.day_types import Fixed, Plan, Schedule, Task
-
+from . import day_schedule
 from .contract import Block, Intent, Problem, Proposal
+from .day_types import Block as Slot
+from .day_types import Fixed, Plan, Schedule, Task
 
 _MINUTE = timedelta(minutes=1)
 

@@ -1,29 +1,23 @@
 """Reminders as an app (`assistant.reminders_view`) in a chat turn, on the real store:
-`list_reminders` in a chat turn shows its list (a ``show`` event and a snapshot), tells
-the model only how many, and code writes the turn's one line; nothing found opens the
-empty list, and the model answers; the rows are the user's own text, never counted as a stranger's; a later
-message with no screen reads the chat's last list beside it, as the store has it now;
+`list_reminders` in a chat turn shows its list (a ``show`` event and a snapshot) and
+tells the model how many, which reads the rows beside that and answers; nothing found
+opens the empty list; the rows are the user's own text, never counted as a stranger's; a
+later message with no screen reads the chat's last list beside it, as the store has it now;
 `update_reminder` and `delete_reminder` take a row's number from the list the reply was
 written from, ask with that reminder named (the card's ``refs``), and the yes ends the
 turn with code's line naming it, with no id in the result (the model answers after a
-no or a failure); the quiet line a change by hand leaves; the small call that tells a
-list to see from a question about it.
+no or a failure); the quiet line a change by hand leaves.
 
 Today is pinned to `TODAY` (a Friday); the reminders are a store of the test's. The
 model is scripted; every test has its own database.
 """
 
-import httpx
 import pytest
-from fake_model_server import final, reply, tool_call
+from fake_model_server import final, reply, tool_call, untimed
 
 from assistant import reminders_view
 from assistant.agent import engine, snapshot
-
-# The small call itself, as the engine has it before the suite's fake takes its place.
-from assistant.agent.engine import show_or_question as asked_show_or_question
 from assistant.app_view import Ref
-from assistant.context import builder
 from assistant.conversations import record
 from assistant.conversations import store as conversations
 from assistant.tools import registry, store
@@ -119,12 +113,14 @@ def results(events):
     return [e for e in events if e.kind == "tool_result"]
 
 
+ANSWERED = "The bank comes first."
+
+
 def listed(model_server, thread, db, arguments=None):
-    """A first turn that shows today's reminders (code writes its answer: the model's
-    next reply asks for no tool, and is dropped unseen)."""
+    """A first turn that shows today's reminders, and the model's answer after it."""
     asked = {"date": TODAY} if arguments is None else arguments
     model_server.script(
-        final(tool_calls=[tool_call("list_reminders", asked)]), reply("Held back.")
+        final(tool_calls=[tool_call("list_reminders", asked)]), reply(ANSWERED)
     )
     return turn(thread, db, "what are my reminders today?")
 
@@ -142,7 +138,9 @@ def tool_contents(model_server, name="list_reminders"):
 
 
 def user_contents(model_server):
-    return [m["content"] for m in last_request(model_server) if m["role"] == "user"]
+    return [
+        m["content"] for m in untimed(last_request(model_server)) if m["role"] == "user"
+    ]
 
 
 def row(pos, rid, text, when, done=False, overdue=False):
@@ -164,12 +162,11 @@ def row(pos, rid, text, when, done=False, overdue=False):
 # ---------- a list shown ----------
 
 
-def test_a_lone_list_shows_its_rows_tells_only_how_many_and_code_ends_the_turn(
+def test_a_list_shows_its_rows_and_tells_the_model_how_many(
     seeded, model_server, thread, db
 ):
     events = listed(model_server, thread, db)
 
-    # the model is asked once more; its reply, with no tool, is not its words
     assert len(model_server.chats) == 2
     [result] = results(events)
     assert (result.data["result"], result.data["ok"]) == (SHOWN_TODAY, True)
@@ -192,9 +189,8 @@ def test_a_lone_list_shows_its_rows_tells_only_how_many_and_code_ends_the_turn(
             "Friday, December 4 at 5:00 PM",
         ),
     ]
-    assert said(events) == "You have 3 reminders today."
     [done] = [e for e in events if e.kind == "done"]
-    assert done.text == "You have 3 reminders today." and "stopped" not in done.data
+    assert said(events) == done.text == ANSWERED and "stopped" not in done.data
     kept = snapshot.last(thread, db_path=db)
     assert [ref.id for ref, _ in kept.rows] == [
         str(seeded["Call the bank"]),
@@ -208,32 +204,29 @@ def test_a_lone_list_shows_its_rows_tells_only_how_many_and_code_ends_the_turn(
 
 
 @pytest.mark.parametrize(
-    ("arguments", "answer", "label", "tab"),
+    ("arguments", "label", "tab"),
     [
         (
             {"date": TODAY, "until": "2026-12-10"},
-            "Here are 3 reminders (for the next 7 days).",
             "for the next 7 days",
             "week",
         ),
-        ({"done": True}, "Here is 1 reminder (done).", "done", "done"),
+        ({"done": True}, "done", "done"),
         (
             {"date": "2026-12-08"},
-            "Here is 1 reminder (on Tuesday, December 8).",
             "on Tuesday, December 8",
             None,
         ),
-        ({}, "Here are 5 reminders (not done).", "not done", None),
+        ({}, "not done", None),
     ],
 )
-def test_the_coded_line_and_the_tab_follow_what_was_asked(
-    seeded, model_server, thread, db, arguments, answer, label, tab
+def test_the_label_and_the_tab_follow_what_was_asked(
+    seeded, model_server, thread, db, arguments, label, tab
 ):
     events = listed(model_server, thread, db, arguments)
 
     [show] = shows(events)
     assert show["what"] == {"tab": tab, "q": None, "label": label}
-    assert said(events) == answer
 
 
 def test_one_reminder_today_is_said_in_the_singular(model_server, thread, db):
@@ -244,26 +237,14 @@ def test_one_reminder_today_is_said_in_the_singular(model_server, thread, db):
         "Reminders is now open on the screen, showing 1 reminder (due today or "
         "overdue). The user can see them. Do not read them out."
     )
-    assert said(events) == "You have 1 reminder today."
 
 
 @pytest.mark.parametrize(
-    ("arguments", "what", "answer"),
-    [
-        (
-            {"date": TODAY},
-            "due today or overdue",
-            "You have 28 reminders today. Showing the first 25.",
-        ),
-        (
-            {},
-            "not done",
-            "You have 28 reminders (not done). Showing the first 25.",
-        ),
-    ],
+    ("arguments", "what"),
+    [({"date": TODAY}, "due today or overdue"), ({}, "not done")],
 )
 def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
-    model_server, thread, db, arguments, what, answer
+    model_server, thread, db, arguments, what
 ):
     for i in range(28):
         add(f"Task {i + 1:02d}", TODAY, f"{8 + i // 4:02d}:{i % 4 * 15:02d}")
@@ -274,7 +255,6 @@ def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
         "Reminders is now open on the screen, showing the first 25 of 28 reminders "
         f"({what}). The user can see them. Do not read them out."
     )
-    assert said(events) == answer
     [show] = shows(events)
     assert [r["pos"] for r in show["rows"]] == list(range(1, 26))
 
@@ -790,97 +770,11 @@ def test_the_quiet_line_of_a_change_by_hand_loses_quotes_and_is_cut(
     assert changed == [Ref("reminder", rid)]
 
 
-# ---------- a list to see, or a question about it ----------
-
-# The instruction of the small call, as it was sampled: kept byte for byte.
-SAMPLED_SHOW_OR_QUESTION = """\
-The user said something to their assistant. The assistant looked up a list (emails, calendar events or reminders) and that whole list is now on the user's screen. Decide whether the list on the screen is already the full answer.
-show = yes: they asked what there is, or to see, open, list or check it. Seeing the list answers them. Examples: "show me my emails", "what's on my calendar tomorrow?", "what are my reminders today?", "any unread mail?", "what do I have this week?".
-question = no: they asked about one particular thing and need a sentence back: yes or no, who, when, what time, how many, what does it say, is there one about something. Examples: "am I free at 3pm tomorrow?", "who is in the 2pm meeting?", "did Lily email me?", "how many unread emails do I have?".
-Answer with exactly one word: show or question."""
-TODAY_DETAILS = (
-    "Reminders is now open on the screen, showing 3 reminders (due today or overdue):"
-    f"\n{TODAY_ROWS}\n{builder.LIST_ANSWER_TAIL}"
-)
-
-
-@pytest.fixture
-def question(monkeypatch):
-    """The small call says the person asked something about the list; the messages
-    it read are kept, in order."""
-    read = []
-
-    def asked(message, **_):
-        read.append(message)
-        return "question"
-
-    monkeypatch.setattr(engine, "show_or_question", asked)
-    return read
-
-
-def test_the_small_call_reads_the_message_alone_after_its_sampled_instruction(
-    model_server,
-):
-    model_server.script(reply(" Question.\n"))
-    kind = asked_show_or_question("did Lily email me?", turn_id="t")
-
-    assert kind == "question"
-    assert engine.SHOW_OR_QUESTION == SAMPLED_SHOW_OR_QUESTION
-    [call] = model_server.chats
-    assert call.json["messages"] == [
-        {"role": "system", "content": SAMPLED_SHOW_OR_QUESTION},
-        {"role": "user", "content": "did Lily email me?"},
-    ]
-    assert call.purpose == "show_or_question"
-    assert (call.json["think"], call.json["options"]["temperature"]) == (False, 0)
-    assert call.json["options"]["num_predict"] == 8
-    assert "tools" not in call.json and "format" not in call.json
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        reply("show"),
-        reply("Show."),
-        reply("questions"),
-        reply("It is a question."),
-        reply(""),
-    ],
-)
-def test_any_reply_but_question_is_show(model_server, answer):
-    model_server.script(answer)
-    kind = asked_show_or_question("did Lily email me?", turn_id="t")
-    assert kind == "show"
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [httpx.Response(500, json={"error": "busy"}), httpx.ConnectError("down")],
-)
-def test_a_call_that_could_not_be_made_is_question(model_server, answer):
-    # An answer said over a list costs a sentence; a question left unanswered costs the answer.
-    model_server.script(answer)
-    kind = asked_show_or_question("did Lily email me?", turn_id="t")
-    assert kind == "question"
-
-
-def test_a_list_only_to_see_is_shown_and_code_ends_the_turn(
-    seeded, model_server, thread, db, monkeypatch
-):
-    read = []
-    monkeypatch.setattr(
-        engine, "show_or_question", lambda message, **_: read.append(message) or "show"
-    )
-    events = listed(model_server, thread, db)
-
-    assert read == ["what are my reminders today?"]  # the message, exactly
-    assert said(events) == "You have 3 reminders today."
-    assert len(model_server.chats) == 2  # the held reply, dropped
-    assert results(events)[0].data["result"] == SHOWN_TODAY
+# ---------- a question about a list ----------
 
 
 def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
-    seeded, model_server, thread, db, question
+    seeded, model_server, thread, db
 ):
     model_server.script(
         final(tool_calls=[tool_call("list_reminders", {"date": TODAY})]),
@@ -888,7 +782,6 @@ def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
     )
     events = turn(thread, db, "is there one about the bank?")
 
-    assert question == ["is there one about the bank?"]
     [show] = shows(events)  # the list is shown all the same
     assert [r["text"] for r in show["rows"]] == [
         "Call the bank",
@@ -897,28 +790,13 @@ def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
     ]
     assert said(events) == "Yes: call the bank, which is overdue."  # the model's
     # the model read the rows, numbered as on the screen, with no ids
-    assert tool_contents(model_server) == [TODAY_DETAILS]
-    assert "#" not in TODAY_DETAILS
+    [read] = tool_contents(model_server)
+    assert SHOWN_TODAY in read and TODAY_ROWS in read
+    assert "#" not in read
 
-    # from the next turn on the list is read as any list shown before: its rows
-    # where its result is, then its one line; in full beside the message
+    # from the next turn on the list is read as any list shown before: its one line
+    # where its result is, and in full beside the message
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
-    assert tool_contents(model_server) == [f"{TODAY_ROWS}\n\n{TODAY_LINE}"]
+    assert tool_contents(model_server) == [f"{SHOWN_TODAY}\n\n{TODAY_LINE}"]
     assert user_contents(model_server)[-1] == f"{TODAY_SHOWN}\n\nthanks"
-
-
-def test_a_question_after_a_change_by_hand_reads_the_message_without_its_line(
-    seeded, model_server, thread, db, question
-):
-    listed(model_server, thread, db)
-    rent = str(seeded["Pay rent"])
-    changed = reminders_view.PROVIDER.act(rent, "done")
-    snapshot.hand_line(thread, "reminders", "done", changed, db_path=db)
-    model_server.script(
-        final(tool_calls=[tool_call("list_reminders", {"date": TODAY})]),
-        reply("No."),
-    )
-    turn(thread, db, "anything about milk?")
-    assert question == ["what are my reminders today?", "anything about milk?"]
-    assert user_contents(model_server)[-1].startswith("[On the user's screen, by hand:")

@@ -53,7 +53,6 @@ from assistant.app_view import (
     opened_page,
     plain,
 )
-from assistant.context import builder
 from assistant.conversations import record as thread_record
 from assistant.conversations import store as conversations
 from assistant.events import Event
@@ -791,20 +790,13 @@ def texts(
     by hand made since the message before it, then its screen's snapshot; after a
     result, the snapshot of the list or item it showed. A snapshot is read in full
     (`rendered`, the caller's `render` kept for the turn) until its turn's ``cleared``
-    note, as one line (`line`) from then on. Two adds nothing in its turn, as its
-    result already holds it: a tool's list the person asked something about, read in
-    full as that result's details (`builder.LIST_QUESTION`); and the item an app's open
-    tool opened (Mail's `read_email`), or a tool whose result holds its text
-    (`App.opened_by`: Mail's `draft_email`), beside the list it was opened from, which
-    its turn already read with the snapshot it came from. Neither do
+    note, as one line (`line`) from then on. Nothing is added in its turn by the item
+    an app's open tool opened (Mail's `read_email`), or a tool whose result holds its text
+    (`App.opened_by`: Mail's `draft_email`), beside the list it was opened from: its
+    result already holds the one, and its turn already read the other. Neither do
     a close and the empty list of an app's list tool: their results say it. Also: the
     tools whose text written by others the full ones carry (`_reads`)."""
     ended = {e.turn_id for e in entries if _is(e, "cleared")}
-    asked = {
-        e.payload["data"]["request_id"]
-        for e in entries
-        if _is(e, builder.LIST_QUESTION)
-    }
     tools = {
         request["id"]: request["name"]
         for e in entries
@@ -860,7 +852,7 @@ def texts(
         if e.turn_id in ended:
             beside.setdefault(target, []).append(line(snapshot))
         elif snapshot.source == "screen" or not (
-            snapshot.request_id in asked or snapshot.request_id in opened or found_none
+            snapshot.request_id in opened or found_none
         ):
             full = rendered(snapshot)
             beside.setdefault(target, []).append(full.text)

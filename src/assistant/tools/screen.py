@@ -5,9 +5,10 @@ by its name, on its first tab. It reads
 what is on the screen from the snapshot the reply asking for it was written from
 (`snapshot.seen`), keeps nothing, and says what it shows in its result
 (``data["shown"]``; a close is `snapshot.CLOSED`), as a list tool does; the turn
-engine records it and sends the page its ``show``. Done, the result also carries the
-turn's one-line answer (``data["answer"]``), which code writes when it was the reply's
-only request and the model's next reply asks for no tool.
+engine records it and sends the page its ``show``. Done, the result also carries one
+line for the person (``data["answer"]``), which ends the turn when the person's own
+words opened a tab of Knowledge (`memory_actions.plan`); after a move the model asked
+for, the model answers.
 
 It is on every menu, also while nothing is open, so the menu the model server read at
 the start of a chat stays the same: with nothing on the screen it opens an app, and to
@@ -176,8 +177,8 @@ def _back(seen: snapshot.Snapshot) -> ToolResult:
 
 def show_list(app: str, tab: str | None, answer: str) -> ToolResult:
     """The first batch of the list of the tab `tab` of `app` (None: the one list of an
-    app with no tabs), nothing open, `answer` the turn's answer; the model is told how
-    many rows it shows, as by a list tool (`App.shown`), in the tab's own words
+    app with no tabs), nothing open, `answer` the line for the person; the model is told
+    how many rows it shows, as by a list tool (`App.shown`), in the tab's own words
     (`App.of`: Mail's drafts)."""
     provider = apps.PROVIDERS[app]
     words = apps.APPS[app].of(What(tab, None, ""))
@@ -205,7 +206,7 @@ def show_list(app: str, tab: str | None, answer: str) -> ToolResult:
             )
         else:
             line = f"You have {len(rows)} {noun}."
-        return ToolResult(line, data={"shown": shown, "answer": line, "reply": line})
+        return ToolResult(line, data={"shown": shown, "answer": line})
     return ToolResult(
         words.shown(len(rows), label), data={"shown": shown, "answer": answer}
     )

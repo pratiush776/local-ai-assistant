@@ -18,7 +18,7 @@ import time
 from contextlib import ExitStack
 
 import pytest
-from fake_model_server import final, reply, tool_call
+from fake_model_server import final, reply, tool_call, untimed
 
 from assistant import mail_copy, mail_view, mcp
 from assistant.agent import engine, security, snapshot
@@ -80,14 +80,6 @@ ROWS = (
     "1. Mark Davies | Re: Hiking trip Saturday | today 09:27 | unread\n"
     "2. Sarah Chen | Dinner next week? | yesterday 18:02 | unread | starred\n"
     "3. billing@power.example | Your bill | Thu 10:00"
-)
-DETAILS = (
-    "1. Mark Davies | Re: Hiking trip Saturday | today 09:27 | unread\n"
-    "   > Shall we meet at the trailhead at 8?\n"
-    "2. Sarah Chen | Dinner next week? | yesterday 18:02 | unread | starred\n"
-    "   > Does Thursday work for you?\n"
-    "3. billing@power.example | Your bill | Thu 10:00\n"
-    "   > Your bill is ready."
 )
 
 
@@ -170,10 +162,9 @@ def said(events) -> str:
 
 
 def listed(model_server, thread, db):
-    """A first turn that shows the newest emails (code writes its answer: the model's
-    next reply asks for no tool, and is dropped unseen)."""
+    """A first turn that shows the newest emails, and the model's answer after it."""
     model_server.script(
-        final(tool_calls=[tool_call("find_emails", {})]), reply("Held back.")
+        final(tool_calls=[tool_call("find_emails", {})]), reply("Mark wants a time.")
     )
     return turn(thread, db, "show me my mail")
 
@@ -183,7 +174,7 @@ def last_request(model_server):
 
 
 def newest_message(model_server) -> str:
-    return [m for m in last_request(model_server) if m["role"] == "user"][-1]["content"]
+    return untimed(last_request(model_server))[-1]["content"]
 
 
 # ---------- the rows ----------
@@ -254,13 +245,13 @@ def test_the_first_list_is_one_batch(tmp_path, monkeypatch):
 # ---------- a list in a turn ----------
 
 
-def test_a_shown_list_ends_the_turn_with_a_line_code_writes_and_no_match_does_not(
+def test_the_model_answers_after_a_list_and_after_no_match(
     mail, model_server, thread, db
 ):
     events = listed(model_server, thread, db)
 
-    assert len(model_server.chats) == 2  # asked again: its reply is dropped
-    assert said(events) == "Here are your 3 latest emails."
+    assert len(model_server.chats) == 2
+    assert said(events) == "Mark wants a time."
     [done] = [e for e in events if e.kind == "done"]
     assert done.text == said(events)
     parts = engine.turns(thread, db_path=db)[-1]["parts"]
@@ -269,18 +260,18 @@ def test_a_shown_list_ends_the_turn_with_a_line_code_writes_and_no_match_does_no
 
     model_server.script(
         final(tool_calls=[tool_call("find_emails", {"sender": "Sarah Chen"})]),
-        reply("Held back."),
+        reply("Dinner next week."),
     )
     events = turn(thread, db, "anything from Sarah?")
     assert len(model_server.chats) == 4
-    assert said(events) == "1 email from Sarah Chen is on the screen."
+    assert said(events) == "Dinner next week."
 
     model_server.script(
         final(tool_calls=[tool_call("find_emails", {"sender": "Nobody Known"})]),
         reply("Nothing from them."),
     )
     events = turn(thread, db, "anything from Nobody Known?")
-    assert len(model_server.chats) == 6  # no match: the model answers
+    assert len(model_server.chats) == 6
     assert said(events) == "Nothing from them."
 
 
@@ -504,16 +495,9 @@ def test_a_sensitive_action_in_a_later_turn_asks_with_the_email_warning(
     assert asked[-1].data["decision"]["warning"] == security.TAINT_WARNINGS["email"]
 
 
-def test_a_question_about_the_list_reads_the_rows_and_previews_inside_the_fence(
-    mail, model_server, thread, db, monkeypatch
+def test_a_question_about_the_list_reads_the_rows_inside_the_fence(
+    mail, model_server, thread, db
 ):
-    read = []
-
-    def asked(message, **_):
-        read.append(message)
-        return "question"
-
-    monkeypatch.setattr(engine, "show_or_question", asked)
     model_server.script(
         final(tool_calls=[tool_call("find_emails", {})]),
         reply("Yes, about dinner next week."),
@@ -521,19 +505,16 @@ def test_a_question_about_the_list_reads_the_rows_and_previews_inside_the_fence(
 
     events = turn(thread, db, "did Sarah email me?")
 
-    assert read == ["did Sarah email me?"]
     assert said(events) == "Yes, about dinner next week."
     [content] = [
         m["content"]
         for m in last_request(model_server)
         if m.get("tool_name") == "find_emails"
     ]
-    head = "Mail is now open on the screen, showing 3 emails (newest emails):"
-    assert content.startswith(f"{head}\n<untrusted_content source='find_emails'")
-    assert content.endswith(f"\n{builder.LIST_ANSWER_TAIL}")
-    inside = content.index(DETAILS)
-    assert content.index("<untrusted_content") < inside
-    assert inside < content.index("</untrusted_content")
+    assert "Mail is now open on the screen, showing 3 emails" in content
+    inside = content.index(ROWS)
+    assert content.rindex("<untrusted_content") < inside
+    assert inside < content.rindex("</untrusted_content")
     assert not any(i in content for i in IDS)
     entries = record.entries(thread, db_path=db)
     assert engine._read_by(

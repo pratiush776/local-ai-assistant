@@ -194,24 +194,6 @@ def _reaction(text: str) -> str | None:
     return None
 
 
-def social_reaction(request: str) -> bool:
-    """Only a standalone reaction. A task after a laugh needs a full answer."""
-    text = " ".join(request.split())
-    return bool(
-        _RELIEF.fullmatch(text)
-        or _CELEBRATE.fullmatch(text)
-        or _AMUSED.fullmatch(text.rstrip("!."))
-        or (
-            _LAUGH.match(text)
-            and re.fullmatch(
-                r"(?:you got me|good one|so funny|that was funny)?[.!, ]*",
-                _LAUGH.sub("", text),
-                re.IGNORECASE,
-            )
-        )
-    )
-
-
 def asks_for_joke(request: str) -> bool:
     return bool(_HUMOUR.match(" ".join(request.split())))
 

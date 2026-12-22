@@ -99,10 +99,6 @@ def test_a_list_of_reminders_in_a_chat_turn_is_shown_and_counted(conn):
         "(due today or overdue). The user can see them. Do not read them out."
     )
     assert result.data["answer"] == "You have 2 reminders today."
-    assert result.data["details"] == (
-        "1. Call the bank | Tuesday, May 14 at 5:00 PM | overdue\n"
-        "2. Submit the receipt | Wednesday, May 15 at 4:00 PM"
-    )
     assert result.data["shown"] == {
         "app": "reminders",
         "what": What("today", None, "due today or overdue"),
@@ -121,7 +117,6 @@ def test_a_list_of_events_in_a_chat_turn_is_shown_and_counted(conn):
     result = in_a_turn("list_events", date="2024-05-16")
 
     assert result.data["answer"] == "You have 1 event tomorrow."
-    assert result.data["details"] == "1. Dentist | 10:00–11:00 AM"
     assert result.data["shown"] == {
         "app": "calendar",
         "what": What("tomorrow", None, "tomorrow"),
@@ -175,7 +170,9 @@ def test_a_listed_turn_shows_its_rows_and_a_later_bare_number_is_asked_about(
     receipt = remind(conn, "Submit the receipt", "2024-05-15", "16:00")
     model_server.script(
         final(tool_calls=[tool_call("list_reminders", {"date": "2024-05-15"})]),
-        reply("Held back."),  # after the list: asks for no tool, dropped unseen
+        reply(
+            "The bank comes first."
+        ),  # after the list: asks for no tool, dropped unseen
         final(tool_calls=[tool_call("delete_reminder", {"number": 2})]),
         reply("Which list do you mean?"),
     )
@@ -207,7 +204,7 @@ def test_a_listed_turn_shows_its_rows_and_a_later_bare_number_is_asked_about(
             "note": None,
         },
     ]
-    assert listed[-1].text == "You have 2 reminders today."
+    assert listed[-1].text == "The bank comes first."
 
     # the next message says nothing is open on the page: its number names nothing,
     # and the model is told to ask, naming the list shown last

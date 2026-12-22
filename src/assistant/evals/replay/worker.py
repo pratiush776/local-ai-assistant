@@ -70,14 +70,22 @@ def _opened(id: str) -> ToolResult:
     return ToolResult(opened["text"])
 
 
+def _listed(text: str, data: dict) -> str:
+    """A list tool's result as the model reads it: its text, then the rows it showed."""
+    from ...agent import snapshot
+
+    shown = snapshot.from_tool("", data["shown"])
+    return f"{text}\n\n{snapshot.render(shown).text}"
+
+
 def check_labels_with_tools(threads: list, matches) -> list[dict]:
     """Run every read turn's look-up through the backend's own tools, one row per
     look-up.
 
     threads.verify_labels reasons from the persona files; this asks the code that will
     actually answer. A look-up is `ok` when what the model reads of the tool's output
-    holds every answer string the label names (for a list of emails: its rows with their
-    previews, as the model reads them when asked about the list) — or, for a file or
+    holds every answer string the label names (for a list of emails: its rows, as the
+    model reads them beside the result) — or, for a file or
     document (whose stored passages are worded differently from the source file), when
     the search over all files, given the user's own question, returns at least one
     passage from that file. Call it inside a scratch tree after `contract.bootstrap`;
@@ -107,7 +115,7 @@ def check_labels_with_tools(threads: list, matches) -> list[dict]:
                     output = registry.run(tool, arguments)
                 text = str(output)
                 if tool == "find_emails" and not output.failed and output.data:
-                    text = output.data.get("details", text)
+                    text = _listed(text, output.data)
                 if output.failed:  # a failed look-up is a row
                     row["detail"] = text[:200]
                     continue

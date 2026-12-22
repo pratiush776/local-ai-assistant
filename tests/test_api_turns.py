@@ -433,9 +433,7 @@ def test_a_read_ahead_with_limited_tools_leads_a_turn_with_the_same_limit(
     model_server, db, thread_id
 ):
     """A surface whose turns are limited to some tools reads ahead with the same
-    limit. A read-ahead that sent the whole menu would share only the top of the
-    request with its turns: the model would read the rest again at the user's
-    message."""
+    limit: both send the menu of every turn, so what was read ahead serves the turn."""
     web = engine.Settings(tools=("list_events", "calculate", "list_reminders"))
     model_server.script(reply("Hello."), reply("Ok", done_reason="length"), reply("4."))
     if thread_id:
@@ -447,6 +445,6 @@ def test_a_read_ahead_with_limited_tools_leads_a_turn_with_the_same_limit(
     list(engine.run_turn(THREAD, "2+2?", surface="web", settings=web, db_path=db))
     answering = model_server.chats[-1]
     assert (ahead.purpose, answering.purpose) == ("read_ahead", "agent_step")
-    assert ahead.json["tools"] == answering.json["tools"] == registry.menu(web.tools)
+    assert ahead.json["tools"] == answering.json["tools"] == registry.menu()
     read, sent = ahead.json["messages"], answering.json["messages"]
     assert len(sent) == len(read) + 1 and sent[: len(read)] == read

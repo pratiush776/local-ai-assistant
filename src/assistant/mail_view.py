@@ -926,10 +926,9 @@ def _drafts_what() -> app_view.What:
 def receipt() -> ToolResult:
     """What `list_drafts` tells the model in a chat turn: how many drafts the Drafts
     tab shows (`app_view.SHOWN`: how many there are too, when its first batch is cut
-    at `BATCH`), with the turn's one-line answer (``data["answer"]``), the drafts as
-    `list_drafts` gives them for a question about the list (``data["details"]``,
-    `tools.mail.block`), and the tab shown to the person (``data["shown"]``). With
-    none, `tools.mail.NO_DRAFTS` and the tab shown empty."""
+    at `BATCH`), with one line that says so to the person (``data["answer"]``) and the
+    tab shown to them (``data["shown"]``). With none, `tools.mail.NO_DRAFTS` and the tab
+    shown empty."""
     store.ensure_ready()
     found = mail.drafts()
     rows = found[:BATCH]
@@ -948,10 +947,9 @@ def receipt() -> ToolResult:
         answer = LISTED_DRAFT
     else:
         answer = LISTED_DRAFTS.format(count=DRAFTS_WORDS.count(count))
-    details = "\n".join(f"{n}. {mail.block(row)}" for n, row in enumerate(rows, 1))
     return ToolResult(
         DRAFTS_WORDS.shown(count, DRAFTS_LABEL, total),
-        data={"answer": answer, "details": details, "shown": shown},
+        data={"answer": answer, "shown": shown},
     )
 
 

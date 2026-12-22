@@ -8,7 +8,6 @@ import test_api_app as webapp
 import test_desktop_profile as desktop
 
 from assistant import owner
-from assistant.agent import introductions
 from assistant.api.meeting import Meeting
 from assistant.conversations import harvest, record, retirement, store
 from assistant.today import project_reader
@@ -151,64 +150,3 @@ def test_opt_out_survives_quit_while_previous_speech_is_playing(profile, monkeyp
         finish.set()
         worker.join(5)
     assert owner.declined(path, thread) and not owner.review(path, thread)
-
-
-def test_intro_does_not_promise_persistence_or_block_tasks():
-    assert introductions.reviewed("I'll note that. Which part?", False) == "Which part?"
-    assert (
-        introductions.reviewed("Try a wide shot. What else?", True)
-        == "Try a wide shot."
-    )
-    assert introductions.reviewed("Which shot?", True) == "Which shot?"
-    assert (
-        introductions.reviewed(
-            "I’ll keep gardening in our notes. What do you grow?", False
-        )
-        == "What do you grow?"
-    )
-    assert introductions.recall("What am I building?")
-    assert not introductions.recall("Search my documents to see what am I building")
-    for task in (
-        "Email Chen",
-        "What's on my calendar?",
-        "Remind me at 3",
-        "Draw a circle",
-        "Look up a recipe online",
-    ):
-        assert not introductions.social(task)
-    assert introductions.private_memory("Call me Sam. Remember that I like walks.")
-    assert not introductions.private_memory("What do you remember about my walks?")
-
-
-def test_help_goes_beyond_an_acknowledgement_only_when_requested():
-    request = "I have a draft and no idea where to start."
-    assert introductions.needs_step(request, "A cyclist lost in the rain.")
-    assert not introductions.needs_step(request, "I’d rather not.")
-    assert not introductions.needs_step(
-        "I like pictures.", "A cyclist lost in the rain."
-    )
-    assert introductions.incomplete("That's a nice detail.")
-    assert not introductions.incomplete(
-        "Open with the cyclist disappearing into the rain."
-    )
-
-
-def test_only_an_actionable_revision_is_seen_and_recorded(
-    profile, model_server, start, monkeypatch
-):
-    path, _ = profile
-    monkeypatch.setattr(owner.extract, "_classify", lambda parts: ["skip"] * len(parts))
-    with webapp.serving(path, desktop=True) as web:
-        model_server.script(
-            webapp.reply("Which moment stands out?"),
-            webapp.reply("That's a nice detail. What else?"),
-            webapp.reply("Start with the cyclist. Cut to the empty road."),
-        )
-        t = create(web)
-        webapp.whole_turn(web, t, "I have footage and no idea where to start.")
-        response = webapp.whole_turn(web, t, "A cyclist waiting in the rain.", "second")
-        assert (
-            webapp.glued(response) == "Start with the cyclist. Cut to the empty road."
-        )
-        assert "nice detail" not in str(record.messages(t, db_path=path))
-        assert web.get("/v0/owner").json()["notes"] == []

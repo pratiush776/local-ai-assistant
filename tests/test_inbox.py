@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fake_model_server import reply
+from fake_model_server import final, reply, tool_call
 
 from assistant.agent import between_turns, engine
 from assistant.conversations import people_harvest, record
@@ -209,22 +209,24 @@ def test_a_decision_on_a_busy_thread_decides_nothing(db, ran, mark):
     assert waiting_id(db, thread_id) == request_id  # and still waits
 
 
-def test_a_write_that_failed_is_not_ok_and_the_model_answers_in_the_jobs_scope(
+def test_a_write_that_failed_is_not_ok_and_the_jobs_scope_holds_after_it(
     model_server, db, ran, mark
 ):
     ran.results["update_person"] = ToolResult(
         "Error: the people store is locked", failed=True
     )
     thread_id = ask(db, mark)
-    model_server.script(reply("It failed."))
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", {})]), reply("It failed.")
+    )
 
     outcome = inbox.decide(thread_id, waiting_id(db, thread_id), True, db_path=db)
 
     assert outcome["ok"] is False
     ended(db, thread_id)
     assert only(db).decisions[0]["ok"] is False
-    [sent] = model_server.chats
-    assert "tools" not in sent.json  # the job's empty scope holds after the decision
+    # the job's empty scope holds after the decision: the model asked, nothing ran
+    assert [name for name, _ in ran.calls] == ["update_person"]
     assert only(db).answer == "It failed."
 
 

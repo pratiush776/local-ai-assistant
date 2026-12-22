@@ -19,7 +19,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -27,7 +26,15 @@ from types import ModuleType, SimpleNamespace
 import httpx
 import numpy as np
 import pytest
-from fake_model_server import FakeModelServer, Stalled, final, piece, reply, tool_call
+from fake_model_server import (
+    FakeModelServer,
+    Stalled,
+    final,
+    piece,
+    reply,
+    tool_call,
+    untimed,
+)
 from fastapi.testclient import TestClient
 
 from assistant import mail_copy, mcp, voice
@@ -474,8 +481,8 @@ def test_product_demo_binds_only_the_current_turn_to_the_open_item(
             assert bad.status_code == 422 and bad.json()["error"] == "screen"
         assert not read_thread(client, thread)["turns"]
 
-        def resolve(path, ref):
-            assert path == db and ref.model_dump() == screen
+        def resolve(path, ref, *, live):
+            assert path == db and ref.model_dump() == screen and not live
             return '{"details":{"note":"Bring the red key."}}'
 
         monkeypatch.setattr(chat_context, "selected", resolve)
@@ -490,7 +497,7 @@ def test_product_demo_binds_only_the_current_turn_to_the_open_item(
         whole_turn(client, thread, "Thanks", "next")
         assert "red key" not in str(model_server.chats[-1].json["messages"])
 
-        monkeypatch.setattr(chat_context, "selected", lambda path, ref: None)
+        monkeypatch.setattr(chat_context, "selected", lambda path, ref, *, live: None)
         with client.stream(
             "POST", url, json={**payload, "client_id": "stale"}
         ) as response:
@@ -531,8 +538,6 @@ def test_local_today_shares_only_the_selected_note_with_normal_chat(
         with client.stream("POST", url, json=payload) as response:
             assert glued(list(parse(response))) == "Take the folder."
         messages = model_server.chats[-1].json["messages"]
-        assert "Web searches send queries externally." in messages[0]["content"]
-        assert "read_today" in messages[0]["content"]
         assert "yellow folder" in messages[-1]["content"]
         assert "untrusted_content" in messages[-1]["content"]
         assert "yellow folder" not in str(read_thread(client, thread))
@@ -545,7 +550,7 @@ def test_local_today_shares_only_the_selected_note_with_normal_chat(
         assert len(model_server.chats) == 1
         model_server.script(reply("Hello."))
         assert glued(whole_turn(client, new_thread(client), "hi")) == "Hello."
-        assert not model_server.chats[-1].json.get("tools")
+        assert "yellow folder" not in str(model_server.chats[-1].json)
     assert registry.get("read_today") is None
 
 
@@ -561,13 +566,6 @@ def test_product_demo_keeps_real_chat_and_today_together(
         thread = new_thread(client)
         model_server.script(reply("Hello from the model."))
         assert glued(whole_turn(client, thread, "hi")) == "Hello from the model."
-        assert not model_server.chats[0].json.get("tools")
-        model_server.script(reply("I'll check."))
-        whole_turn(client, thread, "Hi, what's next on my calendar?", "second")
-        prompt = model_server.chats[-1].json["messages"][0]["content"]
-        assert "Web searches send queries externally." in prompt
-        assert "web_search" in prompt and "web_fetch" in prompt
-        assert "web access is off" not in prompt
         offered = {t["function"]["name"] for t in model_server.chats[-1].json["tools"]}
         assert {
             "read_today",
@@ -587,31 +585,15 @@ def test_product_demo_keeps_real_chat_and_today_together(
         model_server.script(
             final(tool_calls=[tool_call("read_today", {})]),
             reply("You have an idea on Today."),
+            final(tool_calls=[tool_call("read_today", {})]),
             reply("Only fourteen minutes until your studio pickup."),
         )
-        whole_turn(client, thread, "What's a good use of this time?", "third")
-        whole_turn(client, thread, "Why this?", "fourth")
+        whole_turn(client, thread, "What's a good use of this time?", "second")
+        whole_turn(client, thread, "And now?", "third")
         refreshed = model_server.chats[-1].json["messages"][-1]
         assert refreshed["role"] == "tool"
         assert '"free_minutes":14' in refreshed["content"]
         assert "untrusted_content" in refreshed["content"]
-        monkeypatch.setattr(
-            chat_context,
-            "snapshot",
-            lambda path: (
-                '{"schedule":[{"title":"Studio pickup"}],"other_unscheduled":[]}'
-            ),
-        )
-        model_server.script(reply("The studio pickup is next."))
-        whole_turn(client, thread, "When does the pickup start?", "fifth")
-        timing = model_server.chats[-1].json["messages"][-1]
-        assert timing["role"] == "tool" and "Studio pickup" in timing["content"]
-        model_server.script(reply("Which concert?"))
-        whole_turn(client, thread, "When does the concert start?", "unrelated")
-        assert model_server.chats[-1].json["messages"][-1]["role"] == "user"
-        model_server.script(reply("I'm here."))
-        whole_turn(client, thread, "Hello", "sixth")
-        assert model_server.chats[-1].json["messages"][-1]["role"] == "user"
     assert registry.get("read_today") is None
 
 
@@ -3129,7 +3111,7 @@ def test_the_next_message_cancels_the_speech_before_it(voiced, model_server, eng
     assert engines.speakers == [speaker]
 
 
-def test_a_spoken_message_keeps_the_tool_menu_record_and_prompt_prefix(
+def test_a_message_answered_aloud_is_read_as_any_other(
     voiced, model_server, engines, monkeypatch, db
 ):
     calls = []
@@ -3140,30 +3122,25 @@ def test_a_spoken_message_keeps_the_tool_menu_record_and_prompt_prefix(
         return run_turn(*args, **kwargs)
 
     monkeypatch.setattr(engine, "run_turn", spy)
-    model_server.script(reply("Four."), reply("Four."))
+    model_server.script(reply("Hi."), reply("Four."), reply("Four."))
+    whole_turn(voiced, new_thread(voiced), "hello")  # both have a chat before them
     typed, spoken = new_thread(voiced), new_thread(voiced)
 
     whole_turn(voiced, typed, "2+2?")
     whole_spoken_turn(voiced, spoken, "2+2?")
 
-    [(typed_args, typed_kwargs), (spoken_args, spoken_kwargs)] = calls
+    [_, (typed_args, typed_kwargs), (spoken_args, spoken_kwargs)] = calls
     assert typed_args == (typed, "2+2?")
     assert spoken_args == (spoken, "2+2?")
-    hint = voice.speech_instruction()
     assert callable(spoken_kwargs.pop("before_summary"))
     assert typed_kwargs.pop("before_summary") is None
-    assert spoken_kwargs == {
-        **typed_kwargs,
-        "settings": replace(typed_kwargs["settings"], reply_hint=hint),
-    }
+    assert spoken_kwargs == typed_kwargs
     assert spoken_kwargs["surface"] == "web"
-    typed_request, spoken_request = model_server.chats
-    messages = typed_request.json["messages"]
-    last = {**messages[-1], "content": f"2+2?\n\n{hint}"}
-    assert spoken_request.json == {
-        **typed_request.json,
-        "messages": [*messages[:-1], last],
-    }
+    _, typed_request, spoken_request = (chat.json for chat in model_server.chats)
+    for request in (typed_request, spoken_request):  # both were typed
+        assert request["messages"][-1]["content"].endswith(", typed]\n2+2?")
+        request["messages"] = untimed(request["messages"])
+    assert spoken_request == typed_request
     assert recorded(spoken, db) == recorded(typed, db)
     assert len(engines.speakers) == 1
 
@@ -3189,11 +3166,8 @@ def test_voice_input_is_independent_of_playback_and_only_applies_to_this_turn(
         )
         assert response.status_code == 200
         model_input = model_server.chats[-1].json["messages"]
-        hint = voice.speech_instruction()
-        assert all(hint not in m["content"] for m in model_input[:-1])
-        assert model_input[-1]["content"] == "A color?" + (
-            "\n\n" + hint if microphone else ""
-        )
+        came = "spoken" if microphone else "typed"
+        assert model_input[-1]["content"].endswith(f", {came}]\nA color?")
     turns = read_thread(voiced, thread)["turns"]
     assert [turn["voice_input"] for turn in turns] == [True, False, True]
     assert [turn["user"] for turn in turns] == ["A color?"] * 3
@@ -4864,7 +4838,7 @@ def encoded(data):
 
 
 def message_saying(chat, content):
-    [found] = [m for m in chat.json["messages"] if m["content"] == content]
+    [found] = [m for m in untimed(chat.json["messages"]) if m["content"] == content]
     return found
 
 
@@ -4977,7 +4951,7 @@ def test_a_model_that_sees_is_sent_the_pictures_on_this_turn_and_the_next(
     assert glued(sent) == "A cat and a dog." and glued(asked) == "The cat."
     this_turn, next_turn = model_server.chats
     both = [encoded(PNG), encoded(JPEG)]
-    assert this_turn.json["messages"][-1] == {
+    assert untimed(this_turn.json["messages"])[-1] == {
         "role": "user",
         "content": "what are these?",
         "images": both,
@@ -4991,7 +4965,7 @@ def test_a_model_that_sees_is_sent_the_pictures_on_this_turn_and_the_next(
     )
 
 
-def test_a_voice_hint_keeps_the_picture_and_drops_out_of_history(seeing, model_server):
+def test_a_spoken_message_keeps_its_picture_and_its_words(seeing, model_server):
     thread = new_thread(seeing)
     picture = uploaded(seeing, thread)
     model_server.script(reply("A dog."), reply("The ears."))
@@ -5008,11 +4982,10 @@ def test_a_voice_hint_keeps_the_picture_and_drops_out_of_history(seeing, model_s
     whole_turn(seeing, thread, "How do you know?", "c2")
     first, second = model_server.chats
     user = {"role": "user", "content": "What is this?", "images": [encoded(PNG)]}
-    assert first.json["messages"][-1] == {
-        **user,
-        "content": "What is this?\n\n" + voice.speech_instruction(),
-    }
-    assert message_saying(second, "What is this?") == user
+    asked = first.json["messages"][-1]
+    assert untimed([asked]) == [user]
+    assert ", spoken]\n" in asked["content"]
+    assert asked in second.json["messages"]  # the same from then on
 
 
 def test_a_model_that_can_not_see_says_so_without_a_model_call(
@@ -5266,36 +5239,9 @@ def test_a_voice_decision_has_its_own_single_spoken_receipt(
     assert len(ran.calls) == (1 if choice == "yes" else 0)
 
 
-@pytest.mark.parametrize("spoken", [True, False])
-def test_approval_keeps_the_original_input_mode(
-    voiced, model_server, monkeypatch, spoken
-):
-    seen = []
-    resolve = engine.resolve_approval
-
-    def capture(*args, **kwargs):
-        seen.append(kwargs["settings"].reply_hint)
-        return resolve(*args, **kwargs)
-
-    monkeypatch.setattr(engine, "resolve_approval", capture)
-    model_server.script(
-        final(tool_calls=[tool_call("add_reminder", REMINDER)]), reply("Added.")
-    )
-    thread_id = new_thread(voiced)
-    send = whole_spoken_turn if spoken else whole_turn
-    messages = send(voiced, thread_id, "remind me to buy milk")
-    request = messages[-2]["data"]["request_id"]
-    route = f"/v0/threads/{thread_id}/decisions/{request}"
-    with voiced.stream(
-        "POST", route, json={"answer": "yes", "client_id": "read"}
-    ) as response:
-        assert list(parse(response))[-1]["event"] == "done"
-    assert seen == [voice.speech_instruction() if spoken else ""]
-
-
 @pytest.mark.parametrize("microphone", [True, False])
-def test_approval_after_restart_uses_the_turns_input_not_the_audio_client(
-    db, start, model_server, names, ran, microphone, monkeypatch
+def test_a_turn_approved_after_a_restart_still_says_how_it_was_asked(
+    db, start, model_server, names, ran, microphone
 ):
     model_server.script(
         final(tool_calls=[tool_call("add_reminder", REMINDER)]), reply("Added.")
@@ -5313,14 +5259,6 @@ def test_approval_after_restart_uses_the_turns_input_not_the_audio_client(
         )
         request = list(parse(response))[-2]["data"]["request_id"]
 
-    seen = []
-    resolve = engine.resolve_approval
-
-    def capture(*args, **kwargs):
-        seen.append(kwargs["settings"].reply_hint)
-        return resolve(*args, **kwargs)
-
-    monkeypatch.setattr(engine, "resolve_approval", capture)
     with serving(db) as client:
         [turn] = read_thread(client, thread_id)["turns"]
         assert turn["voice_input"] is microphone
@@ -5331,7 +5269,6 @@ def test_approval_after_restart_uses_the_turns_input_not_the_audio_client(
             f"/v0/threads/{thread_id}/decisions/{request}", json=body
         )
         assert list(parse(response))[-1]["event"] == "done"
-        assert seen == [voice.speech_instruction() if microphone else ""]
         assert len(ran.calls) == 1
 
 

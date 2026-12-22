@@ -7,7 +7,6 @@ original records, using each publication as the anchor for local dates.
 import re
 from datetime import datetime, timedelta
 
-from assistant.agent.minute_budget import normalize_durations
 from assistant.agent.number_words import VALUES
 
 from . import investigate
@@ -92,6 +91,26 @@ _READINESS = re.compile(
     r"(?:send|submit|order|request|book|upload|reserve|finish)(?: \w+){0,3}",
     re.IGNORECASE,
 )
+
+
+# Only literal durations: no substitutions for arbitrary words in labels.
+_DURATION_WORDS = re.compile(
+    r"\b(?:" + "|".join(VALUES).replace(" ", "[ -]") + r")(?=[ -]min(?:ute)?s?\b| to\b)"
+)
+
+
+def normalize_durations(text: str) -> str:
+    """Normalize literal English durations before parsing explicit minute constraints."""
+    text = re.sub(r"\bhalf an hour\b", "30 minutes", text)
+    text = re.sub(r"\b(?:a quarter of an hour|a quarter hour)\b", "15 minutes", text)
+    text = re.sub(r"\ban hour\b", "60 minutes", text)
+    text = _DURATION_WORDS.sub(lambda m: str(VALUES[m[0].replace("-", " ")]), text)
+    # Carry minutes through “ten minutes to ... and another ten to ...”.
+    return re.sub(
+        r"(\b[1-9]\d{0,2} minutes (?:for|of|to) [a-z]+(?: [a-z]+){0,3} and )another ([1-9]\d{0,2}) to\b",
+        r"\g<1>\2 minutes to",
+        text,
+    )
 
 
 def _contains(text, name):

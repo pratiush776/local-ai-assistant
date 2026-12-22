@@ -298,6 +298,77 @@ def _words(text: object) -> set[str]:
     return {w.strip("'-") for w in _WORD.findall(text)} - {""}
 
 
+# A web look-up the person asked for in so many words, and nothing else ("can you search
+# the web for cheap flights to Rome"), alone or after closing an app ("close mail and
+# ..."); and after closing an app, a look-up that is not for the web.
+_ASKED_FOR = re.compile(
+    r"(?:(?:can|could|would|will) you )?(?:please )?"
+    r"(?:(?:search (?:the (?:public )?(?:web|internet)|online)(?: for)?|"
+    r"(?:look|check) online for) (?P<searched>.+)|"
+    r"look up (?P<looked>.+) (?:online|on the (?:web|internet)))",
+    re.IGNORECASE,
+)
+_MORE_WORK = re.compile(
+    r"[;!?]|\. |(?:, | and | then | to )(?:then )?(?:please )?"
+    r"(?:give|show|make|draft|write|summari[sz]e|read|compare|choose|tell|open|"
+    r"check|find|list|pick|recommend|explain|suggest|answer|verify|use|rank)\b",
+    re.IGNORECASE,
+)
+_CLOSE = re.compile(
+    r"(?:please )?close (?:the |my )?\w+(?: app)?"
+    r"(?:,? (?:and(?: then)?|then) |[.;] (?:then )?)(?:please )?(?P<rest>.+)",
+    re.IGNORECASE,
+)
+_NOT_THE_WEB = re.compile(
+    r"(?:don'?t|do not|never) (?:search|look|check)\b|"
+    r"(?:look|search) for .*\b(?:my|our|saved|notes?|e-?mails?|files?|documents?|"
+    r"inbox|messages?|calendar|reminders?|knowledge|spaces?)\b",
+    re.IGNORECASE,
+)
+NOT_ASKED = (
+    "Blocked: they did not ask for a web search, so nothing was sent. Look in what is "
+    "saved on this Mac, or ask them."
+)
+THEIR_WORDS_ONLY = (
+    "Blocked: they asked for this web search in their own words, so nothing else was "
+    "sent. Search with words from their message, open a page that search found, or ask "
+    "them what else to look for."
+)
+
+
+def lookup_limit(
+    name: str, args: dict, *, message: str, found: Collection[str]
+) -> str | None:
+    """Why a web request (`WEB`) goes further than the look-up the person asked for, or
+    None. `message` is their message of the turn, `found` the page addresses the turn's
+    own web searches returned.
+
+    When the whole message asks for one web search in so many words, only their words
+    leave the Mac: a search whose every word is a word of the message, or a page whose
+    address they wrote or the search returned. The model can not add what it knows about
+    them. When they closed an app and asked for something else than the web, nothing
+    leaves. Every other message sets no limit here."""
+    if name not in WEB:
+        return None
+    text = " ".join(message.replace("’", "'").split()).rstrip(".!?")
+    closed = _CLOSE.fullmatch(text)
+    if closed:
+        text = closed["rest"]
+        if _NOT_THE_WEB.match(text):
+            return NOT_ASKED
+    asked = _ASKED_FOR.fullmatch(text)
+    if asked is None or _MORE_WORK.search(asked["searched"] or asked["looked"]):
+        return None
+    if name == "web_search":
+        words = _words(args.get("query"))
+        within = bool(words) and words <= _words(message)
+    else:
+        url = args.get("url")
+        url = url.strip() if isinstance(url, str) else ""
+        within = bool(url) and (url in found or url in _written(message))
+    return None if within else THEIR_WORDS_ONLY
+
+
 def _written(message: str) -> set[str]:
     """The words of `message`, split at white space, each without the quotes, brackets
     and sentence marks around it: an address the person wrote is one of them."""

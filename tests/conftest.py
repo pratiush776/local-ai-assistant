@@ -213,16 +213,6 @@ def _us_clock(monkeypatch):
     monkeypatch.setenv("ASSISTANT_CLOCK", "us")
 
 
-@pytest.fixture(autouse=True)
-def _a_list_is_shown(monkeypatch):
-    """The small call that reads whether the person asked something about a list just
-    shown (`engine.show_or_question`) is a fake that says "show", so no test spends a
-    scripted model reply on it; a test of the question path sets its own."""
-    from assistant.agent import engine
-
-    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
-
-
 class Behind:
     """The work code started behind a call (`api.app._behind`), held for the test."""
 

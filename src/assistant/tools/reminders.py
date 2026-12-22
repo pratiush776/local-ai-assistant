@@ -26,7 +26,6 @@ model once the user said yes (`reminders_view.said`).
 import re
 import sqlite3
 from datetime import date as Day
-from datetime import time as Time
 from datetime import timedelta
 from typing import NoReturn
 
@@ -138,17 +137,6 @@ def _named(reminder_id, number) -> sqlite3.Row:
 
 
 # ---------- list ----------
-
-
-def pending_times(day: Day, start: Time, end: Time) -> list[Time]:
-    """Timed, unfinished reminders in [start, end) on this day only, across pages."""
-    with store.connect() as conn:
-        rows = conn.execute(
-            "SELECT time FROM reminders WHERE done = 0 AND date = ? "
-            "AND time >= ? AND time < ? ORDER BY time",
-            (day.isoformat(), f"{start:%H:%M}", f"{end:%H:%M}"),
-        ).fetchall()
-    return [Time.fromisoformat(row["time"]) for row in rows]
 
 
 def _list_reminders(

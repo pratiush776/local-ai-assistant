@@ -387,12 +387,11 @@ def _not_written(id: str) -> None:
 def receipt(date: str, until: str | None = None, *, none: str) -> ToolResult:
     """What `list_events` tells the model in a chat turn (its arguments; the tab's
     list when they are a tab's): how many it shows (`app_view.SHOWN`: how many matched
-    too, when the list was cut at `BATCH`), with the turn's one-line answer
-    (``data["answer"]``), the rows with details for a question about the list
-    (``data["details"]``, `_details`), and the list shown to the person
-    (``data["shown"]``). When it finds none, `none` (what the model is told) and the
-    list shown empty. A result whose rows hold an invitation holds text written by
-    others (`ToolResult.outside_text`), as a list of emails does."""
+    too, when the list was cut at `BATCH`), with one line that says so to the person
+    (``data["answer"]``) and the list shown to them (``data["shown"]``). When it finds
+    none, `none` (what the model is told) and the list shown empty. A result whose rows
+    hold an invitation holds text written by others (`ToolResult.outside_text`), as a
+    list of emails does."""
     asked = _asked(date, until)
     tab = _tab(asked)
     found = _found(asked)
@@ -415,28 +414,9 @@ def receipt(date: str, until: str | None = None, *, none: str) -> ToolResult:
         answer = LISTED.format(count=APP.count(shown), what=what)
     return ToolResult(
         APP.shown(shown, what, total),
-        data={"answer": answer, "details": _details(rows, items), "shown": listed},
+        data={"answer": answer, "shown": listed},
         outside_text=any(item.outside_text for item in items),
     )
-
-
-def _details(rows: Sequence[sqlite3.Row], items: Sequence[Item]) -> str:
-    """The rows as the model reads them (number, title, when and where, who invited),
-    each followed by who is invited and the event's note when it has them: an
-    invitation's note marked line by line as the inviter's words (`app_view.quoted`).
-    No ids."""
-    lines = []
-    for n, (row, item) in enumerate(zip(rows, items, strict=True), 1):
-        lines.append(f"{n}. {item.line}")
-        if row["participants"]:
-            lines.append(f"   with: {row['participants']}")
-        if row["description"] and item.outside_text:
-            lines.append("   note:")
-            quoted = app_view.quoted(row["description"])
-            lines += [f"   {line}" for line in quoted.split("\n")]
-        elif row["description"]:
-            lines.append(f"   note: {row['description']}")
-    return "\n".join(lines)
 
 
 def said(

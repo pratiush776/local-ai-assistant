@@ -48,7 +48,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextvars import copy_context
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from assistant import surface, volatile
@@ -62,7 +62,6 @@ from assistant.events import Event
 from assistant.models import gateway
 from assistant.today import chat_context
 from assistant.trace import recorder
-from assistant.voice.prompt import speech_instruction
 from assistant.voice.tts import DEFAULT_TTS, TTSConfig
 
 log = logging.getLogger(__name__)
@@ -197,10 +196,7 @@ class Run:
         client_id: str | None,
         answer: Answer | None = None,
         speech: Speech | None = None,
-        voice_input: bool = False,
     ) -> None:
-        self.voice_input = voice_input
-        self.decision_id: str | None = None
         self.thread_id = thread_id
         self.text = text
         self.client_id = client_id
@@ -230,8 +226,6 @@ class Run:
         with self._lock:
             message_id = len(self._messages) + 1
             self._messages.append(Message(message_id, event, data))
-            if event == "decision":
-                self.decision_id = data["request_id"]
             if event == "done":
                 self.ended_at = time.monotonic()
                 self.finished.set()
@@ -442,8 +436,8 @@ class Runs:
         in `voice` when audio was requested (`speak`) and `speaking()` is true; the
         speech of the chat's run before it is cancelled. With nothing started:
         ``"away"`` while `away()`, ``"busy"`` while another message's turn runs there
-        or the chat is held for its delete or its save. Voice input gets conversational
-        phrasing. Audio output is a separate preference."""
+        or the chat is held for its delete or its save. `voice_input` says whether the
+        message was spoken; whether the answer is read aloud is a separate choice."""
         with self._lock:
             if thread_id in self._held:
                 return "busy"
@@ -461,14 +455,10 @@ class Runs:
                 if speak and self.speaking()
                 else None
             )
-            # Older clients only signal a spoken message by requesting audio.
-            spoken = voice_input if voice_input is not None else speech is not None
-            run = Run(thread_id, text, client_id, speech=speech, voice_input=spoken)
+            run = Run(thread_id, text, client_id, speech=speech)
             run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
             self._runs[thread_id] = run
-        options = self._options(
-            run, allow_reaction=not attachments and not edit and not animate
-        )
+        options = self.turn_settings()
         if self.scoped_answer is not None:
             stream = engine.run_scoped_answer(
                 thread_id,
@@ -511,21 +501,6 @@ class Runs:
         self._begin(run, stream)
         return run
 
-    def _options(self, run: Run, *, allow_reaction: bool = False) -> engine.Settings:
-        options = self.turn_settings()
-        if not run.voice_input:
-            return options
-        if (
-            allow_reaction
-            and not options.first_run
-            and narration.social_reaction(run.text)
-        ):
-            return replace(
-                options, tools=(), reply_hint=speech_instruction(reaction=True)
-            )
-        hint = speech_instruction(joke=narration.asks_for_joke(run.text))
-        return replace(options, reply_hint=hint)
-
     def answer(
         self,
         thread_id: str,
@@ -549,27 +524,18 @@ class Runs:
             if thread_id in self._held:
                 return "busy"
             previous = self._get(thread_id)
-            # A decision continues the original turn, even after a relaunch or
-            # eviction. Its optional audio client id only controls playback.
             run = Run(
                 thread_id,
                 "yes" if yes else "no",
                 client_id,
                 answer=Answer(request_id, yes),
-                voice_input=(
-                    previous.voice_input
-                    if previous and previous.decision_id == request_id
-                    else record.approval_voice_input(
-                        thread_id, request_id, db_path=self.db_path
-                    )
-                ),
             )
             try:
                 stream = engine.resolve_approval(
                     thread_id,
                     request_id,
                     yes,
-                    settings=self._options(run),
+                    settings=self.turn_settings(),
                     before_summary=run.yield_to_synthesis if client_id else None,
                     db_path=self.db_path,
                 )

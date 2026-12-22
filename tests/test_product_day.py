@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from assistant import clock
 from assistant.api import app
-from assistant.today import chat, chat_context
+from assistant.today import chat_context
 from assistant.tools import store
 
 owner = ren.owner
@@ -72,7 +72,6 @@ def test_planning_rechecks_real_sample_calendar_and_updates_chat(web, owner):
     assert web.get("/v0/day?offset=2").status_code == 422
     preview = planner.change(web, today, "prepare", intent=INTENT)
     assert planner.overview(web)["items"] == morning["items"]
-    assert "preview" in chat.lookup("What's my plan today?", owner)
     accepted = planner.change(web, preview, "accept")
     updated = planner.read(web)
     assert updated["accepted"] == accepted["accepted"]
@@ -87,7 +86,6 @@ def test_planning_rechecks_real_sample_calendar_and_updates_chat(web, owner):
         json.loads(chat_context.selected(owner, ref))["details"]["first_step"]
         == INTENT["first_step"]
     )
-    assert INTENT["first_step"] in chat.lookup("What's my plan today?", owner)
     context = json.loads(chat_context.tool(owner).run())
     assert context["free_minutes"] == 12
     assert context["schedule"][0]["title"] == item["title"]
@@ -107,7 +105,6 @@ def test_planning_rechecks_real_sample_calendar_and_updates_chat(web, owner):
     assert "09:32" in moved["morning"]["items"][0]["start"]
     assert not chat_context.selected(owner, ref)
     assert INTENT["outcome"] not in chat_context.snapshot(owner)
-    assert "need checking" in chat.lookup("What's my plan today?", owner)
     assert web.get("/v0/day?overview=false").json()["now"] == "09:18"
 
 
@@ -120,7 +117,6 @@ def test_tomorrow_stays_separate_and_chat_honors_sample_date(web, owner):
     accepted = planner.change(web, preview, "accept")
     assert planner.read(web, 1)["accepted"] == accepted["accepted"]
     assert not planner.read(web)["accepted"]
-    assert INTENT["outcome"] in chat.lookup("What's my plan tomorrow?", owner)
     assert INTENT["outcome"] not in chat_context.snapshot(owner)
 
     opened = step(web, planner.overview(web), "next_day")
@@ -134,7 +130,6 @@ def test_tomorrow_stays_separate_and_chat_honors_sample_date(web, owner):
         "Harbour puppet show",
     ]
     assert INTENT["outcome"] in chat_context.snapshot(owner)
-    assert INTENT["outcome"] in chat.lookup("What's my plan today?", owner)
     planner.change(web, opened, "review", review={"status": "done"})
     assert INTENT["outcome"] not in chat_context.snapshot(owner)
     assert planner.overview(web)["minutes_free"] == 147

@@ -87,11 +87,10 @@ def until_the_first_call(model_server, reads):
 
 
 def list_shown(model_server, thread, db):
-    """A turn that shows today's reminders: the model's reply after the list asks for
-    no tool, and is dropped unseen."""
+    """A turn that shows today's reminders, and the model's answer after it."""
     model_server.script(
         final(tool_calls=[tool_call("list_reminders", {"date": TODAY})]),
-        reply("Held back."),
+        reply("The bank comes first."),
     )
     events = turn(thread, db, "what are my reminders today?")
     assert [e.data["app"] for e in events if e.kind == "show"] == ["reminders"]
@@ -119,4 +118,4 @@ def test_a_turn_whose_first_reply_asks_for_a_list(model_server, thread, db, read
     list_shown(model_server, thread, db)
     # two answering calls: the one that asks for the list, and the one after it; and two
     # reads for the turn's sources (the numbers the chat has given, and what it kept)
-    assert sum(reads.values()) == 29, reads
+    assert sum(reads.values()) == 24, reads

@@ -49,11 +49,6 @@ _WHO = re.compile(
 )
 _PAST = re.compile(r"\b(?:deleted?|removed?|erased?|forgot(?:ten)?|forget|deletion)\b")
 _OTHER = re.compile(r"\b(?:files?|drafts?|reminders?|events?|emails?|chats?|spaces?)\b")
-_CLAIM = re.compile(
-    r"\b(?:i(?: ve| have)?|we(?: ve| have)?) (?:already |just |successfully |now )*"
-    r"(?:deleted|removed|erased|forgot(?:ten)?)\b"
-    r"|\bmemory (?:has been |was |is )?(?:deleted|removed|erased|forgotten)\b"
-)
 
 
 def _words(text: str) -> str:
@@ -162,25 +157,6 @@ def plan(
             return "I haven’t changed anything."
         return SELECT
     return None
-
-
-def check_report(text: str, shown: snapshot.Snapshot | None) -> bool:
-    """Only hold generated text for memory discussions and attribution follow-ups."""
-    words = _words(text)
-    return _memory_context(shown, words) or bool(
-        _PAST.search(words) and not _OTHER.search(words)
-    )
-
-
-def verified(text: str, entries: Callable[[], list[record.Entry]]) -> str:
-    """Only a receipt, never model narration, can claim a memory was removed."""
-    words = _words(text)
-    if _CLAIM.search(words) and (_MEMORY.search(words) or not _OTHER.search(words)):
-        return (
-            _receipt(entries())
-            or "I don’t have a confirmed memory deletion in this chat."
-        )
-    return text
 
 
 def blocked(

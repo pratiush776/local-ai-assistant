@@ -64,7 +64,9 @@ def test_erase_needs_selection_approval_and_the_same_row(db, installed, mode):
     other = view.memory(db, "The user hikes")
     args = {"memory_id": f"memory-{mid}"}
     assert registry.get("delete_file") is None
-    assert actions.NAME not in [s["function"]["name"] for s in engine._model_menu(None)]
+    assert actions.NAME not in [
+        s["function"]["name"] for s in engine._menu(PERSONAL, None)
+    ]
     assert registry.run(actions.NAME, args).failed
     pause = send(db, "Could you please delete it?", shown(mid))[-1]
     assert (pause.kind, pause.text) == ("approval_request", actions.NAME)
@@ -177,17 +179,6 @@ def test_search_miss_never_reports_empty_inventory(db, installed, monkeypatch):
     assert "one saved memory" in answer(send(db, "What memories do I have?"))
 
 
-def test_no_generated_claim_accepted_without_receipt(db, installed, model_server):
-    from fake_model_server import reply
-
-    mid = view.memory(db, "The user likes tea")
-    model_server.script(reply("I deleted that memory for you."))
-    events = send(db, "Tell me about this memory", shown(mid))
-    assert "I deleted" not in answer(events)
-    assert "confirmed memory deletion" in answer(events)
-    assert len(store.list_memories(path=db)) == 1
-
-
 def test_selection_supports_safe_edit_guidance_and_attribution():
     assert actions.plan("Can you please delete the memory?", shown(7), list) == {
         "name": actions.NAME,
@@ -196,9 +187,6 @@ def test_selection_supports_safe_edit_guidance_and_attribution():
     assert (
         actions.plan("Could you correct that memory?", shown(7), list)
         == actions.CORRECT
-    )
-    assert "confirmed memory deletion" in actions.verified(
-        "I deleted the memory. The chat stays.", list
     )
     assert (
         actions.plan("Don't delete this memory.", shown(7), list)

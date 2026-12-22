@@ -13,9 +13,8 @@ here), which keeps Google's pace.
 The model points at an email by its number on the list its reply was written from
 (`agent.snapshot.number`), never by an id. `find_emails` tells the model only how many
 emails it showed; its result carries the list it showed (``data["shown"]``: refs and
-positions, which the turn engine keeps and shows), the turn's one-line answer
-(``data["answer"]``) and the rows with their previews for a question about the list
-(``data["details"]``). `read_email`'s result carries the email it opened, beside the
+positions, which the turn engine keeps and shows) and the turn's one-line answer
+(``data["answer"]``). `read_email`'s result carries the email it opened, beside the
 list it was opened from (``data["shown"]``). A conversation reaches the model as plain
 lines, never Google's JSON, cleaned of what the model can not use (long link addresses, image markers, quoted
 earlier messages, invisible characters), the whole within `RESULT_CHARS`. Google's
@@ -35,7 +34,6 @@ sign-in does not permit.
 """
 
 import hashlib
-import html
 import json
 import logging
 import re
@@ -717,8 +715,7 @@ class _Gmail:
         emails added to the copy. The model is told only how many emails were shown,
         and what Google held back. Its result carries the list shown
         (``data["shown"]``); with nothing held back, also the turn's one-line answer
-        (``data["answer"]``, `_listed`) and the rows with their previews for a question
-        about the list (``data["details"]``, `_details`). A search that found nothing
+        (``data["answer"]``, `_listed`). A search that found nothing
         shows its list empty: the model is told what was asked, and the adverts left
         out."""
         ask = _Ask.of(**arguments)
@@ -751,27 +748,8 @@ class _Gmail:
             said = mail_view.APP.shown(len(found), ask.what())
             if held:
                 return ToolResult("\n".join([said, *held]), data={"shown": shown})
-            data = {
-                "answer": _listed(ask, len(found)),
-                "details": _details(found),
-                "shown": shown,
-            }
-            # Keep the same preview already shown in details available as
-            # fields. No extra fetch, message body, ID or header parsing.
-            if (
-                len(found) == 1
-                and found[0].get("messageCount") == 1
-                and not found[0].get("omittedContent")
-                and not kept
-                and not page.get("nextPageToken")
-            ):
-                message = _newest(found[0])
-                data["mail_preview"] = {
-                    "sender": _sender(message),
-                    "subject": _subject(message),
-                    "text": html.unescape(str(message.get("snippet") or "")),
-                }
-            return ToolResult(said, data=data)
+            answer = _listed(ask, len(found))
+            return ToolResult(said, data={"answer": answer, "shown": shown})
         if held:  # all of it held back: not "no emails", which would contradict it
             return ToolResult("\n".join(held), data={"shown": shown})
         missing = self._missing(ask.label) if ask.label is not None else None
@@ -962,21 +940,6 @@ def opened(conversation: dict, server: str) -> dict:
         ],
         "text": _conversation_text(conversation, RESULT_CHARS, None, server),
     }
-
-
-def _details(found: list[dict]) -> str:
-    """The rows of `found` (summaries, numbered from 1) as the model reads them
-    (`item`), each followed by the start of its newest message as the search gave it
-    (its snippet, unescaped), marked as the sender's words as a message's text is
-    (`app_view.quoted`), for a question about the list. No ids."""
-    lines = []
-    for n, summary in enumerate(found, start=1):
-        lines.append(f"{n}. {item(summary).line}")
-        snippet = str(_newest(summary).get("snippet") or "")
-        preview = " ".join(html.unescape(snippet).split())
-        if preview:
-            lines.append(f"   {app_view.quoted(preview)}")
-    return "\n".join(lines)
 
 
 def _listed(ask: _Ask, count: int) -> str:

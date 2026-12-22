@@ -1,28 +1,27 @@
 """The context builder: from the thread record to the exact request for the model.
 
 One function, `build`, decides what the model reads. It takes the entries of a thread
-(`assistant.conversations.record`) plus the instructions, the tool menu, the profile
-and the settings, and returns the request the gateway will send. It is a pure function:
-no clock, no database, no environment, no randomness; the pictures a message carries
-are read through the function it is handed for them (`build`'s `pictures`). The same
-inputs give the same request, byte for byte.
+(`assistant.conversations.record`) plus the instructions, the tool menu and the
+settings, and returns the request the gateway will send. It is a pure function: no
+clock, no database, no environment, no randomness; when each message was written comes
+in as its local time (`build`'s `times`), and the pictures a message carries are read
+through the function it is handed for them (`build`'s `pictures`). The same inputs give
+the same request, byte for byte.
 
 The request is laid out from what changes least to what changes most, because the model
 server can skip re-reading only what is identical to the previous request from the very
 first character:
 
-1. the instructions;
+1. the instructions, the one system message;
 2. the tool menu, passed through untouched as the `tools` field;
-3. the profile;
-4. the latest summary, if the record has one;
-5. the entries after that summary, in the order they happened (a ``wrap_up`` note is
+3. the latest summary, if the record has one, in front of the first message shown;
+4. the entries after that summary, in the order they happened (a ``wrap_up`` note is
    the one note shown as a message of its own, `WRAP_UP_MESSAGE`);
-6. the current turn, last.
+5. the current turn, last.
 
-The instructions, the profile and the summary travel together in one system message,
-in that order (`_system_parts` says why). Where the menu is printed relative to that
-message is the chat template's choice, not ours; this model's template prints the menu
-first, so nothing here ever sits in front of it.
+Where the menu is printed relative to the system message is the chat template's choice,
+not ours. Nothing that belongs to one chat or one message is in either, so the server
+reads both once for every chat, and a new summary changes only what follows them.
 
 Four rules, each tested without a model (tests/test_context_builder.py):
 
@@ -34,7 +33,7 @@ initiative; only a recorded note does. (The exceptions: `Request.waiting_on`; th
 text passed in `snapshots`, what was on the screen and shown, whose full form becomes
 one line when its turn's ``cleared`` note is recorded, see `build`; and a result passed
 in `result_lines`, shown as its line, which follows the work it started until that work
-has ended; and `day_hints`, supplied by the caller when the local date changes.)
+has ended.)
 
 **Rule 2: old results in short form, by note.** A tool result covered by a ``cleared``
 note is shown as a stub: tool, arguments, size, and for a trusted result its first
@@ -68,24 +67,24 @@ from math import ceil
 from typing import TYPE_CHECKING, ClassVar
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from ..conversations.record import Entry
 
 # ---------- fixed wording ----------
 
-PROFILE_HEADING = "What you know about the user:"
 SUMMARY_HEADING = (
     "Summary of the earlier part of this conversation "
     "(those turns are no longer shown):"
 )
 
-# How a user message is shown may depend on where it came from. The hint is added to
-# that one message and derived from the entry alone, so it never changes afterwards.
-SURFACE_HINTS: Mapping[str, str] = {
-    "voice": (
-        "[Spoken aloud: answer in one or two short sentences, "
-        "without lists or formatting.]"
-    ),
-}
+# The line in front of every message of the person: when it was written, with the day on
+# the first message shown and on each one of another day than the message shown before
+# it, and whether it was spoken. Made from the entry alone (and its local time), so it
+# never changes afterwards. Always in this one form, whatever the Mac's clock shows: the
+# instructions describe it.
+SPOKEN, TYPED = "spoken", "typed"
+VOICE = "voice"  # the surface whose messages are all spoken
 
 # A message's pictures (its ``image`` attachments) reach a model that sees them as the
 # message's ``images``: the base64 of each, in order, which `build` is handed a way to
@@ -137,24 +136,13 @@ OPEN_EMAIL_HEAD = (
 OPEN_EMAIL_TAIL = (
     "The user can see this email. Answer questions about it from this text."
 )
-# A list the person asked something about (`agent.engine.show_or_question`): the
-# ``list_question`` note names its request and holds the line above it (``head``).
-# While its result is shown in full, the result (the list with details, inside its
-# fence when it has one) comes after that line and before `LIST_ANSWER_TAIL`.
-# Provisional: to be sampled.
-LIST_QUESTION = "list_question"
-LIST_ANSWER_TAIL = (
-    "The user can see this list on the screen. Answer their question in one or two "
-    "sentences. Do not read the list out."
-)
-
 
 # The one note that is shown to the model. The turn engine records it when a turn has
 # used up its steps or its working room, and the model then reads this message at that
 # place in the conversation, on that call and on every later one (it is record, like
 # everything else shown). It goes in as a user message because every chat template
 # renders a user message where it stands; a system message further down is dropped by
-# some templates and moved to the top by others (see `_system_parts`). The bracketed
+# some templates and moved to the top by others. The bracketed
 # opening says it is not the user speaking.
 WRAP_UP = "wrap_up"
 WRAP_UP_ROLE = "user"
@@ -200,9 +188,6 @@ class Settings:
     stub_chars: int = 200  # how much of a cleared result's beginning its stub keeps
     chars_per_token: float = 3.5  # the estimate, where the server has not counted
     margin: float = 0.10  # added on top of every estimated (not counted) size
-    surface_hints: Mapping[str, str] = field(
-        default_factory=lambda: dict(SURFACE_HINTS)
-    )
 
     def __post_init__(self) -> None:
         if min(self.window, self.answer_reserve, self.working_room) <= 0:
@@ -256,14 +241,13 @@ class Sizes:
     * `margin` is `Settings.margin` of the estimated tokens, on top.
 
     A count describes the request it was taken from. It is used on the understanding
-    that the instructions, the menu and the profile are the ones that request had. A
-    count below half the plain estimate of the same text can not be that, and is
-    ignored; a smaller mismatch goes unnoticed until the next call is counted.
+    that the instructions and the menu are the ones that request had. A count below half
+    the plain estimate of the same text can not be that, and is ignored; a smaller
+    mismatch goes unnoticed until the next call is counted.
     """
 
     instructions: int
     tools: int
-    profile: int
     summary: int
     earlier_turns: int
     current_turn: int
@@ -277,13 +261,7 @@ class Sizes:
 
     @property
     def before_current_turn(self) -> int:
-        return (
-            self.instructions
-            + self.tools
-            + self.profile
-            + self.summary
-            + self.earlier_turns
-        )
+        return self.instructions + self.tools + self.summary + self.earlier_turns
 
     @property
     def room_left(self) -> int:
@@ -296,7 +274,8 @@ class Request:
     """A request that fits. `messages` and `tools` are what goes to the gateway.
 
     `entry_ids` runs parallel to `messages`: the id of the entry each message shows
-    (None for the system message and for a stand-in).
+    (None for the system message, for a stand-in and for a summary with no message of
+    the person's to stand in front of).
 
     `not_shown` lists, with the reason, every entry that no note covers and that still
     has no message: a reply with nothing in it, or a result whose request a summary
@@ -340,15 +319,6 @@ class DoesNotFit:
 
 
 @dataclass(frozen=True)
-class DayHints:
-    """Calendar keys for past user messages, by entry id. Only counts from
-    today's turns can include all these keys, starting at `first_today`."""
-
-    lines: Mapping[int, str]
-    first_today: int | None
-
-
-@dataclass(frozen=True)
 class SummaryPlan:
     """Which entries a new summary should cover.
 
@@ -372,20 +342,22 @@ class SummaryPlan:
 # ---------- how one entry is shown ----------
 
 
-def _system_parts(instructions: str, profile: str, summary: str) -> list[str]:
-    """The three parts of the one system message; a part that is absent is "".
+def _written(payload: dict, at: "datetime | None", before: "datetime | None") -> str:
+    """The line in front of a message of the person, written at the local time `at`, when
+    the message shown before it was written `before` (None: it is the first)::
 
-    The profile and the summary ride inside the single leading system message, after
-    the instructions and each under a fixed heading. Every chat template renders a
-    leading system message; a second one further down is dropped by some templates and
-    moved to the top by others, and a block in the user's voice would be merged into
-    the user's first message. Order inside the message is by how rarely a part changes.
-    """
-    return [
-        instructions.strip(),
-        f"{PROFILE_HEADING}\n{profile.strip()}" if profile.strip() else "",
-        f"{SUMMARY_HEADING}\n{summary.strip()}" if summary.strip() else "",
-    ]
+        [Monday, December 21, 2026, 9:05 PM, spoken]
+
+    A message of the same day as the one before gives only the time. One whose time the
+    record can not tell gives none."""
+    spoken = payload.get("voice_input") is True or payload["surface"] == VOICE
+    parts = [SPOKEN if spoken else TYPED]
+    if at is not None:
+        clock = f"{at.hour % 12 or 12}:{at:%M} {'AM' if at.hour < 12 else 'PM'}"
+        parts.insert(0, clock)
+        if before is None or before.date() != at.date():
+            parts.insert(0, f"{at:%A, %B} {at.day}, {at.year}")
+    return f"[{', '.join(parts)}]"
 
 
 def _pictures_of(payload: dict) -> list[dict]:
@@ -393,21 +365,16 @@ def _pictures_of(payload: dict) -> list[dict]:
     return [a for a in payload.get("attachments", ()) if a["kind"] == "image"]
 
 
-def _user_content(
-    payload: dict, hints: Mapping[str, str], *, sees: bool, gone: int = 0
-) -> str:
-    """A user message's text, then, for a model that does not see its pictures, the
-    line that says so (`CANNOT_SEE`), or, for one that does, a `PICTURE_GONE` line for
-    each of the `gone` pictures that could not be read; then its surface's hint."""
-    text = payload["text"]
+def _user_content(payload: dict, written: str, *, sees: bool, gone: int = 0) -> str:
+    """A user message as the model reads it: the line that says when and how it was
+    `written` (`_written`), its text, then, for a model that does not see its pictures,
+    the line that says so (`CANNOT_SEE`), or, for one that does, a `PICTURE_GONE` line
+    for each of the `gone` pictures that could not be read."""
     count = len(_pictures_of(payload))
     lines = [PICTURE_GONE] * gone
     if count and not sees:
         lines = [CANNOT_SEE if count == 1 else CANNOT_SEE_SEVERAL.format(count=count)]
-    if lines:
-        text = "\n".join([text, *lines] if text else lines)
-    hint = hints.get(payload["surface"])
-    return f"{text}\n\n{hint}" if hint else text
+    return "\n".join(part for part in (written, payload["text"], *lines) if part)
 
 
 def _delivered(payload: dict) -> str:
@@ -462,18 +429,13 @@ def _shown_result(
     request: dict,
     short: bool,
     settings: Settings,
-    asked: Mapping[str, tuple[str, str]],
     facts: Mapping[str, str],
 ) -> str:
     """A result as the model reads it: in full, or in short form once a ``cleared``
-    note covers it. In full, a list the person asked something about (`asked`: its
-    lines above and below, by request id) is read between them. In short form, a
-    change with a fact line (`facts`, by request id, `FACT_LINE`) is followed by it."""
+    note covers it. In short form, a change with a fact line (`facts`, by request id,
+    `FACT_LINE`) is followed by it."""
     full = _full_result(payload, settings)
     if not short:
-        if request["id"] in asked and not payload["is_error"]:
-            head, tail = asked[request["id"]]
-            return f"{head}\n{full}\n{tail}"
         return full
     # A stub that would be no shorter than the result is pointless: "Saved." and
     # "The user declined to run 'delete_draft'." stay exactly as they are.
@@ -494,9 +456,7 @@ class _Layout:
     entry_ids: list[int | None] = field(default_factory=list)
     chars: list[int] = field(default_factory=list)  # characters of each message
     extras: list[int] = field(default_factory=list)  # ...and its fixed token overhead
-    head_chars: list[int] = field(
-        default_factory=list
-    )  # instructions, profile, summary
+    head_chars: list[int] = field(default_factory=list)  # instructions, summary
     head_extra: int = TEMPLATE_OVERHEAD  # overhead counted with the instructions
     first_spoken: int = 0  # index of the first message that is not the system message
     turn_starts: list[int] = field(default_factory=list)  # message index, per turn
@@ -516,13 +476,11 @@ class _Layout:
 def _lay_out(
     entries: Sequence["Entry"],
     instructions: str,
-    profile: str,
     settings: Settings,
     snapshots: Mapping[int, str],
+    times: "Mapping[int, datetime]",
     pictures: Pictures | None,
     result_lines: Mapping[int, str],
-    day_hints: DayHints | None,
-    reply_hint: tuple[str, str] | None = None,
 ) -> _Layout:
     out = _Layout()
 
@@ -534,7 +492,6 @@ def _lay_out(
 
     # The notes that change how earlier entries are shown. Nothing else does.
     cleared_through = 0
-    asked: dict[str, tuple[str, str]] = {}
     facts: dict[str, str] = {}
     for entry in entries:
         if entry.kind == "note":
@@ -545,33 +502,38 @@ def _lay_out(
                 through = entry.payload["data"]["through"]
                 out.cleared.append((entry.id, through))
                 cleared_through = max(cleared_through, through)
-            elif what == LIST_QUESTION:
-                data = entry.payload["data"]
-                asked[data["request_id"]] = (data["head"], LIST_ANSWER_TAIL)
             elif what == FACT_LINE:
                 data = entry.payload["data"]
                 facts[data["request_id"]] = data["line"]
-    summary_text = ""
+    summary = ""  # what goes in front of the first message shown
     if out.summary is not None:
         out.covered = out.summary.payload["data"]["through"]
-        summary_text = out.summary.payload["data"]["text"]
+        if text := out.summary.payload["data"]["text"].strip():
+            summary = f"{SUMMARY_HEADING}\n{text}"
 
-    parts = _system_parts(instructions, profile, summary_text)
-    out.head_chars = [len(part) + 2 if part else 0 for part in parts]
-    if any(parts):
-        system = "\n\n".join(part for part in parts if part)
-        out.messages.append({"role": "system", "content": system})
+    instructions = instructions.strip()
+    # Both are counted as the head, part by part, and not with a message.
+    out.head_chars = [len(part) + 2 if part else 0 for part in (instructions, summary)]
+    if instructions:
+        out.messages.append({"role": "system", "content": instructions})
         out.entry_ids.append(None)
-        out.chars.append(0)  # its size is counted as the head, part by part
+        out.chars.append(0)
         out.extras.append(0)
         out.head_extra += MESSAGE_OVERHEAD
         out.first_spoken = 1
+
+    def summary_alone() -> None:
+        """The summary as a message of its own, when what would follow it first is not
+        a message of the person's."""
+        if summary and len(out.messages) == out.first_spoken:
+            add({"role": "user", "content": summary}, None, 0)
 
     def wrap_up(note: "Entry") -> None:
         message = {"role": WRAP_UP_ROLE, "content": WRAP_UP_MESSAGE}
         add(message, note.id, len(WRAP_UP_MESSAGE))
 
     turn_id: str | None = None
+    before: datetime | None = None  # when the message shown before was written
     index, count = 0, len(entries)
     while index < count:
         entry = entries[index]
@@ -580,6 +542,7 @@ def _lay_out(
             continue
         if entry.kind == "note":
             if entry.payload["what"] == WRAP_UP:
+                summary_alone()
                 wrap_up(entry)
             continue
         payload = entry.payload
@@ -589,6 +552,8 @@ def _lay_out(
             out.not_shown.append((entry.id, RESULT_WITHOUT_REQUEST))
             continue
 
+        if entry.kind != "user":
+            summary_alone()
         if entry.kind == "user" or entry.turn_id != turn_id:
             out.turn_starts.append(len(out.messages))
             out.turn_entry_starts.append(index - 1)
@@ -602,24 +567,28 @@ def _lay_out(
                     images.append(pictures(picture["id"]))
                 except LookupError:  # its file is gone: the chat goes on without it
                     gone += 1
+            at = times.get(entry.id)
             content = _user_content(
-                payload, settings.surface_hints, sees=pictures is not None, gone=gone
+                payload,
+                _written(payload, at, before),
+                sees=pictures is not None,
+                gone=gone,
             )
-            if reply_hint and entry.turn_id == reply_hint[0]:
-                content = f"{content}\n\n{reply_hint[1]}"
-            if day_hints and entry.id in day_hints.lines:
-                content = f"{day_hints.lines[entry.id]}\n{content}"
+            before = at or before
             if entry.id in snapshots:
                 content = f"{snapshots[entry.id]}\n\n{content}"
                 # its snapshot shrinks to one line once its turn is cleared, as a
                 # result goes short
                 out.beside_ids.append(entry.id)
+            chars = len(content)
+            if len(out.messages) == out.first_spoken and summary:
+                content = f"{summary}\n\n{content}"
             user: dict = {"role": "user", "content": content}
             if images:
                 # Not counted in the size: the server's own count of the next reply
                 # (`tokens_read`) is the first to include them.
                 user["images"] = images
-            add(user, entry.id, len(content))
+            add(user, entry.id, chars)
             continue
 
         # A reply, and with it the whole step: the results and notes that follow it,
@@ -646,12 +615,7 @@ def _lay_out(
 
         content = _delivered(payload)
         requests = payload["requests"]
-        # An older count can predate a new calendar key, even when no
-        # cleared note was recorded. Estimate again until the next count.
-        if payload["tokens_read"] and (
-            not day_hints
-            or (day_hints.first_today is not None and entry.id > day_hints.first_today)
-        ):
+        if payload["tokens_read"]:
             # The server counted everything before this reply: all messages so far.
             out.counted.append((entry.id, len(out.messages), payload["tokens_read"]))
         if not content and not requests:
@@ -676,7 +640,7 @@ def _lay_out(
             if result is not None:
                 short = result.id <= cleared_through
                 content = result_lines.get(result.id) or _shown_result(
-                    result.payload, request, short, settings, asked, facts
+                    result.payload, request, short, settings, facts
                 )
                 if result.id in snapshots:
                     content = f"{content}\n\n{snapshots[result.id]}"
@@ -700,6 +664,7 @@ def _lay_out(
         for note in wrap_ups:
             wrap_up(note)
 
+    summary_alone()  # it covers everything: nothing else is shown
     out.result_ids.sort()
     out.not_shown.sort()
     return out
@@ -800,12 +765,11 @@ def _measure(
     )
     sizes = Sizes(
         instructions=parts[0],
-        profile=parts[1],
-        summary=parts[2],
-        tools=parts[3],
-        earlier_turns=parts[4],
-        current_turn=parts[5],
-        margin=parts[6],
+        summary=parts[1],
+        tools=parts[2],
+        earlier_turns=parts[3],
+        current_turn=parts[4],
+        margin=parts[5],
         limit=settings.limit,
         measured=measured,
     )
@@ -840,7 +804,7 @@ def _why_not(layout: _Layout, sizes: Sizes, settings: Settings) -> DoesNotFit:
         )
     return DoesNotFit(
         NEEDS_WINDOW,
-        f"{too_large} The instructions, tool menu, profile and summary alone take "
+        f"{too_large} The instructions, tool menu and summary alone take "
         f"{sizes.before_current_turn:,}; {held_free}. There is no earlier turn to "
         "summarise: the fixed parts are too large for this window.",
         sizes,
@@ -855,24 +819,25 @@ def build(
     *,
     instructions: str,
     tools: list[dict] | None,
-    profile: str = "",
     settings: Settings,
     snapshots: Mapping[int, str] | None = None,
+    times: "Mapping[int, datetime] | None" = None,
     pictures: Pictures | None = None,
     result_lines: Mapping[int, str] | None = None,
-    day_hints: DayHints | None = None,
-    reply_hint: tuple[str, str] | None = None,
 ) -> Request | DoesNotFit:
     """The request for the model's next call, or why there can not be one.
 
     `entries` are the thread's entries in order, as `record.entries` returns them: all
     of them, or everything after the latest summary's reach (the result is the same).
-    `instructions` is the one instruction text, date included. `tools` is the menu,
-    passed through untouched. `profile` is the block of durable facts about the user
-    (may be empty). `snapshots` holds, by entry id, what was on the screen and shown as
-    the model reads it (`agent.snapshot.texts`): before a user message's text, a blank
-    line between; after a result, in full or in short form, a blank line between. It is
-    never part of the stored entry.
+    `instructions` is the one instruction text. `tools` is the menu, passed through
+    untouched. `snapshots` holds, by entry id, what was on the screen and shown as the
+    model reads it (`agent.snapshot.texts`): before a user message, a blank line
+    between; after a result, in full or in short form, a blank line between. It is never
+    part of the stored entry.
+
+    `times` holds, by entry id, the local time each user message was written
+    (`context.history.local_times`), which the line in front of it says (`_written`).
+    Give `plan_summary` the same.
 
     `pictures` reads a picture a user message carries, as base64, by its attachment id,
     when the model the request is for sees pictures: each such message is sent with
@@ -886,15 +851,10 @@ def build(
     the result started that goes on after it (how a picture is doing). The record is
     not changed; a result it does not name is shown as usual.
 
-    `day_hints` prefixes an earlier user message with its local date and a key
-    for relative dates in its text. Give the same hints to `plan_summary`.
-    `reply_hint` is a turn ID and a delivery instruction. It follows that
-    message only and counts against the request budget without entering history.
-
-    The instructions, the menu, the profile and whether the model sees pictures are
-    arguments, not record: if a caller passes different ones on the next call, the
-    request changes from that point on and the builder can not know. Keep them fixed
-    for as long as a thread should be read without re-reading.
+    The instructions, the menu and whether the model sees pictures are arguments, not
+    record: if a caller passes different ones on the next call, the request changes from
+    that point on and the builder can not know. Keep them fixed for as long as a thread
+    should be read without re-reading.
 
     Check `result.fits`: a `Request` goes to the gateway (`result.messages`,
     `result.tools`) once its `waiting_on` is empty; a `DoesNotFit` says what has to
@@ -903,13 +863,11 @@ def build(
     layout = _lay_out(
         entries,
         instructions,
-        profile,
         settings,
         snapshots or {},
+        times or {},
         pictures,
         result_lines or {},
-        day_hints,
-        reply_hint,
     )
     sizes, _ = _measure(layout, tools, settings)
     if sizes.total > sizes.limit:
@@ -943,17 +901,16 @@ def plan_summary(
     *,
     instructions: str,
     tools: list[dict] | None,
-    profile: str = "",
     settings: Settings,
     snapshots: Mapping[int, str] | None = None,
+    times: "Mapping[int, datetime] | None" = None,
     pictures: Pictures | None = None,
     result_lines: Mapping[int, str] | None = None,
-    day_hints: DayHints | None = None,
 ) -> SummaryPlan | None:
     """Which leading turns a summary should cover, or None when none is due.
 
-    A summary is due when the part before the current turn (instructions, menu,
-    profile, earlier summary, earlier turns) is larger than `summarise_above`. The plan
+    A summary is due when the part before the current turn (instructions, menu, earlier
+    summary, earlier turns) is larger than `summarise_above`. The plan
     covers as few of the oldest turns as bring that part down to `summarise_down_to`,
     counting `summary_allowance` for the text still to be written; if no cut gets
     there, it covers every turn before the current one.
@@ -968,20 +925,17 @@ def plan_summary(
     layout = _lay_out(
         entries,
         instructions,
-        profile,
         settings,
         snapshots or {},
+        times or {},
         pictures,
         result_lines or {},
-        day_hints,
     )
     sizes, sized = _measure(layout, tools, settings)
     if sizes.before_current_turn <= settings.summarise_above:
         return None
     starts = layout.turn_starts
-    fixed = (
-        sizes.instructions + sizes.tools + sizes.profile + settings.summary_allowance
-    )
+    fixed = sizes.instructions + sizes.tools + settings.summary_allowance
     kept = sum(sized[starts[0] : starts[-1]]) if starts else 0.0
     for turn in range(1, len(starts)):  # cut where turn number `turn` begins
         kept -= sum(sized[starts[turn - 1] : starts[turn]])

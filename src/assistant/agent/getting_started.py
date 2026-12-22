@@ -606,3 +606,26 @@ def first_answer(path, thread_id, turn_id, text, message):
         if question:
             return (answer or "").removesuffix(opening(guide)) + question
     return answer or opening(guide)
+
+
+def previous_exchange(path: Path, thread_id: str, before: int) -> tuple[str, str]:
+    """Use only the two adjacent messages, never an older idea from this chat."""
+    with store.connect(path) as db:
+        pair = db.execute(
+            """SELECT kind, turn_id, json_extract(payload,'$.text') AS body,
+                      json_extract(payload,'$.interrupted_after') AS stopped
+                 FROM thread_entries WHERE thread_id=? AND id<?
+                 AND (kind='user' OR (kind='assistant' AND length(json_extract(payload,'$.text'))>0))
+                 ORDER BY id DESC LIMIT 2""",
+            (thread_id, before),
+        ).fetchall()
+    if not pair or pair[0]["kind"] != "assistant" or pair[0]["stopped"] is not None:
+        return "", ""
+    prior_user = ""
+    if (
+        len(pair) == 2
+        and pair[1]["kind"] == "user"
+        and pair[0]["turn_id"] == pair[1]["turn_id"]
+    ):
+        prior_user = pair[1]["body"]
+    return prior_user, pair[0]["body"]

@@ -20,11 +20,10 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fake_model_server import final, piece, reply, tool_call
+from fake_model_server import final, piece, reply, tool_call, untimed
 from replay_fakes import ScriptedModel, stand_ins
 
-from assistant import clock
-from assistant.agent import engine, security
+from assistant.agent import engine, security, top
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.evals.replay import (
@@ -289,8 +288,8 @@ def test_two_empty_replies_stop_the_turn_as_empty(model_server, db, ran):
 def test_a_request_past_the_step_limit_is_not_run_and_not_ok(model_server, db, ran):
     model_server.script(
         final(tool_calls=[tool_call("calculate", {"expression": "1+1"})]),
-        final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
-        reply("So far: 2."),
+        piece("So far: 2.")
+        + final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
     )
 
     result = driver_for(db, max_steps=1).send(THREAD, "add things up", "deny")
@@ -301,8 +300,8 @@ def test_a_request_past_the_step_limit_is_not_run_and_not_ok(model_server, db, r
         (True, "calculate ok"),
         (False, engine.NOT_RUN_OUT_OF_STEPS),
     ]
-    # the wrap-up's last call went without the menu
-    assert "tools" not in model_server.chats[-1].json
+    # the wrap-up's call carries the menu as every call does
+    assert model_server.chats[-1].json["tools"] == registry.menu()
 
 
 @pytest.mark.parametrize("ok", [True, False])
@@ -380,7 +379,7 @@ def fixed_part() -> int:
     """What the instructions and the whole menu take, as the engine estimates them."""
     return builder.build(
         [],
-        instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
+        instructions=top.TEXT,
         tools=registry.menu(),
         settings=engine.context_settings(),
     ).sizes.before_current_turn
@@ -497,7 +496,7 @@ def test_a_stored_history_reaches_the_next_request_in_order(model_server, db, ra
     driver.open(THREAD, history)
     driver.send(THREAD, "next request", "deny")
 
-    sent = model_server.chats[0].json["messages"]
+    sent = untimed(model_server.chats[0].json["messages"])
     assert sent[0]["role"] == "system"
     assert [(m["role"], m["content"]) for m in sent[1:]] == [
         ("user", "earlier question"),
@@ -862,13 +861,11 @@ def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path, monkeypat
 
     turns = results["turns"]
     scripted = [t for t in turns if t["derived"]["kind"] == "thread"]
-    # one answering call per turn, no router: the calendar's list ends its turn on
-    # code's line after the small call that reads whether the person asked something
-    # about it and one more call, whose reply (no tool asked) is dropped; the approved
-    # reminder is followed by one more call too, whose reply is dropped and the turn
-    # ends on the receipt
+    # answering calls only: one to ask for the calendar's list and one that answers from
+    # it; the approved reminder is followed by one more call too, whose reply is dropped
+    # and the turn ends on the receipt
     assert [[metrics.purpose(c) for c in t["wire"]] for t in scripted] == [
-        ["agent_step", "show_or_question", "agent_step"],
+        ["agent_step", "agent_step"],
         ["agent_step"],
         ["agent_step", "agent_step"],
         ["agent_step"],
@@ -932,13 +929,10 @@ def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path, monkeypat
     rescored = suite.rescore(as_today, say=lambda _: None)
     old_first = next(t for t in rescored["turns"] if t["derived"]["kind"] == "thread")
     # read by shape alone, as every run of that driver always was: one token is a
-    # classifier; the turn's own calls are counted as before: its two answering calls
-    # (the second held back after the list, and dropped), and the small call that reads
-    # whether the person asked about the list (no menu, 8 tokens: plain by its shape)
+    # classifier; the turn's own two answering calls are counted as before
     assert old_first["derived"]["calls_by_kind"] == {
         "classifier": 2,
         "agent": 2,
-        "plain": 1,
     }
     assert rescored["summary"]["health"]["calls"]["classifier"] == 2
     for part in ("r2", "r3", "r6"):

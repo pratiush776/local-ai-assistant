@@ -33,6 +33,7 @@ from fake_model_server import (
     piece,
     reply,
     tool_call,
+    untimed,
 )
 from fastapi.testclient import TestClient
 
@@ -2020,7 +2021,7 @@ def tool_messages(chat) -> list[str]:
 
 
 def user_messages(chat) -> list[str]:
-    return [m["content"] for m in chat.json["messages"] if m["role"] == "user"]
+    return [m["content"] for m in untimed(chat.json["messages"]) if m["role"] == "user"]
 
 
 def test_a_chat_without_a_started_picture_reads_no_job(client, model_server, reads):

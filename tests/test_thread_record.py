@@ -12,7 +12,7 @@ import re
 import sqlite3
 
 import pytest
-from fake_model_server import reply
+from fake_model_server import reply, untimed
 
 from assistant.agent import engine, security
 from assistant.conversations import record, store
@@ -245,7 +245,6 @@ def test_an_entry_can_not_be_changed(db):
         "messages",
         "stats",
         "latest_note",
-        "approval_voice_input",
         "unanswered_requests",
         "delete_thread",
     }
@@ -517,21 +516,6 @@ def test_a_summary_or_cleared_note_reaches_only_over_what_exists(db):
         )
 
 
-def test_voice_marker_is_specific_to_the_turn_and_its_approval(db):
-    turn = record.new_turn_id()
-    record.append_user(
-        "t-1", turn, "Remind me", surface="web", voice_input=True, db_path=db
-    )
-    asked = _reply(db, turn, requests=[_call("add_reminder", text="call Dana")])
-    request = asked.payload["requests"][0]["id"]
-    assert not record.approval_voice_input("t-1", request, db_path=db)
-    _note(db, turn, "approval_requested", request)
-    _, legacy = _asked_for_approval(db)
-    assert record.approval_voice_input("t-1", request, db_path=db)
-    assert not record.approval_voice_input("t-1", legacy, db_path=db)
-    assert not record.approval_voice_input("t-2", request, db_path=db)
-
-
 def test_an_approval_note_must_name_a_request_of_the_thread(db):
     turn = _ask(db)
     asked = _reply(
@@ -794,7 +778,7 @@ def test_the_turn_loop_continues_a_migrated_thread(db, model_server):
 
     assert [e.text for e in events if e.kind == "done"] == ["In June, once it is warm."]
     [sent] = [r for r in model_server.chats if r.purpose == "agent_step"]
-    shown = [(m["role"], m["content"]) for m in sent.json["messages"][1:]]
+    shown = [(m["role"], m["content"]) for m in untimed(sent.json["messages"])[1:]]
     assert shown == [*MIGRATED_SAID, ("user", "And peppers?")]
     assert engine.history(thread, db_path=db)[-2:] == [
         {"role": "user", "content": "And peppers?"},

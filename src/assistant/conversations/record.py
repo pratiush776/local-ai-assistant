@@ -829,27 +829,6 @@ def latest_note(
         return _latest_note(db, thread_id, what)
 
 
-def approval_voice_input(thread_id: str, request_id: str, *, db_path: Path) -> bool:
-    """Recover only the input flag of this approval's turn, never another reply.
-
-    Older records have no input marker. A spoken receipt alone cannot establish
-    microphone input. The engine revalidates the approval before acting on it.
-    """
-    with store.connect(db_path) as db:
-        row = db.execute(
-            """SELECT json_type(payload,'$.voice_input') FROM thread_entries
-               WHERE thread_id=? AND kind='user' AND turn_id=(
-                   SELECT turn_id FROM thread_entries
-                   WHERE thread_id=? AND kind='note'
-                   AND json_extract(payload,'$.what')='approval_requested'
-                   AND json_extract(payload,'$.data.request_id')=?
-                   ORDER BY id DESC LIMIT 1
-               ) ORDER BY id DESC LIMIT 1""",
-            (thread_id, thread_id, request_id),
-        ).fetchone()
-    return row is not None and row[0] == "true"
-
-
 def unanswered_requests(
     thread_id: str, *, db_path: Path = APP_DB_PATH
 ) -> list[ToolRequest]:

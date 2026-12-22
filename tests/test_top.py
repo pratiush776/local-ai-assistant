@@ -1,0 +1,364 @@
+"""What the model reads first: one instruction text and one menu for every turn, the
+line in front of each message of the person's, and what the text says of them.
+
+The turns run through the real engine and gateway against the scripted model server,
+with a scratch database per test. No model, no network.
+"""
+
+import re
+import threading
+from types import SimpleNamespace
+
+import pytest
+from fake_model_server import Stalled, final, piece, reply, tool_call
+
+from assistant import owner, volatile
+from assistant.agent import engine, security, top
+from assistant.context import builder
+from assistant.context.builder import VOICE
+from assistant.conversations import record, store
+from assistant.models import gateway
+from assistant.owner import extract
+from assistant.tools import registry
+from assistant.tools.tool import ToolResult
+
+THREAD = "thread-1"
+OTHER = "thread-2"
+CONTACT = "dana@example.org"
+DANA = {"text": "call Dana", "date": "2024-05-16"}
+WAIT = 5  # seconds a test waits for another thread before it fails
+
+
+@pytest.fixture
+def db(tmp_path):
+    return tmp_path / "app.db"
+
+
+@pytest.fixture(autouse=True)
+def ran(monkeypatch):
+    """Every tool returns a fixed result; `calls` lists what ran, in order."""
+    state = SimpleNamespace(calls=[])
+
+    def execute(name, args):
+        state.calls.append((name, args))
+        return ToolResult(f"{name} ok")
+
+    monkeypatch.setattr(registry, "run", execute)
+    monkeypatch.setattr(security, "known_contacts", lambda: frozenset({CONTACT}))
+    return state
+
+
+@pytest.fixture
+def written(monkeypatch):
+    """Call it with a UTC instant: what is recorded from then on is stamped with it."""
+    return lambda stamp: monkeypatch.setattr(record, "_now", lambda: stamp)
+
+
+def said_before(db, text="hello", thread="an-earlier-chat", surface="gui"):
+    """A message of the person's in another chat."""
+    record.append_user(thread, record.new_turn_id(), text, surface=surface, db_path=db)
+
+
+def turn(db, text, thread=THREAD, surface="gui", voice_input=None, **settings):
+    return list(
+        engine.run_turn(
+            thread,
+            text,
+            surface=surface,
+            voice_input=voice_input,
+            settings=engine.Settings(**settings),
+            db_path=db,
+        )
+    )
+
+
+def decide(db, events, approved):
+    pause = events[-1]
+    assert pause.kind == "approval_request"
+    return list(
+        engine.resolve_approval(THREAD, pause.data["request_id"], approved, db_path=db)
+    )
+
+
+def answering(model_server):
+    return [seen for seen in model_server.chats if seen.purpose == "agent_step"]
+
+
+# ---------- one text, one menu ----------
+
+
+def test_every_turn_begins_with_the_same_text_and_the_same_menu(model_server, db):
+    said_before(db)
+    add = final(tool_calls=[tool_call("add_reminder", DANA)])
+    look = final(tool_calls=[tool_call("list_events", {"date": "2024-05-16"})])
+    sent = {}
+
+    def case(name, *script, run):
+        before = len(answering(model_server))
+        model_server.script(*script)
+        events = run()
+        sent[name] = answering(model_server)[before:]
+        assert sent[name], name
+        return events
+
+    def says(text, **how):
+        return lambda: turn(db, text, **how)
+
+    case("talk", reply("Hi."), run=says("I'm so tired of this job."))
+    case("another chat", reply("Hi."), run=says("hello there", thread=OTHER))
+    case("a tool", look, reply("One thing."), run=says("what's on today?"))
+    paused = case("asks", add, run=says("remind me to call Dana"))
+    case("a yes", reply("Done."), run=lambda: decide(db, paused, True))
+    paused = case("asks again", add, run=says("remind me to call Dana again"))
+    decide(db, paused, False)  # a no ends the turn; the next message reads it
+    case("after a no", reply("All right."), run=says("leave it then"))
+    case("spoken", reply("Hi."), run=says("hello", voice_input=True))
+    case("the voice surface", reply("Hi."), run=says("hello", surface=VOICE))
+    case("a wrap-up", look, reply("Enough."), run=says("and now?", max_steps=1))
+    case("limited", reply("Four."), run=says("two and two?", tools=("calculate",)))
+    case("nothing allowed", reply("Four."), run=says("two and two?", tools=()))
+    record.append_note(
+        THREAD,
+        None,
+        "summary",
+        {
+            "text": "They spoke of work.",
+            "through": record.entries(THREAD, db_path=db)[-1].id,
+        },
+        db_path=db,
+    )
+    case("after a summary", reply("Hi."), run=says("where were we?"))
+
+    [after] = sent["after a summary"]
+    assert "They spoke of work." in after.json["messages"][1]["content"]
+    assert len(sent["a wrap-up"]) == 2
+    first = sent["talk"][0].body
+    assert first["messages"][0]["role"] == "system"
+    assert [tool["function"]["name"] for tool in first["tools"]]
+    for name, requests in sent.items():
+        for request in requests:
+            assert request.body["messages"][0] == first["messages"][0], name
+            assert request.body["tools"] == first["tools"], name
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "what time is it?",
+        "let's just chat",
+        "plan my day",
+        "where did you get that?",
+        "what do you know about me?",
+        "never mind",
+        "what's in the news?",
+        "how many minutes until six?",
+        "remind me in twenty minutes",
+    ],
+)
+def test_whatever_they_say_the_model_reads_it_with_the_whole_menu(
+    model_server, db, ran, words
+):
+    model_server.script(reply("Let me think."), reply("In my own words."))
+    turn(db, "hello")
+
+    events = turn(db, words)
+
+    _, asked = model_server.chats  # one call for each message, and no other
+    assert asked.purpose == "agent_step"
+    assert asked.json["messages"][-1]["content"].endswith(f"]\n{words}")
+    assert asked.json["tools"] == registry.menu()
+    assert events[-1].text == "In my own words."
+    assert ran.calls == []
+
+
+# ---------- each request goes on from the one before it ----------
+
+
+def test_each_request_of_a_chat_begins_with_the_one_before_it(
+    model_server, db, written
+):
+    model_server.script(
+        reply("One."),
+        final(tool_calls=[tool_call("list_events", {"date": "2024-05-16"})]),
+        reply("Two."),
+    )
+    written("2024-05-16T12:05:00+00:00")
+    turn(db, "good morning")
+    written("2024-05-16T12:07:00+00:00")
+    turn(db, "what's on?", voice_input=True)
+
+    one, two, three = (seen.json["messages"] for seen in model_server.chats)
+    assert two[: len(one)] == one and len(two) > len(one)
+    assert three[: len(two)] == two and len(three) > len(two)
+
+
+def test_the_line_in_front_says_when_and_how_and_the_day_only_when_it_is_new(
+    model_server, db, written, monkeypatch
+):
+    monkeypatch.delenv("ASSISTANT_TODAY", raising=False)  # the days as they were
+    model_server.script(*[reply("Yes.")] * 4)
+    for stamp, how in [
+        ("2024-05-16T12:05:00+00:00", {}),
+        ("2024-05-16T12:07:00+00:00", {"voice_input": True}),
+        ("2024-05-18T12:30:00+00:00", {"surface": VOICE}),
+        ("2024-05-18T12:31:00+00:00", {}),
+    ]:
+        written(stamp)
+        turn(db, "hello", **how)
+
+    asked = model_server.chats[-1].json["messages"]
+    lines = [m["content"] for m in asked if m["role"] == "user"]
+    # noon UTC falls on the same day in every zone but the farthest; the hour is local
+    first, second, third, fourth = (line.split("\n") for line in lines)
+    clock = r"\d{1,2}:\d\d [AP]M"
+    assert re.fullmatch(rf"\[Thursday, May 16, 2024, {clock}, typed\]", first[0])
+    assert re.fullmatch(rf"\[{clock}, spoken\]", second[0])
+    assert re.fullmatch(rf"\[Saturday, May 18, 2024, {clock}, spoken\]", third[0])
+    assert re.fullmatch(rf"\[{clock}, typed\]", fourth[0])
+    assert {tuple(rest) for _, *rest in (first, second, third, fourth)} == {("hello",)}
+
+
+# ---------- the words go out as they are written ----------
+
+
+@pytest.mark.parametrize("how", [{}, {"voice_input": True}, {"surface": VOICE}])
+@pytest.mark.parametrize("words", ["how was my week?", "what time is it?"])
+def test_the_words_go_out_while_the_reply_is_still_being_written(
+    model_server, db, how, words
+):
+    quiet = Stalled(before=piece("It was "), after=piece("a good one.") + final())
+    model_server.script(quiet)
+    heard, first, over = [], threading.Event(), threading.Event()
+
+    def listen():
+        for event in engine.run_turn(
+            THREAD, words, **{"surface": "gui", **how}, db_path=db
+        ):
+            if event.kind == "delta":
+                heard.append(event.text)
+                first.set()
+        over.set()
+
+    threading.Thread(target=listen, daemon=True).start()
+    try:
+        assert first.wait(WAIT), "nothing was said while the reply was being written"
+        assert heard == ["It was "] and not over.is_set()
+    finally:
+        quiet.finish()
+    assert over.wait(WAIT)
+    assert "".join(heard) == "It was a good one."
+
+
+# ---------- where a turn runs at the model server ----------
+
+
+@pytest.mark.parametrize(
+    "lane, place", [("foreground", "chat"), ("background", "side")]
+)
+def test_a_turn_nobody_waits_on_stays_out_of_the_chat_s_place(
+    model_server, db, lane, place
+):
+    model_server.script(reply("Yes."))
+    turn(db, "hello", lane=lane)
+    assert model_server.chats[0].body["id_slot"] == gateway.PLACES.index(place)
+
+
+# ---------- what it knows about them ----------
+
+
+def known(db, thread=THREAD):
+    """The last section, line by line, without its heading."""
+    text = top.instructions(db, thread)
+    assert text.startswith(top.TEXT)
+    heading, *lines = text.removeprefix(top.TEXT).strip().split("\n")
+    assert heading == top.KNOWN_HEADING
+    return lines
+
+
+def approve_fact(path, monkeypatch, text, kind="project"):
+    """`text` said in the first meeting and kept with the person's yes."""
+    monkeypatch.setattr(extract, "_classify", lambda _passages: [kind])
+    thread = store.create_thread(meeting=True, db_path=path)
+    said = record.new_turn_id()
+    record.append_user(thread, said, text, surface="chat", db_path=path)
+    owner.collect(path, thread, said, text)
+    [note] = owner.review(path, thread)
+    choice = {"revision": note["revision"], "action": "save"}
+    owner.act(path, note["id"], choice)
+
+
+def test_a_person_it_has_never_met(db):
+    assert known(db) == [top.NO_NAME, f"{top.ALL_KNOWN} {top.FIRST_TALK}"]
+    assert known(db, thread=None) == known(db)
+
+
+def test_their_name_and_what_they_said_yes_to_newest_first(db, monkeypatch, written):
+    written("2024-05-16T12:00:00+00:00")
+    approve_fact(db, monkeypatch, "I am building a boat.")
+    written("2024-05-17T12:00:00+00:00")
+    approve_fact(db, monkeypatch, "I am writing a small book.")
+    with store.connect(db) as record_db:
+        record_db.execute("UPDATE desktop_profile SET name='Sam' WHERE id=1")
+
+    lines = known(db)
+
+    assert lines[0] == "- Their name is Sam."
+    assert [line.rstrip(".") for line in lines[1:-1]] == [
+        "- I am writing a small book",
+        "- I am building a boat",
+    ]
+    assert lines[-1].startswith(top.ALL_KNOWN)
+
+
+def test_a_long_fact_is_cut_and_the_oldest_are_left_out(db, monkeypatch):
+    facts = [{"kind": "name", "text": "Sam"}] + [
+        {"kind": "project", "text": f"{n}\n" + "x" * 500} for n in range(12)
+    ]
+    monkeypatch.setattr(top.owner, "context", lambda _path: facts)
+
+    shown = known(db)[1:-1]
+
+    assert [len(line) for line in shown] == [len("- ") + 300] * 8  # 2,400 in all
+    assert [line[:4] for line in shown] == [f"- {n} " for n in range(8)]
+
+
+def test_an_earlier_chat_counts_only_while_it_is_there_and_was_theirs(db):
+    never, before = (
+        f"{top.ALL_KNOWN} {said}" for said in (top.FIRST_TALK, top.TALKED_BEFORE)
+    )
+    said_before(db, thread=THREAD)  # this chat is not an earlier one
+    said_before(db, "the morning note", thread="a-job", surface="job:morning")
+    assert known(db)[-1] == never
+
+    said_before(db)
+    assert known(db)[-1] == before
+
+    with store.connect(db) as chats:  # as an older version left a deleted chat
+        chats.execute(
+            "UPDATE conversations SET status='deleted' WHERE thread_id='an-earlier-chat'"
+        )
+    assert known(db)[-1] == never
+
+    said_before(db, thread="another")
+    assert known(db)[-1] == before
+    store.delete_chat("another", discard=True, db_path=db)
+    assert known(db)[-1] == never
+
+
+@pytest.mark.parametrize("notes", [False, True])
+def test_a_private_chat_knows_nothing(db, tmp_path, monkeypatch, notes):
+    said_before(db)
+    approve_fact(db, monkeypatch, "I am building a boat.")
+    token = volatile.current.set(volatile.Privacy(tmp_path, knowledge=notes))
+    try:
+        lines = known(db)
+    finally:
+        volatile.current.reset(token)
+    assert lines == [top.PRIVATE, *([top.PRIVATE_NOTES] if notes else [])]
+
+
+def test_the_text_names_no_tool_and_holds_no_date(db):
+    text = top.instructions(db, THREAD)
+    names = [schema["function"]["name"] for schema in registry.menu()]
+    assert not [name for name in names if "_" in name and name in text]
+    assert "20" not in text and builder.SUMMARY_HEADING not in text

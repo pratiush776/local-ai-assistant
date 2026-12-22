@@ -86,15 +86,12 @@ def test_the_raw_calls_fit_the_double_and_only_the_shaped_tools_are_on_the_menu(
     assert (marks.asks, marks.outside_text, marks.sensitive) == (True, True, False)
 
 
-def test_a_search_shows_its_rows_and_gives_their_previews_for_a_question():
+def test_a_search_shows_its_rows_and_tells_the_model_how_many():
     found = run("find_emails", {"words": "facebook"})
     assert ids(found)[0] == message_id("26")  # the newest
-    # the model is told how many; the code is in a preview of the rows' details
     assert str(found).startswith("Mail is now open on the screen, showing ")
-    assert "463820" in found.data["details"]
-    for text in (str(found), found.data["details"]):
-        assert "viewUrl" not in text and "{" not in text  # plain lines, never JSON
-        assert message_id("26") not in text  # no ids
+    assert "viewUrl" not in str(found) and "{" not in str(found)  # never JSON
+    assert message_id("26") not in str(found)  # no ids
 
 
 def test_a_search_by_an_address_finds_the_mail_that_person_is_on():
@@ -127,8 +124,6 @@ def test_a_search_with_no_match_says_what_was_asked():
 def test_unread_is_exactly_the_six_unread_emails():
     found = run("find_emails", {"which": "unread"})
     assert sorted(ids(found)) == sorted(message_id(i) for i in UNREAD)
-    rows = [line for line in found.data["details"].splitlines() if line[0].isdigit()]
-    assert len(rows) == 6 and all(line.endswith(" | unread") for line in rows)
     assert "evidence" not in found.data  # nothing opened
 
 

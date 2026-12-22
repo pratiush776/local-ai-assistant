@@ -1,8 +1,7 @@
 """A reminder's notes: the `note` column added to a reminders table made before it, the
 tools adding and changing a reminder with a note (an empty one removes it), the
 questions before them showing it, `list_reminders` giving it under its reminder as
-`list_events` gives an event's (and the details of a list shown in a chat turn), the
-row on the page carrying it, and an edit by hand writing it.
+`list_events` gives an event's, the row on the page carrying it, and an edit by hand writing it.
 
 No model server, no network; every test on a database of its own. The suite pins today
 to 2024-05-15 (a Wednesday).
@@ -126,13 +125,8 @@ def test_list_reminders_gives_a_note_under_its_reminder_as_list_events_does():
     ]
     with in_turn("thread-1", "turn-1"):
         shown = registry.run("list_reminders", {"date": "2024-05-15"})
-    # what the model is told is a count, as before; the details carry the note
+    # with a screen, what the model is told is a count
     assert "PIN" not in str(shown)
-    assert shown.data["details"] == (
-        "1. Call the bank | Wednesday, May 15\n"
-        "   note: Ask for the PIN.\n"
-        "2. Pay rent | Wednesday, May 15"
-    )
 
 
 def test_the_row_carries_its_note_and_its_line_for_the_model_is_as_it_was():

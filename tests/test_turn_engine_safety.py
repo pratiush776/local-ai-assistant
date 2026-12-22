@@ -829,26 +829,6 @@ def test_a_stray_thinking_tag_never_reaches_the_answer(model_server, db, ran):
     assert answer.payload["text"] == "Hello Emma."
 
 
-def test_every_request_states_the_date_the_weekday_and_the_week_ahead_once(
-    model_server, db, ran
-):
-    # The approved change fails, so the part after the yes asks the model again.
-    ran.results["add_reminder"] = ToolResult("The store is locked.", failed=True)
-    model_server.script(final(tool_calls=[REMINDER]), reply("Not set."), reply("Ok."))
-
-    approve(db, turn(db, "what's on my calendar today? and remind me"))
-    turn(db, "thanks")
-
-    today = "Today is Wednesday, 2024-05-15. The next seven days: Thursday 2024-05-16, "
-    sent = [chat.json["messages"][0] for chat in model_server.chats]
-    assert len(sent) == 3  # the turn, its part after the approval, the next turn
-    for message in sent:
-        assert message["role"] == "system"
-        assert today in message["content"]
-        assert message["content"].endswith("Wednesday 2024-05-22.")
-        assert message["content"].count("Today is") == 1
-
-
 def test_a_programming_error_inside_the_loop_is_not_swallowed(
     model_server, db, ran, monkeypatch
 ):
@@ -908,19 +888,20 @@ def test_the_part_after_a_decision_honours_the_turns_step_limit(model_server, db
     model_server.script(
         final(tool_calls=[REMINDER]),
         final(tool_calls=[tool_call("calculate", {"expression": "1+1"})]),
-        final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
-        reply("Not set, and 1+1 is 2."),
+        piece("Not set, and 1+1 is 2.")
+        + final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
     )
     paused = turn(db, "remind me and add things up", max_steps=2)
 
     resumed = approve(db, paused, max_steps=2)
 
-    # the call before the pause counts: the second call is the last with the menu
+    # the call before the pause counts: the third call is the wrap-up's, and what it
+    # asks for does not run
     assert [name for name, _ in ran.calls] == ["add_reminder", "calculate"]
     ending = done(resumed)
     assert ending.data["stopped"] == "max_steps"
-    assert ending.data["steps"] == 4
-    assert "tools" not in model_server.chats[-1].json
+    assert ending.text == "Not set, and 1+1 is 2."
+    assert ending.data["steps"] == 3
 
 
 def test_the_part_after_a_decision_keeps_the_repeat_guard(model_server, db, ran):

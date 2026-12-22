@@ -6,8 +6,8 @@ from itertools import pairwise
 
 import pytest
 
-from assistant.agent.day_schedule import schedule
-from assistant.agent.day_types import Block, Fixed, Plan, Schedule, Task
+from assistant.today.day_schedule import schedule
+from assistant.today.day_types import Block, Fixed, Plan, Schedule, Task
 
 DAY = date(2031, 7, 9)
 

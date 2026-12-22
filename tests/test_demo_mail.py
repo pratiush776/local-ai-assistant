@@ -42,7 +42,6 @@ def test_product_mail_in_the_island_and_in_chat(tmp_path, profile):
         assert "4:30 pm" in mail_view.PROVIDER.open(theatre.ref.id)["text"]
         found = registry.run("find_emails", {"which": "unread"})
         assert found.data["shown"]["rows"] == [(pip.ref, 1)]
-        assert "Soup at The Red Door" in found.data["details"]
         assert mail_view.PROVIDER.list("starred", None, None).items == (theatre,)
 
 

@@ -48,8 +48,8 @@ from test_api_app import (
 )
 from test_pictures import PNG
 
-from assistant import clock, knowledge_view, storage
-from assistant.agent import engine
+from assistant import knowledge_view, storage
+from assistant.agent import engine, top
 from assistant.api import runs
 from assistant.context import builder
 from assistant.conversations import harvest, record
@@ -203,7 +203,7 @@ def summary_due_after_each_turn(monkeypatch):
     a summary is written after each turn, while nobody waits."""
     fixed = builder.build(
         [],
-        instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
+        instructions=top.TEXT,
         tools=registry.menu(),
         settings=engine.context_settings(),
     ).sizes.before_current_turn

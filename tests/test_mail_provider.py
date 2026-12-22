@@ -344,8 +344,6 @@ def test_find_emails_reads_a_tab_from_the_copy_and_says_what_it_showed(synced):
     order = synced.listed(synced.door.lists["unread"])
     assert shown["rows"] == [(Ref("mail", i), n) for n, i in enumerate(order, 1)]
     assert found.data["answer"] == f"{len(order)} emails unread are on the screen."
-    assert found.data["details"].startswith("1. Sender e00 | Subject e00")
-    assert "   > The text of e00." in found.data["details"]
 
 
 def test_find_emails_searches_gmail_for_anything_else_and_keeps_what_it_found(synced):

@@ -65,6 +65,8 @@ def test_the_settings_carry_the_thinking_value_of_now(monkeypatch):
 
 
 def test_start_says_where_and_reads_ahead_at_every_start(model_server, db, caplog):
+    earlier = conversations.create_thread(db_path=db)
+    seed(db, earlier, [("hello", "Hi.")])  # a new chat has one before it either way
     thread_id = conversations.create_thread(db_path=db)
     seed(db, thread_id, [("when is the dentist?", "Tuesday at nine.")])
     before = record.entries(thread_id, db_path=db)

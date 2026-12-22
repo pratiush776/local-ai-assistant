@@ -300,7 +300,7 @@ def test_a_list_is_one_batch_and_how_many_is_not_an_argument(calls):
 # ---------- (b) the text the model reads ----------
 
 
-def test_the_listing_tells_the_model_how_many_and_its_rows_read_as_plain_lines(
+def test_the_listing_tells_the_model_how_many_and_no_id(
     synthetic,
 ):
     result = find()
@@ -309,20 +309,8 @@ def test_the_listing_tells_the_model_how_many_and_its_rows_read_as_plain_lines(
         "see them. Do not read them out."
     )
     assert result.data["answer"] == "Here are your 3 latest emails."
-    # for a question about the list: the rows, each with its preview as the sender's
-    # words, and no id
-    assert result.data["details"] == (
-        "1. billing@utility.example.net | Your November invoice | today 12:00\n"
-        "   > Your invoice for November is attached. The amount due is 42.10, payable "
-        "by 15 December.\n"
-        "2. Tom Reyes | Tom & Jerry's party | Thu 18:15 | unread | starred\n"
-        "   > Here's the plan for Tom & Jerry's party: bring \"snacks\" and <nothing> "
-        "else. We start at 7.\n"
-        "3. owner@example.com | Re: Trip to the coast | 21 Nov\n"
-        "   > Yes, book it. I will bring the maps. Owen"
-    )
     for id in listed(result):
-        assert id not in str(result) and id not in result.data["details"]
+        assert id not in str(result)
 
 
 def test_nothing_matched_says_what_was_asked(synthetic):

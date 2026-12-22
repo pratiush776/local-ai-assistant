@@ -416,7 +416,7 @@ kind) and `data` (JSON):
 |---|---|---|
 | `turn` | First, at once: the backend has the message. | `{"thread_id", "client_id"}` |
 | `delta` | A piece of the answer arrived. | `{"text"}`. Glued together, the deltas between two questions are one text part of the turn. The one exception is `{"text", "ending": true}`: the sentence a turn ends with when it says something only the backend knows (`unsupported`, below); it is not part of the turn's text parts. |
-| `early` | A step that only changed the screen (a list shown, an app opened, back, close, a tab) just ended, and its line is the answer unless the assistant goes on or has more to say: right after the step's `tool_result` and `show`, while the model is asked once more. | `{"text"}`: the line, written by the backend ("Here are your 6 unread emails.", "Opened Knowledge."). The screen draws it at once as the answer and ends the step's working line; the turn still runs. A message, or a change made by hand, made while this line stands as the answer is held by the page until the turn ends, then sent. It is not part of the turn's text parts and is never read back. What follows decides: the next `delta` with text takes its place (the same line when the turn ends on it; the assistant's own words when it has more to say; set off from an earlier text part by a `delta` of `"\n\n"` first, which does not replace it); another step's `tool_call` leaves it standing above that step's working line, and that step's own `early` takes its place; at `done` an `early` not replaced by text is gone, as the chat reads back. A spoken turn says it at once (its first `audio` piece carries this message's id: "The speech stream"), and not again in the `delta` that ends on it; the assistant's own words that take its place are said after it. |
+| `early` | A step that only changed the screen (a list shown, an app opened, back, close, a tab) just ended, and its line is the answer unless the assistant goes on or has more to say: right after the step's `tool_result` and `show`, while the model is asked once more. No step sends one at present: the assistant answers after a screen step in its own words. | `{"text"}`: the line, written by the backend ("Here are your 6 unread emails.", "Opened Knowledge."). The screen draws it at once as the answer and ends the step's working line; the turn still runs. A message, or a change made by hand, made while this line stands as the answer is held by the page until the turn ends, then sent. It is not part of the turn's text parts and is never read back. What follows decides: the next `delta` with text takes its place (the same line when the turn ends on it; the assistant's own words when it has more to say; set off from an earlier text part by a `delta` of `"\n\n"` first, which does not replace it); another step's `tool_call` leaves it standing above that step's working line, and that step's own `early` takes its place; at `done` an `early` not replaced by text is gone, as the chat reads back. A spoken turn says it at once (its first `audio` piece carries this message's id: "The speech stream"), and not again in the `delta` that ends on it; the assistant's own words that take its place are said after it. |
 | `tool_call` | The assistant started a step (a look-up, or a change it makes without asking), or (after a yes) making the change. | `{"name", "label"}`. `label` is the plain sentence to show while it runs, written by the backend from the tool and its arguments, never by the model: "Searching the web: tide times…", "Opening email 4…", "Adding the reminder \"buy milk\"…"; a tool whose arguments name nothing keeps its plain sentence ("Checking your calendar…"). |
 | `tool_result` | That step ended. | `{"name", "ok", "line"}`: a Step. `line` is what the step leaves in the turn's trail, written the same way: "Searched the web: tide times", "Opened email 4"; when `ok` is false, in the tool's own words, never the error's: "tides.example.com: could not be read". |
 | `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
@@ -1914,16 +1914,13 @@ Only `final` can become a chat message. Its `review` value flags an uncertain de
 `review_voice` defaults to false and opens an editable transcript before sending when enabled. `expressive` defaults to true and enables optional vocal cues in supported voices. The CPU preset `pocket-alba` has a fixed voice style and pace.
 
 Send `voice_input` on every message. Use `true` for speech, including a
-reviewed transcript, and `false` for typing. Speech gets conversational
-phrasing for that turn. The independent `speak` flag requests audio for
+reviewed transcript, and `false` for typing. The assistant is told
+which it was, in a line in front of the message (typed when the field is
+absent), and answers speech in a sentence or two. The independent `speak` flag requests audio for
 either kind of message. Answering a pending approval continues the original
 turn's input mode, even after a restart. Its optional `client_id` controls
-playback. The thread keeps the input flag and the submitted text. Audio and
-phrasing instructions stay out of the record.
-
-Older clients omitting `voice_input` receive conversational phrasing when
-the backend provides audio. If the original run is gone and no input was
-recorded, a pending approval resumes as text.
+playback. The thread keeps the input flag and the submitted text. Audio
+stays out of the record.
 
 ### The speech stream
 

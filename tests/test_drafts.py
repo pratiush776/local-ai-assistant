@@ -432,7 +432,6 @@ def test_update_draft_asks_with_the_invitation_warning_after_an_invitation_read(
 ):
     # the persona's day holds invitations (the Team Sync, the introductory meeting):
     # someone else's text, so the change waits, warned
-    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
     with clock.pinned(PERSONA), store.temporary_database():
         events = _calendar_then_shorten(tmp_path, model_server, PERSONA)
         ap = events[-1]
@@ -447,7 +446,6 @@ def test_update_draft_asks_after_a_day_of_the_users_own_events(
     tmp_path, model_server, monkeypatch
 ):
     # the day before holds only the user's own yoga class: nothing to warn about
-    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
     with clock.pinned(PERSONA), store.temporary_database():
         events = _calendar_then_shorten(tmp_path, model_server, "2024-05-14")
         ap = events[-1]

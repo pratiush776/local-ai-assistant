@@ -20,6 +20,7 @@ import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from itertools import pairwise
 from math import ceil
 from pathlib import Path
@@ -38,7 +39,6 @@ INSTRUCTIONS = (
     "anything about Robin's calendar, reminders, mail and files, and for anything "
     "that has to be looked up. Say what you did, and only what you did."
 )
-PROFILE = "Name: Robin Vale. Lives in Galway. Prefers short answers. Vegetarian."
 
 # name -> (reads other people's text, about how long its results are)
 TOOL_KINDS = {
@@ -80,6 +80,21 @@ ROOMY = Settings(window=4_000_000, working_room=1_000_000)
 WINDOWS = (3_000, 6_000, 16_384, 60_000)
 
 
+def written_at(entry_id):
+    """An invented local time for the message `entry_id`: later ones are later, and a
+    chat of some length runs into the next days."""
+    return datetime(2031, 3, 4, 9, 0) + timedelta(minutes=37 * entry_id)
+
+
+def typed(entry_id, text, *, day=False, how="typed"):
+    """A message as the model reads it: its line, with the day when `day`, and its
+    words."""
+    at = written_at(entry_id)
+    said = f"{at:%A, %B} {at.day}, {at.year}, " if day else ""
+    clock = f"{at:%I:%M %p}".removeprefix("0")
+    return f"[{said}{clock}, {how}]\n{text}"
+
+
 def settings_for(window: int) -> Settings:
     """The 16k proportions at another window size (same cap on a single result)."""
     return Settings(
@@ -93,8 +108,12 @@ def settings_for(window: int) -> Settings:
 
 
 def make(entries, settings=ROOMY, **changes):
-    """build() with this file's instructions, menu and profile."""
-    given = {"instructions": INSTRUCTIONS, "tools": TOOLS, "profile": PROFILE}
+    """build() with this file's instructions and menu, and a time for every message."""
+    given = {
+        "instructions": INSTRUCTIONS,
+        "tools": TOOLS,
+        "times": {e.id: written_at(e.id) for e in entries if e.kind == "user"},
+    }
     return build(entries, settings=settings, **{**given, **changes})
 
 
@@ -588,8 +607,9 @@ def test_building_touches_no_database_clock_environment_randomness_or_file(
     with monkeypatch.context() as patch:
         patch.setattr(sqlite3, "connect", never("the database"))
         # the wall clock (the builder imports neither `time` nor `datetime`: the
-        # import test above is the other half of this proof)
-        for clock in ("time", "time_ns", "localtime", "gmtime", "strftime"):
+        # import test above is the other half of this proof; `strftime` writes the
+        # times it is handed)
+        for clock in ("time", "time_ns", "localtime", "gmtime"):
             patch.setattr(time, clock, never("the clock"))
         patch.setattr(secrets, "token_hex", never("randomness"))
         patch.setattr(random, "random", never("randomness"))
@@ -728,15 +748,24 @@ def test_a_summary_note_removes_what_it_covers_and_is_shown_once(cases):
 
             assert all(i is None or i > through for i in after.entry_ids)
             everything = json.dumps(after.messages)
-            assert everything.count(text) == 1 and text in after.messages[0]["content"]
-            assert builder.SUMMARY_HEADING in after.messages[0]["content"]
+            # in front of the first message shown, with the top as it was
+            assert everything.count(text) == 1
+            assert after.messages[0] == {"role": "system", "content": INSTRUCTIONS}
+            front = f"{builder.SUMMARY_HEADING}\n{text}"
+            assert after.messages[1]["content"].startswith(front)
             # what is left is shown exactly as it would be without the covered part
             rest = [
                 e
                 for e in case.entries[: index + 1]
-                if e.id > through and e is not entry
+                if e.id > through
+                and not (e.kind == "note" and e.payload["what"] == "summary")
             ]
-            assert after.messages[1:] == make(rest).messages[1:]
+            left = make(rest).messages[1:]
+            if left and left[0]["role"] == "user" and after.entry_ids[1] is not None:
+                left[0] = {**left[0], "content": f"{front}\n\n{left[0]['content']}"}
+            else:  # no message of the person's to stand in front of: one of its own
+                left.insert(0, {"role": "user", "content": front})
+            assert after.messages[1:] == left
             # an older summary is gone: only the latest is carried
             assert everything.count("SUMMARY-") == 1
     assert checked > 40
@@ -827,7 +856,6 @@ def test_a_request_fits_or_says_why_not_and_never_loses_an_entry(cases):
                 parts = (
                     sizes.instructions,
                     sizes.tools,
-                    sizes.profile,
                     sizes.summary,
                     sizes.earlier_turns,
                     sizes.current_turn,
@@ -949,12 +977,17 @@ PLANNING = Settings(
 )
 
 
+# The first message left after a summary now gives its day, which a plan does not count:
+# about this many tokens, a rounding included.
+DAY = 12
+
+
 def plan_summary_for(entries, settings=PLANNING):
     return plan_summary(
         entries,
         instructions=INSTRUCTIONS,
         tools=TOOLS,
-        profile=PROFILE,
+        times={e.id: written_at(e.id) for e in entries if e.kind == "user"},
         settings=settings,
     )
 
@@ -1021,7 +1054,7 @@ def test_the_planner_cuts_only_where_a_turn_begins_and_never_splits_a_request():
 
                 # 4. carrying the plan out does what the plan says...
                 done = make(with_summary(so_far, plan.through, full_summary), PLANNING)
-                assert abs(done.sizes.before_current_turn - plan.after) <= 3, where
+                assert abs(done.sizes.before_current_turn - plan.after) <= DAY, where
                 assert_paired(done.messages, where)
                 if not plan.reaches_target:
                     assert cut == current_turn, where  # every earlier turn is covered
@@ -1035,7 +1068,7 @@ def test_the_planner_cuts_only_where_a_turn_begins_and_never_splits_a_request():
                         so_far, so_far[earlier_start - 1].id, full_summary
                     )
                     left = make(less, PLANNING).sizes.before_current_turn
-                    assert left > PLANNING.summarise_down_to - 3, where
+                    assert left > PLANNING.summarise_down_to - DAY, where
     assert planned > 200 and reached > 150 and several > 50
 
 
@@ -1187,33 +1220,42 @@ def test_the_request_is_laid_out_from_most_stable_to_least():
         "assistant",
         "user",
     ]
-    system = request.messages[0]["content"]
-    assert system == (
-        f"{INSTRUCTIONS}\n\n"
-        f"{builder.PROFILE_HEADING}\n{PROFILE}\n\n"
-        f"{builder.SUMMARY_HEADING}\nRobin asked about ferries."
-    )
+    assert request.messages[0]["content"] == INSTRUCTIONS
     assert request.tools is TOOLS
     assert request.messages[1:] == [
-        {"role": "user", "content": "is there a 9am sailing?"},
+        {
+            "role": "user",
+            "content": f"{builder.SUMMARY_HEADING}\nRobin asked about ferries.\n\n"
+            + typed(4, "is there a 9am sailing?", day=True),
+        },
         {"role": "assistant", "content": "Yes, daily."},
-        {"role": "user", "content": "book it"},
+        {"role": "user", "content": typed(6, "book it")},
     ]
     assert request.entry_ids == (None, 4, 5, 6)
-    # no profile and no summary: the system message is the instructions alone
-    bare = make(thread.entries[3:], profile="  ")
-    assert bare.messages[0] == {"role": "system", "content": INSTRUCTIONS}
     # nothing to say at all: no system message
-    assert (
-        make(thread.entries[3:], profile="", instructions="").messages[0]["role"]
-        == "user"
-    )
+    assert make(thread.entries[3:], instructions=" ").messages[0]["role"] == "user"
     assert make([], tools=None).messages == [
-        {
-            "role": "system",
-            "content": f"{INSTRUCTIONS}\n\n{builder.PROFILE_HEADING}\n{PROFILE}",
-        }
+        {"role": "system", "content": INSTRUCTIONS}
     ]
+
+
+def test_a_summary_with_no_message_after_it_stands_alone():
+    thread = MemoryThread()
+    thread.user("t0", "an old question")
+    old = thread.reply("t0", "an old answer")
+    front = {"role": "user", "content": f"{builder.SUMMARY_HEADING}\nFerries."}
+    thread.note("t0", "summary", {"text": "Ferries.", "through": old.id})
+    assert make(thread.entries).messages[1:] == [front]
+    # and in front of a reply that no message of the person's comes before
+    thread.reply("t1", "One more thing.")
+    alone = make(thread.entries)
+    assert alone.messages[1:] == [
+        front,
+        {"role": "assistant", "content": "One more thing."},
+    ]
+    assert alone.entry_ids[1] is None
+    # its size is the summary's, not a turn's
+    assert alone.sizes.summary > len(front["content"]) / ROOMY.chars_per_token - 1
 
 
 def test_a_tool_step_keeps_the_shapes_the_model_sees_today(monkeypatch):
@@ -1267,25 +1309,52 @@ def test_a_tool_step_keeps_the_shapes_the_model_sees_today(monkeypatch):
     assert request.waiting_on == () and request.not_shown == ()
 
 
-def test_a_spoken_message_carries_its_hint_and_keeps_it():
+def test_each_message_says_when_and_how_it_was_written():
     thread = MemoryThread()
     thread.user("t0", "what time is the ferry", surface="voice")
     thread.reply("t0", "Nine.")
     thread.user("t1", "and the last one back", surface="gui")
+    thread.user("t2", "and on Friday", surface="web")
+    said = thread.user("t3", "thanks", surface="web")
+    said.payload["voice_input"] = True
+    late = datetime(2026, 12, 21, 21, 5)
+    times = {
+        1: late,
+        3: late + timedelta(minutes=2),
+        4: late + timedelta(hours=3),
+        5: datetime(2026, 12, 22, 12, 30),
+    }
 
-    request = make(thread.entries)
+    request = make(thread.entries, times=times)
 
-    spoken, _, typed = request.messages[1:]
-    assert (
-        spoken["content"]
-        == "what time is the ferry\n\n" + builder.SURFACE_HINTS["voice"]
+    assert [m["content"] for m in request.messages[1:]] == [
+        "[Monday, December 21, 2026, 9:05 PM, spoken]\nwhat time is the ferry",
+        "Nine.",
+        "[9:07 PM, typed]\nand the last one back",
+        # another day than the message shown before it
+        "[Tuesday, December 22, 2026, 12:05 AM, typed]\nand on Friday",
+        "[12:30 PM, spoken]\nthanks",
+    ]
+    # a message whose time is not known says only how it came, and the next one still
+    # compares its day with the last one known
+    unknown = make(thread.entries, times={1: late, 4: times[3]})
+    assert unknown.messages[3]["content"] == "[typed]\nand the last one back"
+    assert unknown.messages[4]["content"] == "[9:07 PM, typed]\nand on Friday"
+
+
+def test_what_was_on_the_screen_comes_before_the_line_and_after_the_summary():
+    thread = MemoryThread()
+    thread.user("t0", "an old question")
+    old = thread.reply("t0", "an old answer")
+    thread.note("t0", "summary", {"text": "Ferries.", "through": old.id})
+    asked = thread.user("t1", "this one?")
+
+    request = make(thread.entries, snapshots={asked.id: "Mail is open."})
+
+    assert request.messages[1]["content"] == (
+        f"{builder.SUMMARY_HEADING}\nFerries.\n\nMail is open.\n\n"
+        + typed(asked.id, "this one?", day=True)
     )
-    assert typed["content"] == "and the last one back"
-    # the hint belongs to that message: a caller can set its own, or none
-    quiet = make(thread.entries, replace(ROOMY, surface_hints={}))
-    assert quiet.messages[1]["content"] == "what time is the ferry"
-    custom = make(thread.entries, replace(ROOMY, surface_hints={"gui": "[typed]"}))
-    assert custom.messages[3]["content"] == "and the last one back\n\n[typed]"
 
 
 def test_an_interrupted_reply_is_shown_as_far_as_it_was_delivered():
@@ -1303,7 +1372,7 @@ def test_an_interrupted_reply_is_shown_as_far_as_it_was_delivered():
     request = make(thread.entries)
 
     assert request.messages[2] == {"role": "assistant", "content": "Rain until noon"}
-    assert request.messages[3]["content"] == "stop. just tomorrow"
+    assert request.messages[3]["content"] == typed(4, "stop. just tomorrow")
 
 
 def test_a_reply_with_nothing_in_it_is_not_shown_and_is_accounted_for():
@@ -1411,7 +1480,12 @@ def test_a_summary_that_covers_a_request_hides_its_result_too():
     request = make(cut)
 
     assert_paired(request.messages, "summary inside a step")
-    assert [m["role"] for m in request.messages] == ["system", "assistant", "user"]
+    assert [m["role"] for m in request.messages] == [
+        "system",
+        "user",  # the summary, alone
+        "assistant",
+        "user",
+    ]
     assert request.not_shown == ((stranded.id, builder.RESULT_WITHOUT_REQUEST),)
 
 
@@ -1537,7 +1611,7 @@ def test_sizes_use_the_servers_count_where_there_is_one():
         0.1 * (first.sizes.total - first.sizes.margin), abs=1
     )
     assert first.sizes.earlier_turns == 0 and first.sizes.current_turn > 0
-    assert first.sizes.tools > first.sizes.instructions > first.sizes.profile > 0
+    assert first.sizes.tools > first.sizes.instructions > first.sizes.summary == 0
 
     asked = thread.reply(
         "t0", "", [call("list_events", date="2031-03-04")], tokens_read=1_700
@@ -1639,7 +1713,8 @@ def test_does_not_fit_names_a_summary_when_the_earlier_turns_are_too_large():
     summarised = with_summary(thread.entries, plan.through, 300)
     fitted = make(summarised, settings)
     assert isinstance(fitted, Request)
-    assert fitted.messages[-1] == {"role": "user", "content": "and one more question"}
+    asked = typed(thread.entries[-1].id, "and one more question", day=True)
+    assert fitted.messages[-1]["content"].endswith(f"\n\n{asked}")
     assert fitted.sizes.before_current_turn <= settings.summarise_down_to
 
 
@@ -1672,7 +1747,7 @@ def test_does_not_fit_names_the_window_when_the_fixed_parts_alone_are_too_large(
     thread = MemoryThread()
     thread.user("t0", "hello")
 
-    result = make(thread.entries, settings_for(3_000), profile="likes " * 2_000)
+    result = make(thread.entries, settings_for(3_000), instructions="likes " * 2_000)
 
     assert isinstance(result, DoesNotFit) and result.needs == "window"
     assert "too large for this window" in result.reason

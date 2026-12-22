@@ -21,6 +21,7 @@ from assistant.evals import (
     web_eval,
     web_quality_eval,
 )
+from assistant.evals.replay.worker import _listed
 from assistant.tools import registry
 from gmail_double.mailbox import message_id
 
@@ -45,7 +46,7 @@ def _served() -> dict:
     [number] = [n for ref, n in rows if ref.id == message_id("26")]
     [row] = [
         line
-        for line in result.data["details"].splitlines()
+        for line in _listed(str(result), result.data).splitlines()
         if line.startswith(f"{number}. ")
     ]
     return {"unread": len(rows), "date": row.split(" | ")[2]}

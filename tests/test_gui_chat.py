@@ -21,8 +21,8 @@ import pytest
 from fake_claude import Answer, FakeClaude
 from fake_model_server import Stalled, final, piece, reply, tool_call
 
-from assistant import clock, surface
-from assistant.agent import between_turns, engine
+from assistant import surface
+from assistant.agent import between_turns, engine, top
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.conversations import store as conversations
@@ -329,10 +329,10 @@ def test_a_second_approve_redraws_from_the_record_and_runs_nothing(
 # ---------- 3. after `done` the handler does not wait ----------
 
 
-def fixed_part():
+def fixed_part(db):
     return builder.build(
         [],
-        instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
+        instructions=top.instructions(db, None),
         tools=registry.menu(),
         settings=engine.context_settings(),
     ).sizes.before_current_turn
@@ -341,7 +341,7 @@ def fixed_part():
 def test_the_handler_ends_at_done_while_the_summary_runs_on(
     model_server, db, window, monkeypatch
 ):
-    fixed = fixed_part()
+    fixed = fixed_part(db)
     context = builder.Settings(
         window=16_384,
         chars_per_token=engine.CHARS_PER_TOKEN,

@@ -67,7 +67,7 @@ def test_list_drafts_in_a_turn_shows_the_drafts_tab_and_tells_how_many(
     model_server, db
 ):
     first, second = seed({}, {})
-    model_server.script(calls("list_drafts"), reply("Held back."))
+    model_server.script(calls("list_drafts"), reply("Two are waiting."))
 
     events = turn(db, "show me my drafts")
 
@@ -82,8 +82,7 @@ def test_list_drafts_in_a_turn_shows_the_drafts_tab_and_tells_how_many(
         "Mail is now open on the screen, showing 2 drafts (drafts). The user can see "
         "them. Do not read them out."
     )
-    # alone in its reply: code writes the turn's one line, as for a list of emails
-    assert said(events) == "Here are your 2 drafts."
+    assert said(events) == "Two are waiting."
     assert "Body 0" not in str(model_server.chats[0].json["messages"])
 
 
@@ -92,7 +91,6 @@ def test_list_drafts_says_one_a_cut_list_and_none():
     with registry_turn():
         one = registry.run("list_drafts", {})
     assert one.data["answer"] == "Here is your draft."
-    assert one.data["details"] == f"1. {mail.block(mail.drafts()[0])}"
     assert one.data["shown"]["rows"] == [(Ref("draft", f"draft-{did}"), 1)]
 
     seed(*({} for _ in range(mail_view.BATCH)))
@@ -193,13 +191,15 @@ def test_a_draft_changed_in_a_turn_is_opened_and_outside_a_turn_is_text():
 
 def test_screen_goes_to_the_drafts_tab(model_server, db):
     seed({}, {})
-    model_server.script(calls("screen", action="tab", tab="drafts"), reply("Held."))
+    model_server.script(
+        calls("screen", action="tab", tab="drafts"), reply("Two drafts.")
+    )
 
     events = turn(db, "go to my drafts", mail_open_on_drafts_less_screen())
 
     [show] = shows(events)
     assert show["what"] == {"tab": "drafts", "q": None, "label": "drafts"}
-    assert said(events) == "Switched to Drafts."
+    assert said(events) == "Two drafts."
     assert results(db)[-1]["result"] == mail_view.DRAFTS_WORDS.shown(2, "drafts")
 
 
@@ -215,7 +215,7 @@ def mail_open_on_drafts_less_screen() -> dict:
 
 def test_screen_opens_a_draft_by_its_number(model_server, db):
     first, second = seed({}, {})
-    model_server.script(calls("screen", action="open", number=2), reply("Held."))
+    model_server.script(calls("screen", action="open", number=2), reply("Here it is."))
 
     events = turn(db, "open the second one", drafts_on_screen(second, first))
 
@@ -223,7 +223,7 @@ def test_screen_opens_a_draft_by_its_number(model_server, db):
     assert show["open"]["ref"] == {"kind": "draft", "id": f"draft-{first}"}
     assert [row["pos"] for row in show["rows"]] == [1, 2]
     assert results(db)[-1]["result"] == "Draft 2 is open on the screen."
-    assert said(events) == "Opened draft 2."
+    assert said(events) == "Here it is."
     # the model read the draft's text beside the result, as the screen shows it
     assert f"#{first} · To: person0@example.org" in last_request(model_server)
 

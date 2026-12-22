@@ -22,7 +22,7 @@ import httpx
 import numpy as np
 import pytest
 import test_api_app
-from fake_model_server import final, reply, tool_call
+from fake_model_server import final, reply, tool_call, untimed
 from test_api_app import new_thread, read_thread, whole_turn
 from test_snapshot import reminders, rows
 
@@ -1239,7 +1239,7 @@ def test_a_screen_naming_knowledge_reads_to_the_model_in_full(
             for e in record.entries(thread_id, db_path=db)
             if e.kind == "note" and e.payload["what"] == snapshot.NOTE
         ]
-        return model_server.chats[-1].json["messages"], kept
+        return untimed(model_server.chats[-1].json["messages"]), kept
 
     with_knowledge, kept = two_messages(on_knowledge)
 

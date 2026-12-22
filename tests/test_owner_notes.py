@@ -356,12 +356,8 @@ def test_normal_request_is_not_a_retention_opt_out(text):
 
 
 def test_weekly_hobby_is_reviewable_but_one_saturday_is_not(intro, monkeypatch):
-    from assistant.agent import introductions
-
     monkeypatch.setattr(extract, "_classify", lambda parts: ["routine"] * len(parts))
     hobby = "I play mandolin every Saturday."
-    assert introductions.social(hobby)
-    assert not introductions.social("Play some mandolin music.")
     message(intro, hobby)
     message(intro, "I play mandolin next Saturday.")
     message(intro, "I play mandolin on Saturday.")

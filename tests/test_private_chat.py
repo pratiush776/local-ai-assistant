@@ -147,7 +147,7 @@ def test_private_search_requires_review(client, model_server, ran):
     assert res.status_code == 200 and not ran.calls
 
 
-def test_private_sequences_read_but_cannot_set_generation_quality(paired):
+def test_private_sequences_read_but_cannot_set_generation_quality(paired, model_server):
     quick = {"picture_quality": "quick"}
     assert paired.put("/v0/settings", json=quick).status_code == 200
     tid, h = begin(paired)
@@ -164,13 +164,17 @@ def test_private_sequences_read_but_cannot_set_generation_quality(paired):
             ("Generate a normal quality picture of a boat, then animate it.", "Normal"),
         ]
     ):
+        asked = {"description": "A boat", "motion": "Ripples"}
+        model_server.script(
+            final(tool_calls=[tool_call(sequence.pictures.SEQUENCE, asked)])
+        )
         card = ask(paired, tid, h, text, client_id=str(n))[-2]["data"]
         rows = {row["label"]: row["value"] for row in card["rows"]}
         assert rows["Quality"] == expected
     assert paired.delete("/v0/private", headers=h).status_code == 204
 
 
-def test_private_media_uses_own_queue(paired, db, monkeypatch):
+def test_private_media_uses_own_queue(paired, db, monkeypatch, model_server):
     commands = []
     launch = jobs.subprocess.Popen
 
@@ -194,7 +198,7 @@ def test_private_media_uses_own_queue(paired, db, monkeypatch):
     monkeypatch.setenv("FFREPORT", "file=unwanted.log")
     tid, h = begin(paired)
     paired.headers.update(h)
-    request = sequence.preview(paired, tid)
+    request = sequence.preview(paired, tid, model_server)
     messages = pictures.answered(paired, tid, request, "yes")
     first, second = [m["data"] for m in messages if m["event"] == "job"]
     image = pictures.ended(paired, first["id"])
@@ -250,12 +254,14 @@ def test_private_video_launcher_reads_file_inside_process(tmp_path, monkeypatch)
     assert args == ["ltx-2-mlx", "generate", "--prompt=" + prompt.read_text()]
 
 
-def test_private_render_stays_redacted_while_stopping(paired, monkeypatch, engine):
+def test_private_render_stays_redacted_while_stopping(
+    paired, monkeypatch, engine, model_server
+):
     monkeypatch.setenv("FAKE_VIDEO_MODE", "hang")
     tid, headers = begin(paired)
     session = paired.app.state.private_sessions.items[headers[private_chat.HEADER]]
     paired.headers.update(headers)
-    request = sequence.preview(paired, tid)
+    request = sequence.preview(paired, tid, model_server)
     pictures.answered(paired, tid, request, "yes")
     web.until(lambda: engine.log.stat().st_size > 0, "private video")
     assert paired.get("/v0/status").json()["away"]["thread_id"] == tid
@@ -344,11 +350,13 @@ def test_private_does_not_change_regular_chat(client, model_server, db):
     assert client.get("/v0/threads/" + ordinary).status_code == 200
 
 
-def test_close_while_media_runs_stops_worker(paired, db, monkeypatch, picture_engine):
+def test_close_while_media_runs_stops_worker(
+    paired, db, monkeypatch, picture_engine, model_server
+):
     monkeypatch.setenv("FAKE_ENGINE_MODE", "hang")
     tid, h = begin(paired)
     paired.headers.update(h)
-    request = sequence.preview(paired, tid)
+    request = sequence.preview(paired, tid, model_server)
     pictures.answered(paired, tid, request, "yes")
     web.until(lambda: pictures.runs_of(picture_engine), "the render")
     assert paired.delete("/v0/private").status_code == 204

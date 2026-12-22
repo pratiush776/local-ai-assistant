@@ -10,7 +10,7 @@ server, no network.
 
 import pytest
 import test_snapshot
-from fake_model_server import final, reply, tool_call
+from fake_model_server import final, reply, tool_call, untimed
 from test_snapshot import THREAD, screen, turn
 
 from assistant import apps
@@ -158,7 +158,7 @@ def test_a_surface_with_no_screen_reads_the_chats_last_list_and_its_numbers_name
 
     assert ticked == [Ref("reminder", "r2")]
     words = apps.APPS["reminders"]
-    asked = model_server.chats[1].json["messages"]
+    asked = untimed(model_server.chats[1].json["messages"])
     newest = [m for m in asked if m["role"] == "user"][-1]["content"]
     assert newest == (
         f"{words.rows_head.format(count='2 reminders')}\n"
@@ -296,7 +296,6 @@ def test_a_list_a_tool_showed_is_a_show_event_and_a_shown_part(
         {"ref": {"kind": "reminder", "id": "r1"}, "pos": 1, "text": "Call the bank"},
         {"ref": {"kind": "reminder", "id": "r2"}, "pos": 2, "text": "Pay rent"},
     ]
-    assert events[-1].text == "Here are your reminders."  # code wrote the answer
     [read_back] = engine.turns(THREAD, db_path=db)
     assert [p["type"] for p in read_back["parts"]] == ["shown", "text"]
     assert read_back["parts"][0]["count"] == 2
@@ -354,7 +353,7 @@ def test_a_change_by_hand_leaves_a_quiet_line_read_back_and_read_by_the_model(
         "refs": [{"kind": "reminder", "id": "r1"}],
     }
     turn(db, "and now?")
-    newest = [m for m in model_server.chats[-1].json["messages"] if m["role"] == "user"]
+    newest = untimed(model_server.chats[-1].json["messages"])
     assert (
         newest[-1]["content"] == f"[On the user's screen, by hand: {line}]\n\nand now?"
     )

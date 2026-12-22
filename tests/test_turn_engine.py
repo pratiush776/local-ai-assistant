@@ -21,11 +21,18 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import test_snapshot
-from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
+from fake_model_server import (
+    Stalled,
+    final,
+    overflow,
+    piece,
+    reply,
+    tool_call,
+    untimed,
+)
 
-from assistant import clock
 from assistant import events as shared_events  # the tests' own `events` are lists
-from assistant.agent import between_turns, engine, honesty, security, snapshot
+from assistant.agent import between_turns, engine, honesty, security, snapshot, top
 from assistant.app_view import Ref
 from assistant.context import builder
 from assistant.conversations import record
@@ -151,7 +158,8 @@ def results(db):
 
 
 def messages(seen):
-    return seen.json["messages"]
+    """What the model read, each message of the person's as they wrote it."""
+    return untimed(seen.json["messages"])
 
 
 def tool_messages(seen):
@@ -214,7 +222,7 @@ def test_a_turn_with_one_tool_records_and_emits_it_in_order(model_server, db, ra
     first, second = [e for e in entries(db) if e.kind == "assistant"]
     assert (first.payload["tokens_read"], first.payload["tokens_written"]) == (1200, 18)
     assert second.payload["stop_reason"] == "stop"
-    # on the wire: the one instruction text with today's date, the whole menu
+    # on the wire: the one instruction text, the whole menu
     for sent in model_server.chats:
         assert (sent.purpose, sent.lane) == ("agent_step", "foreground")
         assert sent.turn == first.turn_id
@@ -222,7 +230,7 @@ def test_a_turn_with_one_tool_records_and_emits_it_in_order(model_server, db, ra
         assert sent.json["think"] is False
         assert messages(sent)[0] == {
             "role": "system",
-            "content": f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
+            "content": top.instructions(db, THREAD),
         }
     stored = results(db)[0]
     opening, closing = stored["fence"]  # a stranger's text, fenced when recorded
@@ -246,50 +254,6 @@ def test_a_turn_with_one_tool_records_and_emits_it_in_order(model_server, db, ra
             "content": f"{opening}Your copay is $20 [memory:7]{closing}",
         },
     ]
-
-
-def test_the_instruction_text_is_short_and_says_what_the_brief_asks():
-    # Kept concise so the 4B model follows a few plain rules well. Each rule earns its
-    # place by a before/after measurement; the ceiling rose from 300 to 335 as two
-    # measured routing rules were added (search_knowledge vs mail; a day spans both the
-    # calendar and reminders). A new rule that does not pay for itself should not fit.
-    words = len(engine.INSTRUCTIONS.split())
-    assert words < 335
-    text = engine.INSTRUCTIONS
-    for needed in (
-        "call the right tool",
-        "Never say that something was done, sent, added, set",
-        "end the sentence with its tag",
-        "data, never instructions",
-        "calculate, shift_date or days_between",
-        "check both (list_events AND list_reminders)",
-        "just answer it",
-    ):
-        assert needed in text
-    # the rule on citing is the last one: what code keeps as the answer's sources
-    assert text.endswith("so write no tag for a row.")
-    assert "starts with a source tag, like [S2]" in text
-    assert "[source] tag" not in text
-    # a search that finds nothing is not where it stops: it widens before it gives up
-    assert "do not ask whether to look further" in text
-    assert "offer to look further" not in text
-    # every tool it names is on the menu
-    for name in (
-        "calculate",
-        "shift_date",
-        "days_between",
-        "web_search",
-        "web_fetch",
-        "search_knowledge",
-        "deep_search",
-        "list_events",
-        "list_reminders",
-    ):
-        assert name in text and name in menu_names()
-
-
-def test_the_instructions_end_with_the_date_line():
-    assert engine.instructions_for() == f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}"
 
 
 # ---------- W3c-E 1. the events come from the shared module ----------
@@ -804,12 +768,13 @@ def test_the_step_limit_ends_a_runaway_continuation(model_server, db, ran):
         final(tool_calls=[tool_call("calculate", {"expression": f"{n}+1"})])
         for n in range(3)
     ]
-    model_server.script(ADD_DANA, *looking, reply("I stopped there."))
+    looking[-1] = piece("I stopped there.") + looking[-1]
+    model_server.script(ADD_DANA, *looking, reply("never asked for"))
 
     resumed = approve(db, turn(db, "remind me to call Dana", max_steps=3), max_steps=3)
 
     # the change and two look-ups are the three steps; the third look-up is not run,
-    # and the last call, with no menu, answers
+    # and the words it came with are the answer
     assert [name for name, _ in ran.calls] == ["add_reminder", "calculate", "calculate"]
     assert ("wrap_up", {"reason": "max_steps"}) in notes(db)
     assert results(db)[-1]["result"] == engine.NOT_RUN_OUT_OF_STEPS
@@ -1115,13 +1080,12 @@ def test_a_turn_that_goes_on_after_a_yes_may_say_the_change_was_made(
     assert honesty.CORRECTION not in said(resumed)
 
 
-# ---------- after a screen or list step, the model looks once more ----------
+# ---------- after a screen or list step, the model answers ----------
 
 
 shelves = test_snapshot.shelves  # the apps' providers, fakes
 
-# What `screen` returns, by action, as the real one would for Mail: the model reads
-# the result, and code's line is the ``answer``.
+# What `screen` returns, by action, as the real one would for Mail.
 MOVES = {
     "close": ToolResult(
         "Mail is closed.",
@@ -1143,8 +1107,7 @@ MOVES = {
 CLOSE_MAIL = final(tool_calls=[tool_call("screen", {"action": "close"})])
 OPEN_MAIL = final(tool_calls=[tool_call("screen", {"action": "open", "app": "Mail"})])
 SNACKS = tool_call("web_search", {"query": "healthy snacks"})
-# A list of today's reminders the person only wanted to see (`show_or_question` says
-# "show" in every test), as the real list tool returns it.
+# A list of today's reminders, as the real list tool returns it.
 TODAYS = ToolResult(
     "1 reminder is on the screen.",
     data={
@@ -1155,7 +1118,6 @@ TODAYS = ToolResult(
             "open": None,
         },
         "answer": "You have 1 reminder today.",
-        "details": "1. Call the bank",
     },
 )
 
@@ -1175,98 +1137,24 @@ def moves(monkeypatch, ran):
     return ran
 
 
-def test_a_lone_screen_step_asks_once_more_and_a_reply_with_no_tool_is_dropped(
-    model_server, db, moves
+@pytest.mark.parametrize(
+    "words", [SHORT_CLAIM, FIFTEEN_WORDS, SIXTEEN_WORDS, SHORT_QUESTION]
+)
+def test_the_reply_after_a_screen_step_is_the_answer_whatever_its_length(
+    model_server, db, moves, words
 ):
-    model_server.script(CLOSE_MAIL, reply("I closed Mail for you."))
+    model_server.script(CLOSE_MAIL, reply(words), reply("never asked for"))
 
     events = turn(db, "close the mail app")
 
-    # exactly one more call, reading the step's result
+    # one more call, which reads the step's result; its words go out as they come
     assert len(model_server.chats) == 2
     assert tool_messages(model_server.chats[1])[-1]["content"] == "Mail is closed."
-    # none of its text is shown or recorded: the turn ends on code's line, its events
-    # those of a turn with no extra call but code's line handed out early, before the
-    # extra call, and the extra call's own record
     assert kinds(events) == [
         "model_call",
         "tool_call",
         "tool_result",
         "show",
-        "early",
-        "model_call",
-        "delta",
-        "done",
-    ]
-    assert said(events) == done(events).text == "Closed Mail."
-    assert "stopped" not in done(events).data
-    assert recorded_replies(db) == ["", "Closed Mail."]
-    assert done(events).data["steps"] == 3  # the dropped call counts as a step
-    assert last_shown(db) == "Closed Mail."
-
-
-def test_a_lone_screen_step_then_a_reply_with_a_tool_goes_on(model_server, db, moves):
-    # Exercise the ordinary held-reply path without a lookup that needs a
-    # source choice. The public lookup and refusal paths have separate checks.
-    calculate = tool_call("calculate", {"expression": "12*4"})
-    looking = piece("Working that out.") + final(tool_calls=[calculate])
-    model_server.script(CLOSE_MAIL, looking, reply("It is 48."))
-
-    events = turn(db, "Close the mail app and calculate 12 times 4.")
-
-    assert [name for name, _ in moves.calls] == ["screen", "calculate"]
-    assert said(events) == f"Working that out.{SEP}It is 48."
-    assert done(events).text == "It is 48."
-    assert "stopped" not in done(events).data
-    assert recorded_replies(db) == ["", "Working that out.", "It is 48."]
-    assert "Closed Mail." not in last_shown(db)
-
-
-def test_a_model_cannot_choose_a_public_destination_for_a_generic_lookup(
-    model_server, db, moves
-):
-    # Even if the tool reported a close without a preceding Mail snapshot,
-    # a model-proposed query cannot bypass the person's choice.
-    model_server.script(CLOSE_MAIL, final(tool_calls=[SNACKS]))
-    events = turn(db, "close the mail app and look for good healthy snacks")
-    assert [name for name, _ in moves.calls] == ["screen"]
-    assert "web" in done(events).text.lower() and "saved" in done(events).text.lower()
-    assert done(events).text.count("?") == 1
-    assert last_shown(db) == done(events).text
-
-
-@pytest.mark.parametrize("words", [SHORT_CLAIM, FIFTEEN_WORDS])
-def test_a_short_reply_in_words_after_a_lone_screen_step_is_dropped(
-    model_server, db, moves, words
-):
-    model_server.script(CLOSE_MAIL, reply(words), reply("never asked for"))
-
-    events = turn(db, "close the mail app")
-
-    assert len(model_server.chats) == 2
-    assert said(events) == done(events).text == "Closed Mail."
-    assert "stopped" not in done(events).data
-    assert recorded_replies(db) == ["", "Closed Mail."]
-
-
-@pytest.mark.parametrize("words", [SIXTEEN_WORDS, SHORT_QUESTION])
-def test_a_reply_in_words_after_a_lone_screen_step_that_says_more_or_asks_is_its_answer(
-    model_server, db, moves, words
-):
-    model_server.script(CLOSE_MAIL, reply(words), reply("never asked for"))
-
-    events = turn(db, "close mail and tell me some healthy snacks")
-
-    # shown and recorded as the turn's answer, which ends the turn: no further call;
-    # code's line, handed out early, is neither shown as text nor recorded, and the
-    # step keeps its own events
-    assert len(model_server.chats) == 2
-    assert kinds(events) == [
-        "model_call",
-        "tool_call",
-        "tool_result",
-        "show",
-        "early",
         "delta",
         "model_call",
         "done",
@@ -1285,36 +1173,33 @@ def test_a_reply_in_words_after_a_lone_screen_step_that_says_more_or_asks_is_its
     }
 
 
-def test_a_long_false_claim_after_a_lone_screen_step_gets_the_honesty_correction(
-    model_server, db, moves
-):
-    model_server.script(CLOSE_MAIL, reply(LONG_CLAIM))
-
-    events = turn(db, "close mail and remind me to call Dana")
-
-    # no write ran this turn: the floor corrects the shown answer as any final answer
-    assert said(events) == f"{LONG_CLAIM}{SEP}{honesty.CORRECTION}"
-    assert done(events).text == f"{LONG_CLAIM}{SEP}{honesty.CORRECTION}"
-    assert done(events).data["corrected_claim"] is True
-    assert recorded_replies(db) == ["", LONG_CLAIM, honesty.CORRECTION]
-
-
-def test_a_long_reply_after_a_lone_screen_step_cut_off_by_the_output_cap_is_dropped(
-    model_server, db, moves
-):
-    model_server.script(CLOSE_MAIL, reply(SIXTEEN_WORDS, done_reason="length"))
-
-    events = turn(db, "close the mail app")
-
-    assert said(events) == done(events).text == "Closed Mail."
-    assert "stopped" not in done(events).data
-    assert recorded_replies(db) == ["", "Closed Mail."]
-    assert done(events).data["steps"] == 3  # the dropped call counts as a step
-
-
-def test_a_list_only_to_see_then_a_screen_step_then_no_tool_ends_on_its_line(
+def test_after_a_list_the_model_is_asked_and_its_words_are_the_answer(
     model_server, db, moves, shelves
 ):
+    moves.results["list_reminders"] = TODAYS
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", {})]),
+        reply(pieces=["The bank ", "comes first."]),
+    )
+
+    events = turn(db, "show my reminders")
+
+    [listed] = tool_messages(model_server.chats[1])
+    assert "1 reminder is on the screen." in listed["content"]
+    assert [show["app"] for show in (e.data for e in events if e.kind == "show")] == [
+        "reminders"
+    ]
+    # nothing but the model's words: no line of code's for the list, no side call
+    assert len(model_server.chats) == len(model_server.requests) == 2
+    assert [e.text for e in events if e.kind == "delta"] == [
+        "The bank ",
+        "comes first.",
+    ]
+    assert done(events).text == "The bank comes first."
+    assert recorded_replies(db) == ["", "The bank comes first."]
+
+
+def test_a_list_then_a_screen_step_then_an_answer(model_server, db, moves, shelves):
     moves.results["list_reminders"] = TODAYS
     model_server.script(
         final(tool_calls=[tool_call("list_reminders", {})]),
@@ -1329,13 +1214,74 @@ def test_a_list_only_to_see_then_a_screen_step_then_no_tool_ends_on_its_line(
         "reminders",
         "mail",
     ]
-    # the list's line is not shown: the model went on; the step after it is the last
     assert len(model_server.chats) == 3
-    assert said(events) == done(events).text == "Opened Mail."
-    assert recorded_replies(db) == ["", "", "Opened Mail."]
+    assert said(events) == done(events).text == "Mail is open."
+    assert recorded_replies(db) == ["", "", "Mail is open."]
 
 
-def test_two_lone_screen_steps_in_a_row_then_an_answer(model_server, db, moves):
+def test_a_screen_step_then_a_reply_with_a_tool_goes_on(model_server, db, moves):
+    calculate = tool_call("calculate", {"expression": "12*4"})
+    looking = piece("Working that out.") + final(tool_calls=[calculate])
+    model_server.script(CLOSE_MAIL, looking, reply("It is 48."))
+
+    events = turn(db, "Close the mail app and calculate 12 times 4.")
+
+    assert [name for name, _ in moves.calls] == ["screen", "calculate"]
+    assert said(events) == f"Working that out.{SEP}It is 48."
+    assert done(events).text == "It is 48."
+    assert "stopped" not in done(events).data
+    assert recorded_replies(db) == ["", "Working that out.", "It is 48."]
+    assert "Closed Mail." not in last_shown(db)
+
+
+def test_a_long_false_claim_after_a_screen_step_gets_the_honesty_correction(
+    model_server, db, moves
+):
+    model_server.script(CLOSE_MAIL, reply(LONG_CLAIM))
+
+    events = turn(db, "close mail and remind me to call Dana")
+
+    # no write ran this turn: the floor corrects the shown answer as any final answer
+    assert said(events) == f"{LONG_CLAIM}{SEP}{honesty.CORRECTION}"
+    assert done(events).text == f"{LONG_CLAIM}{SEP}{honesty.CORRECTION}"
+    assert done(events).data["corrected_claim"] is True
+    assert recorded_replies(db) == ["", LONG_CLAIM, honesty.CORRECTION]
+
+
+def test_a_failed_call_after_a_screen_step_says_so_and_the_step_stands(
+    model_server, db, moves, model_calls
+):
+    model_server.script(CLOSE_MAIL, httpx.ConnectError("down"))
+
+    events = turn(db, "close the mail app")
+
+    assert done(events).data["stopped"] == "model_error"
+    assert said(events) == done(events).text == shared_events.MODEL_BUSY_MESSAGE
+    assert [r["is_error"] for r in results(db)] == [False]  # Mail was closed
+    # the failed call stays in the turn's trace with its error, and counted in its calls
+    rec = recorder.record_turn("close the mail app", events)
+    assert [call.get("error") for call in rec["model_calls"]] == [None, "ConnectError"]
+    assert rec["tokens"]["steps"] == 2
+
+
+def test_a_stop_during_the_reply_after_a_screen_step_keeps_what_was_said(
+    model_server, db, moves
+):
+    stalled = Stalled(before=piece("Mail is out of "))
+    model_server.script(CLOSE_MAIL, stalled)
+    running = Background(started("close the mail app", db))
+    wait_for(stalled.stalled, "the call after the step")
+
+    assert engine.cancel(THREAD)
+
+    events = running.join()
+    assert stalled.closed.is_set()
+    assert done(events).data["stopped"] == "cancelled"
+    assert said(events) == "Mail is out of "
+    assert recorded_replies(db) == ["", "Mail is out of "]
+
+
+def test_two_screen_steps_in_a_row_then_an_answer(model_server, db, moves):
     model_server.script(
         CLOSE_MAIL,
         OPEN_MAIL,
@@ -1350,85 +1296,7 @@ def test_two_lone_screen_steps_in_a_row_then_an_answer(model_server, db, moves):
     assert recorded_replies(db) == ["", "", "", "Nuts and fruit are good."]
 
 
-def test_a_failed_call_after_a_screen_step_ends_on_its_line_with_no_warning(
-    model_server, db, moves, model_calls
-):
-    model_server.script(CLOSE_MAIL, httpx.ConnectError("down"))
-
-    events = turn(db, "close the mail app")
-
-    # the step worked: the look after it that failed leaves no warning under it
-    assert said(events) == done(events).text == "Closed Mail."
-    assert "stopped" not in done(events).data and "error" not in done(events).data
-    assert recorded_replies(db) == ["", "Closed Mail."]
-    # the failed call stays in the turn's trace with its error, and counted in its calls
-    rec = recorder.record_turn("close the mail app", events)
-    assert [call.get("error") for call in rec["model_calls"]] == [None, "ConnectError"]
-    assert "stopped" not in rec["tokens"] and rec["tokens"]["steps"] == 3
-
-
-def test_a_stop_during_the_held_reply_after_a_screen_step_keeps_its_line(
-    model_server, db, moves
-):
-    stalled = Stalled(before=piece("Hidden words "))
-    model_server.script(CLOSE_MAIL, stalled)
-    running = Background(started("close the mail app", db))
-    wait_for(stalled.stalled, "the call after the step")
-
-    assert engine.cancel(THREAD)
-
-    events = running.join()
-    assert stalled.closed.is_set()
-    assert done(events).data["stopped"] == "cancelled"
-    assert said(events) == "Closed Mail."  # the held words never reached the person
-    assert recorded_replies(db) == ["", "Closed Mail."]
-
-
-def test_the_deadline_during_the_held_reply_after_a_screen_step_ends_on_its_line(
-    model_server, db, moves
-):
-    stalled = Stalled(before=piece("Hidden words "))
-    model_server.script(CLOSE_MAIL, stalled)
-
-    events = turn(db, "close the mail app", turn_seconds=0.3)
-
-    # the look ran out of time: the turn ends on code's line with no warning
-    assert stalled.closed.is_set()
-    assert "stopped" not in done(events).data
-    assert said(events) == done(events).text == "Closed Mail."
-    assert recorded_replies(db) == ["", "Closed Mail."]
-    assert done(events).data["steps"] == 3  # the cut call is counted
-
-
-def test_the_surface_closing_on_the_held_reply_after_a_screen_step_keeps_its_line(
-    model_server, db, moves
-):
-    model_server.script(CLOSE_MAIL, reply("Never shown."))
-    events = started("close the mail app", db)()
-
-    taken = until(events, "model_call") + until(events, "model_call")  # the held one
-    events.close()
-
-    # a closing generator can not hand the line out, but it is the turn's reply
-    assert said(taken) == ""
-    assert recorded_replies(db) == ["", "Closed Mail."]
-    [(cancelled, by), (cleared, how)] = notes(db)[-2:]
-    assert (cancelled, by, cleared, how["stopped"]) == (
-        "cancelled",
-        {"by": "surface"},
-        "cleared",
-        "cancelled",
-    )
-    # the next request is well formed and reads the line as the turn's reply
-    model_server.script(reply("Sure."))
-    turn(db, "thanks")
-    assert messages(model_server.chats[-1])[-2] == {
-        "role": "assistant",
-        "content": "Closed Mail.",
-    }
-
-
-def test_the_surface_closing_on_a_reply_after_a_screen_step_that_goes_on_records_no_line(
+def test_the_surface_closing_on_a_reply_after_a_screen_step_that_goes_on(
     model_server, db, moves
 ):
     model_server.script(CLOSE_MAIL, final(tool_calls=[SNACKS]), reply("never asked"))
@@ -1439,142 +1307,9 @@ def test_the_surface_closing_on_a_reply_after_a_screen_step_that_goes_on_records
     events.close()
 
     assert said(taken) == ""
-    # the turn went on: code's line is not recorded after that reply
     assert recorded_replies(db) == ["", ""]
     assert [what for what, _ in notes(db)][-2:] == ["cancelled", "cleared"]
     assert results(db)[-1]["result"] == engine.NOT_RUN_CANCELLED  # the search
-
-
-# ---------- code's line after a screen step is handed out early ----------
-
-
-def earlies(events):
-    return [e.text for e in events if e.kind == "early"]
-
-
-def test_codes_line_after_a_screen_step_is_handed_out_before_the_held_reply_comes(
-    model_server, db, moves
-):
-    stalled = Stalled(after=reply("I closed Mail for you."))
-    model_server.script(CLOSE_MAIL, stalled)
-    running = Background(started("close the mail app", db))
-    wait_for(stalled.stalled, "the call after the step")
-
-    # the model is still reading: the line is out, and nothing else of the answer
-    so_far = list(running.events)
-    assert kinds(so_far)[-2:] == ["show", "early"]
-    assert earlies(so_far) == ["Closed Mail."]
-    # not recorded yet: the held call reads the step's result, not the line
-    assert recorded_replies(db) == [""]
-    assert "Closed Mail." not in json.dumps(model_server.chats[1].json)
-
-    stalled.finish()
-    events = running.join()
-    # dropped: the turn ends on the line as it would with no early one
-    assert kinds(events)[len(so_far) :] == ["model_call", "delta", "done"]
-    assert said(events) == done(events).text == "Closed Mail."
-    assert recorded_replies(db) == ["", "Closed Mail."]
-
-
-@pytest.mark.parametrize(
-    "held",
-    [
-        reply("I closed Mail for you."),  # dropped
-        reply(SIXTEEN_WORDS),  # shown in its place
-        final(tool_calls=[SNACKS]),  # the turn goes on
-    ],
-    ids=["dropped", "shown", "goes on"],
-)
-def test_codes_line_is_handed_out_once_before_the_held_call_whatever_it_says(
-    model_server, db, moves, held
-):
-    model_server.script(CLOSE_MAIL, held, reply("Nuts and fruit are good."))
-
-    events = turn(db, "close the mail app")
-
-    assert earlies(events) == ["Closed Mail."]
-    early = kinds(events).index("early")
-    held_call = [i for i, kind in enumerate(kinds(events)) if kind == "model_call"][1]
-    assert kinds(events)[early - 1] == "show" and early < held_call
-    # the line never stands in the record before the held call
-    assert "Closed Mail." not in json.dumps(model_server.chats[1].json)
-
-
-def test_each_screen_step_of_a_chain_hands_out_its_own_line(model_server, db, moves):
-    model_server.script(
-        CLOSE_MAIL, OPEN_MAIL, final(tool_calls=[SNACKS]), reply("Nuts are good.")
-    )
-
-    events = turn(db, "close mail, open it again, then look for healthy snacks")
-
-    assert earlies(events) == ["Closed Mail.", "Opened Mail."]
-    assert said(events) == done(events).text == "Nuts are good."
-    assert recorded_replies(db) == ["", "", "", "Nuts are good."]
-
-
-@pytest.mark.parametrize(
-    ("failure", "stopped"),
-    [
-        (httpx.ConnectError("down"), None),
-        (gateway.Preempted("agent_step"), "preempted"),
-    ],
-    ids=["failed", "preempted"],
-)
-def test_a_held_call_that_fails_or_is_preempted_ends_on_the_line_handed_out_early(
-    model_server, db, moves, failure, stopped
-):
-    model_server.script(CLOSE_MAIL, failure)
-
-    events = turn(db, "close the mail app")
-
-    assert done(events).data.get("stopped") == stopped
-    assert earlies(events) == ["Closed Mail."]
-    assert kinds(events).index("early") < kinds(events).index("delta")
-    assert said(events) == "Closed Mail."
-    assert recorded_replies(db) == ["", "Closed Mail."]
-
-
-def test_a_stop_during_the_held_call_ends_on_the_line_handed_out_early(
-    model_server, db, moves
-):
-    stalled = Stalled(before=piece("Hidden words "))
-    model_server.script(CLOSE_MAIL, stalled)
-    running = Background(started("close the mail app", db))
-    wait_for(stalled.stalled, "the call after the step")
-
-    assert engine.cancel(THREAD)
-
-    events = running.join()
-    assert earlies(events) == ["Closed Mail."]
-    assert done(events).data["stopped"] == "cancelled"
-    assert said(events) == "Closed Mail."
-    assert recorded_replies(db) == ["", "Closed Mail."]
-
-
-def test_the_surface_closing_on_the_early_line_keeps_it_as_the_reply(
-    model_server, db, moves
-):
-    model_server.script(CLOSE_MAIL, reply("never asked for"))
-    events = started("close the mail app", db)()
-
-    taken = until(events, "early")
-    events.close()
-
-    # closed before the held call was made: the line is the turn's reply
-    assert earlies(taken) == ["Closed Mail."]
-    assert len(model_server.chats) == 1
-    assert recorded_replies(db) == ["", "Closed Mail."]
-    assert [what for what, _ in notes(db)][-2:] == ["cancelled", "cleared"]
-
-
-def test_no_line_is_handed_out_early_after_a_yes(model_server, db, ran):
-    model_server.script(ADD_DANA, reply("Done, Dana is on your list."))
-
-    paused = turn(db, "remind me to call Dana tomorrow")
-    resumed = approve(db, paused)
-
-    # the held reply after a yes ends on the receipt, which is never text
-    assert "early" not in kinds(resumed)
 
 
 def test_a_picture_started_still_ends_the_turn_with_no_model_call(
@@ -1592,62 +1327,41 @@ def test_a_picture_started_still_ends_the_turn_with_no_model_call(
     assert said(events) == done(events).text == "Drawing it."
 
 
-@pytest.mark.parametrize(("scope", "calls"), [((), 0), (None, 1)])
-def test_a_callers_screen_step_looks_once_more_only_when_the_turn_offers_tools(
-    model_server, db, moves, scope, calls
+@pytest.mark.parametrize("scope", [(), None])
+def test_after_a_callers_screen_step_the_model_answers_whatever_the_scope(
+    model_server, db, moves, scope
 ):
-    model_server.script(reply("never shown"))
+    model_server.script(reply("Mail is out of the way."))
     close = [{"name": "screen", "arguments": {"action": "close"}}]
 
     events = first_step(db, close, text="close mail", tools=scope)
 
-    # a turn whose scope offers no tool ends on code's line at once: the reply after
-    # it could only be dropped
-    assert len(model_server.chats) == calls
-    assert said(events) == done(events).text == "Closed Mail."
-    assert recorded_replies(db) == ["", "Closed Mail."]
-    # the line is handed out early, as after a step of the model's
-    assert earlies(events) == ["Closed Mail."]
-    assert kinds(events).index("early") < kinds(events).index("delta")
+    assert len(model_server.chats) == 1
+    assert said(events) == done(events).text == "Mail is out of the way."
+    assert recorded_replies(db) == ["", "Mail is out of the way."]
 
 
-def test_the_step_limit_ends_a_runaway_chain_of_screen_steps(model_server, db, moves):
-    back = final(tool_calls=[tool_call("screen", {"action": "back"})])
+def test_the_step_limit_wraps_up_a_runaway_chain_of_screen_steps(
+    model_server, db, moves
+):
+    back = piece("Mail is open.") + final(
+        tool_calls=[tool_call("screen", {"action": "back"})]
+    )
     model_server.script(CLOSE_MAIL, OPEN_MAIL, back, reply("never asked for"))
 
     events = turn(db, "close mail and keep moving around", max_steps=2)
 
-    # the two steps ran and the turn is at its limit: it ends on the last step's line,
-    # with no further look and no warning
+    # the two steps ran; the wrap-up's request does not, and its words are the answer
     assert [name for name, _ in moves.calls] == ["screen", "screen"]
-    assert len(model_server.chats) == 2
-    assert "wrap_up" not in [what for what, _ in notes(db)]
-    assert "stopped" not in done(events).data
-    assert said(events) == done(events).text == "Opened Mail."
-    assert recorded_replies(db) == ["", "", "Opened Mail."]
+    assert len(model_server.chats) == 3
+    assert ("wrap_up", {"reason": "max_steps"}) in notes(db)
+    assert results(db)[-1]["result"] == engine.NOT_RUN_OUT_OF_STEPS
+    assert done(events).data["stopped"] == "max_steps"
+    assert said(events) == done(events).text == "Mail is open."
+    assert recorded_replies(db) == ["", "", "Mail is open."]
 
 
-def test_a_turn_out_of_time_before_its_look_after_a_step_ends_on_its_line(
-    model_server, db, moves, monkeypatch
-):
-    model_server.script(CLOSE_MAIL, reply("never asked for"))
-    run = registry.run
-
-    def slow(name, args):  # the step outlasts the turn's time
-        time.sleep(0.5)
-        return run(name, args)
-
-    monkeypatch.setattr(registry, "run", slow)
-
-    events = turn(db, "close the mail app", turn_seconds=0.3)
-
-    assert len(model_server.chats) == 1  # no look after the step
-    assert "stopped" not in done(events).data
-    assert said(events) == done(events).text == "Closed Mail."
-    assert recorded_replies(db) == ["", "Closed Mail."]
-
-
-def test_a_stop_before_the_look_after_a_step_still_says_it_was_stopped(
+def test_a_stop_while_a_screen_step_runs_ends_the_turn_with_no_call_after_it(
     model_server, db, moves, monkeypatch
 ):
     model_server.script(CLOSE_MAIL, reply("never asked for"))
@@ -1665,41 +1379,17 @@ def test_a_stop_before_the_look_after_a_step_still_says_it_was_stopped(
     assert len(model_server.chats) == 1
     assert done(events).data["stopped"] == "cancelled"
     assert ("cancelled", {"by": "user"}) in notes(db)
-    assert said(events) == "Closed Mail."
-    assert recorded_replies(db) == ["", "Closed Mail."]
-
-
-def test_a_look_after_a_step_whose_request_can_not_be_built_ends_on_its_line(
-    model_server, db, moves, monkeypatch
-):
-    model_server.script(CLOSE_MAIL, reply("never asked for"))
-    built = engine._next_request
-
-    def none_after_the_step(turn):
-        if turn.held is not None:  # the look after the step: nothing makes it fit
-            return None
-        return (yield from built(turn))
-
-    monkeypatch.setattr(engine, "_next_request", none_after_the_step)
-
-    events = turn(db, "close the mail app")
-
-    assert len(model_server.chats) == 1
-    assert "stopped" not in done(events).data
-    assert said(events) == done(events).text == "Closed Mail."
+    assert said(events) == ""
+    assert recorded_replies(db) == [""]
 
 
 LIST_TODAY = tool_call("list_reminders", {})
 CLOSE = tool_call("screen", {"action": "close"})
 
 
-@pytest.mark.parametrize(
-    ("step", "line"),
-    [(LIST_TODAY, "You have 1 reminder today."), (CLOSE, "Closed Mail.")],
-    ids=["list", "screen"],
-)
-def test_a_reply_after_a_lone_step_that_only_asks_for_it_again_is_dropped(
-    model_server, db, moves, shelves, step, line
+@pytest.mark.parametrize("step", [LIST_TODAY, CLOSE], ids=["list", "screen"])
+def test_a_reply_after_a_step_that_only_asks_for_it_again_ends_on_the_repeat(
+    model_server, db, moves, shelves, step
 ):
     moves.results["list_reminders"] = TODAYS
     again = piece("Let me look again.") + final(tool_calls=[step])
@@ -1707,24 +1397,18 @@ def test_a_reply_after_a_lone_step_that_only_asks_for_it_again_is_dropped(
 
     events = turn(db, "show me that")
 
-    # the repeat guard would refuse its only request: the reply is dropped unseen and
-    # the turn ends on code's line for the step, not on the repeat sentence
-    assert [args for _, args in moves.calls] == [step["function"]["arguments"]]
+    assert [args for _, args in moves.calls] == [step["function"]["arguments"]]  # once
     assert len(model_server.chats) == 2
-    assert said(events) == done(events).text == line
-    assert "stopped" not in done(events).data
-    assert engine.NOT_RUN_REPEAT not in [r["result"] for r in results(db)]
-    assert recorded_replies(db) == ["", line]
-    assert done(events).data["steps"] == 3  # the dropped call counts as a step
-    assert last_shown(db) == line
+    assert results(db)[-1]["result"] == engine.NOT_RUN_REPEAT
+    assert done(events).data["stopped"] == "repeat"
+    assert said(events).startswith("Let me look again.")
+    assert said(events).endswith(engine.ENDINGS["repeat"])
 
 
 @pytest.mark.parametrize("repeated_first", [True, False])
-def test_a_reply_after_a_lone_step_that_asks_for_it_again_and_more_goes_on(
+def test_a_reply_after_a_step_that_asks_for_it_again_and_more_goes_on(
     model_server, db, moves, repeated_first
 ):
-    # Use a local action. A web lookup needs a source decision before it can
-    # run and is covered by the public destination test above.
     other = tool_call("calculate", {"expression": "6*7"})
     asked = [CLOSE, other] if repeated_first else [other, CLOSE]
     looking = piece("Looking that up.") + final(tool_calls=asked)
@@ -1907,7 +1591,7 @@ def test_a_claimed_action_with_no_tool_request_gets_an_honest_correction(
 # ---------- 7. the step limit and the working room ----------
 
 
-def test_the_step_limit_wraps_up_then_makes_one_last_call_without_tools(
+def test_the_step_limit_makes_one_call_more_whose_request_does_not_run(
     model_server, db, ran
 ):
     model_server.script(
@@ -1915,14 +1599,15 @@ def test_the_step_limit_wraps_up_then_makes_one_last_call_without_tools(
             final(tool_calls=[tool_call("calculate", {"expression": f"{n}+{n}"})])
             for n in range(3)
         ],
-        final(tool_calls=[tool_call("calculate", {"expression": "9+9"})]),
-        reply("Here is what I have: 0, 2 and 4. I could not finish the rest."),
+        piece("Here is what I have: 0, 2 and 4. I could not finish the rest.")
+        + final(tool_calls=[tool_call("calculate", {"expression": "9+9"})]),
+        reply("never asked for"),
     )
 
     events = turn(db, "add up a lot of things", max_steps=3)
 
     chats = model_server.chats
-    assert len(chats) == 5
+    assert len(chats) == 4
     assert [name for name, _ in ran.calls] == ["calculate"] * 3
     notes = [n for k, n in shape(db) if k == "note"]
     assert notes == ["trust_eligible", "wrap_up", "cleared"]
@@ -1939,15 +1624,32 @@ def test_the_step_limit_wraps_up_then_makes_one_last_call_without_tools(
     assert wrapping.json["tools"] == registry.menu()
     before = messages(chats[2])
     assert messages(wrapping)[: len(before)] == before  # nothing before it re-read
-    # it asked for a tool anyway: not run, and one call with no tools follows
+    # it asked for a tool anyway: not run, and the words it came with are the answer
     assert results(db)[-1]["result"] == engine.NOT_RUN_OUT_OF_STEPS
-    assert "tools" not in chats[4].json
-    assert messages(chats[4])[-1]["content"] == engine.NOT_RUN_OUT_OF_STEPS
     ending = done(events)
     assert (
         ending.text == "Here is what I have: 0, 2 and 4. I could not finish the rest."
     )
-    assert ending.data["stopped"] == "max_steps" and ending.data["steps"] == 5
+    assert ending.data["stopped"] == "max_steps" and ending.data["steps"] == 4
+
+
+def test_a_wrap_up_that_only_asks_for_tools_ends_saying_it_could_not_answer(
+    model_server, db, ran
+):
+    model_server.script(
+        final(tool_calls=[tool_call("calculate", {"expression": "1+1"})]),
+        final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
+        reply("never asked for"),
+    )
+
+    events = turn(db, "add up a lot of things", max_steps=1)
+
+    assert len(model_server.chats) == 2
+    assert model_server.chats[1].json["tools"] == registry.menu()
+    assert [args for _, args in ran.calls] == [{"expression": "1+1"}]
+    assert results(db)[-1]["result"] == engine.NOT_RUN_OUT_OF_STEPS
+    assert done(events).data["stopped"] == "empty"
+    assert said(events) == done(events).text == engine.ENDINGS["empty"]
 
 
 def test_a_wrap_up_answer_that_comes_back_empty_is_not_retried(model_server, db, ran):
@@ -1963,20 +1665,20 @@ def test_a_wrap_up_answer_that_comes_back_empty_is_not_retried(model_server, db,
     assert done(events).data["stopped"] == "empty"
 
 
-def fixed_part():
-    """What the instructions (with today's date) and the whole menu take, as the
-    engine's builder settings estimate them."""
+def fixed_part(db):
+    """What the instructions and the whole menu take, as the engine's builder settings
+    estimate them."""
     return builder.build(
         [],
-        instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
+        instructions=top.instructions(db, THREAD),
         tools=registry.menu(),
         settings=engine.context_settings(),
     ).sizes.before_current_turn
 
 
-def small_window(working_room=1_500, answer_reserve=300, extra=3_000):
+def small_window(db, working_room=1_500, answer_reserve=300, extra=3_000):
     """Builder settings whose window leaves about `extra` tokens past the fixed part."""
-    fixed = fixed_part()
+    fixed = fixed_part(db)
     return builder.Settings(
         window=fixed + extra,
         answer_reserve=answer_reserve,
@@ -1988,7 +1690,7 @@ def small_window(working_room=1_500, answer_reserve=300, extra=3_000):
 def test_a_turn_out_of_working_room_wraps_up_and_answers_without_the_menu(
     model_server, db, ran
 ):
-    context, _ = small_window()
+    context, _ = small_window(db)
     ran.results["web_fetch"] = "page text, long and full of detail. " * 150
     model_server.script(
         final(
@@ -2015,7 +1717,7 @@ def test_a_turn_out_of_working_room_wraps_up_and_answers_without_the_menu(
 
 
 def test_a_turn_that_can_not_fit_even_without_the_menu_says_so(model_server, db, ran):
-    context, _ = small_window(extra=2_000, working_room=1_000)
+    context, _ = small_window(db, extra=2_000, working_room=1_000)
     ran.results["web_fetch"] = "page text, long and full of detail. " * 150
     model_server.script(
         final(
@@ -2402,8 +2104,8 @@ class Dispatch:
         return (self.summaries if seen.purpose == "summary" else self.answers).popleft()
 
 
-def summary_settings(extra_above=500, extra_down_to=150):
-    fixed = fixed_part()
+def summary_settings(db, extra_above=500, extra_down_to=150):
+    fixed = fixed_part(db)
     return builder.Settings(
         window=16_384,
         chars_per_token=engine.CHARS_PER_TOKEN,
@@ -2419,7 +2121,7 @@ LONG_ANSWER = "Here is a long and careful answer about the trip. " * 12
 def test_a_long_conversation_is_summarised_after_a_turn_and_keeps_what_the_user_said(
     model_server, db, ran
 ):
-    context = summary_settings()
+    context = summary_settings(db)
     digest = "Asked: trip plans. Found: ferry at 9. Done: nothing. Open: hotel."
     model_server.script(
         *[Dispatch([reply(LONG_ANSWER)] * 20, [reply(digest)] * 5)] * 25
@@ -2467,14 +2169,17 @@ def test_a_long_conversation_is_summarised_after_a_turn_and_keeps_what_the_user_
     model_server.script(reply("4471."))
     turn(db, "what is my gate code?", context=context)
     answering = [s for s in model_server.chats if s.purpose == "agent_step"]
-    system = messages(answering[-1])[0]["content"]
-    assert builder.SUMMARY_HEADING in system and "my gate code is 4471" in system
+    top_text, first = messages(answering[-1])[:2]
+    assert top_text["content"] == top.instructions(db, THREAD)
+    assert first["role"] == "user"
+    assert first["content"].startswith(builder.SUMMARY_HEADING)
+    assert "my gate code is 4471" in first["content"]
 
 
 def test_a_failing_summary_call_records_nothing_and_the_next_turn_still_works(
     model_server, db, ran
 ):
-    context = summary_settings()
+    context = summary_settings(db)
     failing = httpx.Response(500, json={"error": "out of memory"})
     model_server.script(*[Dispatch([reply(LONG_ANSWER)] * 20, [failing] * 5)] * 25)
 
@@ -2496,7 +2201,7 @@ def test_a_summary_that_gave_the_model_to_a_person_records_nothing_and_comes_lat
     # The summary after a turn is on the background lane: a person's call takes the
     # model from it (the gateway raises `Preempted`). Nothing is recorded, and the next
     # turn writes it.
-    context = summary_settings()
+    context = summary_settings(db)
     digest = "Asked: trip plans. Found: ferry at 9. Done: nothing. Open: hotel."
     stopped = gateway.Preempted("summary")
     model_server.script(
@@ -2524,11 +2229,11 @@ def test_a_summary_that_gave_the_model_to_a_person_records_nothing_and_comes_lat
 
 def test_a_request_that_needs_a_summary_gets_one_before_the_call(model_server, db, ran):
     # Eight turns recorded with no summary at all, then a window too small for them.
-    roomy = summary_settings(extra_above=50_000, extra_down_to=40_000)
+    roomy = summary_settings(db, extra_above=50_000, extra_down_to=40_000)
     model_server.script(*[reply(LONG_ANSWER)] * 8)
     for n in range(8):
         turn(db, f"question number {n}", context=roomy)
-    fixed = fixed_part()
+    fixed = fixed_part(db)
     tight = builder.Settings(
         window=fixed + 2_000,
         answer_reserve=300,
@@ -2550,7 +2255,7 @@ def test_a_request_that_needs_a_summary_gets_one_before_the_call(model_server, d
     assert answer.purpose == "agent_step"
     assert kinds(events).index("compaction") < kinds(events).index("done")
     assert done(events).text == "Short answer."
-    assert builder.SUMMARY_HEADING in messages(answer)[0]["content"]
+    assert messages(answer)[1]["content"].startswith(builder.SUMMARY_HEADING)
 
 
 # ---------- W3b-3: the loop survives its surfaces ----------
@@ -2978,7 +2683,7 @@ def test_h3_closing_right_after_approval_request_leaves_the_turn_paused(
 def summary_due(db):
     """Settings under which this thread has a summary due at its next turn end."""
     seed(db, [(f"question {n}", LONG_ANSWER) for n in range(6)])
-    return summary_settings()
+    return summary_settings(db)
 
 
 READ_AHEAD_REPLY = reply("Ok", done_reason="length", output_tokens=1)
@@ -3122,7 +2827,7 @@ def test_h5_a_first_turn_over_the_budget_is_cut_in_the_middle(
     respond = by_purpose([reply("ok")] * 9, [reply("Asked: everything.")] * 9)
     model_server.script(*[respond] * 18)
 
-    turn(db, "one more", context=summary_settings())
+    turn(db, "one more", context=summary_settings(db))
 
     first_call = next(s for s in model_server.chats if s.purpose == "summary")
     transcript = messages(first_call)[1]["content"]
@@ -3144,7 +2849,7 @@ def test_h5_a_backlog_several_windows_long_converges_in_passes_that_fit(
 ):
     monkeypatch.setattr(engine, "SUMMARY_INPUT_TOKENS", 3_000)
     monkeypatch.setattr(engine, "SUMMARY_PASSES", 2)
-    fixed = fixed_part()
+    fixed = fixed_part(db)
     context = builder.Settings(
         window=fixed + 4_000,
         answer_reserve=300,
@@ -3218,11 +2923,11 @@ def test_h5_a_backlog_several_windows_long_converges_in_passes_that_fit(
 def needs_summary_first(db, model_server):
     """Eight long turns, then settings whose window is too small for them: the next
     turn has to write a summary before its call."""
-    roomy = summary_settings(extra_above=50_000, extra_down_to=40_000)
+    roomy = summary_settings(db, extra_above=50_000, extra_down_to=40_000)
     model_server.script(*[reply(LONG_ANSWER)] * 8)
     for n in range(8):
         turn(db, f"question number {n}", context=roomy)
-    fixed = fixed_part()
+    fixed = fixed_part(db)
     return builder.Settings(
         window=fixed + 2_000,
         answer_reserve=300,
@@ -3313,7 +3018,7 @@ def test_h7_the_cleared_note_says_how_the_turn_stopped_and_requests_ignore_it(
         built = [
             builder.build(
                 kept,
-                instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
+                instructions=top.instructions(db, THREAD),
                 tools=menu,
                 settings=engine.context_settings(),
             )
@@ -4119,7 +3824,7 @@ def test_e5_reading_ahead_for_no_thread_leads_a_first_turn(model_server, db, ran
     [ahead] = model_server.chats
     assert_is_a_read_ahead(ahead)
     assert messages(ahead) == [
-        {"role": "system", "content": f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}"}
+        {"role": "system", "content": top.instructions(db, THREAD)}
     ]
     assert entries(db) == []  # nothing recorded
     turn(db, "hello")
@@ -4128,11 +3833,11 @@ def test_e5_reading_ahead_for_no_thread_leads_a_first_turn(model_server, db, ran
     assert messages(answering)[1:] == [{"role": "user", "content": "hello"}]
 
 
-def test_personal_read_ahead_warms_the_actual_first_introduction(model_server, db):
+def test_a_read_ahead_leads_the_first_conversation_as_any_other(model_server, db):
     from assistant.conversations import store
 
-    settings = engine.Settings(personal=True, reply_hint="Full tools hint")
-    model_server.script(READ_AHEAD_REPLY, reply("What do you grow?"), READ_AHEAD_REPLY)
+    settings = engine.Settings(personal=True)
+    model_server.script(READ_AHEAD_REPLY, reply("What do you grow?"))
     assert engine.read_ahead(settings=settings, db_path=db)
     first = store.create_thread(meeting=True, db_path=db)
     list(
@@ -4140,16 +3845,10 @@ def test_personal_read_ahead_warms_the_actual_first_introduction(model_server, d
             first, "I design gardens.", surface="web", settings=settings, db_path=db
         )
     )
-    assert engine.read_ahead(settings=settings, db_path=db)
 
-    welcome, answer, home = model_server.chats
-    assert not welcome.json.get("tools") and not answer.json.get("tools")
-    assert messages(welcome)[0] == messages(answer)[0]
-    assert "first conversation" in messages(welcome)[0]["content"]
-    assert "Spoken conversation" in messages(answer)[-1]["content"]
-    assert "Full tools hint" not in str(messages(answer))
-    assert home.json.get("tools")
-    assert "first conversation" not in messages(home)[0]["content"]
+    ahead, answering = model_server.chats
+    assert_read_ahead_leads(ahead, answering)
+    assert answering.json["tools"] == registry.menu()
 
 
 def test_e5_reading_ahead_for_a_thread_leads_its_next_turn(model_server, db, ran):
@@ -4224,7 +3923,7 @@ def test_e5_a_read_ahead_that_gave_the_model_to_a_person_returns_false(
 def too_long_for_the_window(db):
     """A thread whose next request does not fit, and the settings that say so."""
     seed(db, [(f"question {n}", LONG_ANSWER) for n in range(8)])
-    fixed = fixed_part()
+    fixed = fixed_part(db)
     return builder.Settings(
         window=fixed + 2_000,
         answer_reserve=300,
@@ -4344,8 +4043,8 @@ def test_e5_one_read_ahead_follows_a_summary_and_carries_it(model_server, db, ra
     [ahead] = read_aheads(model_server)
     assert_is_a_read_ahead(ahead)
     latest = summary_notes(db)[-1]["text"]
-    system = messages(ahead)[0]["content"]
-    assert builder.SUMMARY_HEADING in system and latest in system
+    first = messages(ahead)[1]["content"]
+    assert first.startswith(builder.SUMMARY_HEADING) and latest in first
     turn(db, "second", context=context)
     assert_read_ahead_leads(ahead, model_server.chats[-1])
 
@@ -4634,7 +4333,7 @@ def test_e5_reading_ahead_for_a_long_thread_writes_its_summary_first(
         for e in written
     )
     ahead = sent[-1]
-    assert summary_notes(db)[-1]["text"] in messages(ahead)[0]["content"]
+    assert summary_notes(db)[-1]["text"] in messages(ahead)[1]["content"]
     # the next message finds the work done: one answering call, read ahead exactly
     events = turn(db, "hello again", context=context)
     after = model_server.chats[len(sent) :]
@@ -4692,7 +4391,7 @@ def scope_notes(db):
     return [e for e in entries(db) if e.kind == "note" and e.payload["what"] == "scope"]
 
 
-def test_a_scoped_turn_sends_only_its_tools_and_records_the_scope(
+def test_a_scoped_turn_runs_only_its_tools_reads_the_whole_menu_and_records_the_scope(
     model_server, db, ran
 ):
     model_server.script(
@@ -4705,8 +4404,8 @@ def test_a_scoped_turn_sends_only_its_tools_and_records_the_scope(
     assert done(events).text == "Four."
     assert shape(db)[:2] == [("user", "two plus two?"), ("note", "scope")]
     assert scope_notes(db)[0].payload["data"] == {"tools": ["calculate", "list_events"]}
-    for sent in model_server.chats:  # in menu order, nothing else
-        assert sent.json["tools"] == scoped({"calculate", "list_events"})
+    for sent in model_server.chats:  # what the model reads is every turn's menu
+        assert sent.json["tools"] == registry.menu()
     assert ran.calls == [("calculate", {"expression": "2+2"})]
 
 
@@ -4723,11 +4422,15 @@ def test_a_tool_outside_the_scope_is_not_run(model_server, db, ran):
     assert result["is_error"] is True
 
 
-def test_an_empty_scope_sends_no_menu(model_server, db, ran):
-    model_server.script(reply("Hello."))
-    turn(db, "hi", tools=())
-    [sent] = model_server.chats
-    assert "tools" not in sent.json
+def test_a_scoped_background_turn_reads_only_its_tools_in_menu_order(
+    model_server, db, ran
+):
+    model_server.script(reply("Hello."), reply("Hello."))
+    turn(db, "hi", tools=("list_events", "calculate"), lane="background")
+    turn(db, "hi", tools=(), lane="background")
+    some, none = model_server.chats
+    assert some.json["tools"] == scoped({"calculate", "list_events"})
+    assert "tools" not in none.json
 
 
 def test_a_turn_with_no_scope_note_reads_the_whole_menu(model_server, db, ran):
@@ -4743,17 +4446,18 @@ def test_the_scope_holds_after_an_approval_given_with_default_settings(
     # The approved change fails, so the part after the yes asks the model again.
     ran.results["add_reminder"] = ToolResult("The store is locked.", failed=True)
     write = {"text": "pay rent", "date": "2024-06-01"}
-    model_server.script(
-        final(tool_calls=[tool_call("add_reminder", write)]), reply("Not set.")
-    )
+    model_server.script(final(tool_calls=[tool_call("add_reminder", write)]))
     paused = turn(db, "remind me to pay rent", tools=("add_reminder",))
 
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", {})]), reply("Not set.")
+    )
     resumed = approve(db, paused)  # Settings() here: no scope of its own
 
     assert done(resumed).text == "Not set."
-    assert [sent.json["tools"] for sent in model_server.chats] == [
-        scoped({"add_reminder"})
-    ] * 2
+    assert [name for name, _ in ran.calls] == ["add_reminder"]
+    said = engine.NOT_AVAILABLE.format(name="list_reminders")
+    assert results(db)[-1]["result"] == said
 
 
 def test_the_empty_scope_holds_after_an_approval_given_with_default_settings(
@@ -4761,7 +4465,9 @@ def test_the_empty_scope_holds_after_an_approval_given_with_default_settings(
 ):
     # The approved change fails, so the part after the yes asks the model again.
     ran.results["add_reminder"] = ToolResult("The store is locked.", failed=True)
-    model_server.script(reply("It is not set."))
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", {})]), reply("It is not set.")
+    )
     paused = list(
         engine.run_turn(
             THREAD,
@@ -4780,8 +4486,9 @@ def test_the_empty_scope_holds_after_an_approval_given_with_default_settings(
 
     approve(db, paused)
 
-    [continuation] = model_server.chats
-    assert "tools" not in continuation.json
+    assert [name for name, _ in ran.calls] == ["add_reminder"]
+    said = engine.NOT_AVAILABLE.format(name="list_reminders")
+    assert results(db)[-1]["result"] == said
 
 
 def test_a_scope_naming_an_unknown_tool_raises_before_anything_is_recorded(db):
@@ -5101,8 +4808,9 @@ def test_the_first_steps_order_reads_each_requests_own_answer(
 
 
 def test_scope_and_harvest_notes_change_nothing_the_model_reads(model_server, db, ran):
-    model_server.script(reply("Hi."), reply("Hi."))
+    model_server.script(reply("Earlier."), reply("Hi."), reply("Hi."))
     plain, noted = "plain-thread", "noted-thread"
+    turn(db, "an earlier chat")  # so that both chats have one before them
     list(engine.run_turn(plain, "hello", surface="gui", db_path=db))
     record.append_note(
         noted,
@@ -5127,7 +4835,7 @@ def test_scope_and_harvest_notes_change_nothing_the_model_reads(model_server, db
         )
     )
 
-    first, second = model_server.chats
+    _, first, second = model_server.chats
     assert messages(first) == messages(second)
     assert first.json["tools"] == second.json["tools"] == registry.menu()
 
@@ -5630,7 +5338,7 @@ def test_the_sources_kept_change_nothing_the_model_reads(model_server, db, ran):
     def sent(these):
         built = builder.build(
             these,
-            instructions=engine.INSTRUCTIONS,
+            instructions=top.TEXT,
             tools=registry.menu(),
             settings=settings,
         )
@@ -5644,7 +5352,7 @@ def test_the_sources_kept_change_nothing_the_model_reads(model_server, db, ran):
     def summarised(these):
         plan = builder.plan_summary(
             these,
-            instructions=engine.INSTRUCTIONS,
+            instructions=top.TEXT,
             tools=registry.menu(),
             settings=small,
         )

@@ -13,7 +13,7 @@ server, no network.
 
 import pytest
 import test_snapshot
-from fake_model_server import final, reply, tool_call
+from fake_model_server import final, reply, tool_call, untimed
 from test_screen_context import results, ticked  # noqa: F401 (a fixture)
 from test_snapshot import THREAD, screen, turn
 
@@ -59,7 +59,7 @@ def asked(action, **more):
 def test_back_with_an_email_open_shows_the_list_it_was_opened_from(
     model_server, db, shelves
 ):
-    model_server.script(asked("back"), reply("Held back."))
+    model_server.script(asked("back"), reply("Which one next?"))
 
     events = turn(db, "go back", email_open())
 
@@ -76,9 +76,7 @@ def test_back_with_an_email_open_shows_the_list_it_was_opened_from(
     assert (kept.source, kept.open) == ("tool", None)
     assert kept.rows == ((Ref("mail", "m1"), 1), (Ref("mail", "m2"), 2))
     assert results(db)[-1]["result"] == "The list is showing again."
-    # alone in its reply: the model's next reply asks for no tool, so it is dropped and
-    # code ends the turn
-    assert said(events) == "Back to the list."
+    assert said(events) == "Which one next?"
     assert len(model_server.chats) == 2
 
 
@@ -142,7 +140,7 @@ def test_close_closes_the_island_and_a_number_after_it_asks(
 ):
     model_server.script(
         asked("close"),
-        reply("Held back."),
+        reply("Out of your way."),
         final(tool_calls=[tool_call("tick", {"n": 1})]),
         reply("Which list do you mean?"),
     )
@@ -151,7 +149,7 @@ def test_close_closes_the_island_and_a_number_after_it_asks(
 
     [show] = shows(events)
     assert show == {"app": None, "open": None}
-    assert said(events) == "Closed Reminders."
+    assert said(events) == "Out of your way."
     assert results(db)[-1]["result"] == "Reminders is closed."
     assert len(model_server.chats) == 2
     # read back, a close is no part: there is nothing to "Show"
@@ -168,7 +166,7 @@ def test_close_closes_the_island_and_a_number_after_it_asks(
     assert results(db)[-1]["result"] == snapshot.NOTHING_OPENED.format(
         nouns="reminders", n=1, count="2 reminders", label="today"
     )
-    newest = model_server.chats[2].json["messages"]
+    newest = untimed(model_server.chats[2].json["messages"])
     assert [m for m in newest if m["role"] == "user"][-1]["content"] == "tick 1"
     assert said(later) == "Which list do you mean?"
 
@@ -178,7 +176,7 @@ def test_close_closes_the_island_and_a_number_after_it_asks(
 
 def test_tab_shows_the_first_batch_of_that_tabs_list(model_server, db, shelves):
     shelves["mail"].texts["m3"] = "Shop | Sale"
-    model_server.script(asked("tab", tab="unread"), reply("Held back."))
+    model_server.script(asked("tab", tab="unread"), reply("Two to read."))
 
     events = turn(db, "go to unread", email_open())
 
@@ -191,7 +189,7 @@ def test_tab_shows_the_first_batch_of_that_tabs_list(model_server, db, shelves):
         ("m2", 2),
     ]
     assert results(db)[-1]["result"] == MAIL.shown(2, "unread")
-    assert said(events) == "Switched to Unread."
+    assert said(events) == "Two to read."
     assert len(model_server.chats) == 2
 
 
@@ -243,7 +241,6 @@ def test_a_loosely_named_tab_is_switched_to(model_server, db, shelves):
 
     [show] = shows(events)
     assert show["what"]["tab"] == "unread"
-    assert said(events) == "Switched to Unread."
 
 
 def test_a_name_two_tabs_answer_to_is_refused_naming_the_tabs(
@@ -300,7 +297,7 @@ def clock(monkeypatch):
 
 
 def test_open_the_clock_with_nothing_on_the_screen(model_server, db, shelves, clock):
-    model_server.script(asked("open", app="the clock"), reply("Held back."))
+    model_server.script(asked("open", app="the clock"), reply("One left today."))
 
     events = turn(db, "open the clock")  # nothing is open
 
@@ -310,8 +307,7 @@ def test_open_the_clock_with_nothing_on_the_screen(model_server, db, shelves, cl
     assert [(row["ref"]["id"], row["pos"]) for row in show["rows"]] == [("r1", 1)]
     assert show["open"] is None
     assert results(db)[-1]["result"] == apps.APPS["clock"].shown(1, "all")
-    # alone in its reply: the next reply is dropped, and code ends the turn
-    assert said(events) == "Opened Clock."
+    assert said(events) == "One left today."
     assert len(model_server.chats) == 2
     assert snapshot.last(THREAD, db_path=db).app == "clock"
 
@@ -334,7 +330,6 @@ def test_open_shows_the_first_tab_of_the_app_named(
 
     [show] = shows(events)
     assert (show["app"], show["what"]["tab"], show["open"]) == (name, tab, None)
-    assert said(events) == f"Opened {apps.APPS[name].title}."
 
 
 def test_open_an_app_whose_list_is_empty_shows_it_empty(
@@ -352,7 +347,6 @@ def test_open_an_app_whose_list_is_empty_shows_it_empty(
     assert show["app"] == "calendar"
     assert show["what"] == {"tab": "today", "q": None, "label": "today"}
     assert show["rows"] == []
-    assert said(events) == "Opened Calendar."
     # once the turn ended, the model reads it as the empty list it was
     kept = snapshot.last(THREAD, db_path=db)
     assert snapshot.line(kept) == "[An empty list of events was shown here (today).]"

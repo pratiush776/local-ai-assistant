@@ -9,7 +9,7 @@ The model is scripted (tests/fake_model_server.py); every test has its own datab
 import base64
 
 import pytest
-from fake_model_server import reply
+from fake_model_server import reply, untimed
 
 from assistant.agent import engine, security
 from assistant.context import builder
@@ -274,7 +274,7 @@ def test_a_model_that_sees_gets_the_pictures_in_order(thread, db):
         settings=ROOMY,
         pictures=lambda found: f"<{found}>",
     )
-    assert built.messages[-1] == {
+    assert untimed(built.messages)[-1] == {
         "role": "user",
         "content": "which is nicer?",
         "images": [f"<{a['id']}>" for a in attached],
@@ -303,10 +303,12 @@ def test_a_model_that_does_not_see_is_told_in_one_line(
         tools=None,
         settings=ROOMY,
     )
-    assert built.messages[-1] == {"role": "user", "content": content}
+    assert untimed(built.messages)[-1] == {"role": "user", "content": content}
 
 
-def test_a_spoken_message_with_a_picture_keeps_its_hint_last(thread, db):
+def test_a_spoken_message_with_a_picture_says_how_it_came_and_then_the_picture(
+    thread, db
+):
     turn = record.new_turn_id()
     record.append_user(
         thread,
@@ -323,7 +325,7 @@ def test_a_spoken_message_with_a_picture_keeps_its_hint_last(thread, db):
         settings=ROOMY,
     )
     assert built.messages[-1]["content"] == (
-        f"what is it\n{builder.CANNOT_SEE}\n\n{builder.SURFACE_HINTS['voice']}"
+        f"[spoken]\nwhat is it\n{builder.CANNOT_SEE}"
     )
 
 
@@ -348,7 +350,7 @@ def test_a_picture_whose_file_is_gone_is_left_out_and_said(thread, db, caplog):
             pictures=seen(thread, db, entries),
         )
 
-    assert built.messages[-1] == {
+    assert untimed(built.messages)[-1] == {
         "role": "user",
         "content": f"which is nicer?\n{builder.PICTURE_GONE}",
         "images": [base64.b64encode(data).decode() for data in (PNG, WEBP)],
@@ -375,7 +377,7 @@ def test_lost_files_across_a_chat_are_warned_of_once(thread, db, caplog):
             pictures=seen(thread, db, entries),
         )
 
-    said = [m for m in built.messages if m["role"] == "user"]
+    said = [m for m in untimed(built.messages) if m["role"] == "user"]
     assert said == [
         {"role": "user", "content": f"this one?\n{builder.PICTURE_GONE}"},
         {"role": "user", "content": builder.PICTURE_GONE},
@@ -440,7 +442,7 @@ def test_a_chat_whose_picture_file_is_gone_goes_on(sight, thread, db):
     [done] = [e for e in events if e.kind == "done"]
     assert done.data.get("stopped") is None
     _, later = sight.chats
-    [earlier] = [m for m in later.json["messages"] if m.get("images")]
+    [earlier] = [m for m in untimed(later.json["messages"]) if m.get("images")]
     assert earlier == {
         "role": "user",
         "content": f"what are these?\n{builder.PICTURE_GONE}",

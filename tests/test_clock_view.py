@@ -10,7 +10,7 @@ store of the test's. The model is scripted; every test has its own database.
 from datetime import UTC, datetime
 
 import pytest
-from fake_model_server import final, reply, tool_call
+from fake_model_server import final, reply, tool_call, untimed
 
 from assistant import clock, clock_view
 from assistant.agent import engine, snapshot
@@ -111,7 +111,9 @@ def last_request(model_server):
 
 
 def newest_message(model_server):
-    return [m["content"] for m in last_request(model_server) if m["role"] == "user"][-1]
+    return [
+        m["content"] for m in untimed(last_request(model_server)) if m["role"] == "user"
+    ][-1]
 
 
 # ---------- the user opens it ----------

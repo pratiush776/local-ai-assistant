@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from assistant import clock
-from assistant.agent import getting_started, introductions
+from assistant.agent import getting_started
 from assistant.conversations import store
 from assistant.owner import reflection
 from assistant.owner.proposals import Reviews
@@ -142,7 +142,7 @@ class Meeting:
                 thread = store.get_thread(thread_id, db_path=self.path)
                 if not thread or not thread.meeting:
                     continue
-                previous_user, prior = introductions.previous_exchange(
+                previous_user, prior = getting_started.previous_exchange(
                     self.path, thread_id, entry["id"]
                 )
                 args = (self.path, thread_id, entry["turn_id"], entry["body"])

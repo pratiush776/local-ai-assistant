@@ -7,6 +7,7 @@ rest of Splash speaks (`Seen.json`), which is what nearly every test asks about.
 """
 
 import json
+import re
 import threading
 from collections import deque
 from dataclasses import dataclass
@@ -100,6 +101,25 @@ def _plain(sent: list[dict]) -> list[dict]:
             ]
         messages.append(message)
     return messages
+
+
+_WRITTEN = re.compile(
+    r"^\[(?:(?:[A-Z][a-z]+, [A-Z][a-z]+ \d+, \d{4}, )?\d+:\d\d [AP]M, )?"
+    r"(?:typed|spoken)\](?:\n|\Z)",
+    re.MULTILINE,
+)
+
+
+def untimed(messages: list[dict]) -> list[dict]:
+    """`messages` with each message of the person's as they wrote it: without the line
+    in front that says when, and whether they spoke or typed. For a test that asks
+    about something else; the line has its own (tests/test_top.py)."""
+    return [
+        {**m, "content": _WRITTEN.sub("", m["content"], count=1)}
+        if m["role"] == "user"
+        else m
+        for m in messages
+    ]
 
 
 def _event(said: dict) -> bytes:

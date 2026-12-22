@@ -374,9 +374,8 @@ def receipt(
 ) -> ToolResult:
     """What `list_reminders` tells the model in a chat turn (its arguments; the tab's
     list when they are a tab's): how many it shows (`app_view.SHOWN`: how many matched
-    too, when the list was cut at `BATCH`), with the turn's one-line answer
-    (``data["answer"]``), the rows as the model reads them for a question about the
-    list (``data["details"]``), and the list shown to the person (``data["shown"]``).
+    too, when the list was cut at `BATCH`), with one line that says so to the person
+    (``data["answer"]``) and the list shown to them (``data["shown"]``).
     When it finds none, `none` (what the model is told) and the list shown empty."""
     asked = _asked(date, until, done)
     tab = _tab(asked)
@@ -402,15 +401,9 @@ def receipt(
         answer = LISTED_ONE.format(what=what)
     else:
         answer = LISTED.format(count=APP.count(count), what=what)
-    # each followed by its note, as `list_events`' details give an event's
-    details = "\n".join(
-        f"{n}. {item.line}"
-        + (f"\n   note: {item.fields['note']}" if item.fields["note"] else "")
-        for n, item in enumerate(items, 1)
-    )
     return ToolResult(
         APP.shown(count, what, total),
-        data={"answer": answer, "details": details, "shown": shown},
+        data={"answer": answer, "shown": shown},
     )
 
 

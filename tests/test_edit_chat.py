@@ -47,6 +47,14 @@ def ask(db, text, *images, **kwargs):
     )[-1]
 
 
+def ask_in_words(db, model_server, text):
+    """A message of words alone: the model reads it and asks for the edit."""
+    model_server.script(
+        final(tool_calls=[tool_call(edits.NAME, {"instruction": text})])
+    )
+    return ask(db, text)
+
+
 def accept(db, pause, yes=True):
     return list(
         engine.resolve_approval(CHAT, pause.data["request_id"], yes, db_path=db)
@@ -95,14 +103,15 @@ def test_chat_to_worker_and_follow_up_bind_the_last_result(db, worker, model_ser
     entries = record.entries(CHAT, db_path=db)
     [line] = pictures.result_lines(CHAT, entries, db_path=db).values()
     assert "Picture edit" in line and "done" in line
-    follow = ask(db, "a little darker")
+    assert not model_server.chats
+    follow = ask_in_words(db, model_server, "a little darker")
     assert follow.data["decision"]["source_ids"] == [made.attachment_id]
     refused = accept(db, follow, yes=False)
     assert "unchanged" in refused[-1].text
     assert len(jobs.of_thread(CHAT, db_path=db)) == 1
     original = ask(db, "warmer", source, edit=True)
     assert original.data["decision"]["source_ids"] == [source["id"]]
-    assert not model_server.chats
+    assert len(model_server.chats) == 1
 
 
 def test_changing_source_after_the_question_invalidates_approval(
@@ -136,8 +145,9 @@ def test_explicit_region_and_multiple_references_survive_resume(
     [made] = jobs.of_thread(CHAT, db_path=db)
     assert list(made.source_ids) == ids and made.region == REGION
     assert made.description == text
-    assert "still in progress" in ask(db, "make it warmer").text
     assert not model_server.chats
+    warmer = ask_in_words(db, model_server, "make it warmer")
+    assert "still in progress" in warmer.text
 
 
 def test_a_new_picture_and_an_edited_picture_are_both_valid_sources(
@@ -148,9 +158,8 @@ def test_a_new_picture_and_an_edited_picture_are_both_valid_sources(
     job = jobs._take(picture.id, db)
     worker._keep(job, test_pictures.PNG, 1)
     generated = jobs.get(job.id, db_path=db)
-    pause = ask(db, "Flip it horizontally")
+    pause = ask_in_words(db, model_server, "Flip it horizontally")
     assert pause.data["decision"]["source_ids"] == [generated.attachment_id]
-    assert not model_server.chats
 
 
 def test_missing_or_ambiguous_sources_and_switch_never_regenerate(
@@ -207,9 +216,8 @@ def test_ordinary_picture_questions_and_restricted_scopes_still_need_vision(
         "Replace the sky with a sunset",
     ],
 )
-def test_direct_edits_with_or_without_new_upload(text):
-    assert picture_request.direct(text, attached=True)
-    assert picture_request.direct(text, attached=False)
+def test_direct_edits_of_an_attached_picture(text):
+    assert picture_request.direct(text)
 
 
 @pytest.fixture
@@ -267,29 +275,22 @@ def test_animation_first_frame_is_bound_before_any_video_starts(
     assert not model_server.chats
 
 
-def test_animate_previous_result_requires_single_unchanged_source(
-    db, video, model_server
-):
-    assert ask(db, "animate this").text == edits.SELECT_FRAME
-    assert ask(db, "animate the picture").text == edits.SELECT_FRAME
+def test_a_video_needs_one_picture_of_this_chat_and_unchanged(db, video, model_server):
     assert ask(db, "animate this", upload(db), upload(db)).text == edits.SELECT_FRAME
     assert "first frame" in ask(db, "animate this", upload(db, "other-chat")).text
-    record.append_user(CHAT, "fox", "Draw me a fox", surface="web", db_path=db)
-    picture, _ = video.add(CHAT, "fox", "fox", "small", "quick")
-    video._keep(jobs._take(picture.id, db), test_pictures.PNG, 1)
-    image = jobs.get(picture.id, db_path=db).attachment_id
-    pause = ask(db, "Animate this")
-    assert pause.data["decision"]["source_ids"] == [image]
-    attachments.discard(CHAT, image, db_path=db)
+    image = upload(db)
+    pause = ask(db, "Animate this", image)
+    assert pause.data["decision"]["source_ids"] == [image["id"]]
+    attachments.discard(CHAT, image["id"], db_path=db)
     assert "verify" in accept(db, pause)[-1].text
-    assert len(jobs.of_thread(CHAT, db_path=db)) == 1
+    assert not jobs.of_thread(CHAT, db_path=db)
     assert not model_server.chats
 
 
 def test_motion_blur_is_an_edit_instead_of_a_video():
     prompt = "Add motion blur to this image"
-    assert picture_request.direct(prompt, attached=True)
-    assert not picture_request.animation(prompt, attached=True)
+    assert picture_request.direct(prompt)
+    assert not picture_request.animation(prompt)
 
 
 def test_plain_video_uses_generation_and_its_normal_duration(db, video, model_server):

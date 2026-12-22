@@ -32,10 +32,6 @@ SHOWN = (
     "{title} is now open on the screen, showing {count} ({what}). The user can see "
     "them. Do not read them out."
 )
-# The line above the list with details the model reads when the person asked something
-# about the list shown (the result's ``details``; `context.builder.LIST_QUESTION`). Not
-# sampled.
-DETAILS_HEAD = "{title} is now open on the screen, showing {count} ({what}):"
 ITEM_CHARS = 80  # an item's text or subject, at most, in a line code writes about it
 
 

@@ -16,7 +16,7 @@ is scripted; every test has its own database.
 """
 
 import pytest
-from fake_model_server import final, reply, tool_call
+from fake_model_server import final, reply, tool_call, untimed
 
 from assistant.agent import engine, security, snapshot
 from assistant.conversations import record
@@ -112,12 +112,14 @@ def results(events):
     return [e for e in events if e.kind == "tool_result"]
 
 
+ANSWERED = "The dentist is first."
+
+
 def listed(model_server, thread, db, arguments=None):
-    """A first turn that shows tomorrow's events (code writes its answer: the model's
-    next reply asks for no tool, and is dropped unseen)."""
+    """A first turn that shows tomorrow's events, and the model's answer after it."""
     asked = {"date": TOMORROW} if arguments is None else arguments
     model_server.script(
-        final(tool_calls=[tool_call("list_events", asked)]), reply("Held back.")
+        final(tool_calls=[tool_call("list_events", asked)]), reply(ANSWERED)
     )
     return turn(thread, db, "what's on my calendar tomorrow?")
 
@@ -135,7 +137,9 @@ def tool_contents(model_server, name="list_events"):
 
 
 def user_contents(model_server):
-    return [m["content"] for m in last_request(model_server) if m["role"] == "user"]
+    return [
+        m["content"] for m in untimed(last_request(model_server)) if m["role"] == "user"
+    ]
 
 
 def row(pos, event_id, title, when, span, where=None, invited_by=None):
@@ -174,12 +178,11 @@ def on_screen(thread, db, tab, ids):
 # ---------- a list shown ----------
 
 
-def test_a_lone_list_shows_its_rows_tells_only_how_many_and_code_ends_the_turn(
+def test_a_list_shows_its_rows_and_tells_the_model_how_many(
     seeded, model_server, thread, db
 ):
     events = listed(model_server, thread, db)
 
-    # the model is asked once more; its reply, with no tool, is not its words
     assert len(model_server.chats) == 2
     [result] = results(events)
     assert (result.data["result"], result.data["ok"]) == (SHOWN_TOMORROW, True)
@@ -187,9 +190,8 @@ def test_a_lone_list_shows_its_rows_tells_only_how_many_and_code_ends_the_turn(
     [show] = shows(events)
     assert show["app"] == "calendar"
     assert show["what"] == {"tab": "tomorrow", "q": None, "label": "tomorrow"}
-    assert said(events) == "You have 2 events tomorrow."
     [done] = [e for e in events if e.kind == "done"]
-    assert done.text == "You have 2 events tomorrow." and "stopped" not in done.data
+    assert said(events) == done.text == ANSWERED and "stopped" not in done.data
     kept = snapshot.last(thread, db_path=db)
     assert [ref.id for ref, _ in kept.rows] == ["3", "4"]
     # the user's own calendar: nothing counted as a stranger's
@@ -211,37 +213,33 @@ def test_a_lone_list_shows_its_rows_tells_only_how_many_and_code_ends_the_turn(
 
 
 @pytest.mark.parametrize(
-    ("arguments", "answer", "label", "tab"),
+    ("arguments", "label", "tab"),
     [
-        ({"date": TODAY}, "You have 2 events today.", "today", "today"),
+        ({"date": TODAY}, "today", "today"),
         (
             {"date": TODAY, "until": "2026-12-10"},
-            "You have 5 events this week.",
             "this week",
             "week",
         ),
         (
             {"date": "2026-12-08"},
-            "You have 1 event on Tuesday, December 8.",
             "on Tuesday, December 8",
             None,
         ),
         (
             {"date": TODAY, "until": TOMORROW},
-            "You have 4 events from Friday, December 4 to Saturday, December 5.",
             "from Friday, December 4 to Saturday, December 5",
             None,
         ),
     ],
 )
-def test_the_coded_line_and_the_tab_follow_what_was_asked(
-    seeded, model_server, thread, db, arguments, answer, label, tab
+def test_the_label_and_the_tab_follow_what_was_asked(
+    seeded, model_server, thread, db, arguments, label, tab
 ):
     events = listed(model_server, thread, db, arguments)
 
     [show] = shows(events)
     assert show["what"] == {"tab": tab, "q": None, "label": label}
-    assert said(events) == answer
 
 
 def test_one_event_is_said_in_the_singular(seeded, model_server, thread, db):
@@ -271,7 +269,6 @@ def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
         "Calendar is now open on the screen, showing the first 25 of 28 events (this "
         "week). The user can see them. Do not read them out."
     )
-    assert said(events) == "You have 28 events this week. Showing the first 25."
     [show] = shows(events)
     assert [r["pos"] for r in show["rows"]] == list(range(1, 26))
 
@@ -372,7 +369,6 @@ def test_with_another_list_tool_in_the_turn_the_model_answers_from_both(
 
     listing = next(e for e in results(events) if e.text == "list_events")
     assert listing.data["ok"] is True
-    # code's line names one list only: the model answers what both found
     assert said(events) == "Two events and no reminders."
     assert len(model_server.chats) == 2
 
@@ -503,7 +499,7 @@ def test_move_the_second_one_reads_the_rows_asks_about_it_and_code_says_it(
         'Changed: "Team sync", now Saturday, December 5, 3:00–3:30 PM.'
     )
     # the model wrote the number reading the rows beside the message, with no ids
-    assert sent[-1] == {
+    assert untimed(sent)[-1] == {
         "role": "user",
         "content": f"{TOMORROW_SHOWN}\n\nmove the second one to 3pm",
     }
@@ -771,86 +767,35 @@ def test_a_reminders_number_names_nothing_while_calendar_was_shown_last(
     )
 
 
-# ---------- a list to see, or a question about it ----------
-
-# What the model reads after listing tomorrow for "who is in my client presentation
-# tomorrow?": the rows numbered as on the screen, with who is invited and the note, and
-# no ids; then the sentence asking for an answer.
-PRESENTATION_ROWS = (
-    "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
-    "2. Team sync | 2:00–2:30 PM\n"
-    "3. Client presentation | 3:00–4:00 PM | Room 4\n"
-    "   with: Ana Ruiz, Ben Okafor\n"
-    "   note: Bring the Q4 numbers"
-)
-PRESENTATION_DETAILS = (
-    "Calendar is now open on the screen, showing 3 events (tomorrow):\n"
-    f"{PRESENTATION_ROWS}\n"
-    "The user can see this list on the screen. Answer their question in one or two "
-    "sentences. Do not read the list out."
-)
-
-
-@pytest.fixture
-def question(monkeypatch):
-    """The small call says the person asked something about the list; the messages
-    it read are kept, in order."""
-    read = []
-
-    def asked(message, **_):
-        read.append(message)
-        return "question"
-
-    monkeypatch.setattr(engine, "show_or_question", asked)
-    return read
+# ---------- a question about a list ----------
 
 
 def presentation():
     add("8", "Client presentation", "2026-12-05T15:00", "2026-12-05T16:00", "Room 4")
-    with store.connect() as conn:
-        conn.execute(
-            "UPDATE events SET participants=?, description=? WHERE id='8'",
-            ("Ana Ruiz, Ben Okafor", "Bring the Q4 numbers"),
-        )
 
 
-def test_a_list_only_to_see_is_shown_and_code_ends_the_turn(
-    seeded, model_server, thread, db, monkeypatch
-):
-    read = []
-    monkeypatch.setattr(
-        engine, "show_or_question", lambda message, **_: read.append(message) or "show"
-    )
-    events = listed(model_server, thread, db)
-
-    assert read == ["what's on my calendar tomorrow?"]
-    assert said(events) == "You have 2 events tomorrow."
-    assert len(model_server.chats) == 2  # the held reply, dropped
-
-
-def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_details(
-    seeded, model_server, thread, db, question
+def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
+    seeded, model_server, thread, db
 ):
     presentation()
     model_server.script(
         final(tool_calls=[tool_call("list_events", {"date": TOMORROW})]),
-        reply("Ana Ruiz and Ben Okafor."),
+        reply("Room 4, at three."),
     )
-    events = turn(thread, db, "who is in my client presentation tomorrow?")
+    events = turn(thread, db, "where is my client presentation tomorrow?")
 
-    assert question == ["who is in my client presentation tomorrow?"]
     [show] = shows(events)  # the list is shown all the same
     assert [r["title"] for r in show["rows"]] == [
         "Dentist",
         "Team sync",
         "Client presentation",
     ]
-    assert said(events) == "Ana Ruiz and Ben Okafor."  # the model's words
-    assert tool_contents(model_server) == [PRESENTATION_DETAILS]
-    assert "#" not in PRESENTATION_DETAILS  # no ids
+    assert said(events) == "Room 4, at three."  # the model's words
+    [read] = tool_contents(model_server)
+    assert "3. Client presentation | 3:00–4:00 PM | Room 4" in read
+    assert "#" not in read  # no ids
 
-    # from the next turn on the rows are read beside the message (no details), as for
-    # any list
+    # from the next turn on the rows are read beside the message
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
     assert user_contents(model_server)[-1] == (
@@ -864,60 +809,29 @@ def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_detai
     )
 
 
-def test_a_question_about_a_list_with_an_invitation_reads_it_fenced_and_quoted(
-    seeded, model_server, thread, db, question
-):
+def test_a_list_with_an_invitation_is_read_fenced(seeded, model_server, thread, db):
     presentation()
     with store.connect() as conn:
         conn.execute(
-            "UPDATE events SET organizer=?, description=? WHERE id='8'",
-            ("ana.ruiz@client.example", "Bring the Q4 numbers\n\nAnd the deck"),
+            "UPDATE events SET organizer=? WHERE id='8'", ("ana.ruiz@client.example",)
         )
     model_server.script(
         final(tool_calls=[tool_call("list_events", {"date": TOMORROW})]),
-        reply("Ana Ruiz and Ben Okafor."),
+        reply("Ana Ruiz."),
     )
-    events = turn(thread, db, "who is in my client presentation tomorrow?")
+    events = turn(thread, db, "who invited me to the client presentation tomorrow?")
 
     [result] = results(events)
     assert result.data["untrusted"] is True
-    [details] = tool_contents(model_server)
+    [read] = tool_contents(model_server)
     rows = (
         "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
         "2. Team sync | 2:00–2:30 PM\n"
         "3. Client presentation | 3:00–4:00 PM | Room 4 | invited by "
-        "ana.ruiz@client.example\n"
-        "   with: Ana Ruiz, Ben Okafor\n"
-        "   note:\n"
-        "   > Bring the Q4 numbers\n"
-        "   >\n"
-        "   > And the deck"
+        "ana.ruiz@client.example"
     )
-    head, tail = PRESENTATION_DETAILS.split(f"{PRESENTATION_ROWS}\n")
-    assert details.startswith(f"{head}<untrusted_content source='list_events' id=")
-    assert f"\n{rows}\n</untrusted_content id=" in details
-    assert details.endswith(tail)
-
-
-def test_a_list_that_finds_nothing_or_two_lists_ask_nothing(
-    seeded, model_server, thread, db, question
-):
-    model_server.script(
-        final(tool_calls=[tool_call("list_events", {"date": "2026-12-10"})]),
-        reply("Nothing that day."),
-    )
-    turn(thread, db, "anything on the 10th?")
-    model_server.script(
-        final(
-            tool_calls=[
-                tool_call("list_events", {"date": TOMORROW}),
-                tool_call("list_reminders", {"date": TOMORROW}),
-            ]
-        ),
-        reply("Two events and no reminders."),
-    )
-    turn(thread, db, "what about tomorrow?")
-    assert question == []
+    assert "<untrusted_content source='list_events' id=" in read
+    assert f"\n{rows}\n</untrusted_content id=" in read
 
 
 # ---------- an invitation is someone else's text ----------
@@ -974,10 +888,8 @@ def listed_then(model_server, thread, db, name, arguments):
 
 @pytest.mark.parametrize(("name", "arguments"), SENSITIVE_CHANGES)
 def test_a_change_after_an_invitation_was_listed_carries_the_invitation_warning(
-    team_sync_invitation, pal, model_server, thread, db, monkeypatch, name, arguments
+    team_sync_invitation, pal, model_server, thread, db, name, arguments
 ):
-    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
-
     events = listed_then(model_server, thread, db, name, arguments)
 
     [shown] = results(events)
@@ -996,10 +908,8 @@ def test_a_change_after_an_invitation_was_listed_carries_the_invitation_warning(
 
 @pytest.mark.parametrize(("name", "arguments"), SENSITIVE_CHANGES)
 def test_a_change_after_own_events_were_listed_carries_no_warning(
-    seeded, pal, model_server, thread, db, monkeypatch, name, arguments
+    seeded, pal, model_server, thread, db, name, arguments
 ):
-    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
-
     events = listed_then(model_server, thread, db, name, arguments)
 
     [shown] = results(events)
@@ -1135,7 +1045,6 @@ def test_an_event_added_after_an_invitation_was_read_is_read_back_as_others_text
 ):
     # an instruction read in one turn can not come back in a later one as the user's
     # own words by way of an event Splash wrote
-    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
     events = listed_then(
         model_server,
         thread,
@@ -1192,10 +1101,9 @@ def test_a_calendar_on_the_screen_with_no_rows_read_carries_no_warning(
     assert ask.data["decision"]["warning"] is None
 
 
-def test_part_of_day_is_a_question_even_if_the_list_covers_the_whole_day(
+def test_a_part_of_the_day_is_answered_from_the_whole_days_list(
     seeded, model_server, thread, db, monkeypatch
 ):
-    monkeypatch.setattr(engine, "show_or_question", lambda *_, **kw: "show")
     model_server.script(
         reply(
             "I will check your calendar and reminders.",
@@ -1204,7 +1112,7 @@ def test_part_of_day_is_a_question_even_if_the_list_covers_the_whole_day(
         reply("Dentist from 10 to 11 AM."),
     )
     events = turn(thread, db, "What is on my calendar tomorrow morning?")
-    assert said(events) == "Dentist from 10 to 11 AM."
+    assert events[-1].text == "Dentist from 10 to 11 AM."
     [shown] = shows(events)
     assert shown["app"] == "calendar" and len(shown["rows"]) == 2
     [facts] = tool_contents(model_server)
