@@ -1,4 +1,4 @@
-"""Build a local Apple silicon app from a production web build."""
+"""Build a local Apple silicon app from this checkout, its web page included."""
 
 import argparse
 import importlib.util
@@ -135,8 +135,8 @@ def sample(resources, scratch):
 def build(path, test, personal=False):
     if path.exists() or path.suffix != ".app":
         raise ValueError("Choose a new .app path")
-    if not (ROOT / "web/dist/index.html").is_file():
-        raise ValueError("Build web/dist first")
+    # Always built here: an older `web/dist` would go into the app unnoticed.
+    run("npm", "--prefix", "web", "run", "build")
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".splash-build-", dir=path.parent) as temp:
         scratch = Path(temp)

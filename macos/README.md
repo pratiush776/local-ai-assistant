@@ -56,7 +56,7 @@ Use the prepared Apple silicon checkout with macOS 14 or later, the Command Line
 
 ```sh
 uv sync --locked --extra voice
-(cd web && npm ci && npm run build)
+(cd web && npm ci)
 .venv/bin/python -IBu macos/build.py --personal --check "$HOME/Applications/Splash.app"
 # Optional separate interview app
 .venv/bin/python -IBu macos/build.py --check "$HOME/Applications/Splash Demo.app"
