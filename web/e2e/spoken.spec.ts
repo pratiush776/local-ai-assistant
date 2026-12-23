@@ -342,6 +342,33 @@ test('hiding the desktop window closes the mic and discards an unfinished turn',
   expect(sent).toEqual([])
 })
 
+test('a click on the microphone is a click, also while the page is busy opening the sound', async ({ page }) => {
+  await voiceOn(page)
+  // Opening the sound takes the page longer than the shortest hold: the click is over long before.
+  await page.addInitScript(() => {
+    const Real = window.AudioContext
+    window.AudioContext = class extends Real {
+      constructor(options?: AudioContextOptions) {
+        super(options)
+        const until = performance.now() + 500
+        while (performance.now() < until);
+      }
+    }
+  })
+  await page.goto('/')
+  const microphone = page.getByRole('button', { name: 'Hold to talk' })
+  const free = page.getByRole('button', { name: 'Hands-free is on. Click to turn it off' })
+  await microphone.click()
+  await expect(free).toBeVisible()
+  await expect(page.getByText("Didn't catch that.")).toHaveCount(0)
+  await free.click()
+  // The same with a key, on a page opened anew; let go without waiting for the page.
+  await page.reload()
+  await microphone.focus()
+  await Promise.all([page.keyboard.down(' '), page.keyboard.up(' ')])
+  await expect(free).toBeVisible()
+})
+
 test('hands-free never submits partial words or silently replaces a typed draft', async ({ page }) => {
   await voiceOn(page, { ...VOICE_ON, streaming: true })
   const sent: string[] = []

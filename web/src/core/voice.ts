@@ -262,14 +262,19 @@ export class Voice {
     return tap ?? { device: new Capture(), blocks: [] }
   }
 
+  /**
+   * `at` is when the person pressed, by the event's own time (`release`: when they let go).
+   * The page can be late to both, and opening the sound takes it a while in between: by the
+   * page's own clock a click on a busy Mac looks like a hold with nothing said.
+   */
   press(
-    listening: () => void, sampleRate: number | null, interrupted?: (reason: MicError) => void,
+    at: number, listening: () => void, sampleRate: number | null, interrupted?: (reason: MicError) => void,
     streaming = false,
   ): Promise<PressResult> {
     this.discard()
     this.stopSpeaking()
     this.update({ last: null })
-    const watch = { press: performance.now(), recorded: false } as Watch
+    const watch = { press: at, recorded: false } as Watch
     this.watch = watch
     this.wake(sampleRate)
     const device = new Capture()
@@ -349,14 +354,15 @@ export class Voice {
     this.wake(sampleRate)
   }
 
-  async release(): Promise<Clip> {
+  async release(at: number): Promise<Clip> {
     const hold = this.hold
     if (!hold || hold.released) return { kind: 'none' }
     hold.released = true
     const { watch, device } = hold
-    const released = performance.now()
-    const tap = hold.tapped = released - watch.press < SHORTEST_HOLD_MS
-    if (!tap && watch.capture === undefined) device.close()
+    const tap = hold.tapped = at - watch.press < SHORTEST_HOLD_MS
+    // A page late to the release may have begun to send a click's sound as a hold's.
+    if (tap) hold.wire?.close()
+    else if (watch.capture === undefined) device.close()
     const started = await hold.started
     if (this.hold !== hold) return { kind: 'none' }
     if (started !== 'capturing' && started !== 'released') {
@@ -375,7 +381,7 @@ export class Voice {
       this.discard()
       return { kind: 'missed' }
     }
-    watch.release = released
+    watch.release = at
     const flushed = await device.flush()
     if (this.hold !== hold) return { kind: 'none' }
     const rate = device.rate

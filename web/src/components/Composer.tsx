@@ -553,8 +553,8 @@ export function Composer({
     void send()
   }
 
-  /** The microphone is pressed: stop the old audio but leave pending actions intact. */
-  function press() {
+  /** The microphone is pressed (`at`, by the event's time): stop the old audio but leave pending actions intact. */
+  function press(at: number) {
     if (free !== 'off' || held.current || hold !== 'idle' || saving || review || sending) return
     held.current = true
     attempt.current++
@@ -563,7 +563,7 @@ export function Composer({
     voice.stopSpeaking()
     setHold('opening')
     void voice
-      .press(() => setHold('listening'), ability?.sample_rate ?? null, (reason) => {
+      .press(at, () => setHold('listening'), ability?.sample_rate ?? null, (reason) => {
         held.current = false
         tapAllowed.current = false
         setHold('idle')
@@ -577,13 +577,13 @@ export function Composer({
   }
 
   /** The microphone is let go: the words are sent as a spoken message. */
-  async function release() {
+  async function release(at: number) {
     if (!held.current) return
     held.current = false
     setHold('working')
     const gesture = attempt.current
     try {
-      const clip = await voice.release()
+      const clip = await voice.release(at)
       if (!tapAllowed.current || attempt.current !== gesture) return
       // A click, not a hold: the microphone stays open (hands-free).
       if (clip.kind === 'short' && !document.hidden) await startHandsFree()
@@ -765,23 +765,23 @@ export function Composer({
               type="button"
               aria-label={recording ? 'Listening' : 'Hold to talk, or click for hands-free'}
               disabled={saving || hold === 'working' || !!review || sending}
-              onClick={event => { if (event.detail === 0 && !held.current) { press(); void release() } }}
+              onClick={({ detail, timeStamp }) => { if (detail === 0 && !held.current) { press(timeStamp); void release(timeStamp) } }}
               onPointerDown={(event) => {
                 if (event.button !== 0) return
                 event.currentTarget.setPointerCapture(event.pointerId)
-                press()
+                press(event.timeStamp)
               }}
-              onPointerUp={() => void release()}
+              onPointerUp={(event) => void release(event.timeStamp)}
               onPointerCancel={discard}
               onKeyDown={(event) => {
                 if (!isKey(event.key)) return
                 event.preventDefault()
-                if (!event.repeat) press()
+                if (!event.repeat) press(event.timeStamp)
               }}
               onKeyUp={(event) => {
                 if (!isKey(event.key)) return
                 event.preventDefault()
-                void release()
+                void release(event.timeStamp)
               }}
               onContextMenu={(event) => event.preventDefault()}
               className={`grid size-send shrink-0 cursor-pointer touch-none place-items-center rounded-full text-ink select-none disabled:cursor-default disabled:text-ink-muted ${
