@@ -21,9 +21,9 @@ Today, other chats, apps and Settings become available once you finish. Splash r
 
 The bundled API listens on a new loopback port with a per-launch HttpOnly cookie passed through a private pipe. Only theme and sidebar choices are mirrored to macOS preferences. A lock prevents two running copies from sharing the same workspace. The independent **Start Splash.command** browser launcher still uses the checkout’s own storage.
 
-## Interview build
+## Sample build
 
-The interview build opens Maya’s fictional workspace in a native macOS window. The app contains the web build, Python, its runtime dependencies, the local API, and a sample prepared with the installed model. A fresh session copies only a new sample database into temporary storage. No account setup is required. The working project and Terminal can stay closed. The sample and personal apps have separate bundle identifiers.
+The sample build opens Maya’s fictional workspace in a native macOS window. The app contains the web build, Python, its runtime dependencies, the local API, and a sample prepared with the installed model. A fresh session copies only a new sample database into temporary storage. No account setup is required. The working project and Terminal can stay closed. The sample and personal apps have separate bundle identifiers.
 
 ### Sample session
 
@@ -58,7 +58,7 @@ Use the prepared Apple silicon checkout with macOS 14 or later, the Command Line
 uv sync --locked --extra voice
 (cd web && npm ci)
 .venv/bin/python -IBu macos/build.py --personal --check "$HOME/Applications/Splash.app"
-# Optional separate interview app
+# Optional: the sample as an app of its own
 .venv/bin/python -IBu macos/build.py --check "$HOME/Applications/Splash Demo.app"
 ```
 
