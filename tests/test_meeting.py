@@ -19,7 +19,7 @@ from fake_model_server import FakeModelServer, Stalled, final, piece, reply, too
 from test_api_app import read_thread, serving, until, whole_turn, workers
 from test_notes import answer
 
-from assistant import meeting
+from assistant import meeting, notebook
 from assistant.agent import notes, reading, snapshot, top
 from assistant.conversations import record, titles
 from assistant.conversations import store as conversations
@@ -388,8 +388,8 @@ def test_a_file_or_a_picture_of_theirs_counts_as_others_text():
     said = {"text": "Look", "surface": "web", "voice_input": False}
     plain = SimpleNamespace(kind=record.USER, payload=said)
     with_a_file = {**said, "attachments": [{"id": "a"}]}
-    assert not meeting._of_others(plain)
-    assert meeting._of_others(SimpleNamespace(kind=record.USER, payload=with_a_file))
+    assert not notebook._of_others(plain)
+    assert notebook._of_others(SimpleNamespace(kind=record.USER, payload=with_a_file))
 
 
 # ---------- what is still missing, and the end ----------
@@ -556,14 +556,21 @@ def test_what_they_kept_before_is_not_asked_again_but_their_mind_is(client, talk
     assert client.post("/v0/meeting").json()["missing"] == ["mind"]
 
 
-def test_nothing_is_added_once_it_is_over(client, talk, model_server, noter):
-    talk.say("Kofi.", name="Kofi")
+def test_once_it_is_over_its_chat_is_one_like_any_other(
+    client, talk, model_server, noter
+):
+    """What was said up to then has had its choice, and is not read again."""
+    talk.say("Kofi. I drive a night bus.", ("day", "Drives a night bus"), name="Kofi")
     client.post("/v0/meeting/skip").raise_for_status()
     before = len(noter.chats)
+    noter.script(answer(("mind", "Feels lost")))
     model_server.script(reply("Fine."))
     whole_turn(client, talk.id, "I feel lost.", "later")
     until(lambda: not workers(), "the turn's work")
-    assert "notepad" not in in_front_of(model_server) and len(noter.chats) == before
+    assert "notepad" not in in_front_of(model_server)
+    assert len(noter.chats) == before + 1
+    assert "The notes so far:\n(nothing yet)" in asked(noter)
+    assert about(client) == {("mind", "Feels lost")} and paper(client) == []
 
 
 # ---------- kept, or not ----------
@@ -600,7 +607,7 @@ def test_what_they_keep_becomes_notes_about_them(client, db, talk, monkeypatch):
         [kept] = [n for n in owner.approved(con) if n["kind"] == "mind"]
     assert (kept["approval"], kept["source"]) == ("confirmed", "")
     assert (kept["thread_id"], kept["turn_id"]) == (talk.id, said.turn_id)
-    assert rows(db, "meeting_lines") == rows(db, "notes_read") == []
+    assert rows(db, "meeting_lines") == []
 
 
 def test_a_line_that_is_gone_keeps_none_of_them(client, db, talk):
@@ -645,10 +652,10 @@ def test_what_they_do_not_keep_is_nowhere(client, db, data, talk, how):
         assert web.delete(client, talk.id, "discard").status_code < 300
         until(lambda: web.listed(client, talk.id) is None, "the delete")
         assert client.get("/v0/profile").json()["meeting"]["state"] == "skipped"
-        assert rows(db, "meeting_openings") == []
+        assert rows(db, "meeting_openings") == rows(db, "notes_read") == []
     until(lambda: not workers(), "the workers")
     assert deleted.found(deleted.everything(data), tokens) == {}
-    assert rows(db, "meeting_lines") == rows(db, "notes_read") == []
+    assert rows(db, "meeting_lines") == []
     assert about(client) == set()
 
 
@@ -668,7 +675,7 @@ def test_one_with_a_message_stays_an_ordinary_chat(client, db, talk):
     after = client.post("/v0/meeting/skip").json()
     assert (after["state"], after["lines"]) == ("skipped", [])
     assert read_thread(client, talk.id)["turns"]
-    assert rows(db, "meeting_lines") == rows(db, "notes_read") == []
+    assert rows(db, "meeting_lines") == []
 
 
 def test_an_empty_one_deleted_by_hand_is_still_to_come(client, db):

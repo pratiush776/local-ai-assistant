@@ -677,6 +677,13 @@ def kept_as(fake, *words):
     settled()
 
 
+def renamed(db):
+    """They change their name by hand, while a chat is open."""
+    with store.connect(db) as conn:
+        conn.execute("UPDATE desktop_profile SET name='Robin' WHERE id=1")
+    engine.top.went([{"kind": "name", "text": "Sam"}])
+
+
 @pytest.mark.parametrize("opened", [True, False])
 def test_a_chat_gets_its_name_though_a_reading_takes_the_model_from_it(
     splash, db, keeping, names, monkeypatch, opened
@@ -694,8 +701,7 @@ def test_a_chat_gets_its_name_though_a_reading_takes_the_model_from_it(
 
     def says(seen):
         if not opened:
-            with store.connect(db) as conn:
-                conn.execute("UPDATE desktop_profile SET name='Robin' WHERE id=1")
+            renamed(db)
         return reply("On Tuesday.")
 
     monkeypatch.setattr(engine, "read_ahead", reads)
@@ -781,12 +787,11 @@ def test_the_file_says_whether_gmail_is_connected(
 def test_a_turn_that_changes_what_is_known_leaves_no_old_file(
     splash, db, keeping, monkeypatch
 ):
-    """The name is changed inside the turn, as a tool or a yes does."""
+    """The name is changed while the turn runs."""
     thread_id = web.new_thread(splash)
 
     def renames(seen):
-        with store.connect(db) as conn:
-            conn.execute("UPDATE desktop_profile SET name='Robin' WHERE id=1")
+        renamed(db)
         return reply("Robin it is.")
 
     keeping.script(renames)

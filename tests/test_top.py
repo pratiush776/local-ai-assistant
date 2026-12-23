@@ -8,6 +8,7 @@ with a scratch database per test. No model, no network.
 
 import re
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -380,34 +381,119 @@ def test_a_person_it_has_never_met(db):
     assert known(db, thread=None) == known(db)
 
 
-def test_their_name_and_what_they_said_yes_to_newest_first(db, written):
-    written("2024-05-16T12:00:00+00:00")
-    keep(db, "I am building a boat.")
-    written("2024-05-17T12:00:00+00:00")
-    keep(db, "I am writing a small book.")
+NOON = "T12:00:00+00:00"
+
+
+def facts_of(monkeypatch, *facts):
+    """The notes about them, the newest first: (kind, text, the day it was told)."""
+    told = [{"kind": k, "text": t, "observed_at": day + NOON} for k, t, day in facts]
+    monkeypatch.setattr(top.owner, "context", lambda _path: told)
+
+
+@pytest.fixture
+def real_days(monkeypatch):
+    """The Mac's own clock, in California."""
+    monkeypatch.delenv("ASSISTANT_TODAY", raising=False)
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_their_name_and_the_notes_under_the_day_they_were_told(real_days, db, written):
+    for day, text, kind in (
+        ("2026-12-19", "I am building a boat", "mind"),
+        ("2026-12-22", "Wants it said straight", "way"),
+        ("2026-12-22", "Has a bad knee since skiing", "also"),
+        ("2026-12-22", "Up at six", "day"),
+    ):
+        written(day + NOON)
+        keep(db, text, kind)
     with store.connect(db) as record_db:
         record_db.execute("UPDATE desktop_profile SET name='Sam' WHERE id=1")
 
     lines = known(db)
 
-    assert lines[0] == "- Their name is Sam."
-    assert [line.rstrip(".") for line in lines[1:-1]] == [
-        "- I am writing a small book",
+    assert lines[:-1] == [
+        "- Their name is Sam.",
+        "Told on Tuesday, December 22, 2026:",
+        "- Wants it said straight",
+        "- Up at six",
+        "- Has a bad knee since skiing",
+        "Told on Saturday, December 19, 2026:",
         "- I am building a boat",
     ]
     assert lines[-1].startswith(top.ALL_KNOWN)
 
 
-def test_a_long_fact_is_cut_and_the_oldest_are_left_out(db, monkeypatch):
-    facts = [{"kind": "name", "text": "Sam"}] + [
-        {"kind": "mind", "text": f"{n}\n" + "x" * 500} for n in range(12)
-    ]
-    monkeypatch.setattr(top.owner, "context", lambda _path: facts)
+def test_a_day_is_one_by_the_macs_clock(real_days, db, monkeypatch):
+    told = [{"kind": "mind", "text": "x", "observed_at": "2026-12-22T03:00:00+00:00"}]
+    monkeypatch.setattr(top.owner, "context", lambda _path: told)
+    assert known(db)[1] == "Told on Monday, December 21, 2026:"
 
-    shown = known(db)[1:-1]
 
-    assert [len(line) for line in shown] == [len("- ") + 300] * 8  # 2,400 in all
-    assert [line[:4] for line in shown] == [f"- {n} " for n in range(8)]
+def test_the_oldest_are_left_out_first_but_never_how_to_talk_to_them(
+    real_days, db, monkeypatch
+):
+    many = [("mind", f"{n}\n" + "x" * 500, "2026-12-22") for n in range(20)]
+    way = ("way", "Wants it said straight", "2025-01-01")
+    facts_of(monkeypatch, *many, way)
+
+    *shown, last_day, straight, last = known(db)[2:]
+
+    assert [len(line) for line in shown] == [len("- ") + 300] * 15  # 4,800 in all
+    assert [int(line.split()[1]) for line in shown] == list(range(15))
+    assert last_day == "Told on Wednesday, January 1, 2025:"
+    assert straight == "- Wants it said straight"
+    assert last.startswith(top.OLDER) and top.ALL_KNOWN not in last
+
+
+# ---------- an open chat keeps what it was told ----------
+
+
+@pytest.fixture
+def read(monkeypatch):
+    """The chats the model still has words of."""
+    chats = {THREAD}
+    monkeypatch.setattr(gateway, "has_read", lambda chat: chat in chats)
+    return chats
+
+
+def test_an_open_chat_keeps_what_it_was_told_while_the_model_has_words_of_it(
+    db, read, monkeypatch
+):
+    facts_of(monkeypatch, ("mind", "Builds a boat", "2026-12-22"))
+    before = known(db)
+    facts_of(monkeypatch, ("mind", "Sold the boat", "2026-12-23"))
+
+    assert known(db) == before
+    assert "- Sold the boat" in known(db, thread=None)  # a new chat's text
+    assert "- Sold the boat" in known(db, thread=OTHER)  # nothing of it was read
+    read.clear()
+    assert "- Sold the boat" in known(db)
+
+
+@pytest.mark.parametrize(
+    ("note", "said_in", "anew"),
+    [
+        ({"kind": "mind", "text": "Builds a boat"}, None, True),
+        ({"kind": "name", "text": "Sam"}, None, True),
+        ({"kind": "mind", "text": "Builds a boat"}, OTHER, True),
+        ({"kind": "mind", "text": "Builds a boat"}, THREAD, False),  # it has heard it
+        ({"kind": "mind", "text": "Something else"}, None, False),
+    ],
+)
+def test_words_that_went_leave_the_open_chats_text(
+    db, read, monkeypatch, note, said_in, anew
+):
+    keep(db, "Builds a boat")
+    with store.connect(db) as record_db:
+        record_db.execute("UPDATE desktop_profile SET name='Sam' WHERE id=1")
+    before = known(db)
+    facts_of(monkeypatch)
+    top.went([note], said_in=said_in)
+    assert (known(db) != before) is anew
 
 
 def test_an_earlier_chat_counts_only_while_it_is_there_and_was_theirs(db):

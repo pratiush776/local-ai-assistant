@@ -374,11 +374,13 @@ def along(
         reader.along(thread_id, engine.Spoken(text, screen), db_path)
 
 
-def refresh() -> None:
+def refresh(*, read: bool = True) -> None:
     """What every chat begins with may have changed: delete the files that no longer fit
-    before this returns, and have the model read again what is missing."""
+    before this returns, and have the model `read` again what is missing. Not after a
+    note was taken in the background: the chat they are in keeps what it was told
+    (`agent.top`), and a reading of what they say now must not be stopped for that."""
     if (reader := _reader) is not None:
-        reader.refresh(read=True)
+        reader.refresh(read=read)
 
 
 def turn_begins(thread_id: str, *, db_path: Path | None = None) -> None:

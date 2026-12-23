@@ -1,17 +1,44 @@
-"""What Splash knows about the person: notes they said yes to, in Knowledge → About me."""
+"""What Splash knows about the person: notes they told it or said yes to, in Knowledge →
+About me.
 
+A message changes them whole and at once (`tell`), and what it changed can be taken back
+whole (`untell`). What a message took out for that is kept in memory alone, until the app
+ends: words the person wanted gone are never written down again to undo that."""
+
+import logging
+import sqlite3
 import threading
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
 from assistant import volatile
+from assistant.memory import store as memory
 from assistant.storage import empty_write_ahead_log
 from assistant.today import daily
+from assistant.today.live import desktop_name
 
 from . import extract, store
 
-# The wording a note had before Splash changed it, with the revision it can be taken
-# back from: kept in memory alone, until the app ends.
-_undo: dict[Path, dict[str, tuple[int, str]]] = {}
+log = logging.getLogger(__name__)
+log.addFilter(volatile.public_record)
+
+
+@dataclass
+class _Out:
+    """What a message took out of the notes: their rows (`store.remove`), and the name
+    `called` took the place of (None: the message changed no name, or gave the first),
+    as its note stood. `called` is "" when the name only went."""
+
+    thread_id: str
+    notes: list[dict[str, list[dict]]] = field(default_factory=list, repr=False)
+    name: dict | None = field(default=None, repr=False)
+    called: str = field(default="", repr=False)
+
+
+# By the turn of the message, for each database.
+_out: dict[Path, dict[str, _Out]] = {}
 _lock = threading.RLock()
 
 
@@ -26,22 +53,18 @@ def _personal(path: Path):
 def saved(path: Path) -> list[dict]:
     if not _personal(path):
         return []
-    with _lock, daily.connect(path) as db:
-        undo = _undo.get(path, {})
-        notes = store.approved(db)
-        for note in notes:
-            previous = undo.get(note["id"])
-            note["undoable"] = bool(previous and previous[0] == note["revision"])
-        return notes
+    with daily.connect(path) as db:
+        return store.approved(db)
 
 
 def context(path: Path) -> list[dict]:
-    """Expose only confirmed, current wording. Evidence stays out of prompts."""
+    """Expose only confirmed, current wording, and when it was told, newest first.
+    Evidence stays out of prompts."""
     if not _personal(path):
         return []
     with daily.connect(path) as db:
         return [
-            {"kind": row["kind"], "text": row["text"]}
+            {key: row[key] for key in ("kind", "text", "observed_at")}
             for row in store.approved(db, for_context=True)
         ]
 
@@ -69,50 +92,254 @@ def act(path: Path, ident: str, body: dict) -> None:
     action = body.get("action")
     if type(body.get("revision")) is not int:
         raise ValueError("Missing note revision.")
+
+    def current(db) -> dict:
+        note = next((n for n in store.approved(db) if n["id"] == ident), None)
+        if not note or note["revision"] != body["revision"]:
+            raise LookupError("Note changed.")
+        return note
+
+    text, vectors = "", []
+    if action == "edit" and "text" in body:
+        with daily.connect(path) as db:
+            note = current(db)
+        text = _wording(note, body)
+        if note["id"] != store.NAME:
+            vectors = store.vectors([text])  # before the transaction: it takes a while
+    elif action not in ("forget", "link"):
+        raise ValueError("Choose edit or forget.")
+    with store.write(path) as db:
+        note = current(db)
+        if action == "link":
+            store.link(db, note, body.get("space_id"))
+            return
+        store.change(db, note, text, *vectors)
+    _gone(path, [note] if text != note["text"] else [])
+
+
+def _gone(path: Path, notes: Sequence[dict], *, said_in: str | None = None) -> None:
+    """After `notes` went, or were given other words: their old ones leave the database's
+    log and the text of an open chat (`top.went`)."""
+    from assistant.agent import top  # it reads the notes with this module
+
+    top.went(notes, said_in=said_in)
+    try:
+        empty_write_ahead_log(path)
+    except (sqlite3.Error, RuntimeError):
+        log.exception("the old words of a note are still in the log")
+
+
+# ---------- what a message changes ----------
+
+
+def tell(
+    path: Path,
+    *,
+    thread_id: str,
+    turn_id: str,
+    entry_id: int,
+    at: str,
+    lines: Sequence[tuple[str, str]],
+    wrong: Mapping[str, int],
+    name: str | None,
+    known: str,
+) -> bool:
+    """Keep what the person told in a message (the record's entry `entry_id`), in one
+    transaction: the notes `wrong` go (by id, with the revision that was read: one
+    changed since stays), the `lines` (heading and text) become notes, `name` is what to
+    call them, unless they changed it since it was `known`, and the message is marked as
+    read. A line Knowledge holds already is not written again. Whether anything changed;
+    nothing does when the message is gone."""
+    lines = list(dict.fromkeys(lines))
+    vectors = store.vectors([text for _, text in lines], lane="background")
+    origin = {"thread_id": thread_id, "turn_id": turn_id, "observed_at": at}
+    origin |= {"source": "", "approval": "told", "confidence": "explicit"}
+    out, went, new = _Out(thread_id), [], 0
     with _lock:
-        undo = _undo.get(path, {})
         with store.write(path) as db:
-            note = next((n for n in store.approved(db) if n["id"] == ident), None)
-            if not note or note["revision"] != body["revision"]:
-                raise LookupError("Note changed.")
-            if action == "link":
-                store.link(db, note, body.get("space_id"))
-                return
-            if action == "edit" and "text" in body:
-                text = _wording(note, body)
-            elif action == "forget":
-                text = ""
-            elif action == "undo":
-                previous = undo.get(ident)
-                if not previous or previous[0] != note["revision"]:
-                    raise LookupError("Undo expired.")
-                text = previous[1]
+            if not db.execute(
+                "SELECT 1 FROM thread_entries WHERE id=?", (entry_id,)
+            ).fetchone():
+                return False
+            going = [
+                n for n in store.approved(db) if wrong.get(n["id"]) == n["revision"]
+            ]
+            for note in going:
+                if note["id"] != store.NAME:
+                    out.notes.append(store.remove(db, note))
+                    went.append(note)
+            stands = desktop_name(db) or ""
+            if stands != known:
+                called = None
+            elif name is not None and name.casefold() != stands.casefold():
+                called = name
             else:
-                raise ValueError("Choose edit or forget.")
-            store.change(db, note, text, undo=action == "undo")
-        undo.pop(ident, None)
-    empty_write_ahead_log(path)
+                called = "" if store.NAME in {n["id"] for n in going} else None
+            if called is not None:
+                if stands:
+                    out.name, out.called = store.name_note(db), called
+                    went.append(out.name)
+                store.change_name(db, called, origin)
+                new += bool(called)
+            for (heading, text), vector in zip(lines, vectors, strict=True):
+                if not store.holds(db, text):
+                    note = {"id": f"told-{uuid4().hex}", "kind": heading, "text": text}
+                    store.persist(db, {**note, **origin}, text, vector)
+                    new += 1
+            db.execute(
+                "INSERT OR REPLACE INTO notes_read VALUES (?, ?)", (thread_id, entry_id)
+            )
+        if went:
+            _out.setdefault(path, {})[turn_id] = out
+    if went:
+        _gone(path, went, said_in=thread_id)
+    return bool(went or new)
+
+
+def noted(path: Path, thread_id: str) -> dict[str, dict]:
+    """What the messages of a chat changed in the notes, by turn: the `lines` they gave
+    that stand as they were written, and how many notes they took `out` that can be put
+    back. Only the turns with either."""
+    if not _personal(path):
+        return {}
+    found: dict[str, dict] = {}
+    with _lock, daily.connect(path) as db:
+        if not store.exists(db, "owner_notes"):
+            return {}
+        for note in reversed(store.approved(db)):  # the oldest first
+            if note["thread_id"] == thread_id and note["turn_id"]:
+                of_turn = found.setdefault(note["turn_id"], {"lines": [], "out": 0})
+                if note["id"] == store.NAME:
+                    of_turn["lines"].insert(0, f"You go by {note['text']}")
+                else:
+                    of_turn["lines"].append(note["text"])
+        name = desktop_name(db)
+        for turn_id, out in _out.get(path, {}).items():
+            if out.thread_id != thread_id:
+                continue
+            count = sum(
+                not store.holds(db, rows["memories"][0]["essence"])
+                for rows in out.notes
+            )
+            count += out.name is not None and out.called == name == ""
+            if count:
+                found.setdefault(turn_id, {"lines": [], "out": 0})["out"] = count
+    return found
+
+
+def untell(
+    path: Path, thread_id: str, turn_ids: Collection[str], *, mark: bool
+) -> None:
+    """Take back what the messages of these turns changed: the notes they gave that stand
+    as they were written go, and what they took out is put back as it was, while it is
+    still known. With `mark` the person took them back by hand, and the chat, which still
+    holds the words, is marked as by `store.change`."""
+    if not _personal(path):
+        return
+    went = []
+    with _lock:
+        known = _out.get(path, {})
+        turns = [
+            turn_id
+            for turn_id, out in known.items()
+            if turn_id in turn_ids and out.thread_id == thread_id
+        ]
+        outs = [known[turn_id] for turn_id in turns]
+        with daily.connect(path) as db:
+            if not outs and not store.exists(db, "owner_notes"):
+                return
+        with store.write(path) as db:
+            given = [
+                note
+                for note in store.approved(db)
+                if note["thread_id"] == thread_id and note["turn_id"] in turn_ids
+            ]
+            for note in given:
+                if note["id"] == store.NAME:
+                    was = next((o.name for o in outs if o.name is not None), None)
+                    store.change_name(db, was["text"] if was else "", was)
+                elif mark:
+                    store.change(db, note, "")
+                else:
+                    store.remove(db, note)
+                went.append(note)
+            for out in outs:
+                if out.name is not None and out.called == desktop_name(db) == "":
+                    store.change_name(db, out.name["text"], out.name)
+                for rows in out.notes:
+                    store.put_back(db, rows)
+        for turn_id in turns:
+            del known[turn_id]
+    if went:
+        _gone(path, went)
 
 
 def dropped(path: Path, thread_id: str) -> None:
-    """History deletion keeps approved knowledge, without its quoted passage."""
+    """History deletion keeps approved knowledge, without its origin."""
     if not _personal(path):
         return
-    with _lock, daily.connect(path, write=True) as db:
+    with _lock:
+        _forget_origin(path, thread_id)
+        with daily.connect(path, write=True) as db:
+            if store.exists(db, "owner_notes"):
+                db.execute(
+                    """UPDATE owner_notes SET thread_id=NULL,turn_id=NULL,source=''
+                    WHERE thread_id=?""",
+                    (thread_id,),
+                )
+
+
+def _forget_origin(path: Path, thread_id: str) -> None:
+    """What the chat's messages took out can not be put back any more, and what others
+    took out comes back without the chat."""
+    outs = _out.get(path, {})
+    for turn_id in [t for t, out in outs.items() if out.thread_id == thread_id]:
+        del outs[turn_id]
+    for out in outs.values():
+        notes = [row for rows in out.notes for row in rows["owner_notes"]]
+        for note in [*notes, *([out.name] if out.name else [])]:
+            if note["thread_id"] == thread_id:
+                note.update(thread_id=None, turn_id=None, source="")
+
+
+def find_all(path: Path) -> None:
+    """Give the notes with no vector theirs, so that they are found (`store.vectors`)."""
+    if not _personal(path):
+        return
+    with daily.connect(path) as db:
         if not store.exists(db, "owner_notes"):
             return
-        undo = _undo.get(path, {})
-        for row in db.execute(
-            "SELECT id FROM owner_notes WHERE thread_id=?", (thread_id,)
-        ):
-            undo.pop(row[0], None)
-        db.execute(
-            """UPDATE owner_notes SET thread_id=NULL,turn_id=NULL,source=''
-            WHERE thread_id=?""",
-            (thread_id,),
+        blind = db.execute(
+            """SELECT m.id, m.essence FROM owner_notes o JOIN memories m
+            ON o.memory_id=m.id WHERE m.embedding=zeroblob(length(m.embedding))"""
+        ).fetchall()
+    vectors = store.vectors([row["essence"] for row in blind], lane="background")
+    with daily.connect(path, write=True) as db:
+        db.executemany(
+            "UPDATE memories SET embedding=? WHERE id=? AND essence=?",
+            [
+                (vector, row["id"], row["essence"])
+                for row, vector in zip(blind, vectors, strict=True)
+            ],
         )
+
+
+def nearest(path: Path, said: str, idents: Collection[str], most: int) -> set[str]:
+    """Of the notes `idents`, the `most` that are nearest to what was `said`: none when
+    that can not be told."""
+    if (vector := store.query(said)) is None:
+        return set()
+    with memory._connect(path) as db:
+        rows = db.execute(
+            f"""SELECT o.id, vec_distance_cosine(m.embedding, ?) AS distance
+            FROM owner_notes o JOIN memories m ON o.memory_id=m.id
+            WHERE o.id IN ({",".join("?" * len(idents))})
+            ORDER BY distance NULLS LAST, o.rowid DESC LIMIT ?""",
+            (vector, *idents, most),
+        ).fetchall()
+    return {row["id"] for row in rows}
 
 
 def close(path: Path) -> None:
     with _lock:
-        _undo.pop(path, None)
+        _out.pop(path, None)

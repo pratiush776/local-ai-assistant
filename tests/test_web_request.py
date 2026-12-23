@@ -136,6 +136,7 @@ def test_a_year_near_this_one_is_plain(monkeypatch):
 def test_the_fixed_lines_of_what_splash_knows_tell_nothing():
     lines = [top.NAME.format(name=""), top.NO_NAME, top.ALL_KNOWN, top.FIRST_TALK]
     lines += [top.KNOWN_HEADING, top.TALKED_BEFORE, top.PRIVATE, top.PRIVATE_NOTES]
+    lines += [top.OLDER, top.TOLD_ON.format(day=clock.now())]
     led = [
         meeting.Opening(first, name).section
         for first in (True, False)
@@ -283,8 +284,11 @@ def test_another_tool_has_no_web_warning():
 
 def test_what_splash_knows_about_them_waits(model_server, db, ran, monkeypatch):
     facts = [
-        {"kind": "name", "text": "Sam"},
-        {"kind": "fact", "text": "Their sister Anna runs Lumen Studio."},
+        {"kind": kind, "text": text, "observed_at": "2026-12-22T10:00:00+00:00"}
+        for kind, text in (
+            ("name", "Sam"),
+            ("also", "Their sister Anna runs Lumen Studio."),
+        )
     ]
     monkeypatch.setattr(top.owner, "context", lambda _path: facts)
     model_server.script(search("Lumen Studio opening hours"), reply(LONG))

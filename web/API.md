@@ -38,7 +38,7 @@ always groups activity by the device's local date, even during a demo.
 | `GET /v0/status` | Is the model ready (else why it can not start: `in_use` by another Splash on this Mac, `missing` from it, `unreachable` for any other reason), and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "in_use" \| "missing" \| "unreachable", "model_label": "Qwen 4", "version": "<backend version>", "reminder_alerts": boolean, "away": null \| {"job_id", "thread_id", "kind": "video" \| "picture"}}` |
 | `GET /v0/threads` | All chats with a user message, pinned first and then by most recent activity. Excludes background jobs. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
 | `POST /v0/threads` | A fresh, empty chat. | `201` `{"thread_id"}` |
-| `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
+| `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "noting", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
 | `DELETE /v0/threads/{id}?unsaved=save\|discard` | Deletes a chat (see "Deleting a chat"). | `204` deleted; `202` `{"memory": "saving"}` it is being saved to memory and is deleted after; `409` `{"error": "not_saved" \| "saving" \| "busy"}`; `404` no such chat; `422` `{"error": "unsaved"}` when `unsaved` is anything else; `500` `{"error": "leftovers"}` deleted, but not everything of it could be erased |
 | `POST /v0/threads/{id}/save` | Saves a chat to memory now; the chat stays (see "Saving a chat to memory now"). | `202` `{"memory": "saving"}`; `204` nothing to do; `409` `{"error": "busy"}`; `404` no such chat |
 | `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments", "screen"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"); `screen` (optional) identifies an open app or Today detail (see "The island's apps"); `"open": true` (optional, a spoken message without attachments) lets it be taken back (see "A message that can be taken back"). | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `409` `{"error": "away"}` while a video is made (see "Making a video"); `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat; `422` `{"error": "screen"}` a `screen` not of its shape (nothing is started); `422` `{"error": "open"}` `open` on a typed message or on one with attachments |
@@ -49,6 +49,7 @@ always groups activity by the device's local date, even during a demo.
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
 | `POST /v0/threads/{id}/take-back` | Takes back a message sent `open`. Body `{"client_id"}`. See "A message that can be taken back". | `{"taken": true \| false}`; `404` no such chat |
+| `POST /v0/threads/{id}/turns/{turn_id}/unnote` | Takes back what the message of that turn changed in the notes about the person. No body. See "Notes about the person". | `204`, also when there is nothing to take back; `404` no such chat |
 | `GET /v0/jobs/{job_id}` | One picture or video job (see "Making a picture"). | a Job; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/cancel` | Cancels an active picture or video job. See "Making and animating a picture together" for linked jobs. No body. | the Job as it is afterwards; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/speech` | What Splash says of a job that ended (its `said`), read aloud, once (see "Making a picture"). It first waits, at most 60 s, for the voice put away while the job was made to be loaded again. No body. | A speech stream (below). `404` when there is no such job, it has nothing said, or this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded; `409` `{"error": "busy"}` while a turn runs in its chat or that chat's answer is still being spoken; `409` `{"error": "spoken"}` once it was read aloud |
@@ -92,14 +93,15 @@ always groups activity by the device's local date, even during a demo.
   so going through chats reads only the last one.
 - `running` is true while a turn is running in the chat.
 - **`Turn`** is `{"turn_id", "user", "user_attachments", "parts", "reply_attachments",
-  "jobs", "steps", "sources", "stopped", "ending"}`: the message, and the files it carries; what the assistant
+  "jobs", "steps", "sources", "noted", "stopped", "ending"}`: the message, and the files it carries; what the assistant
   showed for it, in order (`parts`), and the files its replies carry, in order, then the
   picture of each of its jobs that is done; the picture jobs made in it, oldest first
   (`jobs`, always there, `[]` when there are none; see "Making a picture"); its steps, in
   the order they ended (`steps`, always there, `[]` when there are none): each a **Step**
   `{"name", "line", "ok"}`, the same as its stream's `tool_result` said it; what it read
   for its answer, the cited first (`sources`, `[]` when it read nothing; a turn recorded
-  without the list is read as having none), the same as its stream's `sources` said it. The change a
+  without the list is read as having none), the same as its stream's `sources` said it; what its message changed in the notes about
+  the person (`noted`, null for nothing; see "Notes about the person"). The change a
   question asked about is never a step (its receipt says what became of it), nor is a
   request the chat moved on from before it ran. How it ended (`stopped`):
   `null` for a normal answer, or a code from the table below; and `ending`, always there:
@@ -137,7 +139,8 @@ go on. Sent `open`, it can be taken back until its answer has reached them.
   latest, was sent `open`, and is not settled. Its answer may still be written or already
   be complete. Its work and its speech stop, and the turn is erased: the message, the
   answer, what was read for it, its trace and its model calls. The chat is as if the
-  message had never been sent. A question it left unanswered waits again. The chat stays,
+  message had never been sent. What it changed in the notes about the person is taken back
+  with it (see "Notes about the person"). A question it left unanswered waits again. The chat stays,
   also when this was its first message. The answer to the call comes once all of this is
   done.
 - A message is settled by the first step of its turn that changes something, asks the
@@ -217,23 +220,41 @@ it. Every answer carries `Cache-Control: no-store`.
   or `new` again when it was `new` before and nothing was said. A message taken back
   takes its lines off the paper.
 
-### Meeting chats and personal notes
+### Notes about the person
 
-- A chat that is a talk about the person has `meeting: true` in the thread and
-  in its summary. It stays out of general memory extraction: its `memory` is
-  always `none`, saving it saves nothing, and deleting it needs no `unsaved`
-  choice. In every other way it is an ordinary chat.
-- `GET /v0/owner` returns `{notes}` with saved owner notes for About me.
-  Each note has `id`, `kind` (a `heading` of the first meeting's paper), `text`, `source`, `state` (`saved`), `revision`,
-  `spaces`, `undoable`, and, where applicable, `turn_id` and `memory_id`.
-- `POST /v0/owner/{note_id}` takes `{action, revision}`. Use `edit` with
-  `text`, `forget`, `undo` when available, or `link` with a chosen `space_id`
-  for a note that has a `memory_id`.
-  Success returns `{}`. Refresh after a 409 conflict. Invalid choices
-  return 422. About me is a local tab. Its content is never included
-  in the screen context sent with a message.
-- Deleting a chat keeps the notes that came from it, without the words quoted
-  from it (`source` is empty then).
+What the person tells about themselves, in any chat of a personal app, is noted after the
+answer and known in the next chat. Nothing is noted in a private chat. In the chat of an
+open first meeting the lines go on its paper instead, and become notes when they are kept.
+
+- **`noting`** of a chat is true from an answer's `done` until the notes of what was said
+  are through: read the chat again every second and a half while it is. The chats of the
+  last seven days are caught up with when the app starts.
+- **`noted`** of a Turn is what its message changed:
+
+  ```json
+  {"lines": ["You go by June", "Wants to move into design"], "out": 0}
+  ```
+
+  `lines` are the notes it gave that still stand as they were written, so one that is
+  corrected, erased or replaced later is not there any more. `out` is how many notes it
+  took out that can still be put back: 0 after the app was started again. `null` when
+  there is neither, and always in a private chat.
+- `POST /v0/threads/{id}/turns/{turn_id}/unnote` takes the `lines` out of the notes and puts
+  back what the message had taken out or replaced, as far as that is still known. A note the
+  person has corrected since is theirs and stays.
+- `GET /v0/owner` returns `{notes}`, the notes for About me, the name first and then the
+  newest first. Each has `id`, `kind` (a `heading` of the first meeting's paper), `text`,
+  `source`, `state` (`saved`), `revision`, `spaces`, `observed_at` (when it was told), and,
+  where applicable, `turn_id` and `memory_id`.
+- `POST /v0/owner/{note_id}` takes `{action, revision}`. Use `edit` with `text`, `forget`, or
+  `link` with a chosen `space_id` for a note that has a `memory_id`. Success returns `{}`.
+  Refresh after a 409 conflict. Invalid choices return 422. About me is a local tab. Its
+  content is never included in the screen context sent with a message.
+- Deleting a chat keeps the notes that came from it, without where they came from: their
+  `thread_id`, `turn_id` and `source` are empty.
+- A chat of a first meeting has `meeting: true` in the thread and in its summary. It stays
+  out of general memory extraction: its `memory` is always `none`, saving it saves nothing,
+  and deleting it needs no `unsaved` choice. In every other way it is an ordinary chat.
 
 ## Daily preparation
 
@@ -392,7 +413,8 @@ retrieve: its row and its conversation are erased from the database (and overwri
 the database file), with its pictures, sent or not, its picture jobs, its per-turn trace
 records (`data/traces`) and the records of its model calls (`data/traces/model_calls`),
 and the marks of the memories erased from it (see `POST /v0/apps/{app}/items/{id}/act`).
-Existing memories, separate People notes and files marked Keep remain.
+Existing memories, the notes about the person, separate People notes and files marked Keep
+remain.
 
 If the chat is deleted but something of it could not be erased, the answer is `500`
 `{"error": "leftovers"}`: the chat is gone all the same, and deleting it again (which

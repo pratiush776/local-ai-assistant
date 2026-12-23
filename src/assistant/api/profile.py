@@ -8,7 +8,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from assistant import meeting
+from assistant import meeting, notebook
+from assistant.agent import top
 from assistant.conversations import store
 from assistant.storage import empty_write_ahead_log
 from assistant.today import daily
@@ -56,10 +57,11 @@ class ProfileChange(BaseModel):
 
 def prepare(path: Path) -> None:
     """Make a personal database ready as the app starts, in one transaction: the
-    profile and the first meeting are there (`meeting.prepare`), and nothing of the old
-    introduction is. The triggers go before the tables they write to, so an edit of a
-    note never meets a missing table. What the notes about the person say, their name
-    and their chats are not touched."""
+    profile and the first meeting are there (`meeting.prepare`), how far the chats were
+    read for notes is known (`notebook.prepare`), and nothing of the old introduction
+    is. The triggers go before the tables they write to, so an edit of a note never
+    meets a missing table. What the notes about the person say, their name and their
+    chats are not touched."""
     with store.connect(path) as db:  # what it drops is overwritten in the file
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS desktop_profile(
@@ -79,6 +81,7 @@ def prepare(path: Path) -> None:
         for table in old:
             db.execute(f"DROP TABLE {table}")
         meeting.prepare(db, known=not made)
+        notebook.prepare(db)
     if old:
         try:
             empty_write_ahead_log(path)
@@ -110,10 +113,13 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
     def save_profile(body: ProfileChange):
         try:
             with daily.connect(path, write=True) as db:
+                was = desktop_name(db)
                 if not db.execute(
                     "UPDATE desktop_profile SET name=? WHERE id=1", (body.name,)
                 ).rowcount:
                     raise HTTPException(503, "Couldn’t save your profile.")
+            if was != body.name:
+                top.went([{"kind": "name", "text": was}])
             return _result(body.name)
         except (sqlite3.Error, OSError) as exc:
             raise HTTPException(503, "Couldn’t save your profile.") from exc

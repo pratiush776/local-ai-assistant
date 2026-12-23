@@ -14,16 +14,26 @@ that depends on the person or on the chat may be in it.
 The second holds what does. How things are now: whether the chat is kept, whether their
 Gmail is connected, whether reminders are shown as notifications. It changes when they
 connect Gmail or sign out, and is another in a private chat. Then what Splash knows about
-the person, from what they said yes to being kept (`assistant.owner`). It changes when
-they do, and in a private chat it says that nothing is known. The chat in which Splash
+the person, from the notes about them (`assistant.owner`). It changes when they do, and
+in a private chat it says that nothing is known. The chat in which Splash
 gets to know the person ends with how to lead that talk (`assistant.meeting`).
+
+A note is added after almost any message, and a chat whose text changed is read again
+whole. So a chat keeps what it was told of the person for as long as the model still has
+words of it (`_known`); only words that went by the person's own hand leave it before
+(`went`).
 """
 
+import threading
+from collections.abc import Iterable
+from itertools import groupby
 from pathlib import Path
 
 from assistant import mail_copy, meeting, owner, voice, volatile
+from assistant.context.history import local_time
 from assistant.conversations import store as conversations
 from assistant.jobs import reminder_alerts
+from assistant.models import gateway
 from assistant.today.live import desktop_name
 from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
@@ -74,7 +84,7 @@ NOW_HEADING = "How things are now"
 VOICE_PAGE = "Voice (which voice, slower or faster, when you speak)"
 PICTURES_PAGE = "Pictures"
 CONNECTIONS_PAGE = "Connections (Gmail)"
-CHAT = "- This chat is kept until they delete it, and you may take notes from it. Never say it is not kept. If they want to say something that is not kept, tell them to start a Private chat from Today first, before they say it."
+CHAT = "- This chat is kept until they delete it. Never say it is not kept. What they tell you about themselves, the app writes down for you, and it takes out what they want forgotten; they see it under your answer. You need no tool for that: if they ask you to remember something about themselves, just say that you will. If they want to say something that is not kept, tell them to start a Private chat from Today first, before they say it."
 PRIVATE_CHAT = (
     "- This is a private chat: nothing said in it is kept once it ends. What they save "
     "with a yes stays. Their Knowledge is closed here unless they switch on "
@@ -88,7 +98,12 @@ NO_ALERTS = "- Reminders stay in the Reminders list: this setup shows no notific
 KNOWN_HEADING = "What you know about them"
 NAME = "- Their name is {name}."
 NO_NAME = "- You do not know their name yet."
+TOLD_ON = "Told on {day:%A, %B} {day.day}, {day.year}:"
 ALL_KNOWN = "That is everything you know about them."
+OLDER = (
+    "There are older notes about them. When they ask about something that does not stand "
+    "here, look it up."
+)
 FIRST_TALK = (
     "You two have never talked before, so there is no earlier talk to refer to."
 )
@@ -105,8 +120,13 @@ PRIVATE_NOTES = (
     "- They let you look through their notes in this chat. Nothing new is saved there."
 )
 
-FACT_CHARS = 300  # the most of one fact the model is shown
-FACTS_CHARS = 2_400  # ...and of all of them: the oldest are left out first
+FACT_CHARS = 300  # the most of one note the model is shown
+FACTS_CHARS = 4_800  # ...and of all of them: the oldest are left out first
+
+# What each chat was told of the person, for as long as the model has words of the chat:
+# in memory alone.
+_told: dict[tuple[Path, str], str] = {}
+_telling = threading.Lock()
 
 
 def instructions(db_path: Path, thread_id: str | None) -> tuple[str, str]:
@@ -123,7 +143,7 @@ def instructions(db_path: Path, thread_id: str | None) -> tuple[str, str]:
         ALERTS if reminder_alerts.enabled() else NO_ALERTS,
     ]
     opening = meeting.opening(thread_id, db_path=db_path)
-    known = [KNOWN_HEADING, _known(db_path, thread_id, opening)]
+    known = [KNOWN_HEADING, _known_to(db_path, thread_id, opening)]
     led = [] if opening is None else ["", opening.section]
     return (
         f"{TEXT}\n\n{PLACES.format(settings=_settings(sample=sample))}",
@@ -146,41 +166,86 @@ def _settings(*, sample: bool) -> str:
     return ", ".join(pages)
 
 
+def _known_to(
+    db_path: Path, thread_id: str | None, opening: meeting.Opening | None
+) -> str:
+    """The last section (`_known`), as the chat was told it while the model still has
+    words of the chat (`gateway.has_read`), and made anew otherwise."""
+    if thread_id is None or volatile.current.get() is not None:
+        return _known(db_path, thread_id, opening)
+    chat = (db_path, thread_id)
+    with _telling:  # with the notes read inside it, nothing that `went` is kept after
+        for other in [one for one in _told if not gateway.has_read(one[1])]:
+            del _told[other]
+        if chat not in _told:
+            _told[chat] = _known(db_path, thread_id, opening)
+        return _told[chat]
+
+
+def went(notes: Iterable[dict], *, said_in: str | None = None) -> None:
+    """These `notes` (their `kind` and `text`) went or were given other words: a chat
+    that was told one of them is told anew. Not the chat they were `said_in`, when they
+    went because of what the person said there: the model has heard that."""
+    lines = {
+        _name(note["text"]) if note["kind"] == "name" else _line(note["text"])
+        for note in notes
+    }
+    with _telling:
+        for chat, told in list(_told.items()):
+            if chat[1] != said_in and lines & set(told.split("\n")):
+                del _told[chat]
+
+
 def _known(
     db_path: Path, thread_id: str | None, opening: meeting.Opening | None
 ) -> str:
-    """The last section: the person's name, a line per fact they approved, newest first,
-    and whether the two have talked before, unless the chat's own section says that they
-    never have (`opening`); in a private chat, that nothing is known."""
+    """The person's name, the notes about them, and whether the two have talked before,
+    unless the chat's own section says that they never have (`opening`); in a private
+    chat, that nothing is known."""
     privacy = volatile.current.get()
     if privacy is not None:
         return "\n".join([PRIVATE, *([PRIVATE_NOTES] if privacy.knowledge else [])])
     with conversations.connect(db_path) as db:
         name = desktop_name(db)
         before = _talked_before(db, thread_id)
-    known = NAME.format(name=" ".join(name.split())) if name else NO_NAME
-    last = ALL_KNOWN
+    facts, all_there = _facts(db_path)
+    last = ALL_KNOWN if all_there else OLDER
     if before:
         last += f" {TALKED_BEFORE}"
     elif opening is None or not opening.first:
         last += f" {FIRST_TALK}"
-    return "\n".join([known, *_facts(db_path), last])
+    return "\n".join([_name(name or ""), *facts, last])
 
 
-def _facts(db_path: Path) -> list[str]:
-    """A line per approved fact, newest first, each cut at `FACT_CHARS`, as many as
-    `FACTS_CHARS` holds."""
-    lines: list[str] = []
-    room = FACTS_CHARS
-    for fact in owner.context(db_path):
-        if fact["kind"] == "name":
-            continue
-        text = " ".join(fact["text"].split())[:FACT_CHARS]
-        room -= len(text)
-        if room < 0:
-            break
-        lines.append(f"- {text}")
-    return lines
+def _name(name: str) -> str:
+    return NAME.format(name=" ".join(name.split())) if name else NO_NAME
+
+
+def _line(text: str) -> str:
+    return f"- {' '.join(text.split())[:FACT_CHARS]}"
+
+
+def _facts(db_path: Path) -> tuple[list[str], bool]:
+    """The notes about the person under the day they were told, newest day first, and
+    whether that is all of them. How to talk to them always stands there, first in its
+    day; of the others the oldest are left out, once `FACTS_CHARS` is full."""
+    facts = [fact for fact in owner.context(db_path) if fact["kind"] != "name"]
+    way = [fact for fact in facts if fact["kind"] == "way"]
+    room = FACTS_CHARS - sum(len(_line(fact["text"])) for fact in way)
+    shown = []
+    for fact in facts:
+        if fact["kind"] != "way":
+            room -= len(_line(fact["text"]))
+            if room < 0:
+                break
+            shown.append(fact)
+    days = [(local_time(fact["observed_at"]).date(), fact) for fact in [*way, *shown]]
+    days.sort(key=lambda one: one[0], reverse=True)  # it keeps the order within a day
+    lines = []
+    for day, told in groupby(days, key=lambda one: one[0]):
+        lines.append(TOLD_ON.format(day=day))
+        lines += [_line(fact["text"]) for _, fact in told]
+    return lines, len(days) == len(facts)
 
 
 def _talked_before(db, thread_id: str | None) -> bool:

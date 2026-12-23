@@ -81,26 +81,23 @@ test('a new Mac opens on Today with nothing locked, and the first message starts
   expect(asked).toEqual([])
 })
 
-test('About me shows the saved notes, with corrections, undo, linking and forgetting', async ({ page }) => {
+test('About me shows the saved notes, with corrections, linking and forgetting', async ({ page }) => {
   const { notes, actions } = await personalMac(page, 'Jo')
-  const saved = { source: '', revision: 1, state: 'saved' as const, spaces: [], undoable: false }
+  const saved = { source: '', revision: 1, state: 'saved' as const, spaces: [] }
   notes.push(
     { ...saved, id: 'owner-name', kind: 'name', text: 'Jo' },
     { ...saved, id: 'films', kind: 'also', text: 'I make short films', memory_id: 'memory-42' },
-    { ...saved, id: 'project', kind: 'mind', text: 'Edit a short film', memory_id: 'memory-43', undoable: true },
   )
   await page.goto('/today')
   await about(page)
   await expect(page.getByLabel('Preferred name')).toHaveValue('Jo')
-  await expect(page.getByRole('article')).toHaveCount(2)
+  await expect(page.getByRole('article')).toHaveCount(1)
   await expect(page.getByRole('region', { name: 'Get to know me' })).toBeVisible()
   const films = page.getByRole('article', { name: 'Also' })
   await films.getByRole('button', { name: 'Edit' }).click()
   await films.getByLabel('Edit also').fill('I make documentary shorts')
   await films.getByRole('button', { name: 'Save' }).click()
   await expect(page.getByText('I make documentary shorts')).toBeVisible()
-  await page.getByRole('article', { name: 'On your mind' }).getByRole('button', { name: 'Undo' }).click()
-  await expect(page.getByText('Edit a short film')).toHaveCount(0)
   await button(page, 'Link to Space').click()
   await button(page, 'Health').click()
   await expect.poll(() => actions.at(-1)?.space_id).toBe('space-1')
@@ -108,7 +105,7 @@ test('About me shows the saved notes, with corrections, undo, linking and forget
   await button(page, 'Forget').click()
   await button(page, 'Forget this note').click()
   await expect(page.getByText('I make documentary shorts')).toHaveCount(0)
-  expect(actions.map(a => a.action)).toEqual(['edit', 'undo', 'link', 'forget'])
+  expect(actions.map(a => a.action)).toEqual(['edit', 'link', 'forget'])
 })
 
 test('the name is changed in Knowledge and in General', async ({ page }) => {

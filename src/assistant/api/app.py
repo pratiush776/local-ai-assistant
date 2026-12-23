@@ -1543,6 +1543,15 @@ def create_app(
 
     worker = daily.Worker(db_path, idle_for_review)
 
+    def notes_left_over() -> None:
+        """The notes with no vector get theirs, and what was said last before the app
+        was closed is noted."""
+        try:
+            owner.find_all(db_path)
+        except Exception:
+            log.exception("notes with no vector are found by none")
+        live.catch_up()
+
     def runtime():
         session = private_chat.current()
         return (session.path, session.live) if session else (db_path, live)
@@ -1615,6 +1624,8 @@ def create_app(
             )
             sessions.start()
             app.state.sweeps.start()
+            if desktop:
+                _behind(notes_left_over)
             yield
             worker.closed.set()
             closing.set()  # a save waiting for the model stops waiting
@@ -1766,19 +1777,22 @@ def create_app(
         """The thread's turns as the screen reads them back (`engine.turns`), each with
         the picture jobs made in it (`media_jobs`, oldest first), and the picture of
         each one done after the files its replies carry, and with its steps, in the
-        lines its stream gave them (`labels.steps`). A turn that is waiting on a
-        question (a tool that asks before it changes something) reads as stopped with
-        ``needs_decision``, as its stream ended; it is the thread's last turn, until the
-        question is answered or the next message is sent. A change that was said yes to
-        and has no result while no turn is `running` in the chat reads ``uncertain``:
-        Splash stopped while making it."""
+        lines its stream gave them (`labels.steps`), and what its message changed in the
+        notes about the person (`owner.noted`; null for nothing). A turn that is waiting
+        on a question (a tool that asks before it changes something) reads as stopped
+        with ``needs_decision``, as its stream ended; it is the thread's last turn,
+        until the question is answered or the next message is sent. A change that was
+        said yes to and has no result while no turn is `running` in the chat reads
+        ``uncertain``: Splash stopped while making it."""
         db_path, _ = runtime()
         found = engine.turns(thread_id, db_path=db_path)
         made: dict[str, list[media_jobs.Job]] = {}
         for job in media_jobs.of_thread(thread_id, db_path=db_path):
             made.setdefault(job.turn_id, []).append(job)
         steps = labels.steps(record.entries(thread_id, db_path=db_path))
+        noted = owner.noted(db_path, thread_id)
         for turn in found:
+            turn["noted"] = noted.get(turn["turn_id"])
             turn["steps"] = steps.get(turn["turn_id"], [])
             own = made.get(turn["turn_id"], [])
             turn["jobs"] = [media_jobs.page(job, db_path=db_path) for job in own]
@@ -2066,6 +2080,7 @@ def create_app(
             "turns": turns(thread_id, running),
             "running": running,
             "naming": live.naming(thread_id),
+            "noting": live.noting(thread_id),
             **memory(thread, stored),
             "deleting": live.deleting(thread_id),
             "created_at": thread.created_at,
@@ -2786,6 +2801,15 @@ def create_app(
             return _not_found()
         _, live = runtime()
         return {"taken": live.take_back(thread_id, message.client_id)}
+
+    @app.post(f"{API}/threads/{{thread_id}}/turns/{{turn_id}}/unnote", status_code=204)
+    def unnote(thread_id: str, turn_id: str):
+        """Take back what the message of this turn changed in the notes about the person
+        (`owner.untell`)."""
+        db_path, _ = runtime()
+        if chat(thread_id) is None:
+            return _not_found()
+        owner.untell(db_path, thread_id, {turn_id}, mark=True)
 
     @app.get(f"{API}/threads/{{thread_id}}/speech")
     def speech(thread_id: str, client_id: str):

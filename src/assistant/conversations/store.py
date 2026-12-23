@@ -107,8 +107,8 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
             "CREATE TABLE IF NOT EXISTS meeting_threads (thread_id TEXT PRIMARY KEY)"
         )
         # The talk in which Splash gets to know the person (`assistant.meeting`): where it
-        # stands, what the opening of each such chat was made from, the lines on its
-        # paper, and the last message whose notes were taken.
+        # stands, what the opening of each such chat was made from, and the lines on its
+        # paper.
         db.execute("""
             CREATE TABLE IF NOT EXISTS first_meeting (
                 id        INTEGER PRIMARY KEY CHECK (id = 1),
@@ -133,6 +133,7 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
                 observed_at TEXT NOT NULL
             )
         """)
+        # The last message of each chat whose notes were taken (`assistant.notebook`).
         db.execute("""
             CREATE TABLE IF NOT EXISTS notes_read (
                 thread_id TEXT PRIMARY KEY,
@@ -410,7 +411,7 @@ def _erase(db: sqlite3.Connection, thread_id: str) -> set[str]:
     record and from its picture jobs (`media_jobs`, once the database has that table)
     before the record is erased; then its record erased, the marks of the memories
     erased or corrected from it (`erased_memories`, once the database has that table:
-    what keeps it from teaching their words again, `memory.store._mark`) erased, the
+    what keeps it from teaching their words again, `memory.store.mark_chat`) erased, the
     live-chat cursor taken off it, and the paper of a meeting there with it
     (`meeting.deleted`). Returns those ids."""
     from .. import meeting  # it imports this module: not at import
@@ -448,12 +449,8 @@ def _erase(db: sqlite3.Connection, thread_id: str) -> set[str]:
     return turn_ids
 
 
-def _drop_meeting(db_path: Path, thread_id: str) -> None:
-    with connect(db_path) as db:
-        if not db.execute(
-            "SELECT 1 FROM meeting_threads WHERE thread_id=?", (thread_id,)
-        ).fetchone():
-            return
+def _drop_origin(db_path: Path, thread_id: str) -> None:
+    """The notes about the person the chat gave stay, without where they came from."""
     from assistant import owner
 
     owner.dropped(db_path, thread_id)
@@ -482,7 +479,7 @@ def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool
     fails: that is logged as an error, and False is returned."""
     steps = (
         ("the texts of the screens", lambda: _forget_texts(thread_id)),
-        ("the passages its notes quoted", lambda: _drop_meeting(db_path, thread_id)),
+        ("the origin of its notes", lambda: _drop_origin(db_path, thread_id)),
         ("the picture jobs", lambda: jobs.forget(thread_id, db_path=db_path)),
         ("the files", lambda: attachments.remove(thread_id, db_path=db_path)),
         ("the turn records", lambda: recorder.erase_chat(thread_id, turn_ids)),

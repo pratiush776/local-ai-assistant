@@ -46,7 +46,7 @@ def install(
                 "missing": paper.missing if paper else [],
                 "closing": bool(paper and paper.closing),
                 "question": paper and paper.question,
-                "writing": bool(paper) and live.writing(paper.thread_id),
+                "writing": bool(paper) and live.noting(paper.thread_id),
             },
             headers={"Cache-Control": "no-store"},
         )

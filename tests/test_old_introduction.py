@@ -135,7 +135,7 @@ def test_the_old_tables_go_once_and_the_notes_the_name_and_the_chat_stay(profile
 
     assert not {n for n in schema(path) if n in OLD or n.startswith("portrait_")}
     assert "remove_today_request" not in schema(path)
-    assert {"owner_greeting", "owner_correct", "owner_erase"} < schema(path)
+    assert {"owner_greeting", "owner_corrected", "owner_erase"} < schema(path)
     assert SAID.encode() not in path.read_bytes()
     notes = [
         (ident, "also" if kind == "fact" else kind, *rest)

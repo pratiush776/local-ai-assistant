@@ -15,11 +15,10 @@ export interface OwnerNote {
   turn_id?: string | null
   memory_id?: string | null
   spaces?: string[]
-  undoable?: boolean
 }
 
 export interface NoteChange {
-  action: 'edit' | 'forget' | 'undo' | 'link'
+  action: 'edit' | 'forget' | 'link'
   revision: number
   text?: string
   space_id?: string

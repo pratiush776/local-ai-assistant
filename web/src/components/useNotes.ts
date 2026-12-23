@@ -16,7 +16,7 @@ export function useNoteChange(note: OwnerNote) {
     mutationFn: (action: Omit<NoteChange, 'revision'>) => api.changeNote(note.id, { ...action, revision: note.revision }),
     networkMode: 'always',
     async onSettled(_data, error, { action }) {
-      if (!error && note.memory_id && (action === 'forget' || action === 'undo')) {
+      if (!error && note.memory_id && action === 'forget') {
         itemsGone(client, 'knowledge', [{ kind: 'memory', id: note.memory_id }])
       }
       await refreshOwner(client)

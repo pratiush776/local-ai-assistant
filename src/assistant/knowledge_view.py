@@ -465,9 +465,18 @@ def _source(record: memory_store.MemoryRecord) -> tuple[str, str] | None:
     return None
 
 
+def _went(record: memory_store.MemoryRecord) -> None:
+    """A note about the person that was erased or corrected here leaves the text of an
+    open chat too (`top.went`)."""
+    from assistant.agent import top  # it reads chats, which hold this app's items
+
+    if record.source_trace_id.startswith(memory_store.OWNER):
+        top.went([{"kind": "note", "text": record.essence}])
+
+
 def _memory_line(read: _Read, record: memory_store.MemoryRecord) -> tuple[str, bool]:
     """The source label and whether it includes an outside file name."""
-    if record.source_trace_id.startswith("owner:"):
+    if record.source_trace_id.startswith(memory_store.OWNER):
         day = _day(_utc(record.observed_at.isoformat()))
         return f"You told Splash · {day}", False
     source = _source(record)
@@ -732,7 +741,7 @@ def _opened_memory(read: _Read, key: str) -> tuple[dict, str, bool]:
         for doc_id in record.points_to
         if doc_id in read.files and doc_id != shown
     ]
-    if record.source_trace_id.startswith("owner:"):
+    if record.source_trace_id.startswith(memory_store.OWNER):
         came_from.append(_text(_memory_line(read, record)[0]))
         dated = True
     saved = SAVED.format(day=_day(_utc(record.observed_at.isoformat())))
@@ -1386,6 +1395,7 @@ class Knowledge:
         record = expected or self._record(memory_id)[0]
         if not memory_store.erase_memory(memory_id, expected=record, path=self.db_path):
             raise Conflict("changed")
+        _went(record)
         source = _source(record)
         chat = source[1] if source is not None and source[0] == "thread" else None
         steps = [("the write-ahead log", lambda: empty_write_ahead_log(self.db_path))]
@@ -1431,6 +1441,7 @@ class Knowledge:
             if now is None or now.observed_at != record.observed_at:
                 raise Conflict("changed")
             raise Conflict("exists")
+        _went(record)
         # The old words are overwritten in the file (`memory_store.edit_memory`), which
         # marked the chat they came from when it is one the person has; that chat's
         # write-up holds the old words and goes as an erase's does, also when the chat

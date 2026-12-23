@@ -12,7 +12,7 @@ from assistant import owner
 
 class Choice(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["edit", "forget", "undo", "link"]
+    action: Literal["edit", "forget", "link"]
     revision: int
     text: str | None = Field(default=None, max_length=600)
     space_id: str | None = Field(default=None, max_length=160)

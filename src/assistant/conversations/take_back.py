@@ -68,14 +68,21 @@ def erase(
     it held. `named`: this turn's work wrote the chat's name. For a chat no turn runs in
     and none can start in.
 
-    What was noted of the message goes too (`assistant.meeting`); a line it had taken
-    off the paper does not come back.
+    What was noted of the message goes too, and what it had taken out of the notes about
+    the person comes back (`owner.untell`); a line it had taken off the paper of a meeting
+    does not. The chat gets no mark for it: it does not hold the words any more.
 
     What the turn wrote about an earlier one goes too: the results that settled what that
     one had left open (its question waits again), and a summary that covers the turn. A
     change made by hand meanwhile stays, and so does what Splash said of an earlier
     picture. What can not be erased outside the database is logged."""
     turn_ids, texts = _erase_entries(thread_id, before, named=named, db_path=db_path)
+    from .. import owner  # it imports this package
+
+    _tried(
+        "the notes",
+        lambda: owner.untell(db_path, thread_id, turn_ids, mark=False),
+    )
     if volatile.current.get() is None:  # a private chat has no trace and no call lines
         turn_ids |= {trace_id} - {None}
         day = before.day
@@ -111,7 +118,7 @@ def _erase_entries(
         db.executemany(
             "DELETE FROM thread_entries WHERE id = ?", [(e.id,) for e in gone]
         )
-        db.executemany(  # what was noted of it
+        db.executemany(  # what was noted of it on a meeting's paper
             "DELETE FROM meeting_lines WHERE turn_id = ?",
             [(each,) for each in turn_ids],
         )

@@ -18,15 +18,14 @@ def local_times(entries: Sequence["Entry"]) -> dict[int, datetime]:
     moment, across daylight saving changes too. With the clock pinned they slide
     together (`clock.slide`), so a message of today is of the pinned day. A message whose
     record has no usable instant is left out: its time is never guessed."""
-    slide = clock.slide()
-    times: dict[int, datetime] = {}
-    for entry in entries:
-        if entry.kind != "user":
-            continue
-        try:
-            instant = datetime.fromisoformat(entry.created_at)
-            if instant.tzinfo is not None:
-                times[entry.id] = instant.astimezone() + slide
-        except (OSError, OverflowError, TypeError, ValueError):
-            continue
-    return times
+    times = {e.id: local_time(e.created_at) for e in entries if e.kind == "user"}
+    return {id: time for id, time in times.items() if time is not None}
+
+
+def local_time(recorded: str) -> datetime | None:
+    """The local time of one instant as the record keeps it; None for no usable one."""
+    try:
+        instant = datetime.fromisoformat(recorded)
+        return None if instant.tzinfo is None else instant.astimezone() + clock.slide()
+    except (OSError, OverflowError, TypeError, ValueError):
+        return None

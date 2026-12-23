@@ -101,7 +101,7 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
             db.execute("ALTER TABLE memories ADD COLUMN points_to TEXT")
         # The mark a memory erased or corrected by the person leaves on the chat it
         # came from: no words, only the chat, the vector of the words erased or
-        # replaced, and when (`_mark`). The chat's delete erases its marks
+        # replaced, and when (`mark_chat`). The chat's delete erases its marks
         # (`conversations.store`).
         db.execute("""
             CREATE TABLE IF NOT EXISTS erased_memories (
@@ -119,14 +119,23 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
         yield db
 
 
-def _nearest(db: sqlite3.Connection, embedding: bytes, limit: int) -> list[dict]:
+# The source of a note about the person (`assistant.owner`): this, then the note's id.
+OWNER = "owner:"
+
+
+def _nearest(
+    db: sqlite3.Connection, embedding: bytes, limit: int, *, notes: bool = True
+) -> list[dict]:
+    """The rows nearest to the vector, without the `notes` about the person when they
+    are not wanted."""
     # A note can be visible in its Space without a usable embedding. Its
     # cosine distance is NULL, which would otherwise outrank every match.
+    which = "1" if notes else f"source_trace_id NOT LIKE '{OWNER}%'"
     rows = db.execute(
-        """
+        f"""
         SELECT id, essence, observed_at, source_trace_id, date, points_to,
                vec_distance_cosine(embedding, ?) AS distance
-        FROM memories
+        FROM memories WHERE {which}
         ORDER BY distance NULLS LAST, id LIMIT ?
         """,
         (embedding, limit),
@@ -135,8 +144,10 @@ def _nearest(db: sqlite3.Connection, embedding: bytes, limit: int) -> list[dict]
 
 
 def _shortlist(path: Path, embedding: bytes) -> list[StoredFact]:
+    """The facts a takeaway may repeat or update. A note about the person is none: it
+    is theirs."""
     with _connect(path) as db:
-        rows = _nearest(db, embedding, MATCH_LIMIT)
+        rows = _nearest(db, embedding, MATCH_LIMIT, notes=False)
     return [StoredFact.model_validate(row) for row in rows]
 
 
@@ -194,7 +205,7 @@ def _save(
     """Insert the memory (`target` None), or put it in `target`'s place while the row
     is still that version and older. With `mark`, a correction that took effect leaves,
     in the same transaction, a mark with the replaced words' vector on the chat they
-    came from (`_mark`)."""
+    came from (`mark_chat`)."""
     now = datetime.now(UTC).isoformat(timespec="microseconds")
     source_time = observed_at.astimezone(UTC).isoformat(timespec="microseconds")
     entry_date = date or source_time  # default: the date it was observed
@@ -275,7 +286,8 @@ def _save(
         if not cursor.rowcount:
             return None
         if mark:
-            _mark(db, before["source_trace_id"], before["embedding"])
+            chat = _origin(db, before["source_trace_id"])
+            mark_chat(db, chat, before["embedding"])
         return target.id
 
 
@@ -462,11 +474,25 @@ def _chat_of(source_trace_id: str) -> str | None:
     return key if form == "thread" and key else None
 
 
-def _mark(db: sqlite3.Connection, source_trace_id: str, embedding: bytes) -> None:
+def _origin(db: sqlite3.Connection, source_trace_id: str) -> str | None:
+    """The chat a memory or a note about the person came from, while either is there."""
+    if not source_trace_id.startswith(OWNER):
+        return _chat_of(source_trace_id)
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'owner_notes'"
+    ).fetchone():
+        return None
+    row = db.execute(
+        "SELECT thread_id FROM owner_notes WHERE id = ?",
+        (source_trace_id.removeprefix(OWNER),),
+    ).fetchone()
+    return None if row is None else row["thread_id"]
+
+
+def mark_chat(db: sqlite3.Connection, chat: str | None, embedding: bytes) -> None:
     """Inside an erase's or a correction's transaction: a mark on the chat a memory
-    came from (by its source), while that chat is one the person has (not deleted, not
-    a job's): the chat's id, the vector of the words erased or replaced, and when."""
-    chat = _chat_of(source_trace_id)
+    came from, while that chat is one the person has (not deleted, not a job's): the
+    chat's id, the vector of the words erased or replaced, and when."""
     if (
         chat is None
         or not db.execute(
@@ -488,7 +514,7 @@ def _delete(
     """Delete the memory (only while it is the version `expected`, when given), its
     words and vector overwritten in the file, and its links to the spaces it is filed
     in (`spaces.unlink`). With `mark`, in the same transaction, a mark is left on the
-    chat it came from (`_mark`). A write-ahead log the file keeps is the caller's to
+    chat it came from (`mark_chat`). A write-ahead log the file keeps is the caller's to
     empty (`storage.empty_write_ahead_log`)."""
     where, params = "id = ?", [memory_id]
     if expected is not None:
@@ -503,15 +529,17 @@ def _delete(
             where += " AND source_trace_id = ?"
             params.append(expected.source_trace_id)
     with _connect(path) as db:
+        db.execute("BEGIN IMMEDIATE")
         row = db.execute(
-            f"DELETE FROM memories WHERE {where} RETURNING source_trace_id, embedding",
-            params,
+            f"SELECT source_trace_id, embedding FROM memories WHERE {where}", params
         ).fetchone()
         if row is None:
             return False
+        chat = _origin(db, row["source_trace_id"])  # a note's goes with the memory
+        db.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
         spaces.unlink(db, "memory", [memory_id])
         if mark:
-            _mark(db, row["source_trace_id"], row["embedding"])
+            mark_chat(db, chat, row["embedding"])
     return True
 
 
@@ -610,6 +638,7 @@ def erased_near(
                 (thread_id,),
             )
         ]
+    marks = [each for each in marks if each.any()]  # a note may have had no vector
     if not marks:
         return [False] * len(essences)
     erased = np.stack(marks)

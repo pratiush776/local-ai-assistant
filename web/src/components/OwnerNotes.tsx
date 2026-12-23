@@ -77,7 +77,6 @@ function NoteRow({ note }: { note: OwnerNote }) {
         {mode === 'view' ? <>
           <button className={action} disabled={busy} onClick={() => setMode('edit')}>Edit</button>
           {note.memory_id && <button className={action} disabled={busy} onClick={() => setMode('link')}>Link to Space</button>}
-          {note.undoable && <button className={action} disabled={busy} onClick={() => change.mutate({ action: 'undo' })}>Undo</button>}
           <button className={action} disabled={busy} onClick={() => setMode('forget')}>Forget</button>
         </> : <>
           {mode === 'forget' && <button className={DANGER} disabled={busy}

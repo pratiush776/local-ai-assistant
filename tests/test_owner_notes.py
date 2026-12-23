@@ -44,7 +44,8 @@ def test_correction_link_and_forget(path):
     choose(path, note, "edit", text="I am restoring a dinghy")
     with daily.connect(path) as db:
         assert daily.read(db)["projects"] == "[]"
-    assert owner.context(path) == [{"kind": "mind", "text": "I am restoring a dinghy"}]
+    [known] = owner.context(path)
+    assert (known["kind"], known["text"]) == ("mind", "I am restoring a dinghy")
     with pytest.raises(LookupError):
         choose(path, note, "forget")
     (edited,) = owner.saved(path)
@@ -74,29 +75,6 @@ def test_knowledge_changes_propagate(path):
     assert not changed["source"] and not changed["turn_id"]
     assert memory.erase_memory(mid, path=path)
     assert not owner.saved(path)
-
-
-def test_a_change_is_taken_back_only_while_it_is_the_latest(path):
-    note = keep(path, "Jo", "name")
-    assert not note["undoable"]
-    with pytest.raises(LookupError):
-        choose(path, note, "undo")
-    owner._undo[path] = {note["id"]: (note["revision"], "Alex")}
-    (note,) = owner.saved(path)
-    assert note["undoable"]
-    choose(path, note, "undo")
-    assert owner.context(path) == [{"kind": "name", "text": "Alex"}]
-    with pytest.raises(LookupError):
-        choose(path, owner.saved(path)[0], "undo")
-
-    owner._undo[path] = {note["id"]: (owner.saved(path)[0]["revision"], "Jo")}
-    with daily.connect(path, write=True) as db:
-        db.execute("UPDATE desktop_profile SET name='Robin'")
-    (renamed,) = owner.saved(path)
-    assert not renamed["undoable"]
-    with pytest.raises(LookupError):
-        choose(path, renamed, "undo")
-    assert owner.context(path) == [{"kind": "name", "text": "Robin"}]
 
 
 def test_a_deleted_chat_takes_its_passage_out_of_the_notes(path):

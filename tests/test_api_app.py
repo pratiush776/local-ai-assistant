@@ -341,6 +341,7 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
         "turns": [],
         "running": False,
         "naming": False,
+        "noting": False,
         "memory": "none",
         "deleting": False,
         "created_at": conversations.get_thread(first, db_path=db).created_at,
@@ -375,6 +376,7 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
     [only] = shown["turns"]
     assert set(only) == {
         "turn_id",
+        "noted",
         "user",
         "user_attachments",
         "parts",

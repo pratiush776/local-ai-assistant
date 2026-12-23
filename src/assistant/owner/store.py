@@ -2,18 +2,28 @@
 second profile. Metadata follows edits/deletions from either surface.
 """
 
+import logging
 import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+import sqlite_vec
+
+from assistant import volatile
+from assistant.knowledge import rag
 from assistant.memory import store as memory
+from assistant.models import gateway
 from assistant.spaces import store as spaces
 from assistant.today import daily
 from assistant.today.live import desktop_name
 
 NAME = "owner-name"
+_NO_VECTOR = bytes(3072)  # of a note that could not be given one: it is found by none
+
+log = logging.getLogger(__name__)
+log.addFilter(volatile.public_record)
 
 
 def now() -> str:
@@ -26,6 +36,44 @@ def exists(db, table):
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
         ).fetchone()
     )
+
+
+def vectors(texts: list[str], *, lane: gateway.Lane = "foreground") -> list[bytes]:
+    """The vector each note is found by, of its text as it stands. A note is written
+    also when that fails, which is logged: it gets its vector at a start then
+    (`owner.find_all`)."""
+    if not texts:
+        return []
+    try:
+        found = rag.embed(texts, "search_document", lane=lane)
+    except Exception:
+        log.exception("%d notes were given no vector", len(texts))
+        return [_NO_VECTOR] * len(texts)
+    return [sqlite_vec.serialize_float32(vector) for vector in found]
+
+
+def query(said: str) -> bytes | None:
+    """The vector the notes nearest to these words are found with; None when it could
+    not be made, which is logged."""
+    try:
+        [vector] = rag.embed([said], "search_query", lane="background")
+    except Exception:
+        log.exception("the notes nearest to a message could not be told")
+        return None
+    return sqlite_vec.serialize_float32(vector)
+
+
+def prepare(db):
+    """In the transaction that makes a personal database ready, once it has notes: the
+    trigger that keeps up with a corrected note is the one of this version. An older one
+    emptied the note's vector."""
+    db.execute("DROP TRIGGER IF EXISTS owner_correct")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS owner_corrected AFTER UPDATE OF essence ON memories
+        WHEN OLD.essence!=NEW.essence AND EXISTS(
+            SELECT 1 FROM owner_notes WHERE memory_id=OLD.id) BEGIN
+        UPDATE owner_notes SET revision=revision+1, turn_id=NULL, source='',approval='edited',
+               confidence='explicit',observed_at=NEW.updated_at WHERE memory_id=OLD.id;
+        END""")
 
 
 def _ensure(db):
@@ -45,13 +93,7 @@ def _ensure(db):
                source='',approval='edited',confidence='explicit',observed_at=CURRENT_TIMESTAMP
                WHERE id='owner-name';
         END""")
-    db.execute("""CREATE TRIGGER IF NOT EXISTS owner_correct AFTER UPDATE OF essence ON memories
-        WHEN OLD.essence!=NEW.essence AND EXISTS(
-            SELECT 1 FROM owner_notes WHERE memory_id=OLD.id) BEGIN
-        UPDATE memories SET embedding=zeroblob(length(NEW.embedding)) WHERE id=NEW.id;
-        UPDATE owner_notes SET revision=revision+1, turn_id=NULL, source='',approval='edited',
-               confidence='explicit',observed_at=NEW.updated_at WHERE memory_id=OLD.id;
-        END""")
+    prepare(db)
     db.execute("""CREATE TRIGGER IF NOT EXISTS owner_erase AFTER DELETE ON memories BEGIN
         DELETE FROM owner_notes WHERE memory_id=OLD.id;
         END""")
@@ -134,20 +176,27 @@ def approved(db, *, for_context=False):
     return notes
 
 
-def persist(db, note: dict, text: str):
-    """A clear instruction or approval authorizes exactly one passage."""
+def persist(db, note: dict, text: str, vector: bytes = _NO_VECTOR):
+    """A clear instruction or approval authorizes exactly one passage. `vector` is of
+    `text` (`vectors`); a name has none."""
     ident, stamp = note["id"], now()
     if note["kind"] == "name":
         ident = NAME
         db.execute("UPDATE desktop_profile SET name=? WHERE id=1", (text,))
     else:
-        # Dedicated owner context handles recall. Like an unindexed Space note,
-        # it must never become a nearest-neighbor consolidation target.
         mid = db.execute(
             """INSERT INTO memories
             (essence,embedding,date,created_at,updated_at,observed_at,source_trace_id)
-            VALUES(?,zeroblob(3072),?,?,?,?,?) ON CONFLICT(essence) DO NOTHING RETURNING id""",
-            (text, note["observed_at"][:10], stamp, stamp, stamp, "owner:" + ident),
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(essence) DO NOTHING RETURNING id""",
+            (
+                text,
+                vector,
+                note["observed_at"][:10],
+                stamp,
+                stamp,
+                stamp,
+                memory.OWNER + ident,
+            ),
         ).fetchone()
         if mid is None:
             raise ValueError("This note already exists in Knowledge.")
@@ -173,29 +222,110 @@ def persist(db, note: dict, text: str):
     return ident
 
 
-def change(db, note: dict, text: str, *, undo: bool):
+def change(db, note: dict, text: str, vector: bytes = _NO_VECTOR):
+    """The person corrects a note to `text`, whose vector is `vector`, or takes it out
+    (""). The chat it came from is marked, as for a memory they erase or correct
+    (`memory.mark_chat`), so its write-up does not bring the words back."""
     if note["id"] == NAME:
         db.execute("UPDATE desktop_profile SET name=? WHERE id=1", (text,))
-        if text and not undo:
+        if text:
             db.execute(
                 "UPDATE owner_notes SET thread_id=? WHERE id=?",
                 (note["thread_id"], NAME),
             )
         return
-    mid = int(note["memory_id"].split("-")[1])
+    mid = _memory_id(note)
+    if text != note["text"]:
+        [was] = db.execute("SELECT embedding FROM memories WHERE id=?", (mid,))
+        memory.mark_chat(db, note["thread_id"], was["embedding"])
     if not text:
-        db.execute("DELETE FROM memories WHERE id=?", (mid,))
-        spaces.unlink(db, "memory", [mid])
+        remove(db, note)
         return
     stamp = now()
     try:
         db.execute(
-            """UPDATE memories SET essence=?,embedding=zeroblob(3072),date=?,
+            """UPDATE memories SET essence=?,embedding=?,date=?,
             observed_at=?,updated_at=? WHERE id=?""",
-            (text, stamp[:10], stamp, stamp, mid),
+            (text, vector, stamp[:10], stamp, stamp, mid),
         )
     except sqlite3.IntegrityError as exc:
         raise ValueError("This note already exists in Knowledge.") from exc
+
+
+def name_note(db) -> dict:
+    """The note of the name, as it stands."""
+    return next(note for note in approved(db) if note["id"] == NAME)
+
+
+def change_name(db, name: str, origin: dict | None) -> None:
+    """Call the person `name`, "" for no name, told or kept as `origin` says (the
+    fields of a note; None: nothing is known of it)."""
+    db.execute("UPDATE desktop_profile SET name=? WHERE id=1", (name,))
+    if name and origin is not None:
+        fields = ("thread_id", "turn_id", "source", "approval", "confidence")
+        fields += ("observed_at",)
+        db.execute(
+            f"UPDATE owner_notes SET {','.join(f'{each}=?' for each in fields)} WHERE id=?",
+            (*(origin[each] for each in fields), NAME),
+        )
+
+
+def _memory_id(note: dict) -> int:
+    return int(note["memory_id"].split("-")[1])
+
+
+# Where a note stands: the tables, and what finds its rows by the memory's id.
+_ROWS = (
+    ("memories", "id=?"),
+    ("owner_notes", "memory_id=?"),
+    (spaces.LINKS, "kind='memory' AND thing=CAST(? AS TEXT)"),
+)
+
+
+def remove(db, note: dict) -> dict[str, list[dict]]:
+    """Take out a note other than the name. Its rows, by their table, as `put_back`
+    takes them."""
+    mid = _memory_id(note)
+    rows = {
+        table: [
+            dict(row)
+            for row in db.execute(f"SELECT * FROM {table} WHERE {which}", (mid,))
+        ]
+        for table, which in _ROWS
+    }
+    db.execute("DELETE FROM memories WHERE id=?", (mid,))
+    spaces.unlink(db, "memory", [mid])
+    return rows
+
+
+def put_back(db, rows: dict[str, list[dict]]) -> None:
+    """The rows of a note taken out (`remove`), written as they were. Not when Knowledge
+    holds its words again, and not into a space that is gone."""
+    [stood] = rows["memories"]
+    if holds(db, stood["essence"]):
+        return
+    for table, _ in _ROWS:
+        for row in rows[table]:
+            if (
+                table == spaces.LINKS
+                and not db.execute(
+                    "SELECT 1 FROM spaces WHERE id=?", (row["space_id"],)
+                ).fetchone()
+            ):
+                continue
+            db.execute(
+                f"INSERT INTO {table} ({','.join(row)}) "
+                f"VALUES ({','.join('?' * len(row))})",
+                tuple(row.values()),
+            )
+
+
+def holds(db, text: str) -> bool:
+    """Whether Knowledge holds these words."""
+    return (
+        db.execute("SELECT 1 FROM memories WHERE essence=?", (text,)).fetchone()
+        is not None
+    )
 
 
 def link(db, note: dict, space_id: str):
