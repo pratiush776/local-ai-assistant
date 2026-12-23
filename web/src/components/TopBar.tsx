@@ -13,6 +13,8 @@ import {
   subscribeWide,
 } from '../theme/panel'
 import { APPS_MENU } from './islandDismiss'
+import type { Paper } from '../services'
+import { PaperChip } from './AboutYou'
 import { ChatDetails, type Details } from './ChatDetails'
 import { ChatsPanel } from './ChatsPanel'
 import { CloseIcon, PanelIcon, TodayIcon } from './Icons'
@@ -29,10 +31,14 @@ interface Props {
   title: string | null
   /** The open chat's details; `null` outside a conversation. */
   details: Details | null
+  /** The first meeting's chat is open: no chats panel is docked beside it. */
+  meeting?: boolean
+  /** Its paper, once it has a line. */
+  paper?: Paper | null
 }
 
 /** Leave the centre of the bar free for Splash, including while a title changes. */
-export function TopBar({ title, details }: Props) {
+export function TopBar({ title, details, meeting = false, paper = null }: Props) {
   const [sheet, setSheet] = useState(false)
   const today = useMatch('/today')
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
@@ -52,7 +58,7 @@ export function TopBar({ title, details }: Props) {
     <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_3.5rem_minmax(0,1fr)] items-center gap-y-2 bg-bone px-side pt-4 pb-2 wide:pt-0">
       <div className="flex min-h-11 min-w-0 items-center gap-2">
         {wide ? (
-          !docked && (
+          !docked && !meeting && (
             <button
               {...opensApps}
               type="button"
@@ -95,8 +101,12 @@ export function TopBar({ title, details }: Props) {
         {wide && title !== null && <ChatTitle key={chatId} title={title} />}
       </div>
       <div className="col-start-3 flex justify-end gap-1">
-        {details && <ChatDetails details={details} wide={wide} />}
-        {!today && (!wide || !docked) && (
+        {!wide && paper ? (
+          <PaperChip paper={paper} />
+        ) : (
+          details && <ChatDetails details={details} wide={wide} />
+        )}
+        {!today && (wide ? !docked || meeting : !paper) && (
           <Link to="/today" aria-label="Today" title="Today" className={`${roundButton} bg-paper`}>
             <TodayIcon />
           </Link>

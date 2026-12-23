@@ -356,6 +356,10 @@ and `opacity` move, and colours on hover.
 | A chat's written name arriving | The old title fades out and the new one in, `base`. |
 | A question card, when asked | Appears as your message does: opacity 0 to 1 and a rise of 0.5rem, `base`. A card read back with the chat does not animate. |
 | A receipt taking a card's place | The card fades out and the receipt in, `fast`. |
+| The first meeting's hello, leaving | Fades out and draws in to `scale(0.96)`, over the page already under it. |
+| Its paper, docked | Slides in as the chats panel does, over `base`; the panel that takes its place fades in, `base`. |
+| A line of the paper | Written in: a clip opens from left to right (680ms). Gone: it fades and moves 1rem to the left (400ms). |
+| The paper with its question, in a narrow window | Rises 2rem and fades in (400ms). |
 | The working dot | Breathes (scale 1 to 1.5, 1.6s, ease-in-out, endless). |
 | A chat being saved or deleted | Its row pulses (opacity 1 to 0.45, 1.8s, ease-in-out). |
 | The caret after the words being written | Blinks (1.1s). |
@@ -537,6 +541,46 @@ has no Open. A turn recorded without its passages shows the name, the detail and
 no "What Splash read". Opening the panel, or another source in it, puts the focus on its
 Close; Close, Escape and (the sheet) a press on the veil close it and give the focus back
 to the tag or marker that opened it. A press in the panel keeps the chat's island open.
+
+### The first meeting
+
+A chat Splash leads, once, on a personal Mac: a hello, a talk, a paper that fills, and the
+person's own choice. Nothing is locked while it is open: every address opens as always. Its
+words are labels only: no sentence explains it.
+
+- **The hello** (`Hello`) stands in place of Today while the meeting is `new`, over the whole
+  window: no chats panel, no top bar, no island. Splash's face (7rem), "Hi, I'm Splash." in
+  `display`, "What should I call you?", **Talk** (ink, with the microphone) and **Type** (tint),
+  and "Look around on my own" at the foot of the window. Where Splash can not listen there is
+  only Type, and it is ink. Decided, it fades out and draws in a little over the page under it.
+- **Talk** asks for the microphone first; then the chat begins, hands-free. Its first line is
+  drawn at once and read aloud. While voice still loads the face hops and says "Loading…".
+  Refused, the chat goes on by typing. **Type** puts the cursor in the field.
+- **The talk** is the ordinary chat screen. Splash's first line stands above the first message.
+  No chats panel is docked beside it, so its way out is the round Today button, or the
+  Chats sheet in a narrow window.
+- **The paper, "About you"** (`AboutYou`) takes the chats panel's place once it has a line, and
+  slides in as that panel docks. The name leads, in `title`, without a heading; then "On your
+  mind", "Your days", "How to talk to you", "Also" (`label`, muted), each only once it has a
+  line (`row`). A new or reworded line writes itself in from left to right; one no longer true
+  fades out to the left. A screen reader is told a new line once, and the focus stays where it
+  is. Its foot says "Nothing is kept yet", with **Finish**.
+- **In a narrow window** the paper is a chip at the top right, "About you · 4", in place of
+  Chat details and Today; it ticks as its number changes. Pressed, it opens the paper as the
+  sheet a source has.
+- **The choice** opens when Splash has brought the talk to its end, or on Finish, and then stays
+  open: each line has a ×, and the foot holds **Keep these** (ink) and **Keep nothing**. A line
+  taken off goes at once.
+- **"Should I keep these?"** waits as a question card does and is answered in words by the same
+  rules (Composer), a plain yes for the lines that stand there, a plain no for none. In a
+  hands-free talk it is asked aloud: after the answer has been spoken to its end and its notes
+  are through (8 seconds at most), not over the person, once, and again only when the lines
+  are others. In a narrow window the paper then comes up over the message box by itself,
+  without a veil and without taking the focus; closed, it is the chip again.
+- **After either** the microphone is off, the chats panel is back in the paper's place, and
+  Today is there. No receipt.
+- **Come back to**, the app opens on the open meeting's chat with its paper as it was. Knowledge
+  → About me has "Get to know me" for somebody who skipped it.
 
 ### The working line
 The amber dot and one plain sentence in `status`, muted ink, where the answer will appear.

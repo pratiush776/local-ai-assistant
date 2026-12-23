@@ -215,6 +215,7 @@ const SLOW_ANSWER = Array.from(
 const CUT_ANSWER =
   'The last change on the list is about how receipts are handled once a trip is over, and it starts with the'
 
+const OFFER_ANSWER = 'Good idea. Want me to put one short run in your calendar for Friday?'
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 const TIDES_ANSWER = 'High tide is at 4:12 PM. The tide table page could not be read, so that time is from the search.'
 /** The answer that marks its sources by their tags, the model's numbers 7 and 12, which the page shows as 1 and 2. */
@@ -2551,6 +2552,10 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     show('mail', whatOf('mail', 'all', null), () => rowsOf('mail', APPS.mail.list('all', null), 'all'))
     ends('Here are your 5 latest emails.')
     done(null)
+  } else if (text.includes('offer me')) {
+    // An answer that ends on a question of its own, which the first meeting's waits for.
+    say(OFFER_ANSWER)
+    done(null)
   } else {
     say(SHORT_ANSWER)
     done(null)
@@ -2814,7 +2819,10 @@ function setMeeting(state) {
   meeting = { ...structuredClone(MEETING_AT_START), state }
 }
 
-/** After an answer in the open meeting: a line of what the person said, a little later. */
+/**
+ * After an answer in the open meeting: a line of what the person said, a little later.
+ * "Not true any more" takes the last one off, and "nothing" is no line.
+ */
 function takeNotes({ turn }) {
   const open = meeting
   if (turn.stopped === 'taken_back') return
@@ -2822,8 +2830,9 @@ function takeNotes({ turn }) {
   open.writing = true
   setTimeout(() => {
     open.writing = false
+    if (meeting === open && /not true any more/i.test(turn.user)) open.lines.pop()
     const [heading] = missingHeadings()
-    if (meeting !== open || open.noted.includes(turn.turn_id) || !heading || /\bnothing\b/i.test(turn.user)) return
+    if (meeting !== open || open.noted.includes(turn.turn_id) || !heading || /\bnothing\b|not true any more/i.test(turn.user)) return
     if (!threads.get(open.thread_id)?.turns.includes(turn)) return
     open.noted.push(turn.turn_id)
     open.lines.push({ id: ++lastLine, heading, text: turn.user.slice(0, 140), turnId: turn.turn_id })

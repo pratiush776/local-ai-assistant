@@ -1,18 +1,20 @@
 import { useState } from 'react'
+import { useMatch } from 'react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { DANGER, FILLED, QUIET } from '../core/hand'
-import { OWNER, type OwnerNote } from '../core/meeting'
+import { HEADINGS, OWNER, type OwnerNote } from '../core/meeting'
 import { SPACES_TAB } from '../core/spaces'
 import type { KnowledgeRow } from '../core/types'
-import { itemsQuery, rowsOf, useServices } from '../services'
+import { NEW_CHAT } from '../core/looks'
+import { itemsQuery, rowsOf, useServices, useShell } from '../services'
 import { GreetingName } from './DesktopWelcome'
 import { FIELD } from './RowEdit'
+import { useDesktopProfile } from './useDesktopProfile'
+import { useBeginMeeting } from './useMeeting'
 import { useNoteChange } from './useNotes'
 
 const action = 'min-h-10 cursor-pointer rounded-full px-3 text-row font-semibold text-ink-muted hover:bg-tint hover:text-ink disabled:opacity-50'
-const labels = {
-  name: 'Preferred name', mind: 'On your mind', day: 'Your days', way: 'How to talk to you', also: 'Also',
-}
+const labels = { ...HEADINGS, name: 'Preferred name' }
 
 function SpacePicker({ note, onLink, busy }: { note: OwnerNote; onLink: (id: string) => void; busy: boolean }) {
   const { api } = useServices()
@@ -86,7 +88,15 @@ function NoteRow({ note }: { note: OwnerNote }) {
 }
 
 export function AboutMe() {
-  const { api } = useServices()
+  const { api, looks } = useServices()
+  const profile = useDesktopProfile()
+  const begin = useBeginMeeting()
+  const shell = useShell()
+  const here = useMatch('/c/:threadId')?.params.threadId ?? NEW_CHAT
+  /** The first meeting for somebody who has not had it: its chat takes the place of this one. */
+  async function getToKnow() {
+    if (await begin(shell.setOpening, 'type')) looks.set(here, null)
+  }
   const owner = useQuery({ queryKey: OWNER, queryFn: api.owner, gcTime: 0, retry: 1 })
   const notes = (owner.data?.notes ?? []).filter(note => note.kind !== 'name')
   return (
@@ -95,6 +105,9 @@ export function AboutMe() {
         <button className={action} onClick={() => void owner.refetch()}>Try again</button>
       </div>}
       <GreetingName />
+      {profile?.meeting.state === 'skipped' && (
+        <button type="button" className={QUIET + ' self-start'} onClick={() => void getToKnow()}>Get to know me</button>
+      )}
       <h3 className="font-display text-panel-title">Saved notes</h3>
       {!owner.isError && !notes.length && <p className="text-row text-ink-muted">
         {owner.isPending ? 'Loading notes…' : 'What you tell Splash and choose to keep will appear here.'}

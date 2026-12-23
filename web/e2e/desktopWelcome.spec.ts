@@ -93,7 +93,7 @@ test('About me shows the saved notes, with corrections, undo, linking and forget
   await about(page)
   await expect(page.getByLabel('Preferred name')).toHaveValue('Jo')
   await expect(page.getByRole('article')).toHaveCount(2)
-  await expect(button(page, 'Get to know me')).toHaveCount(0)
+  await expect(button(page, 'Get to know me')).toBeVisible()
   const films = page.getByRole('article', { name: 'Also' })
   await films.getByRole('button', { name: 'Edit' }).click()
   await films.getByLabel('Edit also').fill('I make documentary shorts')

@@ -7,6 +7,7 @@ import '@fontsource-variable/bricolage-grotesque/opsz.css'
 import './index.css'
 import { router } from './router'
 import { DesktopWelcome } from './components/DesktopWelcome'
+import { answerBegun, answerOver } from './components/useMeeting'
 import { createApi } from './core/api'
 import { SaveWatch } from './core/chats'
 import { LiveTurns } from './core/live'
@@ -51,10 +52,14 @@ const queryClient: QueryClient = new QueryClient({
 const live = new LiveTurns(api, {
   // The chats list refreshes when a turn starts and when it ends; so do the questions
   // that wait, which lock the rows they are about.
-  turnStarted: () => void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey }),
+  turnStarted: (threadId) => {
+    void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
+    answerBegun(queryClient, threadId)
+  },
   turnEnded: async (threadId) => {
     void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
     void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
+    answerOver(queryClient, threadId)
     await queryClient.fetchQuery({ ...threadQuery(api, threadId), staleTime: 0 })
   },
   // Asking for the chats again is how the page finds out, and says, that the backend is

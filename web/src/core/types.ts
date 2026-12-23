@@ -773,6 +773,8 @@ export type MessageScreen = Screen | TodayScreen
 
 export interface Thread {
   meeting?: true
+  /** The line Splash opened the first meeting with: this chat's first words, in no turn. */
+  hello?: string
   thread_id: string
   pinned?: true
   title: string

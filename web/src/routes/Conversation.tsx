@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
+import { AboutYou } from '../components/AboutYou'
 import { Answer } from '../components/Answer'
 import { PictureActions } from '../components/pictureActions'
 import { PrivateTools } from '../components/PrivateChat'
@@ -14,6 +15,8 @@ import {
   type MessageOptions,
   type WaitingCard,
 } from '../components/Composer'
+import { Markdown } from '../components/Markdown'
+import { useKeepQuestion } from '../components/useKeepQuestion'
 import { Island } from '../components/Island'
 import { TRANSCRIPT } from '../components/islandDismiss'
 import { type OpenedSource, SourcePanel } from '../components/SourcePanel'
@@ -25,6 +28,7 @@ import { ApiError } from '../core/api'
 import { APP_SWITCHER_ID, appName, fitsContent } from '../core/apps'
 import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
+import { handsFree } from '../core/handsfree'
 import type { LiveEntry, Recorded } from '../core/live'
 import { type Look, lookOfShow } from '../core/looks'
 import { displayNumbers, sourceLabel } from '../core/sources'
@@ -34,6 +38,7 @@ import type { Part, Screen, ShownList, Source } from '../core/types'
 import {
   featuresQuery,
   refusedAsAway,
+  settingsQuery,
   statusQuery,
   threadQuery,
   useLatestThread,
@@ -43,6 +48,7 @@ import {
   useReplyVoice,
   useServices,
   useShell,
+  voiceQuery,
 } from '../services'
 import { useIsland } from '../theme/island'
 import { handFocusTo, isWide, subscribeWide } from '../theme/panel'
@@ -91,7 +97,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
   // The source whose panel is open, with the turn whose answer it is a source of (its index).
   const [opened, setOpened] = useState<(OpenedSource & { turn: number }) | null>(null)
   const wide = useSyncExternalStore(subscribeWide, isWide)
-  const { sourceSlot } = useShell()
+  const { sourceSlot, paper, opening, setOpening } = useShell()
 
   // The chat's island, as this page keeps it: open exactly while an app is open in it, so
   // another app takes the place of one open in it, through the pill. Coming back to the
@@ -134,6 +140,41 @@ export function ConversationView({ threadId }: { threadId: string }) {
     return () => voice.leave(threadId, true)
   }, [voice, threadId])
 
+  // The first meeting, just begun: by typing the field takes the focus; by voice the first
+  // line is spoken and the microphone listens, once voice has loaded.
+  const loaded = thread !== undefined
+  const begun = opening?.threadId === threadId && loaded ? opening.by : null
+  const { data: ability } = useQuery({ ...voiceQuery(api), enabled: !privateSession })
+  const { data: settings } = useQuery({ ...settingsQuery(api), enabled: !privateSession })
+  const listens = ability?.listen === true
+  const voiceLoads = begun === 'talk' && ability?.state === 'loading'
+  const says = ability?.speak === true && settings !== undefined && settings.spoken_replies !== 'never'
+  const settled = ability !== undefined && settings !== undefined
+  const started = useRef<typeof opening>(null)
+  useEffect(() => {
+    if (begun === null || started.current === opening || (begun === 'talk' && (voiceLoads || !settled))) return
+    started.current = opening
+    setOpening(null)
+    if (begun === 'type') document.getElementById(MESSAGE_FIELD_ID)?.focus()
+    else if (listens) {
+      const talk = handsFree.current() === 'off' ? composer.current?.talk() : undefined
+      void Promise.resolve(talk).then(() => {
+        if (says) voice.speakMeeting(threadId, 'hello')
+      })
+    }
+  }, [begun, opening, voiceLoads, settled, listens, says, setOpening, voice, threadId])
+
+  const answering = entry ? !entry.turn.ended || entry.goesOn !== null : thread?.running === true
+  const keepsAsked = useKeepQuestion(paper, answering)
+  // In a narrow window the paper comes up over the message box with its question; closed, it
+  // stays closed until the question is about other lines.
+  const [putAway, setPutAway] = useState<string | null>(null)
+  const paperUp = !wide && keepsAsked !== null && putAway !== keepsAsked && paper !== null && !paper.sheet
+  useLayoutEffect(() => {
+    const box = scroller.current
+    if (paperUp && box && following.current) box.scrollTop = box.scrollHeight
+  }, [paperUp])
+
   // A turn already running when the chat opens (a reload, another tab) is joined: from
   // its recorded parts up to its last answered question, then its events from the first.
   useEffect(() => {
@@ -147,7 +188,6 @@ export function ConversationView({ threadId }: { threadId: string }) {
   }, [thread, threadId, live])
 
   // New text scrolls into view unless the reader has scrolled up.
-  const loaded = thread !== undefined
   useEffect(() => {
     const box = scroller.current
     const content = column.current
@@ -293,13 +333,21 @@ export function ConversationView({ threadId }: { threadId: string }) {
     })
   }
 
+  // What the first meeting asks at its end waits as a card does, while no other card waits.
+  const keeps = asking || running || goesOn ? null : keepsAsked
   const askedIn = entry ? entry.turn : recorded.at(-1)
-  const card: WaitingCard | undefined = asked && askedIn && {
+  const askToKeep = () => voice.speakMeeting(threadId, 'question')
+  const card: WaitingCard | undefined = asked && askedIn ? {
     decision: asked,
     answer: (choice, spoken) =>
       answer(askedIn, entry ? entry.base : recorded.length - 1, asked.request_id, choice, spoken),
     again: () => voice.askAgain(threadId, asked.request_id),
-  }
+  } : keeps !== null && paper?.question ? {
+    decision: { request_id: keeps, action: 'Keep these', no: 'Keep nothing', title: paper.question, needs_press: false },
+    answer: (choice) => paper.keep(choice === 'yes' ? paper.lines : []),
+    again: askToKeep,
+    ask: askToKeep,
+  } : undefined
 
   return (
     <>
@@ -337,6 +385,11 @@ export function ConversationView({ threadId }: { threadId: string }) {
               ? attachment => composer.current?.choosePicture(attachment, 'animate')
               : undefined,
           }}>
+          {thread.hello && (
+            <div className="reply flex max-w-measure flex-col gap-beat">
+              <Markdown text={thread.hello} />
+            </div>
+          )}
           {recorded.map((turn, index) => {
             const last = !entry && index === recorded.length - 1
             return (
@@ -383,6 +436,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
 
       <div className="composer-dock">
         <div className="mx-auto w-full max-w-column">
+          {paperUp && keeps !== null && <AboutYou paper={paper} as="card" onClose={() => setPutAway(keeps)} />}
           <WaitingStack threadId={threadId} kind={messagesWait.kind} />
           {privateSession && <PrivateTools session={privateSession} running={running} />}
           <Composer
@@ -395,6 +449,8 @@ export function ConversationView({ threadId }: { threadId: string }) {
             chat={() => Promise.resolve(threadId)}
             onSend={send}
             onStop={() => void live.stop(threadId)}
+            loading={voiceLoads}
+            onTyping={begun === null ? undefined : () => setOpening(null)}
             onSaying={privateSession ? undefined
               : words => api.ahead(threadId, words, onScreenNow())}
           />

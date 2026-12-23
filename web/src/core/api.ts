@@ -40,11 +40,11 @@ import { PrivateSession } from './private'
 import type { Preparation, PreparationChoices } from './preparation'
 import { storageApi } from './storage'
 
-import type { NoteChange, OwnerNote } from './meeting'
+import type { Meeting, NoteChange, OwnerNote } from './meeting'
 
 export interface DesktopProfile {
   name: string
-  meeting: { state: 'new' | 'talking' | 'done' | 'skipped'; thread_id: string | null }
+  meeting: Pick<Meeting, 'state' | 'thread_id'>
 }
 
 export interface FindingReply {
@@ -420,6 +420,34 @@ export function createApi(base: string, session?: PrivateSession) {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(change),
+      }),
+
+    /** The first meeting and its paper, as they are now. */
+    meeting: () => json<Meeting>('/v0/meeting', { cache: 'no-store' }),
+    /** Begins the first meeting, or gives the open one. */
+    beginMeeting: () => json<Meeting>('/v0/meeting', { method: 'POST' }),
+    /** Ends a meeting not begun, or an open one, without its paper. */
+    skipMeeting: () => json<Meeting>('/v0/meeting/skip', { method: 'POST' }),
+    /** Takes a line off the paper; one no longer there is off it already. */
+    takeOffLine: async (id: number): Promise<void> => {
+      const path = `/v0/meeting/lines/${id}`
+      const res = await fetch(url(path), { method: 'DELETE' })
+      if (!res.ok && res.status !== 404) throw new ApiError(res.status, `DELETE ${path} answered ${res.status}`)
+    },
+    /** Keeps these lines as notes and ends the meeting; 409 when one is no longer there. */
+    keepLines: (lines: number[]) =>
+      json<Meeting>('/v0/meeting/keep', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ lines }),
+      }),
+    /** A line of the meeting's own, read aloud: an event stream as a spoken answer's. */
+    meetingSpeech: (line: 'hello' | 'question', signal: AbortSignal) =>
+      fetch(url('/v0/meeting/speech'), {
+        method: 'POST',
+        headers: { accept: 'text/event-stream', 'content-type': 'application/json' },
+        body: JSON.stringify({ line }),
+        signal,
       }),
 
     /** What Settings keeps that the page applies itself. */

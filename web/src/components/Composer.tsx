@@ -60,6 +60,8 @@ export interface ComposerHandle {
   choosePicture(attachment: Attachment, action: 'edit' | 'animate'): void
   /** Says, under the field, that a turn still runs here (an answer to a card was refused). */
   showBusy(): void
+  /** Opens the microphone, hands-free, where it is not open yet. */
+  talk(): Promise<void>
 }
 
 /** Input origin belongs to the message. Settings control playback separately. */
@@ -72,11 +74,13 @@ export interface MessageOptions extends PictureIntent {
 
 /** The question card that waits in the chat, for an answer in words. */
 export interface WaitingCard {
-  decision: Decision
+  decision: Pick<Decision, 'request_id' | 'action' | 'title' | 'needs_press'> & { no?: string }
   /** Does what its buttons do. `spoken`: it was said, so what follows is spoken too. */
   answer: (choice: 'yes' | 'no', spoken: boolean) => void
   /** Says aloud that an answer did not count. */
   again: () => void
+  /** Asks it aloud: once, as soon as nobody speaks. A card without it was asked by the answer it stands in. */
+  ask?: () => void
 }
 
 interface Props {
@@ -98,6 +102,10 @@ interface Props {
   /** Resolves false when the message was not taken; it then returns to the field, its pictures to the tray. */
   onSend: (text: string, options?: MessageOptions) => Promise<boolean>
   onStop?: () => void
+  /** Voice still loads for a talk that was begun: the face says so in the field's place. */
+  loading?: boolean
+  /** That talk goes on by typing instead. */
+  onTyping?: () => void
   /** Said hands-free, and not sent yet: the words that are certain, "" as speech begins. */
   onSaying?: (words: string) => void
   ref?: Ref<ComposerHandle>
@@ -129,6 +137,8 @@ export function Composer({
   onSend,
   onStop,
   onSaying,
+  loading = false,
+  onTyping,
   beforePrivate,
   privateShortcuts,
   ref,
@@ -198,6 +208,7 @@ export function Composer({
 
   useImperativeHandle(ref, () => ({
     showBusy: () => setNotice(BUSY),
+    talk: () => startNow.current(),
     choosePicture(attachment, action) {
       if (saving) return
       handsFree.stop()
@@ -367,6 +378,18 @@ export function Composer({
     if (ability?.speak && settings?.spoken_replies !== 'never') card.again()
   }
 
+  // A question no answer asked is asked aloud in a talk, once: not over the person, nor over
+  // what Splash still says. Asked once more when it is about other things.
+  const asked = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!card?.ask || asked.current === cardId) return
+    if (!ability?.speak || !settings || settings.spoken_replies === 'never') return
+    if (speaking || session.pending || queued || sending || sendingVoice.current || review || running) return
+    if (free !== 'listening') return
+    asked.current = cardId
+    card.ask()
+  })
+
   useLayoutEffect(() => {
     if (!queued) return
     if (free === 'off') { setQueued(null); return }
@@ -427,6 +450,9 @@ export function Composer({
     if (started === 'denied') setNotice(MIC_REFUSED)
     if (started === 'failed') setNotice(MIC_FAILED)
   }
+
+  const startNow = useRef(startHandsFree)
+  useLayoutEffect(() => { startNow.current = startHandsFree })
 
   /** Restore a refused message to the field with its original input mode. */
   async function submit(message: string, options: MessageOptions, putBack?: () => void) {
@@ -567,12 +593,13 @@ export function Composer({
     }
   }
 
-  const inHandsFree = free !== 'off' && !review
+  const inHandsFree = (free !== 'off' || loading) && !review
   const recording = hold === 'listening'
   const active = free !== 'off' || hold !== 'idle' || !!queued
   const status = hold === 'opening' ? 'Starting microphone…' : recording ? 'Listening' : 'Finishing…'
   // Playback can resume after a cough while the detector still reports sound.
-  const voiceState = audible ? 'speaking'
+  const voiceState = loading && free === 'off' ? 'loading'
+    : audible ? 'speaking'
     : free === 'hearing' ? 'hearing'
     : session.pending ? 'finishing'
     : queued ? 'queued'
@@ -580,6 +607,7 @@ export function Composer({
     : 'listening'
 
   function returnToTyping() {
+    onTyping?.()
     setQueued(null)
     handsFree.stop()
     requestAnimationFrame(() => field.current?.focus())

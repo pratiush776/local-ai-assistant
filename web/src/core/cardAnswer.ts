@@ -8,7 +8,8 @@ import type { Decision } from './types'
  */
 export type CardAnswer = 'yes' | 'no' | 'wait' | 'unsure' | 'message'
 
-type Question = Pick<Decision, 'action' | 'title'>
+/** `no`: what its button for a no says, where that is more than "No". */
+type Question = Pick<Decision, 'action' | 'title'> & { no?: string }
 
 // The phrases of each kind, as `normalized` writes them ("don't" is "don t").
 const HESITATION = ['u+m+', 'u+h+', 'h+m+', 'm+', 'e+r+m*', 'a+h+', 'o+h+', 'huh', 'well', 'so', 'hey', 'splash']
@@ -39,6 +40,7 @@ const MOST_WORDS = 12
 /** A message this short that was not clearly heard is more likely a noise. */
 const FEW_WORDS = 3
 
+const THEM = '(?:it|that|this|them|these|those)'
 const SMALL = '(?:the|this|that|these|a|an|my)'
 
 /** The card's own words for its yes: its button's, its question's, and its verb with "it". */
@@ -46,7 +48,12 @@ function own({ action, title }: Question): string[] {
   const phrase = (words: string) =>
     normalized(words).split(' ').filter((word) => !new RegExp(`^${SMALL}$`).test(word)).join(` (?:${SMALL} )?`)
   const verb = normalized(action).split(' ')[0]
-  return [phrase(action), phrase(title), verb && `${verb} (?:it|that|this|them)`].filter(Boolean)
+  return [phrase(action), phrase(title), verb && `${verb} ${THEM}`].filter(Boolean)
+}
+
+/** The card's own words for its no, where it has some: its button's, and its verb not done. */
+function ownNo({ action, no }: Question): string[] {
+  return no === undefined ? [] : [normalized(no), `(?:don ?t|do not) ${normalized(action).split(' ')[0]} ${THEM}`]
 }
 
 /** Whether `said` is made of phrases of these kinds alone. */
@@ -64,11 +71,12 @@ export function cardAnswer(card: Question, words: string, clear: boolean): CardA
   const count = said.split(' ').length
   if (count > MOST_WORDS) return 'message'
   const yes = [...YES, ...own(card)]
+  const no = [...NO, ...ownNo(card)]
   if (only(said, HUM)) return 'unsure'
   if (only(said, HESITATION, WAIT)) return 'wait'
   if (only(said, HESITATION, AROUND)) return 'unsure'
   if (only(said, HESITATION, yes, AROUND)) return !clear && only(said, HESITATION, SOFT_YES) ? 'unsure' : 'yes'
-  if (only(said, HESITATION, NO, AROUND)) return 'no'
-  if (only(said, HESITATION, HUM, WAIT, yes, NO, AROUND)) return 'unsure'
+  if (only(said, HESITATION, no, AROUND)) return 'no'
+  if (only(said, HESITATION, HUM, WAIT, yes, no, AROUND)) return 'unsure'
   return !clear && count <= FEW_WORDS ? 'unsure' : 'message'
 }

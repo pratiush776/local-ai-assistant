@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Outlet, useMatch } from 'react-router'
+import { Navigate, Outlet, useLocation, useMatch } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
 import { handsFree } from '../core/handsfree'
 import { NEW_CHAT, openLook } from '../core/looks'
@@ -16,17 +16,24 @@ import {
   usePendingMessage,
   useServices,
   useVoiceFollowsFeatures,
+  type Opening,
   type ShellContext,
 } from '../services'
-import { afterTransitions, slideFrom } from '../theme/motion'
 import { currentPanel, subscribePanel } from '../theme/panel'
 import { DrawerContext, useAppDrawer, useDrawer } from './useDrawer'
+import { AboutYou, PaperSaid } from './AboutYou'
 import { ChatsPanel } from './ChatsPanel'
+import { Hello } from './Hello'
 import { SettingsDoor } from './Settings'
 import { TopBar } from './TopBar'
 import { PrivateGate } from './PrivateChat'
+import { useDesktopProfile } from './useDesktopProfile'
+import { useDock } from './useDock'
+import { useMeetingPaper } from './useMeeting'
 
 const SAVE_FAILED_MS = 6000
+/** The key of the place the page was opened on, before anything was followed from it. */
+const FIRST_PLACE = 'default'
 
 /**
  * The page: in a wide window the chats panel docked at the left (unless it is closed), the
@@ -34,7 +41,8 @@ const SAVE_FAILED_MS = 6000
  * the screen alone. The top bar sits above the screen in both. Closing and docking the
  * chats panel slide it and the screen together (the `chats-dock` rules of index.css). The
  * island of the chat on the screen, where its apps open, is placed against the screen,
- * over the top bar too.
+ * over the top bar too. In the first meeting's chat the paper stands where the chats panel
+ * does, once it has a line, and until then nothing does.
  */
 export function Shell() {
   return <PrivateGate><RegularShell /></PrivateGate>
@@ -72,55 +80,31 @@ function ShellLayout() {
     looks.set(place, openLook(app, apps?.find((info) => info.app === app)))
   }
 
+  // The first meeting: a profile that has not decided sees its hello in place of Today, and
+  // the app, opened with a meeting open, opens on its chat.
+  const profile = useDesktopProfile()
+  const today = useMatch('/today') !== null
+  const { key } = useLocation()
+  const [resumed] = useState(() =>
+    key === FIRST_PLACE && threadId === undefined && profile?.meeting.state === 'talking' ? profile.meeting.thread_id : null)
+  const [arrived, setArrived] = useState(resumed === null)
+  if (!arrived && threadId !== undefined) setArrived(true)
+  const [opening, setOpening] = useState<Opening | null>(null)
+  if (opening && opening.threadId === threadId && !opening.reached) setOpening({ ...opening, reached: true })
+  if (opening?.reached && opening.threadId !== threadId) setOpening(null)
+  // Begun from the hello, Today is never drawn on the way to the chat: its message box would
+  // take the microphone with it as it goes.
+  const hello = today && (profile?.meeting.state === 'new' || (opening?.hello === true && !opening.reached))
+  const inMeeting = threadId !== undefined && profile?.meeting.state === 'talking' && profile.meeting.thread_id === threadId
+  const paper = useMeetingPaper(threadId)
+  const onPaper = paper !== null && (paper.lines.length > 0 || paper.choosing)
+
   // Where a source's panel stands beside the screen.
   const [sourceSlot, setSourceSlot] = useState<HTMLDivElement | null>(null)
 
-  // A closed panel stays in the page, out of the flow, while it slides out.
-  const [leaving, setLeaving] = useState(false)
-  const dock = useRef<HTMLDivElement>(null)
-  const side = useRef<HTMLDivElement>(null)
-  // Where the screen beside the panel was, and whether the panel was in the page, at the
-  // moment the panel was closed or docked: read before the page changes.
-  const before = useRef<{ left: number; dock: boolean } | null>(null)
-
-  useEffect(
-    () =>
-      subscribePanel(() => {
-        if (side.current) {
-          before.current = {
-            left: side.current.getBoundingClientRect().left,
-            dock: dock.current !== null,
-          }
-        }
-        setLeaving(currentPanel() === 'closed')
-      }),
-    [],
+  const { drawn: standing, leaving, dock, side } = useDock(
+    hello ? null : !inMeeting ? (docked ? 'chats' : 'none') : paper === null ? null : onPaper ? 'paper' : 'none',
   )
-
-  // The screen is drawn in its new place; it slides there from where it was, and a panel
-  // that docks comes in with it.
-  useLayoutEffect(() => {
-    const from = before.current
-    before.current = null
-    if (!from || !side.current) return
-    const shift = from.left - side.current.getBoundingClientRect().left
-    if (shift === 0) return // a narrow window: there is no docked panel to make room for
-    slideFrom(side.current, shift)
-    // A panel still sliding out turns back from where it is by its own transition.
-    if (docked && !from.dock && dock.current) slideFrom(dock.current, shift, true)
-  }, [docked])
-
-  // The panel goes once it has slid out (at once where motion is reduced).
-  useLayoutEffect(() => {
-    if (!leaving || !dock.current) return
-    let current = true
-    void afterTransitions(dock.current).then(() => {
-      if (current) setLeaving(false)
-    })
-    return () => {
-      current = false
-    }
-  }, [leaving])
   // The chats list is the page's standing question to the backend. While it fails, the
   // page says so and asks again every few seconds, so the line goes by itself. While a
   // chat is being named or saved, it is read every two seconds until that is done.
@@ -156,26 +140,27 @@ function ShellLayout() {
     return () => clearTimeout(timer)
   }, [saveFailed])
 
+  if (!arrived) return <Navigate to={`/c/${encodeURIComponent(resumed!)}`} replace />
   return (
     // Clipped: the screen sliding into its place, and the island on its way to and from
     // Splash, never make the page scroll.
     <div className="relative flex h-full overflow-clip wide:gap-3 wide:p-3">
-      {(docked || leaving) && (
+      {standing !== 'none' && !hello && (
         <div
           ref={dock}
           inert={leaving}
           data-leaving={leaving ? '' : undefined}
           className="chats-dock isolate hidden w-panel shrink-0 wide:flex"
         >
-          <ChatsPanel variant="panel" />
+          {standing === 'paper' ? paper && <AboutYou paper={paper} as="panel" /> : <ChatsPanel variant="panel" />}
         </div>
       )}
       {/* `relative isolate`: the conversation's island and Splash are placed against the
           screen, and their layers stay inside it, under the sheets and menus of the page. */}
       <div ref={side} className="chats-side relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
-        <TopBar title={title} details={details} />
+        {!hello && <TopBar title={title} details={details} meeting={inMeeting} paper={onPaper ? paper : null} />}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {unreachable && (
+          {unreachable && !hello && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">
               Can't reach Splash on this Mac. Is it running?
             </p>
@@ -187,7 +172,11 @@ function ShellLayout() {
                 : "Couldn't save that chat to memory."}
             </p>
           )}
-          <Outlet context={{ openApp, sourceSlot } satisfies ShellContext} />
+          {!hello && (
+            <Outlet context={{
+              openApp, sourceSlot, paper: onPaper ? paper : null, opening, setOpening,
+            } satisfies ShellContext} />
+          )}
         </main>
       </div>
       {/* A source's panel, beside the screen in the wide layout (SourcePanel). */}
@@ -197,6 +186,8 @@ function ShellLayout() {
       ))}
       {/* Settings opened from elsewhere on the page (`openSettings`). */}
       <SettingsDoor />
+      {inMeeting && <PaperSaid lines={paper?.lines} />}
+      <Hello open={hello} unreachable={unreachable} onBegun={(begun) => setOpening({ ...begun, hello: true })} />
     </div>
   )
 }

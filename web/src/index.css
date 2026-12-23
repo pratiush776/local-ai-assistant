@@ -616,6 +616,7 @@
   [data-voice-state='speaking'] .splash-edge {
     background: var(--color-amber);
   }
+  [data-voice-state='loading'] .voice-face::before,
   [data-voice-state='thinking'] .voice-face::before,
   [data-voice-state='finishing'] .voice-face::before {
     opacity: 0;
@@ -643,14 +644,67 @@
     [data-voice-state='speaking'] .splash-hop {
       animation: splash-talk 760ms ease-in-out infinite;
     }
-    .voice-dock:is([data-voice-state='thinking'], [data-voice-state='finishing']) .voice-face::before {
+    .voice-dock:is([data-voice-state='loading'], [data-voice-state='thinking'], [data-voice-state='finishing']) .voice-face::before {
       animation: none;
     }
-    .voice-dock:is([data-voice-state='thinking'], [data-voice-state='finishing']) .splash-hop {
+    .voice-dock:is([data-voice-state='loading'], [data-voice-state='thinking'], [data-voice-state='finishing']) .splash-hop {
       animation: splash-hop 900ms linear infinite;
     }
-    .voice-dock:is([data-voice-state='thinking'], [data-voice-state='finishing']) .splash-kicks i {
+    .voice-dock:is([data-voice-state='loading'], [data-voice-state='thinking'], [data-voice-state='finishing']) .splash-kicks i {
       animation: splash-kick 900ms linear infinite;
+    }
+  }
+
+  /* The first meeting (Hello, AboutYou). The hello stands large and leaves over the page
+     under it; a line of the paper writes itself in and leaves to the left. */
+  .hello {
+    transition:
+      opacity var(--motion-island-fit) var(--ease-out),
+      scale var(--motion-island-open) var(--ease-out);
+  }
+  .hello[data-leaving] {
+    opacity: 0;
+    scale: 0.96;
+  }
+  .hello-face {
+    --splash-size: 7rem;
+    display: grid;
+  }
+  .hello-face .splash-eyes {
+    gap: 1.05rem;
+  }
+  .hello-face .splash-eye {
+    width: 1.05rem;
+    height: 1.45rem;
+  }
+  @media (max-height: 32rem) {
+    .hello-face {
+      --splash-size: 3.875rem;
+      margin-bottom: 0;
+    }
+    .hello-face .splash-eyes {
+      gap: 0.6rem;
+    }
+    .hello-face .splash-eye {
+      width: 0.575rem;
+      height: 0.8125rem;
+    }
+  }
+  .paper-count {
+    display: inline-block;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .paper-line[data-line='new'] {
+      animation: paper-write var(--motion-island-open) var(--ease-out);
+    }
+    .paper-line[data-line='gone'] {
+      animation: paper-drop var(--motion-island-fit) var(--ease-out) forwards;
+    }
+    .paper-card {
+      animation: paper-rise var(--motion-island-fit) var(--ease-out);
+    }
+    .paper-count {
+      animation: paper-tick var(--motion-island-fit) var(--ease-out);
     }
   }
 
@@ -1248,6 +1302,33 @@
   }
 }
 
+@keyframes paper-write {
+  from {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0);
+  }
+}
+@keyframes paper-drop {
+  to {
+    opacity: 0;
+    transform: translateX(-1rem);
+  }
+}
+@keyframes paper-rise {
+  from {
+    opacity: 0;
+    transform: translateY(2rem);
+  }
+}
+@keyframes paper-tick {
+  40% {
+    transform: scale(1.12);
+  }
+}
 @keyframes splash-ripple {
   0% { scale: 1; opacity: 0.55; }
   85%, 100% { scale: 1.38; opacity: 0; }

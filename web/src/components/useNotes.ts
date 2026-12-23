@@ -3,8 +3,8 @@ import { ApiError } from '../core/api'
 import { OWNER, PROFILE, type NoteChange, type OwnerNote } from '../core/meeting'
 import { itemsGone, useServices } from '../services'
 
-/** A corrected note can affect both Today and a linked Space. */
-function refreshOwner(client: QueryClient) {
+/** Notes changed: they show in About me, on Today and in Knowledge. */
+export function refreshOwner(client: QueryClient) {
   return Promise.all([PROFILE, OWNER, ['day'], ['items', 'knowledge'], ['item', 'knowledge']]
     .map(queryKey => client.invalidateQueries({ queryKey })))
 }

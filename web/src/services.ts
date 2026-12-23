@@ -18,6 +18,7 @@ import type { LiveEntry, LiveTurns, SendOptions, SendResult } from './core/live'
 import type { HandsFreeSession } from './core/handsfree'
 import { READING_POLL_MS, stillReading } from './core/knowledge'
 import { LIST_CEILING } from './core/lists'
+import { MEETING, PROFILE, type Meeting, type MeetingLine } from './core/meeting'
 import { allHeld, backFrom, lookOfShow, refKey, sameRef, type Look, type Looks } from './core/looks'
 import { DRAFTS_TAB } from './core/mail'
 import type { LocalPictures } from './core/tray'
@@ -94,6 +95,41 @@ export interface ShellContext {
   openApp: (app: AppId) => void
   /** The page's place beside the screen, in the wide layout, for a source's panel; `null` until it is drawn. */
   sourceSlot: HTMLElement | null
+  /** The first meeting's paper, while its chat is the one on the screen. */
+  paper: Paper | null
+  /** The first meeting as it was just begun: by voice, or by typing. */
+  opening: Opening | null
+  /** Says how a meeting was just begun; `null` once its chat has taken it up. */
+  setOpening: (opening: Opening | null) => void
+}
+
+/** How the first meeting was begun here, until its chat has taken it up. */
+export interface Opening {
+  threadId: string
+  by: 'talk' | 'type'
+  /** From the hello, which stands until the chat is on the screen. */
+  hello?: boolean
+  /** Its chat has been on the screen: leaving that lets it go. */
+  reached?: boolean
+}
+
+/** The first meeting's paper, "About you", as the page draws it, and what the person does with it. */
+export interface Paper {
+  lines: MeetingLine[]
+  /** The person chooses what is kept: the talk came to its end, or they pressed Finish. */
+  choosing: boolean
+  /** What Splash asks at the end, while a yes may answer it. */
+  question: string | null
+  writing: boolean
+  /** The choice is on its way. */
+  busy: boolean
+  /** The paper is open as a sheet, in a narrow window. */
+  sheet: boolean
+  openSheet: (open: boolean) => void
+  finish: () => void
+  takeOff: (id: number) => void
+  /** Ends the meeting: these lines are kept, or none. */
+  keep: (lines: MeetingLine[]) => void
 }
 
 /** What the page (Shell) gives the screen it holds: the way to open an app, and the place of a source's panel. */
@@ -480,6 +516,12 @@ export function useJobs(threadId: string, jobs: Job[]): ShownJob[] {
  */
 export async function createChat(api: Api, queryClient: QueryClient): Promise<string> {
   const id = await api.createThread()
+  putEmptyChat(api, queryClient, id)
+  return id
+}
+
+/** A chat just made, in the page as the backend has it, until it is read. */
+export function putEmptyChat(api: Api, queryClient: QueryClient, id: string, made?: Partial<Thread>): void {
   const empty: Thread = {
     thread_id: id,
     title: '',
@@ -490,9 +532,9 @@ export async function createChat(api: Api, queryClient: QueryClient): Promise<st
     deleting: false,
     created_at: new Date().toISOString(),
     stats: { context_tokens: null, window_tokens: 0, turns: 0, summaries: 0 },
+    ...made,
   }
   queryClient.setQueryData(threadQuery(api, id).queryKey, empty)
-  return id
 }
 
 /**
@@ -841,6 +883,11 @@ export function chatDeleted(queryClient: QueryClient, api: Api, looks: Looks, th
   queryClient.removeQueries({ queryKey: threadQuery(api, threadId).queryKey })
   looks.set(threadId, null)
   void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
+  // The first meeting's paper goes with its chat, and where the meeting stands is read again.
+  if (queryClient.getQueryData<Meeting>(MEETING)?.thread_id === threadId) {
+    queryClient.removeQueries({ queryKey: MEETING })
+    void queryClient.invalidateQueries({ queryKey: PROFILE })
+  }
 }
 
 /**

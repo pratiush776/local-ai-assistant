@@ -55,8 +55,9 @@ function useLatestLine(partial: string) {
   return line
 }
 
-type VoiceMode = 'listening' | 'hearing' | 'finishing' | 'queued' | 'thinking' | 'speaking'
+type VoiceMode = 'loading' | 'listening' | 'hearing' | 'finishing' | 'queued' | 'thinking' | 'speaking'
 const label: Record<VoiceMode, string> = {
+  loading: 'Loading…',
   listening: 'Listening',
   hearing: 'Listening',
   finishing: 'Finishing…',
