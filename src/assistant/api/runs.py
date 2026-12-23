@@ -617,6 +617,8 @@ class Runs:
 
     def _begin(self, run: Run, stream: Iterator[Event]) -> None:
         """Read `stream`, the run's engine generator, on a worker thread (`_work`)."""
+        if self.scoped_answer is None:
+            reading.turn_begins(run.thread_id, db_path=self.db_path)
         worker = threading.Thread(
             target=copy_context().run,
             args=(self._work, run, stream),

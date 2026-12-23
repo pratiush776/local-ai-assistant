@@ -16,10 +16,12 @@ when the files no longer hold what a new chat begins with. A surface says what h
   The files that no longer fit are deleted before it returns: what the person erased must
   not stay in one. If one is missing then, the chat served or opened last is read again,
   or what a new chat begins with.
-* `turn_ended`: the same after a turn. The chat was served. Once nobody has talked for
-  `QUIET_SECONDS`, room is made in it when it has grown long (`engine.read_ahead`), as
-  in a chat that was opened: the model writes a summary and reads most of the chat
-  again, up to a minute, and somebody who goes on talking would wait for that.
+* `turn_begins`: the chat is the one served last from here on. Something may be changed
+  while it is answered, and the chat before must not come back into the place then.
+* `turn_ended`: as `refresh`, after a turn. Once nobody has talked for `QUIET_SECONDS`,
+  room is made in the chat when it has grown long (`engine.read_ahead`), as in one that
+  was opened: the model writes a summary and reads most of the chat again, up to a
+  minute, and somebody who goes on talking would wait for that.
 * `gone`: a chat was deleted, or a private one has ended, and its words leave the
   server's memory. If the chat's place holds some, it reads what a new chat begins with;
   the side place, where its name or a summary was written, is emptied.
@@ -107,11 +109,15 @@ class _Reader:
 
     # ---------- what happened ----------
 
+    def _chat(self, thread_id: str | None, db_path: Path | None) -> _Chat:
+        """The chat, to be read in the context of who says so."""
+        if thread_id is None:
+            return self.new
+        context = contextvars.copy_context()
+        return _Chat(thread_id, db_path or self.new.db_path, context)
+
     def ready(self, thread_id: str | None, opened: bool, db_path: Path | None) -> None:
-        chat = self.new
-        if thread_id is not None:
-            context = contextvars.copy_context()
-            chat = _Chat(thread_id, db_path or self.new.db_path, context)
+        chat = self._chat(thread_id, db_path)
         with self._changed:
             if thread_id is not None:
                 self._last = chat
@@ -131,10 +137,7 @@ class _Reader:
     def along(
         self, thread_id: str | None, spoken: engine.Spoken, db_path: Path | None
     ) -> None:
-        chat = self.new
-        if thread_id is not None:
-            context = contextvars.copy_context()
-            chat = _Chat(thread_id, db_path or self.new.db_path, context)
+        chat = self._chat(thread_id, db_path)
         with self._changed:
             now = time.monotonic()
             self._wish = _Wish(chat, now, engine.parts_started(), spoken)
@@ -173,13 +176,17 @@ class _Reader:
                     self._ask(self._last or self.new, time.monotonic())
         return bool(missing)
 
-    def served(self, thread_id: str, db_path: Path | None) -> None:
-        context = contextvars.copy_context()
+    def serves(self, thread_id: str, db_path: Path | None) -> None:
+        chat = self._chat(thread_id, db_path)
         with self._changed:
-            self._last = _Chat(thread_id, db_path or self.new.db_path, context)
+            self._last = chat
+
+    def served(self, thread_id: str, db_path: Path | None) -> None:
+        chat = self._chat(thread_id, db_path)
+        with self._changed:
+            self._last = chat
             if self._soon() is None:
-                served = _Wish(self._last, 0.0, engine.parts_started())
-                self._wish = served.once_quiet()
+                self._wish = _Wish(chat, 0.0, engine.parts_started()).once_quiet()
                 self._changed.notify_all()
 
     def gone(self, thread_id: str) -> None:
@@ -372,6 +379,13 @@ def refresh() -> None:
     before this returns, and have the model read again what is missing."""
     if (reader := _reader) is not None:
         reader.refresh(read=True)
+
+
+def turn_begins(thread_id: str, *, db_path: Path | None = None) -> None:
+    """A turn of the chat `thread_id` begins: until another one begins or is opened,
+    this is the chat to read when something is changed (`refresh`)."""
+    if (reader := _reader) is not None:
+        reader.serves(thread_id, db_path)
 
 
 def turn_ended(thread_id: str, *, db_path: Path | None = None) -> bool:

@@ -764,6 +764,28 @@ def test_a_turn_that_changes_what_is_known_leaves_no_old_file(
     assert len(keeping.files) == before
 
 
+def test_a_change_told_while_a_new_chat_is_answered_does_not_bring_back_the_last_one(
+    splash, keeping, monkeypatch
+):
+    """What every chat begins with changes when a person has talked for the first time,
+    so the first message of their second chat finds a file missing, and the app says so
+    while that message is answered."""
+    first = web.new_thread(splash)
+    keeping.script(reply("One."))
+    web.whole_turn(splash, first, "in the first chat", "c1")
+    settled()
+    second, told, real = web.new_thread(splash), threading.Event(), reading.refresh
+    monkeypatch.setattr(reading, "refresh", lambda: (real(), told.set()))
+    monkeypatch.setattr(engine.top, "KNOWN_HEADING", "What you know of them now")
+    keeping.script(lambda seen: told.wait(5) and reply("Two."))
+
+    web.whole_turn(splash, second, "in the second chat", "c2")
+
+    settled()
+    assert "in the second chat" in keeping.holds()
+    assert "in the first chat" not in keeping.holds()
+
+
 def test_a_private_chat_is_in_no_file_and_leaves_the_place_when_it_ends(
     splash, keeping
 ):
