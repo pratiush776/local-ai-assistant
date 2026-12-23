@@ -104,10 +104,10 @@ class _TimedSpeaker(voice.Speaker):
         # line was said
         self._waiting: str | None = None
 
-    def _segment(self) -> str:
+    def _segment(self, more: bool) -> str:
         if self.narration:
-            return self.narration.segment(self._raw)
-        return super()._segment()
+            return self.narration.segment(self._raw, more=more)
+        return super()._segment(more)
 
     def _opening_cut(self) -> int | None:
         # Split a spoken opening only when the whole fragment is prose.

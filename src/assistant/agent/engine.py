@@ -209,11 +209,11 @@ SHOWN_SEPARATOR = "\n\n"
 
 # A change the user said yes to, once made, is confirmed by its settled question (the
 # receipt). When every request of its reply is done and none was declined or failed,
-# the model is asked once more. Its reply is held back until it ends (`_Turn.held`):
-# one that asks for a tool the repeat guard would let run is shown and the turn goes on
-# as any turn; one in words alone that says more than a short sentence or asks a
-# question is shown as the turn's answer (`_says_more`); any other is dropped unseen,
-# and the turn ends on the receipt alone (`_confirm`).
+# the model is asked once more. Its reply is held back (`_Turn.held`) until it says more
+# than a short sentence or asks a question (`_says_more`): from there on it is handed out
+# as it is written, like any reply. One that ends before that is shown when it asks for a
+# tool the repeat guard would let run, and the turn goes on as any turn; any other is
+# dropped unseen, and the turn ends on the receipt alone (`_confirm`).
 # The note that keeps the fact line of a change made after a yes: the line its app wrote
 # (the result's ``answer``), or one made from its question's facts (`_fact_line`).
 CONFIRMED = "confirmed"
@@ -230,8 +230,8 @@ JOB_SAID = "job_said"
 # `knowledge.sources.piece`), numbered chat-wide, written as the turn ends: what its
 # answer may cite, and where the chat's next number starts. The model never reads it.
 SOURCES = "sources"
-# A reply held back after a yes (`_Turn.held`) in words alone is shown when it has more
-# than this many words or asks a question (`_says_more`): in a sample of 240 replies
+# A reply held back after a yes (`_Turn.held`) is shown once it has more than this many
+# words or asks a question (`_says_more`): in a sample of 240 replies
 # after a yes on four cases, those with nothing left to say had at most 14 words and no
 # question, and those that said something real were longer or asked.
 HELD_SHOWN_WORDS = 15
@@ -746,7 +746,8 @@ class _Turn:
     picture_lines: dict[int, str] | None = None
     # what the turn ends on while the reply after a yes is held back (`_stream`): the
     # fact lines of the changes the person said yes to, by request id (`_confirmed`). It
-    # ends on them unless that reply is shown (`_shown_after_yes`, `_advance`, `_end`)
+    # ends on them unless that reply is shown (`_shown_so_far`, `_shown_after_yes`,
+    # `_advance`, `_end`)
     held: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
@@ -1868,15 +1869,15 @@ def _advance(
     it asks for runs; its text is the answer, and with none the turn ends saying it
     could not answer (``empty``).
 
-    One reply is held back until it ends (`_Turn.held`): the first after changes the
-    user said yes to were all made (`held`, their fact lines, `_confirmed`). One that
-    was not cut and asks for a tool the repeat guard would let run (`_repeated`), or
-    says more than a short sentence or asks a question in words alone (`_says_more`), or
-    says anything after a web look-up the person said yes to, is shown
-    (`_shown_after_yes`), and the turn goes on as after any reply: the one in words is
-    its answer. Each change's fact line is then kept for the short form of its result
-    (`builder.FACT_LINE`, `_release`, as soon as that reply is recorded). Any other is
-    dropped unseen, and the turn ends on the changes (`_end`, `_confirm`), as it would
+    One reply is held back (`_Turn.held`): the first after changes the user said yes to
+    were all made (`held`, their fact lines, `_confirmed`). Once it says more than a
+    short sentence or asks a question (`_says_more`), or says anything after a web
+    look-up the person said yes to, it is handed out as it is written
+    (`_shown_so_far`), and from then on it is a reply as any other, however it ends. One
+    that ended before that, was not cut and asks for a tool the repeat guard would let
+    run (`_repeated`) is shown too (`_shown_after_yes`), and the turn goes on as after
+    any reply. Each change's fact line is then kept for the short form of its result
+    (`builder.FACT_LINE`, `_release`, once). Any other is dropped unseen, and the turn ends on the changes (`_end`, `_confirm`), as it would
     have with no further look: normally, also when that call failed or ran out of time
     (the failed call stays counted in the turn's calls and its record in the trace),
     unless the user stopped it. So does a turn that can not make that call: one out of
@@ -1995,9 +1996,9 @@ def _show_line(turn: _Turn, text: str) -> Iterator[Event]:
 
 
 def _release(turn: _Turn) -> None:
-    """The reply held back after a yes (`_Turn.held`) is shown (`_shown_after_yes`) and
-    was recorded: the turn no longer ends on the changes. Each change's fact line is
-    kept for the short form of its result (`builder.FACT_LINE`)."""
+    """The reply held back after a yes (`_Turn.held`) is shown: the turn no longer ends
+    on the changes. Each change's fact line is kept for the short form of its result
+    (`builder.FACT_LINE`)."""
     held, turn.held = turn.held, None
     for request_id, line in held.items():
         turn.note(builder.FACT_LINE, {"request_id": request_id, "line": line})
@@ -2161,16 +2162,20 @@ def _stream(
     A ``naming`` event says which tool the reply asks for while it is still being
     written, once per reply, for its first request (`_Naming`).
 
-    While the turn holds its reply back (`_Turn.held`), its text is handed out only
-    once it ended, not cut, and is to be shown (`_shown_after_yes`): then it is
-    recorded as any reply, and the hold is released (`_release`) before any of its
-    events. Any other held reply reached nobody: it is not recorded, its call is counted
-    with the turn's calls that left no reply, and it comes back marked ``held``.
+    While the turn holds its reply back (`_Turn.held`), its text waits. As soon as what
+    is written so far is certain to be shown (`_shown_so_far`), the hold is released
+    (`_release`), that text is handed out in one piece and the rest as it arrives: all
+    that is said above then holds for it. A reply still held when it ends is handed out
+    if it is to be shown (`_shown_after_yes`): it is recorded and the hold released
+    before any of its events. Any other reached nobody: it is not recorded, its call is
+    counted with the turn's calls that left no reply, and it comes back marked ``held``.
 
     A reply with no words that asks for a picture or a video is recorded, and handed
     out, with code's sentence that a prompt was written as its text (`_prompt_line`),
     before its card is asked."""
     hold = turn.held is not None
+    after_web = _after_web_yes(turn)
+    waiting_text = ""  # what a reply held back has written so far
     settings = turn.settings
     budget = settings.thinking_budget if think else 0
     options = {**sampling(), "num_predict": settings.output_cap + budget}
@@ -2202,14 +2207,23 @@ def _stream(
         for chunk in stream:
             if chunk.content:
                 said = True
-                if not hold:
+                ready = chunk.content
+                if hold:
+                    waiting_text += chunk.content
+                    ready = (
+                        waiting_text if _shown_so_far(waiting_text, after_web) else ""
+                    )
+                if ready:
                     if separate:
                         # not part of the reply's text, nor counted in
                         # `interrupted_after`
                         separate = False
                         yield Event("delta", text=SHOWN_SEPARATOR)
-                    shown.append(chunk.content)
-                    yield Event("delta", text=chunk.content)
+                    if hold:
+                        hold = False
+                        _release(turn)
+                    shown.append(ready)
+                    yield Event("delta", text=ready)
             if named := naming.read(chunk):
                 yield named
             asked = asked or bool(chunk.tool_calls)
@@ -2301,9 +2315,7 @@ def _stream(
         picture_request.apply_quality(
             requested, _user_text(own), settings.picture_quality
         )
-    if hold and (
-        cut_by or not _shown_after_yes(turn, text, result.stop_reason, asked_for)
-    ):
+    if hold and (cut_by or not _shown_after_yes(turn, asked_for)):
         turn.unrecorded.append(
             {
                 "input_tokens": call["prompt_tokens"] or 0,
@@ -2317,8 +2329,8 @@ def _stream(
         text = prompt_line
     # Recorded before the `model_call` event (and before a held reply's text is handed
     # out), so a surface that closes the generator there leaves no reply that reached
-    # it unrecorded; and a held reply that is shown releases the hold at once, so such a
-    # surface leaves nothing of what was held after it (`_dropped`).
+    # it unrecorded; and a reply held to its end that is shown releases the hold at once,
+    # so such a surface leaves nothing of what was held after it (`_dropped`).
     entry = record.append_assistant(
         turn.thread_id,
         turn.turn_id,
@@ -2455,21 +2467,21 @@ def _prompt_line(
     return jobs.pick(lines, last)
 
 
-def _shown_after_yes(
-    turn: _Turn, text: str, stop_reason: str | None, asked_for: list[dict]
-) -> bool:
-    """Whether a reply held back after a yes (`_Turn.held`), not cut by the user or
-    the deadline, is shown: one that asks for a request the repeat guard would let run
-    (`_repeated`; one that asks for nothing but steps already made brings nothing
-    new), or, in words alone, one the model ended itself that says more
-    than a short sentence or asks a question (`_says_more`), or says anything after a
-    web look-up the person said yes to (`_after_web_yes`): its answer is the point,
-    however short. Any other would only say again what the receipt says."""
-    if asked_for:
-        return not all(_repeated(turn, made) for made in asked_for)
-    if stop_reason != "stop":
-        return False
-    return _says_more(text) or (bool(text.strip()) and _after_web_yes(turn))
+def _shown_after_yes(turn: _Turn, asked_for: list[dict]) -> bool:
+    """Whether a reply still held back after a yes (`_Turn.held`) when it ended, not cut
+    by the user or the deadline, is shown: one that asks for a request the repeat guard
+    would let run (`_repeated`; one that asks for nothing but steps already made brings
+    nothing new). Any other says no more than the receipt (`_shown_so_far`)."""
+    return any(not _repeated(turn, made) for made in asked_for)
+
+
+def _shown_so_far(text: str, after_web: bool) -> bool:
+    """Whether a reply held back after a yes (`_Turn.held`) is certain to be shown with
+    `text` written so far: it says more than a short sentence or asks a question
+    (`_says_more`), or says anything after a web look-up the person said yes to
+    (`after_web`, `_after_web_yes`): its answer is the point, however short. More text
+    never takes that back."""
+    return _says_more(text) or (after_web and bool(text.strip()))
 
 
 def _after_web_yes(turn: _Turn) -> bool:
@@ -3032,8 +3044,8 @@ def _decision(
     an earlier question (`_replaced`, from the thread's `entries`; `own` are its turn's
     so far), that question's id and, on each value the correction changed, what the
     earlier question said (`was`). Each `was` is trimmed to the words that differ
-    (`_differing`). Its ``refs`` are the items a yes acts on (`Card.refs`), as the page
-    names them."""
+    (`_differing`). A row the voice says in other words has them (``said``). Its
+    ``refs`` are the items a yes acts on (`Card.refs`), as the page names them."""
     card = registry.card(request["name"], request["arguments"])
     # an address the app looked up for a name, taken from the mailbox: the person checks
     asked, note = request["arguments"], card.note
@@ -3063,6 +3075,7 @@ def _decision(
                 "label": row.label,
                 "value": row.value,
                 "was": None if was is None else _differing(was, row.value),
+                **({} if row.said is None else {"said": row.said}),
             }
         )
     return {

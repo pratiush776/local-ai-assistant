@@ -26,6 +26,21 @@ import { useHandChanges } from './useHandChanges'
 /** The rows of a list not drawn: one array, so it compares as unchanged. */
 const NO_ROWS: readonly Row[] = []
 
+/** How long the row of a change just saved stays lit, in ms. */
+const LIT_MS = 2400
+
+/** The rows lit already (`Look.lit`): a look drawn again lights none twice. */
+const litOnce = new WeakSet<Ref>()
+
+/** Scrolls the list in `box` so that `row` is in sight, where it is not. Only the list moves, not the page. */
+function bringIntoSight(row: HTMLElement, box: HTMLElement) {
+  let top = 0
+  for (let at: HTMLElement | null = row; at && at !== box; at = at.offsetParent as HTMLElement | null) top += at.offsetTop
+  if (top < box.scrollTop || top + row.offsetHeight > box.scrollTop + box.clientHeight) {
+    box.scrollTop = top - (box.clientHeight - row.offsetHeight) / 2
+  }
+}
+
 /** The first letter of `words` made capital, for a label that begins a line. */
 const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 
@@ -232,6 +247,38 @@ export function ChatApp({
     if (look.open !== null || pos === null || listName(was) !== listName(look)) return
     document.querySelector(`[data-row="${pos}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [look])
+
+  // The row of a change just saved, which the app opened for, is brought into sight and lit
+  // once. The focus stays where it is.
+  const { lit } = look
+  const litPos = lit && phase === 'open' && listIn ? rows.find((row) => sameRef(row.ref, lit))?.pos : undefined
+  useEffect(() => {
+    const row = island.current?.querySelector<HTMLElement>(`[data-row="${litPos}"]`)
+    if (!lit || !row || litOnce.has(lit)) return
+    const box = row.closest<HTMLElement>('.island-scroll')
+    if (box) bringIntoSight(row, box)
+    row.dataset.lit = 'on'
+    const timer = setTimeout(() => {
+      litOnce.add(lit)
+      row.dataset.lit = 'off'
+    }, LIT_MS)
+    return () => {
+      clearTimeout(timer)
+      row.dataset.lit = 'off'
+    }
+  }, [lit, litPos, island])
+
+  // An app that opened by itself is the person's once they touch it.
+  useEffect(() => {
+    const box = island.current
+    if (!box) return
+    const touched = () => looks.keep(place)
+    const events = ['pointerdown', 'wheel', 'keydown', 'focusin'] as const
+    for (const event of events) box.addEventListener(event, touched, { passive: true })
+    return () => {
+      for (const event of events) box.removeEventListener(event, touched)
+    }
+  }, [island, looks, place])
 
   // Knowledge's list, back from an item opened from it, is where it was scrolled to, at
   // once (`listScroll`, read as the item was opened).

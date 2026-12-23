@@ -175,8 +175,9 @@ class Speaker:
         with _live_lock:
             _live.add(self)
 
-    def _segment(self) -> str:
-        """The current text, before normalization for speech."""
+    def _segment(self, more: bool) -> str:
+        """The current text, before normalization for speech. `more`: text may still be
+        added to it."""
         return self._raw
 
     def _opening_cut(self) -> int | None:
@@ -186,11 +187,11 @@ class Speaker:
         """Let an adapter select or shape a sentence before it becomes audible."""
         return sentence
 
-    def _sentences(self) -> list[str]:
+    def _sentences(self, *, more: bool = False) -> list[str]:
         if not self._raw:
             return []
         cleaned = tts.clean_for_speech(
-            self._segment()
+            self._segment(more)
         )  # None when it cleans to nothing
         return tts.sentences(cleaned) if cleaned else []
 
@@ -239,7 +240,7 @@ class Speaker:
                     self._raw = rest
             # Release every complete sentence but the last: its boundary may still be
             # ambiguous (an abbreviation, a decimal, a tag) until more text arrives.
-            self._release(self._sentences()[:-1])
+            self._release(self._sentences(more=True)[:-1])
 
     def end(self) -> None:
         with self._cv:

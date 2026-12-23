@@ -461,6 +461,15 @@ def test_a_reminder_or_an_event_is_asked_about_with_what_it_is_and_when(card, he
     assert aloud.question(card) == [*heard, CARD["title"]]
 
 
+def test_a_question_says_the_day_and_the_time_as_a_person_does():
+    said = {**CARD["rows"][1], "said": "Thursday at 10 AM"}
+    card = {**CARD, "rows": [CARD["rows"][0], said]}
+    assert aloud.question(card) == [
+        "Call the clinic, Thursday at 10 AM.",
+        CARD["title"],
+    ]
+
+
 def test_the_question_comes_after_what_it_is_about(stage):
     heard = stage.play(message(2, "decision", CARD), done(2, stopped="needs_decision"))
     words = [text for _, text in said(heard)]

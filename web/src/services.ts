@@ -15,9 +15,11 @@ import { VoiceLane } from './core/beat'
 import type { SaveWatch } from './core/chats'
 import type { Day } from './core/day'
 import type { LiveEntry, LiveTurns, SendOptions, SendResult } from './core/live'
+import type { HandsFreeSession } from './core/handsfree'
 import { READING_POLL_MS, stillReading } from './core/knowledge'
 import { LIST_CEILING } from './core/lists'
 import { allHeld, backFrom, lookOfShow, refKey, sameRef, type Look, type Looks } from './core/looks'
+import { DRAFTS_TAB } from './core/mail'
 import type { LocalPictures } from './core/tray'
 import type { PrivateSession } from './core/private'
 import type { Voice, VoiceState } from './core/voice'
@@ -759,6 +761,77 @@ export function showLive(
   }
   looks.set(threadId, look)
   return true
+}
+
+/**
+ * Where a saved item lives, by its kind: its app, and the tab that lists it (none: the
+ * first of the app's tabs that holds it). A kind not here opens nothing.
+ */
+const LIVES: Partial<Record<Ref['kind'], { app: AppId; tab?: string }>> = {
+  event: { app: 'calendar' },
+  reminder: { app: 'reminders' },
+  person: { app: 'knowledge', tab: 'people' },
+  memory: { app: 'knowledge', tab: 'memories' },
+  draft: { app: 'mail', tab: DRAFTS_TAB },
+}
+
+/**
+ * The assistant changed `refs` in the chat `threadId`: a change the person said yes to in
+ * a turn they spoke opens by itself where it lives, on the list that holds it, its row lit
+ * once (`Look.lit`); a draft is opened. Only for the chat in view, live, and over no other
+ * app (`Looks.mayOpen`). The lists are read as they are after the change: an item in none
+ * of them (deleted, or on a day no tab shows), or lists that can not be read, open nothing.
+ * True when it was opened.
+ */
+export async function savedLive(
+  queryClient: QueryClient,
+  api: Api,
+  looks: Looks,
+  live: LiveTurns,
+  threadId: string,
+  refs: Ref[],
+  isLive: boolean,
+): Promise<boolean> {
+  const entry = live.get(threadId)
+  const made = entry?.turn.parts.some(
+    (part) => part.type === 'decision' && part.decision.request_id === entry.answered && part.outcome === 'done',
+  )
+  const ref = refs.find((each) => LIVES[each.kind])
+  const lives = ref && LIVES[ref.kind]
+  if (!isLive || !made || !entry?.turn.voice_input || !ref || !lives) return false
+  const { app } = lives
+  const may = () => looks.inView() === threadId && looks.mayOpen(threadId, app)
+  if (!may()) return false
+  try {
+    const apps = await queryClient.fetchQuery(appsQuery(api))
+    const tabs = lives.tab ? [lives.tab] : (apps.find((info) => info.app === app)?.tabs.map((tab) => tab.id) ?? [])
+    for (const tab of tabs) {
+      const read = await queryClient.fetchInfiniteQuery({ ...itemsQuery(api, app, { tab }), staleTime: 0, pages: LIST_CEILING })
+      const row = rowsOf(read).find((each) => sameRef(each.ref, ref))
+      if (!row) continue
+      const open = looks.get(threadId)?.open
+      if (!may() || (open && sameRef(open.ref, ref))) return false
+      looks.openBySelf(threadId, {
+        app,
+        list: { tab },
+        ...(ref.kind === 'draft' ? { open: { ref, pos: row.pos } } : { open: null, lit: ref }),
+      })
+      return true
+    }
+  } catch {
+    // The receipt in the chat says what was saved: an app that can not be read stays closed.
+  }
+  return false
+}
+
+/** When the talk ends (the microphone of `talk` goes off), what opened by itself closes. Returns how to stop. */
+export function closesWithTalk(looks: Looks, talk: Pick<HandsFreeSession, 'current' | 'subscribe'>): () => void {
+  let before = talk.current()
+  return talk.subscribe(() => {
+    const now = talk.current()
+    if (now === 'off' && before !== 'off') looks.closeOwn()
+    before = now
+  })
 }
 
 /**

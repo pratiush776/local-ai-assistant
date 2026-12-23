@@ -7,7 +7,8 @@ clock, in the computer's local time. The model reads and types times in that for
 too: it knows the one the user said and counts the date wrong now and then, and `day`
 refuses the two when they do not belong together. The user reads them the way the
 Mac's clock writes them (`clock.style`; `in_words`, `span_in_words`: 'Thursday,
-December 10 at 4:00 PM').
+December 10 at 4:00 PM'), and hears them the way people say them (`spoken`,
+`span_spoken`: 'tomorrow at 4 PM').
 """
 
 import re
@@ -164,3 +165,62 @@ def span_in_words(start: datetime, end: datetime) -> str:
         f"{in_words(start.date(), f'{start:%H:%M}')} – "
         f"{in_words(end.date(), f'{end:%H:%M}')}"
     )
+
+
+_HOUR = timedelta(hours=1)
+_DAY_LONG = timedelta(days=1)
+_YEAR = timedelta(days=365)
+
+
+def _spoken_day(day: date) -> str:
+    """'today', 'tomorrow', 'Friday' for two to six days ahead (the app's clock), else
+    the day as the card has it: 'Friday, January 8'. Its year is said only where the
+    weekday and the date leave it open: not for a day of the coming twelve months."""
+    ahead = day - date.fromisoformat(clock.today())
+    if ahead.days in (0, 1):
+        return ("today", "tomorrow")[ahead.days]
+    # %A and %B are English: no locale is set
+    if 2 <= ahead.days <= 6:
+        return f"{day:%A}"
+    if timedelta(0) < ahead < _YEAR:
+        if clock.style().month_first:
+            return f"{day:%A}, {day:%B} {day.day}"
+        return f"{day:%A} {day.day} {day:%B}"
+    return _day_in_words(day)
+
+
+def _spoken_time(at: time | datetime) -> str:
+    """'9 AM', '9:30 AM', 'noon', 'midnight'; on a 24-hour clock as it writes it."""
+    if not clock.style().twelve_hour:
+        return clock_time(at)
+    if at.minute == 0 and at.hour in (0, 12):
+        return "noon" if at.hour else "midnight"
+    return clock_time(at).replace(":00", "")
+
+
+def spoken(day: date, at: str | None = None) -> str:
+    """A day as the voice says it: 'tomorrow', with ' at 9 AM' when there is a time of
+    day (`at`, as stored)."""
+    text = _spoken_day(day)
+    return f"{text} at {_spoken_time(time.fromisoformat(at))}" if at else text
+
+
+def span_spoken(start: datetime, end: datetime) -> str:
+    """A start and an end as the voice says them: 'Friday at 1 PM' for exactly an hour,
+    else both, with one AM/PM when both share it: 'Friday from 1 to 3 PM'. A whole day
+    is the day alone. An end on a later day is said with its own day: 'from today at
+    11 PM to tomorrow at 1 AM', but for the midnight the day ends at."""
+    midnight = datetime.combine(start.date() + _DAY_LONG, time())
+    if end - start == _HOUR:
+        return spoken(start.date(), f"{start:%H:%M}")
+    if end == midnight and start.time() == time():
+        return _spoken_day(start.date())
+    if start.date() != end.date() and end != midnight:
+        return (
+            f"from {spoken(start.date(), f'{start:%H:%M}')} "
+            f"to {spoken(end.date(), f'{end:%H:%M}')}"
+        )
+    first, last = _spoken_time(start), _spoken_time(end)
+    if first[-3:] in (" AM", " PM") and first[-3:] == last[-3:]:
+        first = first[:-3]
+    return f"{_spoken_day(start.date())} from {first} to {last}"

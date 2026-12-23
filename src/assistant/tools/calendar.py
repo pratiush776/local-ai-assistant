@@ -523,6 +523,13 @@ def _new_event(args: dict) -> tuple[str, dt.datetime, dt.datetime]:
     return title, start, end
 
 
+def _when_row(start: dt.datetime, end: dt.datetime, was: str | None = None) -> Row:
+    """The row of a card that says when the event is (`was`: when it was before)."""
+    return Row(
+        "When", when.span_in_words(start, end), was, said=when.span_spoken(start, end)
+    )
+
+
 def _card_add(args: dict) -> Card:
     """The question before an event is added: the event as it will be saved."""
     title, start, end = _new_event(args)
@@ -530,7 +537,7 @@ def _card_add(args: dict) -> Card:
         kind="event",
         title="Add this event?",
         action="Add event",
-        rows=(Row("Event", title), Row("When", when.span_in_words(start, end))),
+        rows=(Row("Event", title), _when_row(start, end)),
         note=None,
         done="Event added",
         not_done="Not added",
@@ -570,7 +577,7 @@ def _card_update(args: dict) -> Card:
         action="Change event",
         rows=(
             Row("Event", title, row["title"] if title != row["title"] else None),
-            Row("When", span_now, span_was if span_now != span_was else None),
+            _when_row(start, end, span_was if span_now != span_was else None),
         ),
         note=None,
         done="Event changed",
@@ -590,7 +597,7 @@ def _card_delete(args: dict) -> Card:
         action="Delete event",
         rows=(
             Row("Event", row["title"]),
-            Row("When", when.span_in_words(*_span_of(row))),
+            _when_row(*_span_of(row)),
         ),
         note="This can't be undone.",
         done="Event deleted",

@@ -284,3 +284,83 @@ def test_a_24_hour_clock_writes_a_day_without_its_weekday_day_first(twenty_four_
 def test_how_far_away_something_is_is_said_as_people_say_it(minutes, said):
     now = datetime(2026, 12, 16, 8, 54)
     assert when.from_now(now, now + timedelta(minutes=minutes)) == said
+
+
+# ---------- as the voice says them ----------
+
+
+@pytest.mark.parametrize(
+    "day, at, said",
+    [
+        ("2026-12-22", "15:00", "today at 3 PM"),
+        ("2026-12-23", "09:00", "tomorrow at 9 AM"),
+        ("2026-12-24", "13:00", "Thursday at 1 PM"),  # two days ahead
+        ("2026-12-25", "09:30", "Friday at 9:30 AM"),
+        ("2026-12-28", "13:00", "Monday at 1 PM"),  # six
+        ("2026-12-29", "13:00", "Tuesday, December 29 at 1 PM"),  # seven
+        ("2027-01-08", "10:00", "Friday, January 8 at 10 AM"),
+        ("2027-12-21", "10:00", "Tuesday, December 21 at 10 AM"),
+        # a year or more ahead, the weekday and the date are not enough
+        ("2027-12-22", "10:00", "Wednesday, December 22, 2027 at 10 AM"),
+        ("2026-12-21", "10:00", "Monday, December 21 at 10 AM"),  # yesterday
+        ("2025-12-10", "10:00", "Wednesday, December 10, 2025 at 10 AM"),
+        ("2026-12-22", "12:00", "today at noon"),
+        ("2026-12-23", "00:00", "tomorrow at midnight"),
+        ("2026-12-23", "00:30", "tomorrow at 12:30 AM"),
+        ("2026-12-23", "10:00", "tomorrow at 10 AM"),
+        ("2026-12-22", None, "today"),
+        ("2026-12-25", None, "Friday"),
+    ],
+)
+def test_a_moment_is_spoken_as_people_say_it(day, at, said):
+    with clock.pinned("2026-12-22"):
+        assert when.spoken(date.fromisoformat(day), at) == said
+
+
+def test_the_days_ahead_are_counted_across_the_turn_of_the_year():
+    with clock.pinned("2026-12-31"):
+        assert when.spoken(date(2027, 1, 1), "09:00") == "tomorrow at 9 AM"
+        assert when.spoken(date(2027, 1, 6)) == "Wednesday"
+        assert when.spoken(date(2027, 1, 7)) == "Thursday, January 7"
+
+
+@pytest.mark.parametrize(
+    "start, end, said",
+    [
+        ("2026-12-25T13:00", "2026-12-25T14:00", "Friday at 1 PM"),
+        ("2026-12-25T13:00", "2026-12-25T14:30", "Friday from 1 to 2:30 PM"),
+        ("2026-12-25T13:00", "2026-12-25T15:00", "Friday from 1 to 3 PM"),
+        ("2026-12-22T11:30", "2026-12-22T13:00", "today from 11:30 AM to 1 PM"),
+        ("2026-12-22T11:30", "2026-12-22T12:30", "today at 11:30 AM"),
+        ("2026-12-22T10:30", "2026-12-22T12:00", "today from 10:30 AM to noon"),
+        ("2026-12-22T12:00", "2026-12-22T13:30", "today from noon to 1:30 PM"),
+        ("2026-12-22T22:00", "2026-12-23T00:00", "today from 10 PM to midnight"),
+        ("2026-12-22T23:30", "2026-12-23T00:30", "today at 11:30 PM"),
+        (
+            "2026-12-22T23:30",
+            "2026-12-23T01:00",
+            "from today at 11:30 PM to tomorrow at 1 AM",
+        ),
+        ("2026-12-23T00:00", "2026-12-24T00:00", "tomorrow"),  # the whole day
+    ],
+)
+def test_a_start_and_an_end_are_spoken_as_people_say_them(start, end, said):
+    with clock.pinned("2026-12-22"):
+        assert (
+            when.span_spoken(datetime.fromisoformat(start), datetime.fromisoformat(end))
+            == said
+        )
+
+
+def test_a_24_hour_clock_speaks_the_days_the_same_and_the_times_as_it_writes_them(
+    twenty_four_hour,
+):
+    with clock.pinned("2026-12-22"):
+        assert when.spoken(date(2026, 12, 23), "09:00") == "tomorrow at 09:00"
+        assert when.spoken(date(2026, 12, 22), "12:00") == "today at 12:00"
+        assert when.spoken(date(2027, 1, 8), "15:00") == "Friday 8 January at 15:00"
+        start = datetime(2026, 12, 25, 13)
+        assert when.span_spoken(start, start + timedelta(hours=1)) == "Friday at 13:00"
+        assert when.span_spoken(start, start + timedelta(minutes=90)) == (
+            "Friday from 13:00 to 14:30"
+        )

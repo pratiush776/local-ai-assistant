@@ -122,6 +122,73 @@ test('approval after reload follows the original input even if audio was off', a
   }
 })
 
+test('what a spoken yes changed opens by itself, its row lit; after a typed one nothing opens', async ({ page }) => {
+  await voiceOn(page)
+  const { rows } = await (await page.request.get('/v0/apps/reminders/items?tab=today')).json()
+  const screen = {
+    app: 'reminders', what: { tab: 'today' }, open: null,
+    rows: rows.map(({ ref, pos }: { ref: object; pos: number }) => ({ ref, pos })),
+  }
+  const reminders = page.getByRole('region', { name: 'Reminders' })
+  for (const [voiceInput, pos] of [[false, 1], [true, 2]] as const) {
+    const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+    const seed = await page.request.post(`/v0/threads/${id}/messages`, { data: {
+      text: `Mark reminder ${pos} done`, client_id: id, voice_input: voiceInput, screen,
+    } })
+    expect(seed.ok()).toBe(true)
+    await page.goto(`/c/${id}`)
+    const field = page.getByLabel('Message Splash')
+    await field.fill('And then')
+    const yes = page.getByRole('button', { name: 'Change reminder' })
+    await yes.click()
+    await expect(page.getByRole('main').getByText(/Reminder changed/)).toBeVisible()
+    if (!voiceInput) {
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+      await expect(reminders).toHaveCount(0)
+      continue
+    }
+    const row = reminders.locator('[data-lit="on"]')
+    await expect(row).toContainText(rows[pos - 1].text)
+    await expect(row).toBeInViewport()
+    await expect(field).toHaveValue('And then')
+    expect(await reminders.evaluate((island) => island.contains(document.activeElement)), 'the focus stays').toBe(false)
+    await expect(reminders.locator('[data-lit="off"]')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(reminders).toBeVisible()
+    await reminders.getByRole('button', { name: /^Close/ }).click()
+    await expect(reminders).toHaveCount(0)
+  }
+})
+
+test('what opened by itself closes when the microphone goes off, and stays once touched', async ({ page }) => {
+  await voiceOn(page)
+  const { rows } = await (await page.request.get('/v0/apps/reminders/items?tab=today')).json()
+  const screen = {
+    app: 'reminders', what: { tab: 'today' }, open: null,
+    rows: rows.map(({ ref, pos }: { ref: object; pos: number }) => ({ ref, pos })),
+  }
+  const reminders = page.getByRole('region', { name: 'Reminders' })
+  for (const touched of [false, true]) {
+    const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+    await page.request.post(`/v0/threads/${id}/messages`, { data: {
+      text: 'Mark reminder 1 done', client_id: id, voice_input: true, screen,
+    } })
+    await page.goto(`/c/${id}`)
+    await page.getByRole('button', { name: 'Hold to talk' }).click()
+    const mic = page.getByRole('button', { name: 'Hands-free is on. Click to turn it off' })
+    await expect(mic).toBeVisible()
+    await page.getByRole('button', { name: 'Change reminder' }).click()
+    await expect(reminders.locator('[data-lit="on"]')).toBeVisible()
+    if (touched) await reminders.locator('[data-lit]').hover().then(() => page.mouse.wheel(0, 10))
+    await mic.click()
+    await expect(mic).toHaveCount(0)
+    if (touched) {
+      await page.waitForTimeout(500) // longer than the island takes to begin closing
+      await expect(reminders).toBeVisible()
+    } else await expect(reminders).toHaveCount(0)
+  }
+})
+
 test('retrying a spoken message after a reload preserves its origin', async ({ page }) => {
   await voiceOn(page)
   const { thread_id: id } = await (await page.request.post('/v0/threads')).json()

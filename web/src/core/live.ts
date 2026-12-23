@@ -133,8 +133,8 @@ export interface LiveHooks {
    * a turn joined from its start (`join`, after a reload), where it is history.
    */
   shown(threadId: string, show: Show | ShowClosed, live: boolean): void
-  /** The assistant changed these items (`changed`). */
-  changed(refs: Ref[]): void
+  /** The assistant changed these items (`changed`), in this chat; `live` as for `shown`. */
+  changed(threadId: string, refs: Ref[], live: boolean): void
 }
 
 /** Consecutive failed attempts to reach a turn's stream before it is given up. */
@@ -523,7 +523,7 @@ export class LiveTurns {
         told?.(event)
         if (event.event === 'turn') this.hooks.turnStarted(threadId)
         if (event.event === 'show') this.hooks.shown(threadId, event.data, live)
-        if (event.event === 'changed') this.hooks.changed(event.data.refs)
+        if (event.event === 'changed') this.hooks.changed(threadId, event.data.refs, live)
       }
     }
     const gate = live ? new BeatGate(lane ?? null, draw) : null

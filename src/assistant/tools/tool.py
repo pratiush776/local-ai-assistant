@@ -84,12 +84,14 @@ def may_be_others(text: str) -> bool:
 
 @dataclass(frozen=True)
 class Row:
-    """One value of a card: what it is (`label`), as it will be saved (`value`), and
-    what it was before (`was`), or None when it is new or unchanged."""
+    """One value of a card: what it is (`label`), as it will be saved (`value`), what it
+    was before (`was`), or None when it is new or unchanged, and how the voice says the
+    value (`said`), or None when it says it as it is."""
 
     label: str
     value: str
     was: str | None = None
+    said: str | None = None
 
 
 @dataclass(frozen=True)

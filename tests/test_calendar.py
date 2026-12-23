@@ -14,6 +14,7 @@ import pytest
 from fake_model_server import final, reply, tool_call
 
 from assistant.agent import engine
+from assistant.api import aloud
 from assistant.app_view import Ref
 from assistant.tools import registry, store
 from assistant.tools.tool import Card, Row, in_turn
@@ -568,6 +569,7 @@ def test_the_card_of_a_change_shows_the_event_as_it_will_be_and_as_it_is(calenda
                 "When",
                 "Tuesday, May 21, 11:30 AM–12:00 PM",
                 "Saturday, May 18, 9:00–10:00 AM",
+                said="Tuesday from 11:30 AM to noon",
             ),
         ),
         note=None,
@@ -583,6 +585,7 @@ def test_the_card_of_a_change_shows_the_event_as_it_will_be_and_as_it_is(calenda
             "When",
             "Saturday, May 18, 11:00 AM–12:00 PM",
             "Saturday, May 18, 9:00–10:00 AM",
+            said="Saturday at 11 AM",
         ),
     )
 
@@ -592,7 +595,10 @@ def test_on_a_12_hour_clock_the_model_reads_24_hour_and_the_card_the_clocks_word
 ):
     monkeypatch.setenv("ASSISTANT_CLOCK", "us")
     assert card("update_event", event_id=26, time="17:30").rows[1] == Row(
-        "When", "Monday, May 20, 5:30–6:00 PM", "Monday, May 20, 2:00–2:30 PM"
+        "When",
+        "Monday, May 20, 5:30–6:00 PM",
+        "Monday, May 20, 2:00–2:30 PM",
+        said="Monday from 5:30 to 6 PM",
     )
     assert run("update_event", event_id=26, time="17:30") == (
         (
@@ -613,7 +619,11 @@ def test_the_card_of_a_cancel_names_the_event(calendar):
         action="Delete event",
         rows=(
             Row("Event", "Coffee with Sam"),
-            Row("When", "Saturday, May 18, 9:00–9:30 AM"),
+            Row(
+                "When",
+                "Saturday, May 18, 9:00–9:30 AM",
+                said="Saturday from 9 to 9:30 AM",
+            ),
         ),
         note="This can't be undone.",
         done="Event deleted",
@@ -665,7 +675,7 @@ def test_the_card_of_a_new_event_shows_it_as_it_will_be_saved(calendar):
         action="Add event",
         rows=(
             Row("Event", "Lunch with Maya"),
-            Row("When", "Tuesday, May 21, 12:30–1:30 PM"),
+            Row("When", "Tuesday, May 21, 12:30–1:30 PM", said="Tuesday at 12:30 PM"),
         ),
         note=None,
         done="Event added",
@@ -674,7 +684,7 @@ def test_the_card_of_a_new_event_shows_it_as_it_will_be_saved(calendar):
     )
     # the time and length the tool takes when none is given
     assert card("add_event", title="x", date="2024-05-21").rows[1] == Row(
-        "When", "Tuesday, May 21, 9:00–10:00 AM"
+        "When", "Tuesday, May 21, 9:00–10:00 AM", said="Tuesday at 9 AM"
     )
     # an end on another day is written out; the year only when it is not this year
     assert card(
@@ -682,6 +692,7 @@ def test_the_card_of_a_new_event_shows_it_as_it_will_be_saved(calendar):
     ).rows[1] == Row(
         "When",
         "Friday, January 3, 2025 at 11:30 PM – Saturday, January 4, 2025 at 1:00 AM",
+        said="from Friday, January 3 at 11:30 PM to Saturday, January 4 at 1 AM",
     )
 
 
@@ -699,7 +710,11 @@ def test_the_card_of_an_event_with_guests_is_the_plain_card_with_its_guests(cale
         action="Add event",
         rows=(
             Row("Event", "Lunch with Maya"),
-            Row("When", "Tuesday, May 21, 12:30–1:15 PM"),
+            Row(
+                "When",
+                "Tuesday, May 21, 12:30–1:15 PM",
+                said="Tuesday from 12:30 to 1:15 PM",
+            ),
             Row("Guests", "maya.chen@example.com\nsam@example.org"),
         ),
         note=None,
@@ -707,6 +722,27 @@ def test_the_card_of_an_event_with_guests_is_the_plain_card_with_its_guests(cale
         not_done="Not added",
         failed="Couldn't add the event",
     )
+
+
+def asked_aloud(name, **args):
+    """What the voice asks before the change is made."""
+    rows = [
+        {"label": row.label, "value": row.value, "said": row.said}
+        for row in card(name, **args).rows
+    ]
+    return aloud.question({"kind": "event", "title": "?", "rows": rows})[0]
+
+
+def test_what_the_voice_asks_about_an_event(calendar):
+    new = {"title": "Lunch", "date": "2024-05-21", "time": "12:30"}
+    assert asked_aloud("add_event", **new) == "Lunch, Tuesday at 12:30 PM."
+    # a move: the time it moves to, not the one it had
+    moved = asked_aloud("update_event", event_id=26, time="17:30")
+    assert moved == "Dentist follow-up, Monday from 5:30 to 6 PM."
+    renamed = asked_aloud("update_event", event_id=26, title="Dentist")
+    assert renamed == "Dentist, Monday from 2 to 2:30 PM."
+    deleted = asked_aloud("delete_event", event_id=9)
+    assert deleted == "Coffee with Sam, Saturday from 9 to 9:30 AM."
 
 
 # ---------- who wrote an event ----------

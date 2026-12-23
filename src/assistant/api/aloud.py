@@ -75,9 +75,11 @@ _MOST_WORDS = 12
 
 def question(decision: dict) -> list[str]:
     """The sentences a question is asked in: for a reminder or an event what it is and
-    when (its first two rows), then the title every question has."""
+    when (its first two rows, each as the voice says it), then the title every question
+    has."""
     rows = decision.get("rows", [])[:2] if decision.get("kind") in _WITH_FACTS else []
-    facts = [row["value"] for row in rows if len(row["value"].split()) <= _MOST_WORDS]
+    said = [row.get("said") or row["value"] for row in rows]
+    facts = [each for each in said if len(each.split()) <= _MOST_WORDS]
     about = ", ".join(facts).rstrip(".")
     return [f"{about}.", decision["title"]] if about else [decision["title"]]
 

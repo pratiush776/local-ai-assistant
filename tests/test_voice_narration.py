@@ -1,6 +1,7 @@
 """Speech-only rendering and grounding independent of the microphone/model."""
 
 import asyncio
+import random
 import time
 
 import numpy as np
@@ -225,9 +226,103 @@ def test_ordinary_replies_keep_every_sentence_and_long_passages():
     assert " ".join(render(map(delta, raw), request="Explain it.")) == raw
 
 
+def items(count, mark="-"):
+    return [f"{mark.replace('1', str(n))} Item{n}" for n in range(1, count + 1)]
+
+
+def in_pieces(raw, seed):
+    rng = random.Random(seed)
+    at = 0
+    while at < len(raw):
+        size = rng.randint(1, 5)
+        yield delta(raw[at : at + size])
+        at += size
+
+
+THREE = "Item1. Item2. Item3."
+FIVE = f"{THREE} Item4. Item5."
+SIX = f"{THREE} And three more, on your screen."
+TWENTY = f"{THREE} And 17 more, on your screen."
+
+
+@pytest.mark.parametrize(
+    "raw, heard",
+    [
+        (items(3), THREE[:-1]),
+        (items(4), f"{THREE} Item4"),
+        (items(5), FIVE[:-1]),
+        (items(6), SIX),
+        (items(20), TWENTY),
+        (items(30), f"{THREE} And 27 more, on your screen."),
+        (["Here you go.", *items(6), "Enjoy!"], f"Here you go. {SIX} Enjoy!"),
+        (["Here you go.", *items(5), "", "Enjoy!"], f"Here you go. {FIVE} Enjoy!"),
+        ([*items(6), "Then:", *items(3), "Bye."], f"{SIX} Then: {THREE} Bye."),
+        (["# Monday", *items(6), "## Tuesday", *items(3)], f"{SIX} {THREE[:-1]}"),
+        # an item's own lines are read with it, and are no items
+        (
+            ["- Item1", "  - half", "  - whole", *items(6)[1:]],
+            f"Item1. half. whole. {SIX.removeprefix('Item1. ')}",
+        ),
+        ([*items(6)[:5], "", items(6)[5], "", "Enjoy!"], f"{SIX} Enjoy!"),
+        (
+            [
+                "| Name | Time |",
+                "|---|---|",
+                *(f"| Item{n} | {n} PM |" for n in range(1, 8)),
+            ],
+            "Item1, 1 PM. Item2, 2 PM. Item3, 3 PM. And four more, on your screen.",
+        ),
+        (["| Item1 |", "| Item2 |", "Bye."], "Item1. Item2. Bye."),
+        (
+            ["5 people came.", "2026 was good.", "1.5 liters."],
+            "5 people came. 2026 was good. 1.5 liters.",
+        ),
+        (["**Bold** words.", "- one", "---", "Bye."], "Bold words. one. Bye."),
+    ],
+)
+def test_of_a_long_list_the_voice_says_the_start_and_how_many_are_left(raw, heard):
+    raw = "\n".join(raw)
+    assert " ".join(render([delta(raw)])) == heard
+    for seed in range(40):
+        assert " ".join(render(in_pieces(raw, seed))) == heard, seed
+
+
+@pytest.mark.parametrize("count", [3, 5, 6, 20])
+def test_a_numbered_list_is_shortened_as_a_bulleted_one_is(count):
+    raw = "\n".join([*items(count, "1."), "Enjoy!"])
+    heard = render([delta(raw)])
+    said = [f"{n}, Item{n}." for n in range(1, (count if count < 6 else 3) + 1)]
+    left = {
+        6: ["And three more, on your screen."],
+        20: ["And 17 more, on your screen."],
+    }
+    assert heard == [*said, *left.get(count, []), "Enjoy!"]
+    for seed in range(20):
+        assert render(in_pieces(raw, seed)) == heard, seed
+
+
+def test_an_item_is_said_once_the_next_line_has_begun():
+    speech = Speech(time.monotonic(), tts.DEFAULT_TTS, request="My list, please.")
+
+    def heard(text):
+        speech.hear("delta", {"text": text}, 1)
+        return list(speech.speaker._queue)
+
+    assert heard("- Item1\n- Item2\n- Item3\n") == ["Item1.", "Item2."]
+    assert heard("- ") == ["Item1.", "Item2.", "Item3."]
+    # past the third nothing is said until the list has ended
+    assert heard("Item4\n- Item5\n- Item6\n") == ["Item1.", "Item2.", "Item3."]
+    assert heard("En")[3:] == ["And three more, on your screen."]
+
+
+def test_a_list_cut_by_a_step_of_the_turn_says_what_there_was():
+    events = [delta("\n".join(items(6))), ("tool_call", {"name": "find"}), delta("So.")]
+    assert " ".join(render(events)) == f"{SIX} So."
+
+
 def test_streamed_table_keeps_all_cells_and_following_text():
     raw = "First.\n| Item | Time |\n|---|---|\n| Test? Yes | 2 PM |\n| Docs | 4 PM |\nLast."
-    expected = "First. Item, Time. Test? Yes, 2 PM. Docs, 4 PM. Last."
+    expected = "First. Test? Yes, 2 PM. Docs, 4 PM. Last."
     assert " ".join(render([delta(raw)])) == expected
     assert " ".join(render(map(delta, raw))) == expected
 

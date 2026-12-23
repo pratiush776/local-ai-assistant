@@ -28,6 +28,8 @@ export interface Look {
   app: AppId
   list: ListName
   open: { ref: Ref; pos: number | null; trail?: Crumb[] } | null
+  /** The row of a change just saved, which the app opened by itself for: lit once (ChatApp). */
+  lit?: Ref
 }
 
 /** Today and the conversation summaries share one island until a message starts a thread. */
@@ -147,6 +149,9 @@ export class Looks {
   private readonly looks = new Map<string, Look>()
   private shownPlace: string | null = null
   private readonly listeners = new Set<() => void>()
+  /** The look each island opened with by itself, until it is touched: another look there is not it. */
+  private readonly own = new Map<string, Look>()
+  private choosing = false
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -169,6 +174,39 @@ export class Looks {
       this.looks.set(place, look)
     }
     this.emit()
+  }
+
+  /** The person is choosing an app (the drawer is open), or no longer is. */
+  choose(open: boolean): void {
+    this.choosing = open
+  }
+
+  /** Whether `app` may open by itself at `place`: over no other app, and not while one is being chosen. */
+  mayOpen(place: string, app: AppId): boolean {
+    const look = this.get(place)
+    return !this.choosing && (look === null || look.app === app)
+  }
+
+  /**
+   * The island of `place` opens by itself as `look`. Over an app the person or the
+   * assistant opened, it stays theirs: only what was closed closes by itself again
+   * (`closeOwn`).
+   */
+  openBySelf(place: string, look: Look): void {
+    const before = this.get(place)
+    if (before === null || this.own.get(place) === before) this.own.set(place, look)
+    this.set(place, look)
+  }
+
+  /** The person touched the island of `place`: it no longer closes by itself. */
+  keep(place: string): void {
+    this.own.delete(place)
+  }
+
+  /** Every island that opened by itself and is as it opened, untouched, closes. */
+  closeOwn(): void {
+    this.closeWhere((look, place) => this.own.get(place) === look)
+    this.own.clear()
   }
 
   /** The island of `from` becomes the island of `to` (the first message from Today or a recap). */
@@ -204,10 +242,10 @@ export class Looks {
     this.closeWhere((look) => look.app === app)
   }
 
-  private closeWhere(closes: (look: Look) => boolean): void {
+  private closeWhere(closes: (look: Look, place: string) => boolean): void {
     let changed = false
     for (const [place, look] of this.looks) {
-      if (!closes(look)) continue
+      if (!closes(look, place)) continue
       this.looks.delete(place)
       changed = true
     }

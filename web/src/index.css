@@ -1181,6 +1181,14 @@
     );
   }
 
+  /* The row of a change just saved, lit once as its app opens by itself (ChatApp). */
+  [data-lit] {
+    transition: background-color var(--motion-base) var(--ease-out);
+  }
+  [data-lit='on'] {
+    background-color: var(--color-tint);
+  }
+
   /* Where motion is reduced Splash is still (working, it is dimmed) and its eyes stay in
      the centre. The island does not travel or grow: it fades in its place while Splash
      fades at home (the two fades are in the base layer), and a change of its height is

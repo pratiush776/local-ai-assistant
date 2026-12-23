@@ -786,7 +786,8 @@ the saved draft, using the separate Send action in Mail.
   "action": "Add reminder",
   "rows": [
     {"label": "Reminder", "value": "Submit the receipt", "was": null},
-    {"label": "When", "value": "Thursday, December 10 at 5:00 PM", "was": "4:00 PM"}
+    {"label": "When", "value": "Thursday, December 10 at 5:00 PM", "was": "4:00 PM",
+     "said": "Thursday at 5 PM"}
   ],
   "note": null,
   "warning": null,
@@ -813,7 +814,9 @@ the saved draft, using the separate Send action in Mail.
   number (a reminder, an event, a person) shown as what it is. Nothing is cut. `was` is
   what the value was before, trimmed to the words that differ: for a change to something
   that exists, what it is now; for a corrected question, what the question before it
-  said. `null` when it is new or unchanged.
+  said. `null` when it is new or unchanged. `said` is how the voice says the value, on a
+  row it says in other words: a day and a time as a person says them ("tomorrow at 9 AM",
+  "Friday from 1 to 3 PM"). It is for the voice: the page does not draw it.
 - `note`: one plain sentence about the consequence, or `null`: "This can't be undone." for
   a change that removes or overwrites for good; who receives something that is sent; whose
   mail an address will count as; the outside service a tool runs on.
@@ -858,9 +861,11 @@ yes, `tool_call` (the label says the change: "Adding the reminder \"buy milk\"â€
 a no, `outcome` (`"declined"`) at once; then whatever the assistant does next (its text,
 a look-up, another `decision`), then `done`. After a yes whose change was made, what is
 next may be nothing: when nothing is left of the request, no text follows the `outcome`
-and the stream ends with `done`; the receipt is the confirmation. When the assistant goes
-on, its text comes with its next step (a look-up, a change of the screen, another
-`decision`). Like a turn started by a message, it belongs to the backend: closing the
+and the stream ends with `done`; the receipt is the confirmation. When the assistant says
+more than the receipt does (more than a short sentence, a question, or an answer from the
+web), its text comes from the moment that is certain: what it has written so far in one
+`delta`, then the rest as it is written. Anything shorter comes only with its next step (a
+look-up, a change of the screen, another `decision`). Like a turn started by a message, it belongs to the backend: closing the
 page does not stop it, and `events?after={n}` joins it.
 
 - A question is answered once. A second answer (two clicks, two tabs) is refused with
@@ -1837,6 +1842,16 @@ the person's own presses do, and says so with a `show` too:
 - `changed`, after "Mark Call the bank done" and a yes:
   `{"refs": [{"kind": "reminder", "id": "42"}]}`. An item just added has its new ref. The
   page reads again every list of an app of those kinds, and those items.
+- **What was saved opens by itself.** When the person said yes to the change in a turn they
+  spoke (`voice_input`), the page opens the island where the first of the `refs` lives, on
+  the first tab whose list holds it: an event in Calendar, a reminder in Reminders, a
+  person or a memory in Knowledge, its row in sight and lit once; a draft in Mail, open.
+  Only live, for the chat on the screen, as a `show`, and only when the island is closed or
+  on that app already: it never takes another app's place. Nothing opens after a typed
+  turn, for an item no tab lists (one just deleted, an event further off than Calendar's
+  week) or for any other kind. The focus stays where it is, and the next message's `screen`
+  says what is open, as for any app. The app closes again when the microphone goes off,
+  unless the person touched it or a `show` drew something there since.
 
 ### The lists the page keeps
 
@@ -2011,11 +2026,16 @@ the turn's text:
 - When the same work goes on after its line (an email being written, a long page read), five
   seconds of silence are filled with "Just a moment." or "Still on it.", each once.
 - A question is asked at the end of the turn: for a reminder or an event with what it is and
-  when (its first two `rows`), then its `title`.
+  when (its first two `rows`, each by its `said` where it has one), then its `title`.
 - A change made after a yes is confirmed at once with the beginning of its `outcome`'s
   `spoken`, up to the colon: "Added.". The rest is on the card.
 
 No line is said twice in a turn, nor after a `decision`, `done` or a stop.
+
+Of a list, or a table's rows, the voice says the first three, and the fourth and fifth when
+the list ends there. After the third of a longer one it says how many are left: "And nine
+more, on your screen." Headings and a table's column names are not said. The turn's text
+keeps all of it.
 
 Playback uses the audio clock. Fast packets start immediately. When synthesis
 approaches real time, the player can hold up to 160 ms before the first sound

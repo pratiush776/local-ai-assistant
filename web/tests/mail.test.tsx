@@ -192,7 +192,7 @@ describe('the show and changed events', () => {
     await live.send('t', 'Any mail from Northwind?', 0)
     await vi.waitFor(() => expect(hooks.turnEnded).toHaveBeenCalled())
     expect(hooks.shown).toHaveBeenCalledWith('t', show, true)
-    expect(hooks.changed).toHaveBeenCalledWith(refs)
+    expect(hooks.changed).toHaveBeenCalledWith('t', refs, true)
   })
 
   it('reach the page as live on a stream it opened that broke and was joined again', async () => {

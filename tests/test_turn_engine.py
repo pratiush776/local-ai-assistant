@@ -1205,7 +1205,7 @@ def test_a_long_claim_after_a_yes_is_checked_by_the_honesty_floor_as_any_answer(
     assert recorded_replies(db) == ["", LONG_CLAIM]
 
 
-def test_a_long_reply_after_a_yes_cut_off_by_the_output_cap_is_dropped(
+def test_a_long_reply_after_a_yes_cut_off_by_the_output_cap_ends_as_any_reply_cut_off(
     model_server, db, ran
 ):
     model_server.script(ADD_DANA, reply(SIXTEEN_WORDS, done_reason="length"))
@@ -1213,9 +1213,146 @@ def test_a_long_reply_after_a_yes_cut_off_by_the_output_cap_is_dropped(
     paused = turn(db, "remind me to call Dana tomorrow")
     resumed = approve(db, paused)
 
+    assert said(resumed).startswith(SIXTEEN_WORDS)
+    assert done(resumed).data["stopped"] == "cut_off"
+    assert recorded_replies(db)[:2] == ["", SIXTEEN_WORDS]
+    assert [kept["line"] for kept in fact_lines(db)] == [DANA_LINE]
+
+
+def test_a_short_reply_after_a_yes_cut_off_by_the_output_cap_is_dropped(
+    model_server, db, ran
+):
+    model_server.script(ADD_DANA, reply(SHORT_CLAIM, done_reason="length"))
+
+    paused = turn(db, "remind me to call Dana tomorrow")
+    resumed = approve(db, paused)
+
     assert confirmed_alone(resumed, db, paused[-1]) == DANA_LINE
     assert recorded_replies(db) == ["", DANA_LINE]
     assert done(resumed).data["steps"] == 3  # the dropped call counts as a step
+
+
+def test_a_reply_after_a_yes_is_handed_out_from_where_it_says_more(
+    model_server, db, ran
+):
+    words = SIXTEEN_WORDS.split(" ")
+    opening = [word + " " for word in words[:-1]] + [words[-1]]
+    stalled = Stalled(
+        before=b"".join(map(piece, opening)), after=reply(pieces=[" Try", " one."])
+    )
+    model_server.script(ADD_DANA, stalled)
+    resumed = Background(resuming(db, turn(db, "remind me, and name some snacks")))
+    wait_for(stalled.stalled, "the reply's first sentence")
+    until_said = time.monotonic() + 5
+    while not said(resumed.events) and time.monotonic() < until_said:
+        time.sleep(0.01)
+
+    # the reply has not ended, and what it says so far is out, in one piece
+    assert [e.text for e in resumed.events if e.kind == "delta"] == [SIXTEEN_WORDS]
+
+    stalled.finish()
+    events = resumed.join()
+    deltas = [e.text for e in events if e.kind == "delta"]
+    assert deltas == [SIXTEEN_WORDS, " Try", " one."]
+    assert recorded_replies(db) == ["", f"{SIXTEEN_WORDS} Try one."]
+    assert [kept["line"] for kept in fact_lines(db)] == [DANA_LINE]
+
+
+def test_a_reply_after_a_yes_handed_out_and_then_stopped_is_recorded_as_heard(
+    model_server, db, ran
+):
+    stalled = Stalled(before=piece(SIXTEEN_WORDS) + piece(" And"))
+    model_server.script(ADD_DANA, stalled)
+    resumed = Background(resuming(db, turn(db, "remind me, and name some snacks")))
+    wait_for(stalled.stalled, "the reply's first words")
+
+    assert engine.cancel(THREAD)
+
+    events = resumed.join()
+    assert done(events).data["stopped"] == "cancelled"
+    assert said(events).startswith(f"{SIXTEEN_WORDS} And")
+    assert recorded_replies(db)[1] == f"{SIXTEEN_WORDS} And"
+    assert "acknowledged" not in [what for what, _ in notes(db)]
+    assert [kept["line"] for kept in fact_lines(db)] == [DANA_LINE]
+
+
+def test_the_surface_closing_on_a_reply_after_a_yes_records_what_was_handed_out(
+    model_server, db, ran
+):
+    model_server.script(ADD_DANA, reply(pieces=[SIXTEEN_WORDS, " Never heard."]))
+    resumed = resuming(db, turn(db, "remind me, and name some snacks"))()
+
+    until(resumed, "delta")
+    resumed.close()
+
+    assert recorded_replies(db) == ["", SIXTEEN_WORDS]
+    assert "acknowledged" not in [what for what, _ in notes(db)]
+    assert [kept["line"] for kept in fact_lines(db)] == [DANA_LINE]
+
+
+class Broken(httpx.SyncByteStream):
+    """A reply body that sends `before`, then the connection breaks."""
+
+    def __init__(self, before: bytes) -> None:
+        self.before = before
+
+    def __iter__(self):
+        yield self.before
+        raise httpx.ReadError("gone")
+
+
+def test_a_reply_after_a_yes_handed_out_and_then_failed_is_recorded_as_heard(
+    model_server, db, ran
+):
+    model_server.script(ADD_DANA, Broken(piece(SIXTEEN_WORDS)))
+
+    resumed = approve(db, turn(db, "remind me, and name some snacks"))
+
+    assert said(resumed).startswith(SIXTEEN_WORDS)
+    assert "error" in done(resumed).data
+    assert recorded_replies(db)[1] == SIXTEEN_WORDS
+    assert "acknowledged" not in [what for what, _ in notes(db)]
+    assert [kept["line"] for kept in fact_lines(db)] == [DANA_LINE]
+
+
+@pytest.mark.parametrize("repeated", [True, False])
+def test_a_reply_after_a_yes_handed_out_and_then_asking_for_a_tool_keeps_its_words(
+    model_server, db, ran, repeated
+):
+    call = (
+        tool_call("add_reminder", DANA) if repeated else tool_call("list_reminders", {})
+    )
+    model_server.script(
+        ADD_DANA,
+        piece(SIXTEEN_WORDS) + final(tool_calls=[call]),
+        reply("That is all."),
+    )
+
+    resumed = approve(db, turn(db, "remind me, and name some snacks"))
+
+    assert said(resumed) == f"{SIXTEEN_WORDS}{SEP}That is all."
+    assert recorded_replies(db) == ["", SIXTEEN_WORDS, "That is all."]
+    # a step already made is answered as a repeat is, and not made again
+    ran_after = [] if repeated else ["list_reminders"]
+    assert [name for name, _ in ran.calls] == ["add_reminder", *ran_after]
+    assert "approval_request" not in kinds(resumed)
+    assert [kept["line"] for kept in fact_lines(db)] == [DANA_LINE]
+
+
+def test_the_first_words_after_a_web_yes_are_handed_out_as_they_are_written(
+    model_server, db, ran, monkeypatch
+):
+    monkeypatch.setattr(security, "WEB", ("add_reminder",))  # it asks, as one may
+    stalled = Stalled(before=piece("High"), after=reply(pieces=[" tide at noon."]))
+    model_server.script(ADD_DANA, stalled)
+    resumed = Background(resuming(db, turn(db, "when is high tide?")))
+    wait_for(stalled.stalled, "the first word")
+    stalled.finish()
+
+    events = resumed.join()
+
+    assert [e.text for e in events if e.kind == "delta"] == ["High", " tide at noon."]
+    assert recorded_replies(db) == ["", "High tide at noon."]
 
 
 def test_a_turn_that_goes_on_after_a_yes_may_say_the_change_was_made(
@@ -3646,7 +3783,12 @@ def test_a_proposal_after_a_message_instead_of_a_decision_says_what_it_replaces(
     assert decision["replaces"] == first.data["request_id"]
     assert decision["rows"] == [
         {"label": "Reminder", "value": "Submit the receipt", "was": None},
-        {"label": "When", "value": "Thursday, May 16 at 5:00 PM", "was": "4:00 PM"},
+        {
+            "label": "When",
+            "value": "Thursday, May 16 at 5:00 PM",
+            "was": "4:00 PM",
+            "said": "tomorrow at 5 PM",
+        },
     ]
     # read back from the record alone, it is the same card, and the first one was
     # replaced by it
@@ -3677,6 +3819,7 @@ def test_a_correction_carries_what_each_changed_value_was(model_server, db, ran)
         "label": "When",
         "value": "Friday, May 17",
         "was": "Thursday, May 16 at 4:00 PM",
+        "said": "Friday",
     }
     # the same request, asked again: it replaces the one before, and nothing changed
     assert again.data["decision"]["replaces"] == moved.data["request_id"]

@@ -211,6 +211,8 @@ export interface DecisionRow {
   value: string
   /** What the value was before, trimmed to the words that differ; `null` when new or unchanged. */
   was: string | null
+  /** How the voice says the value, when it says it in other words; not drawn. */
+  said?: string
 }
 
 /**

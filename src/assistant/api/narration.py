@@ -17,8 +17,27 @@ from assistant.api import aloud
 _FENCE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
 _LINK = re.compile(r"!?\[([^\]]+)\]\([^)]*(?:\)|$)")
 _URL = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
-_TABLE_ROW = re.compile(r"^[ \t]*\|[^\n]*$", re.MULTILINE)
-_TABLE_RULE = re.compile(r"^[ \t|:-]*-[ \t|:-]*$", re.MULTILINE)
+_TABLE_RULE = re.compile(r"[ \t|:-]*-[ \t|:-]*")
+_ITEM = re.compile(r"[ \t]*(?:[-*+•]|\d{1,3}[.)])[ \t]+\S")
+_HEADING = re.compile(r"[ \t]*#{1,6}[ \t]")
+# The start of a line that may still become a list's item, a heading or a table's rule.
+_UNDECIDED = re.compile(r"[ \t]*(?:(?:[-*+•]|\d{1,3}[.)]?)[ \t]*|#{1,6}|[ \t|:-]*)")
+# Of a list or a table the voice says the first `_FIRST` items, and all of one with up
+# to `_WHOLE`: "and one more" would take as long to say as the item.
+_FIRST, _WHOLE = 3, 5
+# How many are left, in words up to twelve: a longer list leaves at least three.
+_LEFT = {
+    3: "three",
+    4: "four",
+    5: "five",
+    6: "six",
+    7: "seven",
+    8: "eight",
+    9: "nine",
+    10: "ten",
+    11: "eleven",
+    12: "twelve",
+}
 _CUE = re.compile(r"<[^<>]{1,40}>")
 _LAUGH = re.compile(
     r"^(?:ha(?:[ ,.-]*ha)+|he(?:[ ,.-]*he)+|heh|lol|(?:a )?(?:laughs|chuckles|giggles))"
@@ -225,6 +244,97 @@ def delivery(request: str, config: voice.TTSConfig) -> voice.TTSConfig:
     return config
 
 
+def _indent(line: str) -> int:
+    return len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+
+
+def _cells(row: str) -> str:
+    """A table's row, its cells in order."""
+    return ", ".join(cell.strip() for cell in row.split("|") if cell.strip())
+
+
+class _Shortened:
+    """`text` as the voice says it, line by line: headings, and a table's row of column
+    names, are left out, and of a list or a table's rows what `_FIRST` and `_WHOLE` say.
+    A line under an item, set further in than the list, belongs to that item.
+
+    While `more` text may come, what is certain does not change with it. A last line
+    whose kind is still open, and the items past the third of a list that has not ended,
+    are held back; a single letter stands in their place, so the speaker, which holds
+    back the last sentence of its text, knows that the one before it is complete."""
+
+    def __init__(self, text: str, more: bool) -> None:
+        self.said: list[str] = []
+        self._kind = ""  # of the list being read: "item", "row" or none
+        self._indent = 0
+        self._count = 0
+        self._kept: list[str] = []  # the lines of its items past the third
+        self._names: str | None = None  # a table's first row, until the next line came
+        *lines, last = text.split("\n")
+        for line in lines:
+            self._line(line)
+        if not more or not self._open(last):
+            self._line(last)
+            last = ""
+        if not more:
+            self._end()
+        elif last.strip() or self._kept or self._names is not None:
+            self.said.append("x")
+
+    def _open(self, line: str) -> bool:
+        """Whether more of the last line may change what it is."""
+        return bool(_UNDECIDED.fullmatch(line))
+
+    def _line(self, line: str) -> None:
+        ruled = _TABLE_RULE.fullmatch(line)
+        if ruled and self._kind == "row":
+            self._names = None  # the row above it names the columns
+        elif ruled or (not line.strip() and self._kind == "row"):
+            self._end()
+        elif not line.strip():
+            (self._kept or self.said).append(line)
+        elif line.lstrip().startswith("|"):
+            self._row(line)
+        elif self._kind == "item" and _indent(line) > self._indent:
+            (self._kept or self.said).append(line)
+        elif _ITEM.match(line):
+            if self._kind != "item":
+                self._begin("item", _indent(line))
+            self._item(line)
+        else:
+            self._end()
+            if not _HEADING.match(line):
+                self.said.append(line)
+
+    def _row(self, line: str) -> None:
+        if self._kind != "row":
+            self._begin("row", 0)
+            self._names = line
+            return
+        if self._names is not None:
+            self._names, first = None, self._names
+            self._item(_cells(first))
+        self._item(_cells(line))
+
+    def _item(self, line: str) -> None:
+        self._count += 1
+        (self.said if self._count <= _FIRST else self._kept).append(line)
+
+    def _begin(self, kind: str, indent: int) -> None:
+        self._end()
+        self._kind, self._indent = kind, indent
+
+    def _end(self) -> None:
+        """The list, if one was being read, has ended."""
+        if self._names is not None:
+            self._item(_cells(self._names))
+        if self._count > _WHOLE:
+            left = self._count - _FIRST
+            self._kept = [f"And {_LEFT.get(left, left)} more, on your screen."]
+        self.said += self._kept
+        self._kind, self._count, self._kept, self._names = "", 0, [], None
+
+
 class Narration:
     """One per spoken reply. Mutated by the producer, never the audio consumer."""
 
@@ -252,18 +362,10 @@ class Narration:
         self.confirmed = False  # the receipt was said when the change was made
         self.tools: list[str] = []
 
-    def segment(self, raw: str) -> str:
-        """Keep prose and labels. A streaming link or code fence may still be open."""
-        text = _FENCE.sub(" ", raw)
-        # Read table cells in order. Preserve row boundaries as more text
-        # arrives so a later row cannot change an already spoken sentence.
-        text = _TABLE_RULE.sub("", text)
-        text = _TABLE_ROW.sub(
-            lambda row: ", ".join(
-                cell.strip() for cell in row[0].split("|") if cell.strip()
-            ),
-            text,
-        )
+    def segment(self, raw: str, *, more: bool = False) -> str:
+        """Keep prose and labels, and the start of a long list (`_Shortened`). While
+        `more` may come, a link or code fence may still be open."""
+        text = "\n".join(_Shortened(_FENCE.sub(" ", raw), more).said)
         text = _URL.sub(_url, _LINK.sub(r"\1", text))
         return _CUE.sub(" ", text)
 

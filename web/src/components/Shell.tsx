@@ -2,11 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, Outlet, useLocation, useMatch } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
+import { handsFree } from '../core/handsfree'
 import { NEW_CHAT, openLook } from '../core/looks'
 import { chatTitle } from '../core/time'
 import type { AppId, AppInfo, ThreadSummary } from '../core/types'
 import {
   appsQuery,
+  closesWithTalk,
   itemsQuery,
   threadsQuery,
   useAwayFollower,
@@ -18,7 +20,7 @@ import {
 } from '../services'
 import { afterTransitions, slideFrom } from '../theme/motion'
 import { currentPanel, subscribePanel } from '../theme/panel'
-import { DrawerContext, useAppDrawer } from './useDrawer'
+import { DrawerContext, useAppDrawer, useDrawer } from './useDrawer'
 import { ChatsPanel } from './ChatsPanel'
 import { SettingsDoor } from './Settings'
 import { FirstRun } from './FirstRun'
@@ -68,6 +70,9 @@ function ShellLayout() {
   const { data: apps } = useQuery(appsQuery(api))
   useVoiceFollowsFeatures()
   useAwayFollower()
+  useEffect(() => closesWithTalk(looks, handsFree), [looks])
+  const { open: choosing } = useDrawer()
+  useEffect(() => looks.choose(choosing), [looks, choosing])
 
   /**
    * An app chosen from the drawer: it opens in the island of the screen (the open chat's, or

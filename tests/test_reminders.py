@@ -421,7 +421,10 @@ def test_on_a_12_hour_clock_the_model_reads_24_hour_and_the_card_the_clocks_word
 ):
     monkeypatch.setenv("ASSISTANT_CLOCK", "us")
     assert card("update_reminder", reminder_id=1, time="17:30").rows[1] == Row(
-        "When", "Thursday, May 16 at 5:30 PM", "Thursday, May 16 at 4:00 PM"
+        "When",
+        "Thursday, May 16 at 5:30 PM",
+        "Thursday, May 16 at 4:00 PM",
+        said="tomorrow at 5:30 PM",
     )
     assert ok("update_reminder", reminder_id=1, time="17:30") == (
         "Reminder #1 changed (time 16:00 → 17:30). It is now "
@@ -528,7 +531,7 @@ def test_the_card_of_a_new_reminder_shows_it_as_it_will_be_saved(db):
         action="Add reminder",
         rows=(
             Row("Reminder", "Submit the receipt"),
-            Row("When", "Thursday, May 16 at 9:05 AM"),
+            Row("When", "Thursday, May 16 at 9:05 AM", said="tomorrow at 9:05 AM"),
         ),
         note=None,
         done="Reminder added",
@@ -536,12 +539,16 @@ def test_the_card_of_a_new_reminder_shows_it_as_it_will_be_saved(db):
         failed="Couldn't add the reminder",
     )
     assert card("add_reminder", text="x", date="2024-05-16").rows[1] == Row(
-        "When", "Thursday, May 16"
+        "When", "Thursday, May 16", said="tomorrow"
     )
     # the year only when it is not this year (the clock is pinned to 2024)
     assert card("add_reminder", text="x", date="2025-12-10", time="16:00").rows[
         1
-    ] == Row("When", "Wednesday, December 10, 2025 at 4:00 PM")
+    ] == Row(
+        "When",
+        "Wednesday, December 10, 2025 at 4:00 PM",
+        said="Wednesday, December 10, 2025 at 4 PM",
+    )
 
 
 def test_the_card_of_a_change_shows_each_change_with_what_it_is_now(db):
@@ -560,7 +567,12 @@ def test_the_card_of_a_change_shows_each_change_with_what_it_is_now(db):
         action="Change reminder",
         rows=(
             Row("Reminder", "Pay the rent", "Pay rent"),
-            Row("When", "Tuesday, May 21 at 5:00 PM", "Monday, May 20 at 4:00 PM"),
+            Row(
+                "When",
+                "Tuesday, May 21 at 5:00 PM",
+                "Monday, May 20 at 4:00 PM",
+                said="Tuesday at 5 PM",
+            ),
             Row("Status", "Done", "Not done"),
         ),
         note=None,
@@ -572,7 +584,7 @@ def test_the_card_of_a_change_shows_each_change_with_what_it_is_now(db):
     # named by its number, it shows as what it is; what does not change has no was
     assert card("update_reminder", reminder_id=1, time="").rows == (
         Row("Reminder", "Pay rent"),
-        Row("When", "Monday, May 20", "Monday, May 20 at 4:00 PM"),
+        Row("When", "Monday, May 20", "Monday, May 20 at 4:00 PM", said="Monday"),
     )
 
 
@@ -583,7 +595,10 @@ def test_the_card_of_a_delete_names_the_reminder(db):
         kind="reminder",
         title="Delete this reminder?",
         action="Delete reminder",
-        rows=(Row("Reminder", "Pay rent"), Row("When", "Monday, May 20")),
+        rows=(
+            Row("Reminder", "Pay rent"),
+            Row("When", "Monday, May 20", said="Monday"),
+        ),
         note="This can't be undone.",
         done="Reminder deleted",
         not_done="Not deleted",
@@ -644,7 +659,12 @@ def test_the_turn_waits_on_an_update_with_the_reminder_as_it_is(
     assert (pause.kind, pause.text) == ("approval_request", "update_reminder")
     assert pause.data["decision"]["rows"] == [
         {"label": "Reminder", "value": "Submit the receipt", "was": None},
-        {"label": "When", "value": "Thursday, May 16 at 5:00 PM", "was": "4:00 PM"},
+        {
+            "label": "When",
+            "value": "Thursday, May 16 at 5:00 PM",
+            "was": "4:00 PM",
+            "said": "tomorrow at 5 PM",
+        },
     ]
     assert stored() == [(1, "Submit the receipt", "2024-05-16", "16:00", 0)]
 
@@ -702,7 +722,12 @@ def test_a_reminder_from_now_is_fixed_when_asked_and_the_yes_saves_that_time(
     assert pause.data["decision"]["title"] == "Add this reminder?"
     assert pause.data["decision"]["rows"] == [
         {"label": "Reminder", "value": "Call Sam", "was": None},
-        {"label": "When", "value": "Thursday, May 16 at 12:10 AM", "was": None},
+        {
+            "label": "When",
+            "value": "Thursday, May 16 at 12:10 AM",
+            "was": None,
+            "said": "tomorrow at 12:10 AM",
+        },
     ]
     # the record keeps the settled request: what the model reads on its later calls
     [asked] = [
@@ -831,6 +856,7 @@ def _results(events) -> list[tuple]:
                     "label": "When",
                     "value": "Thursday, May 16 at 5:00 PM",
                     "was": "4:00 PM",
+                    "said": "tomorrow at 5 PM",
                 },
             ],
         ),
@@ -843,7 +869,12 @@ def _results(events) -> list[tuple]:
                     "value": "Send the expense receipt to finance",
                     "was": "Submit the receipt",
                 },
-                {"label": "When", "value": "Thursday, May 16 at 4:00 PM", "was": None},
+                {
+                    "label": "When",
+                    "value": "Thursday, May 16 at 4:00 PM",
+                    "was": None,
+                    "said": "tomorrow at 4 PM",
+                },
             ],
         ),
         (  # an id that names no reminder, and done, which a new reminder is not
@@ -855,6 +886,7 @@ def _results(events) -> list[tuple]:
                     "label": "When",
                     "value": "Friday, May 17 at 4:00 PM",
                     "was": "Thursday, May 16",
+                    "said": "Friday at 4 PM",
                 },
             ],
         ),
@@ -867,7 +899,12 @@ def _results(events) -> list[tuple]:
                     "value": "Send the expense receipt to finance",
                     "was": "Submit the receipt",
                 },
-                {"label": "When", "value": "Thursday, May 16 at 4:00 PM", "was": None},
+                {
+                    "label": "When",
+                    "value": "Thursday, May 16 at 4:00 PM",
+                    "was": None,
+                    "said": "tomorrow at 4 PM",
+                },
             ],
         ),
         (
@@ -879,6 +916,7 @@ def _results(events) -> list[tuple]:
                     "label": "When",
                     "value": "Thursday, May 16 at 5:00 PM",
                     "was": "4:00 PM",
+                    "said": "tomorrow at 5 PM",
                 },
             ],
         ),
@@ -891,6 +929,7 @@ def _results(events) -> list[tuple]:
                     "label": "When",
                     "value": "Thursday, May 16",
                     "was": "at 4:00 PM",
+                    "said": "tomorrow",
                 },
             ],
         ),

@@ -69,6 +69,12 @@ def _in_words(day: str, time: str | None) -> str:
     return when.in_words(Day.fromisoformat(day), time)
 
 
+def _when_row(day: str, time: str | None, was: str | None = None) -> Row:
+    """The row of a card that says when the reminder is (`was`: when it was before)."""
+    said = when.spoken(Day.fromisoformat(day), time)
+    return Row("When", _in_words(day, time), was, said=said)
+
+
 def _text(value: object) -> str:
     """A reminder's text, with the spaces at its ends cut. An empty one is a `Failure`."""
     text = str(value).strip()
@@ -252,7 +258,7 @@ def _card_add(args: dict) -> Card:
     text, day, at, note = _new(
         args.get("text"), args.get("date"), args.get("time"), args.get("note")
     )
-    rows = [Row("Reminder", text), Row("When", _in_words(day, at))]
+    rows = [Row("Reminder", text), _when_row(day, at)]
     if note is not None:
         rows.append(Row(NOTES, note))
     return Card(
@@ -445,7 +451,7 @@ def _card_update(args: dict) -> Card:
     when_was = _in_words(row["date"], row["time"])
     rows = [
         Row("Reminder", now["text"], row["text"] if "text" in columns else None),
-        Row("When", when_now, when_was if when_now != when_was else None),
+        _when_row(now["date"], now["time"], when_was if when_now != when_was else None),
     ]
     if now["note"] is not None:
         rows.append(Row(NOTES, now["note"], row["note"] if "note" in columns else None))
@@ -502,7 +508,7 @@ def _card_delete(args: dict) -> Card:
     row = _named(args.get("reminder_id"), args.get("number"))
     rows = (
         Row("Reminder", row["text"]),
-        Row("When", _in_words(row["date"], row["time"])),
+        _when_row(row["date"], row["time"]),
     )
     approval_guard.bind("delete_reminder", row)
     return Card(
