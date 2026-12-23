@@ -622,6 +622,14 @@ export function createApi(base: string, session?: PrivateSession) {
         body: JSON.stringify({ answer, ...(clientId && { client_id: clientId }) }),
       }),
 
+    /** What is said to an answer that does not count, read aloud: an event stream as a spoken answer's. */
+    questionSpeech: (id: string, requestId: string, signal: AbortSignal) =>
+      fetch(url(`${thread(id)}/decisions/${encodeURIComponent(requestId)}/speech`), {
+        method: 'POST',
+        headers: { accept: 'text/event-stream' },
+        signal,
+      }),
+
     events: (id: string, after: number) =>
       fetch(url(`${thread(id)}/events?after=${after}`), {
         headers: { accept: 'text/event-stream' },

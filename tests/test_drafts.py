@@ -406,6 +406,7 @@ def test_update_draft_asks_with_the_warning_after_a_mail_read(
         assert ap.kind == "approval_request" and ap.text == "update_draft"
         assert ap.data["tainted"] is True
         assert ap.data["decision"]["warning"] == security.TAINT_WARNINGS["email"]
+        assert ap.data["decision"]["needs_press"] is True  # the warning is to be read
 
 
 def _calendar_then_shorten(tmp_path, model_server, day):

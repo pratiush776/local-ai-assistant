@@ -246,6 +246,46 @@ export function useIslandHeight(
   }, [island, content])
 }
 
+/** The card of a question that waits, in the chat. */
+export const QUESTION = '[data-question]'
+
+/** Kept free between the island and the question card, in px. */
+const QUESTION_GAP = 12
+
+/**
+ * Keeps the island off the card of the question that waits (`asked`, its id): the room above
+ * that card, as the chat rests at its end, caps the island (`--island-room`, index.css).
+ * `chat` is the box the chat scrolls in.
+ */
+export function useQuestionRoom(
+  asked: string | undefined,
+  island: RefObject<HTMLElement | null>,
+  chat: RefObject<HTMLElement | null> | undefined,
+): void {
+  useLayoutEffect(() => {
+    const wrap = island.current?.parentElement
+    const box = chat?.current
+    if (!asked || !wrap || !box) return
+    const write = () => {
+      // Looked up each time: the card is drawn anew once its turn is recorded.
+      const card = [...box.querySelectorAll<HTMLElement>(QUESTION)].at(-1)
+      if (!card) return
+      // Where the card is laid out, whatever moves it while it comes in.
+      let top = 0
+      for (let at: Element | null = card; at instanceof HTMLElement && at !== box; at = at.offsetParent) top += at.offsetTop
+      const resting = box.getBoundingClientRect().bottom - (box.scrollHeight - top)
+      wrap.style.setProperty('--island-room', `${resting - wrap.getBoundingClientRect().top - QUESTION_GAP}px`)
+    }
+    write()
+    const observer = new ResizeObserver(write)
+    for (const each of [box, ...box.children]) observer.observe(each)
+    return () => {
+      observer.disconnect()
+      wrap.style.removeProperty('--island-room')
+    }
+  }, [asked, island, chat])
+}
+
 /**
  * Whether the island has grown: it is open and its opening morph (out of Splash or out of
  * the pill) is over (at once when it was drawn open on arriving). From then on a change of

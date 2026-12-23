@@ -3028,12 +3028,17 @@ def _approval_note(request: dict, entries: list[record.Entry]) -> record.Entry:
 def _kept_decision(request: dict, entries: list[record.Entry]) -> dict:
     """The question asked about `request`, as it was kept with its
     ``approval_requested`` note among the thread's `entries`; one kept before its card
-    named the items it acts on has ``refs`` empty. A note kept without one has it made
+    named the items it acts on has ``refs`` empty, and one kept before a card said
+    whether it needs a press needs one. A note kept without one has it made
     now (`_decision`), from the turn as it was when it was asked."""
     asked = _approval_note(request, entries)
     kept = asked.payload["data"].get("decision")
     if kept is not None:
-        return {**kept, "refs": kept.get("refs", [])}
+        return {
+            **kept,
+            "refs": kept.get("refs", []),
+            "needs_press": kept.get("needs_press", True),
+        }
     own = [e for e in entries if e.turn_id == asked.turn_id and e.id <= asked.id]
     tool = registry.get(request["name"])
     read = _read(_read_by(own))
@@ -3053,7 +3058,9 @@ def _decision(
     so far), that question's id and, on each value the correction changed, what the
     earlier question said (`was`). Each `was` is trimmed to the words that differ
     (`_differing`). A row the voice says in other words has them (``said``). Its
-    ``refs`` are the items a yes acts on (`Card.refs`), as the page names them."""
+    ``refs`` are the items a yes acts on (`Card.refs`), as the page names them. Only its
+    button says yes (``needs_press``) when it carries a warning, which is there to be
+    read, or can not be taken back here (`registry.needs_press`)."""
     card = registry.card(request["name"], request["arguments"])
     # an address the app looked up for a name, taken from the mailbox: the person checks
     asked, note = request["arguments"], card.note
@@ -3094,6 +3101,7 @@ def _decision(
         "rows": rows,
         "note": note,
         "warning": warning,
+        "needs_press": warning is not None or registry.needs_press(request["name"]),
         "done": card.done,
         "not_done": card.not_done,
         "failed": card.failed,

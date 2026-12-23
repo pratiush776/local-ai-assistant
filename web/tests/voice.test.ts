@@ -367,6 +367,7 @@ describe('the spoken answer', () => {
     const records: unknown[] = []
     const played: string[][] = []
     const jobSpeech: string[] = []
+    const askedAgain: string[][] = []
     const api = {
       speech: async () => new Response(stream.body),
       speechPlayed: async (threadId: string, clientId: string) => {
@@ -374,6 +375,10 @@ describe('the spoken answer', () => {
       },
       jobSpeech: async (jobId: string) => {
         jobSpeech.push(jobId)
+        return new Response(streamOf([speechEvent('end', {})]))
+      },
+      questionSpeech: async (threadId: string, requestId: string) => {
+        askedAgain.push([threadId, requestId])
         return new Response(streamOf([speechEvent('end', {})]))
       },
       timings: async (record: unknown) => {
@@ -393,7 +398,7 @@ describe('the spoken answer', () => {
       stream.push(speechEvent('audio', data))
       await vi.waitFor(() => expect(sources).toHaveLength(count + 1))
     }
-    return { voice, context, sources, made, stream, records, send, played, jobSpeech, cues }
+    return { voice, context, sources, made, stream, records, send, played, jobSpeech, askedAgain, cues }
   }
 
   it("tells the turn's lane when a message's words start to sound, and when no more sound is coming", async () => {
@@ -578,6 +583,28 @@ describe('the spoken answer', () => {
     typed.voice.sent() // a message whose answer is not read aloud
     typed.voice.speakJob('t', 'job_2')
     expect(typed.jobSpeech).toEqual([])
+  })
+
+  it('asks a question again over what it is saying, in the chat on screen only', async () => {
+    const { voice, askedAgain } = await speaking()
+    voice.askAgain('u', 'call_1')
+    expect(askedAgain).toEqual([])
+    voice.askAgain('t', 'call_1')
+    await vi.waitFor(() => expect(askedAgain).toEqual([['t', 'call_1']]))
+  })
+
+  it('gives the sentences the microphone can have heard lately, each whole', async () => {
+    const { voice, context, sources, send } = await speaking()
+    await send(piece(1, 'Okay.', 500))
+    await send(piece(2, 'Call the clinic, Thursday at nine.', 1200))
+    await send(piece(3, 'Add this reminder?', 1200))
+    const [, second, third] = sources.map(({ startedAt }) => startedAt!)
+    context.currentTime = second + 0.3
+    expect(voice.spokenWords(600)).toBe('Okay. Call the clinic, Thursday at nine.')
+    context.currentTime = second + 1
+    expect(voice.spokenWords(600)).toBe('Call the clinic, Thursday at nine.')
+    context.currentTime = third + 0.3
+    expect(voice.spokenWords(600)).toBe('Call the clinic, Thursday at nine. Add this reminder?')
   })
 
   it('retains the spoken-choice for an approval after an answer drains', async () => {

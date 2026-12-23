@@ -17,6 +17,7 @@ import {
   MESSAGE_FIELD_ID,
   type ComposerHandle,
   type MessageOptions,
+  type WaitingCard,
 } from '../components/Composer'
 import { Island } from '../components/Island'
 import { TRANSCRIPT } from '../components/islandDismiss'
@@ -63,12 +64,16 @@ export function Conversation() {
   return <ConversationView key={threadId} threadId={threadId} />
 }
 
-/** Answers a question of the turn it sits in: that turn, and how many turns come before it. */
+/**
+ * Answers a question of the turn it sits in: that turn, and how many turns come before it.
+ * `spoken`: whether it was said or typed; without it, a button of the card was pressed.
+ */
 type AnswerCard = (
   turn: Recorded,
   base: number,
   requestId: string,
   answer: 'yes' | 'no',
+  spoken?: boolean,
 ) => void
 
 export function ConversationView({ threadId }: { threadId: string }) {
@@ -209,7 +214,8 @@ export function ConversationView({ threadId }: { threadId: string }) {
     shownParts(turn.parts, !entry && index === recorded.length - 1, replaced),
   )
   const liveParts = entry && !goesOn ? shownParts(entry.turn.parts, true, replaced) : []
-  const asking = waitingDecision(entry ? liveParts : (drawn.at(-1) ?? [])) !== undefined
+  const asked = waitingDecision(entry ? liveParts : (drawn.at(-1) ?? []))
+  const asking = asked !== undefined
 
   function retry(turn: Recorded) {
     void send(turn.user, {
@@ -287,11 +293,12 @@ export function ConversationView({ threadId }: { threadId: string }) {
   /** The model's number of the source whose panel is open, for the answer of the turn at `turn`. */
   const pressedAt = (turn: number) => (opened?.turn === turn ? opened.source.n : null)
 
-  const answer: AnswerCard = (turn, base, requestId, choice) => {
+  const answer: AnswerCard = (turn, base, requestId, choice, spoken) => {
     following.current = true
-    setPressed(requestId)
-    // A decision continues the original turn, even after navigating away or reloading.
-    const continuation = replyVoice(threadId, turn.voice_input === true, 'resume')
+    setPressed(spoken === undefined ? requestId : null)
+    // A decision continues the original turn, even after navigating away or reloading. In
+    // words, it is answered as they were given: aloud when they were said.
+    const continuation = replyVoice(threadId, spoken ?? turn.voice_input === true, 'resume')
     void live.answer(threadId, requestId, choice, base, turn, continuation).then((result) => {
       if (result === 'missing') navigate('/today', { replace: true })
       // Splash is away making a video: the card stays as it was, to be answered once it is back.
@@ -303,6 +310,14 @@ export function ConversationView({ threadId }: { threadId: string }) {
         void queryClient.invalidateQueries({ queryKey: threadQuery(api, threadId).queryKey })
       }
     })
+  }
+
+  const askedIn = entry ? entry.turn : recorded.at(-1)
+  const card: WaitingCard | undefined = asked && askedIn && {
+    decision: asked,
+    answer: (choice, spoken) =>
+      answer(askedIn, entry ? entry.base : recorded.length - 1, asked.request_id, choice, spoken),
+    again: () => voice.askAgain(threadId, asked.request_id),
   }
 
   return (
@@ -408,7 +423,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
           {privateSession && <PrivateTools session={privateSession} running={running} />}
           <Composer
             ref={composer}
-            approvalPending={asking}
+            card={card}
             privateShortcuts={!!privateSession && !asking && recorded.length > 0 && !messagesWait.waits}
             running={running}
             saving={saving}
@@ -439,6 +454,8 @@ export function ConversationView({ threadId }: { threadId: string }) {
           drawer={shown.app === 'drawer' || (drawer.open && phase === 'open')}
           label={shown.app === 'drawer' ? 'Apps' : appName(shown.app)}
           fits={fitsContent(shown.app)}
+          asked={asked?.request_id}
+          chat={scroller}
         >
           {shown.app === 'drawer' ? <DrawerIsland island={island} phase={phase} /> : <ChatApp
             place={threadId}

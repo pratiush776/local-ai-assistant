@@ -725,6 +725,7 @@ delete_event = Tool(
     },
     run=_delete_event,
     destroys=True,
+    deletes=True,
     card=_card_delete,
     check=_check_event,
 )

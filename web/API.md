@@ -45,6 +45,7 @@ always groups activity by the device's local date, even during a demo.
 | `POST /v0/threads/{id}/attachments` | Uploads a picture for a message of this chat (see "Pictures"). Body: the file's bytes; header `Content-Type: image/jpeg \| image/png \| image/webp`. | `201` `{"id", "kind": "image", "media_type", "bytes"}`; `413` over 5 MB; `415` another type, or bytes that are not a picture of that type; `404` no such chat; `409` `{"error": "busy"}` while the chat is being deleted |
 | `GET /v0/threads/{id}/attachments/{attachment_id}` | A picture or a video of this chat. A `Range: bytes=a-b` (or `a-`, or `-n` for the last n) asks for one piece of it. | The bytes, as their media type, with `Cache-Control: no-store` (the browser keeps no copy) and `Accept-Ranges: bytes`; for a range, `206` with that piece and `Content-Range: bytes a-b/<size>`; `416` with `Content-Range: bytes */<size>` for a range that starts past the end; several ranges, or one that can not be read, get the whole file; `404` for anything that is not there |
 | `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. Add a fresh `client_id` to request a spoken continuation and use it for the speech and played routes. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `409` `{"error": "away"}` while a video is made; `422` `{"error": "answer"}` for any other answer |
+| `POST /v0/threads/{id}/decisions/{request_id}/speech` | What Splash says to an answer in words that does not count, read aloud: the question's title once more or, when it `needs_press`, that it takes the button. No body. | A speech stream (below). `404` when that question is not waiting, or this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded |
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
 | `POST /v0/threads/{id}/take-back` | Takes back a message sent `open`. Body `{"client_id"}`. See "A message that can be taken back". | `{"taken": true \| false}`; `404` no such chat |
@@ -792,6 +793,7 @@ the saved draft, using the separate Send action in Mail.
   ],
   "note": null,
   "warning": null,
+  "needs_press": false,
   "done": "Reminder added",
   "not_done": "Not added",
   "failed": "Couldn't add the reminder",
@@ -830,6 +832,10 @@ the saved draft, using the separate Send action in Mail.
   read, that would send something of the person's they have not said in this chat: "This
   would send something to the web that you have not said in this chat: “Lumen”,
   “Studio”." `null` otherwise.
+- `needs_press`: whether only the card's button says yes. Set with every `warning`, which is
+  there to be read, and for what can not be taken back here: a change that deletes, sends
+  something or happens at an outside service. The question then ends, aloud, with "Press the
+  button for this one." When it is `false`, a yes in words will do (see "Answering").
 - `done`, `not_done`, `failed`: the words of the receipt (below).
 - `replaces`: the `request_id` of the question this one takes the place of (a correction),
   or `null`.
@@ -869,6 +875,10 @@ web), its text comes from the moment that is certain: what it has written so far
 look-up, a change of the screen, another `decision`). Like a turn started by a message, it belongs to the backend: closing the
 page does not stop it, and `events?after={n}` joins it.
 
+- **A yes or a no in words**, said or typed, is read by the page, by fixed rules and never by
+  the model (`core/cardAnswer.ts`; web/DESIGN.md, "The question card"), and sent here as a
+  press is, with a `client_id` when it was said. The page sends no yes in words for a
+  question that `needs_press`.
 - A question is answered once. A second answer (two clicks, two tabs) is refused with
   `409` `{"error": "decided"}` and changes nothing: the screen reads the chat again.
 - `409` `{"error": "busy"}` while a turn runs in the chat or it is held for a save or a
@@ -1972,13 +1982,13 @@ memory, about 3 GB, so they are loaded only while voice is on.
 
 Check `listen` and `speak` separately. Each can remain available when the other fails. Use `/v0/voice/transcribe` for a WAV clip if `streaming` is absent. With streaming, generate a fresh 16–64 character URL-safe identifier and send ordered chunks numbered from zero using either `mode=hold` or `mode=handsfree`. Append `finish=true` on explicit release. Poll with empty numbered chunks while waiting for the final result. Send DELETE on stop, error or navigation. Abandoned sessions expire after 15 seconds of inactivity on the next cleanup sweep.
 
-Hands-free, a pause ends what the person says. Send `patience` with each chunk. With `patience=open` (the message can be taken back) a pause of 448 ms ends it, or 1,248 ms when the words sound unfinished. With `patience=closed`, the default, a pause of 1,248 ms does. Use `closed` while a question waits, a draft stands in the field or the person reads their words over before sending. In `mode=hold` only `finish=true` ends it.
+Hands-free, a pause ends what the person says. Send `patience` with each chunk. With `patience=open` (the message can be taken back) a pause of 448 ms ends it, or 1,248 ms when the words sound unfinished. With `patience=closed`, the default, a pause of 1,248 ms does. Use `closed` while a question waits (a "yes" may go on with "but make it ten"), a draft stands in the field or the person reads their words over before sending. In `mode=hold` only `finish=true` ends it.
 
 When the person goes on after a pause, send `reopen=true` with one chunk while they are being heard. The sound of the turn that ended last is put in front of what is heard, and both are recognized as one: `partial` and `final.text` then begin with the words of the earlier part, and `reopened` says so, on the answer for `partial` and in `final` for its `text`. That sound is kept for 6 seconds in memory, until another turn ends or the stream is closed. When it is gone, or nothing is being heard any more, `reopen` changes nothing. Join the two texts with a space then.
 
 `certain` is the words at the start of `partial` that the recognition before it had too, word for word as they are written; `""` until a turn was recognized twice, and while `reopened`. It is for `POST /v0/ahead`, never for a message.
 
-Only `final` can become a chat message: `{text, reopened, ms, endpoint_ms, error}`. A nonempty `error` prevents submission. Words the recognizer is unsure of are sent like any others. Private capture requires the same private token as its chat and expires with that session. Audio and tentative words stay in memory.
+Only `final` can become a chat message: `{text, reopened, ms, endpoint_ms, clear, error}`. A nonempty `error` prevents submission. Words the recognizer is unsure of are sent like any others. `clear` says whether the sound was clearly speech and every word was recognized with certainty. The recognizer writes many a cough, sneeze or laugh as "Yeah."; almost none of those is `clear`, and almost every word of a person's is. It matters for the answer to a question only. Private capture requires the same private token as its chat and expires with that session. Audio and tentative words stay in memory.
 
 `review_voice` defaults to false and opens an editable transcript before sending when enabled. `expressive` defaults to true and enables optional vocal cues in supported voices. The CPU preset `pocket-alba` has a fixed voice style and pace.
 

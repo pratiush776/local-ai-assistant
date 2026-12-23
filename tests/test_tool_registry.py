@@ -66,6 +66,7 @@ DESTROYS = {
     "delete_draft",
     "delete_person",
 }
+DELETES = {"delete_event", "delete_reminder", "delete_draft", "delete_person"}
 # Every built-in tool that can be asked about writes its own card.
 CARDS = {
     "draft_email",
@@ -119,6 +120,7 @@ def test_the_tools_and_what_each_one_is():
     assert named(lambda t: t.outside_text) == OUTSIDE_TEXT
     assert named(lambda t: t.sends) == set(SENDS)
     assert named(lambda t: t.destroys) == DESTROYS
+    assert named(lambda t: t.deletes) == DELETES
     assert named(lambda t: t.trust_changing) == TRUST_CHANGING
     assert named(lambda t: t.sensitive) == set(SENDS) | DESTROYS | TRUST_CHANGING
     assert named(lambda t: t.card is not None) == CARDS | MAIL_CARDS
@@ -140,6 +142,21 @@ def test_a_tool_that_sends_reads_its_addresses_from_one_argument(name, field):
         "a@b.example",
         "c@d.example",
     ]
+
+
+def test_what_can_not_be_taken_back_takes_a_press_and_the_rest_a_yes_in_words():
+    asked = named(lambda t: t.asks and registry.needs_press(t.name))
+    assert asked == DELETES | set(SENDS) | MAIL_CARDS
+
+
+@pytest.mark.parametrize(
+    ("source", "press"), [(None, False), ("pictures", False), ("calendar", True)]
+)
+def test_a_change_at_an_outside_service_takes_a_press(monkeypatch, source, press):
+    tool = Tool(name="x", description="", parameters={}, run=str, source=source)
+    monkeypatch.setitem(registry._BY_NAME, "x", tool)
+    assert registry.needs_press("x") is press
+    assert registry.needs_press("no such tool") is True
 
 
 def test_a_tool_that_does_not_say_is_asked_about():

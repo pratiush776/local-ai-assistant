@@ -642,6 +642,7 @@ delete_reminder = Tool(
     },
     run=_delete_reminder,
     destroys=True,
+    deletes=True,
     card=_card_delete,
     check=_check_delete,
 )

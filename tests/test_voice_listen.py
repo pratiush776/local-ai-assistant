@@ -66,6 +66,57 @@ def test_onset_and_quiet_short_reply(audio):
 
 
 @pytest.mark.parametrize(
+    "levels, clear",
+    [
+        ([90] * 6, True),
+        ([80] * 6, True),
+        ([79] * 6, False),
+        ([60, 99, 60, 99, 60, 60], False),  # a cough: loud for a moment only
+        ([40, 99, 99, 99, 99, 99], True),  # the first sound of a word is weaker
+        # quiet inside the turn is not its sound, nor is what came long before it
+        ([90, 90, 90, 0, 0, 10, 90, 90], True),
+        ([40] * 20 + [0] * 5 + [90] * 6, True),
+    ],
+)
+def test_a_turn_says_whether_it_sounded_clearly_like_speech(
+    audio, monkeypatch, levels, clear
+):
+    monkeypatch.setattr(vad, "Silero", lambda: lambda frame: max(frame) / 100)
+    mic = listener.Listener("handsfree")
+    frames = b"".join(bytes([level, 0]) * vad.FRAME for level in levels)
+    final = resolve(mic, mic.feed(frames + QUIET * 39))
+    assert final["text"] == "Cancel." and final["clear"] is clear
+    again = resolve(mic, mic.feed(bytes([90, 0]) * vad.FRAME * 6 + QUIET * 39))
+    assert again["clear"] is True  # each turn by its own sound
+
+
+def test_a_word_the_recognizer_is_unsure_of_is_not_clear(audio, monkeypatch):
+    turns = iter([[0.9], [0.7], [0.9, 0.7], [0.8, 0.8]])
+    monkeypatch.setattr(
+        stt,
+        "decode",
+        lambda *_: [stt.Word(f" yeah{i}", i, s) for i, s in enumerate(next(turns))],
+    )
+    mic = listener.Listener("handsfree")
+    clear = [resolve(mic, mic.feed(SPEECH * 6 + QUIET * 39))["clear"] for _ in range(4)]
+    assert clear == [True, False, False, True]
+
+
+def test_a_word_is_as_certain_as_its_least_certain_letters(monkeypatch):
+    heard = [(" Per", 0.95), ("fect", 0.7), (".", 0.3), (" Yeah", 0.9), ("!", 0.2)]
+    tokens = [
+        SimpleNamespace(text=text, start=i, confidence=sure)
+        for i, (text, sure) in enumerate(heard)
+    ]
+    monkeypatch.setattr(stt, "_loaded", object)
+    monkeypatch.setattr(stt, "_generate", lambda *_: SimpleNamespace(tokens=tokens))
+    assert stt.decode(SPEECH) == [
+        stt.Word(" Perfect.", 0, 0.7),
+        stt.Word(" Yeah!", 3, 0.9),
+    ]
+
+
+@pytest.mark.parametrize(
     "text, patience, endpoint_ms",
     [
         ("What is the weather?", "open", 448),

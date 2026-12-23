@@ -243,4 +243,5 @@ def tool(path: Path) -> Tool:
         card=card,
         run=run,
         destroys=True,
+        deletes=True,
     )

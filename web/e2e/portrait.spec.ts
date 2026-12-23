@@ -165,7 +165,8 @@ test('forgetting a memory shows its current text for approval only', async ({ pa
   const decision = {
     request_id: 'forget', kind: 'memory', title: 'Forget this memory?', action: 'Forget memory',
     rows: [{ label: 'Memory', value: 'Selected in Knowledge', was: null }],
-    note: 'The original chat stays. This can’t be undone.', warning: null, refs: [ref], replaces: null,
+    note: 'The original chat stays. This can’t be undone.', warning: null, needs_press: true,
+    refs: [ref], replaces: null,
     done: 'Memory forgotten', not_done: 'Memory kept', failed: 'Memory wasn’t removed',
   }
   const part = { type: 'decision', decision, outcome: 'waiting' }

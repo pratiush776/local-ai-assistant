@@ -147,12 +147,11 @@ function sessionRig(aec = true) {
 }
 
 describe('idle hands-free input', () => {
-  it.each(['Uh.', 'mm', 'Mmm…', 'Uhh?', 'Hmm!', 'Um.'])('drops standalone %s unless confirming', text => {
-    expect(idleFiller(text, false)).toBe(true)
-    expect(idleFiller(text, true)).toBe(false)
+  it.each(['Uh.', 'mm', 'Mmm…', 'Uhh?', 'Hmm!', 'Um.'])('drops standalone %s', text => {
+    expect(idleFiller(text)).toBe(true)
   })
   it.each(['No', 'Yes.', 'Um, actually…', 'Uh-huh', 'Mm-hmm', 'Wait', 'Silence', 'Uh, stop'])('keeps %s intact', text => {
-    expect(idleFiller(text, false)).toBe(false)
+    expect(idleFiller(text)).toBe(false)
   })
 })
 
@@ -359,6 +358,24 @@ describe('the hands-free session', () => {
     await tick({ hearing: true })
     await tick({ final: { ...final, text: 'No.' } })
     expect(heard).toHaveBeenCalledWith(expect.objectContaining({ text: 'No.' }))
+  })
+
+  it('says when the words began, and compares them only with what Splash said shortly before', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(10_000)
+    const { start, tick, playback, heard } = sessionRig()
+    const lately = vi.fn((_ms: number) => 'Add this reminder')
+    Object.assign(playback, { spokenWords: lately })
+    await start()
+    playback.speaking = playback.playing = true
+    await tick({ candidate: true })
+    expect(lately).toHaveBeenLastCalledWith(2000)
+    clock.mockReturnValue(10_400)
+    await tick({ hearing: true, partial: 'sure' })
+    expect(lately).toHaveBeenLastCalledWith(2400)
+    clock.mockReturnValue(12_000)
+    await tick({ final: { ...final, text: 'Sure.' } })
+    expect(heard).toHaveBeenCalledWith(expect.objectContaining({ text: 'Sure.', began: 10_000 }))
+    clock.mockRestore()
   })
 
   it('substitutes silence for matching playback or unsupported echo cancellation, tap interrupts immediately', async () => {

@@ -196,6 +196,7 @@ function Card({
       ref={focusTarget && !doing ? focusTarget : undefined}
       tabIndex={focusTarget && !doing ? -1 : undefined}
       role="group"
+      data-question=""
       aria-labelledby={titleId}
       inert={leaving}
       className={`col-start-1 row-start-1 w-full max-w-[30rem] rounded-card border border-rule bg-paper px-5 pt-4.5 pb-5 ${MOTION[motion]}`}

@@ -123,7 +123,8 @@
 // open, and not kept).
 // A turn outlives its reader: it can be joined (events?after=n) and stopped. A message sent
 // `open` is taken back (`…/take-back`) until its answer asks or changes something. A question is
-// answered through its decisions call: a yes makes the change (a second), then the
+// answered through its decisions call, and asked aloud again (`…/speech`, silence): a yes
+// makes the change (a second), then the
 // assistant says it is done; a no says it will not. A message sent while a question waits
 // answers it (`left`), and a correction marks it `replaced`.
 // A chat is listed once the person has sent a message in it. After its first answer it is
@@ -1457,7 +1458,7 @@ const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state ==
  * @typedef {{
  *   request_id: string, kind: string, title: string, action: string,
  *   rows: { label: string, value: string, was: string | null }[],
- *   note: string | null, warning: string | null,
+ *   note: string | null, warning: string | null, needs_press: boolean,
  *   done: string, not_done: string, failed: string, replaces: string | null, refs: Ref[]
  * }} Decision
  */
@@ -1934,7 +1935,8 @@ function isWaiting(ref) {
  */
 function ask(question, refs, after) {
   lastRequest += 1
-  const decision = { ...question, request_id: `call_${lastRequest}`, refs }
+  const needs_press = question.warning !== null || question.action.startsWith('Delete')
+  const decision = { ...question, needs_press, request_id: `call_${lastRequest}`, refs }
   answers.set(decision.request_id, after)
   return decision
 }
@@ -2894,10 +2896,11 @@ function json(res, status, body) {
 }
 
 /**
- * The sample line in the voice Settings has, as the speech of an answer comes: its pieces
- * (silence at 24 kHz) a little apart, then `end`. Stops when the page lets go of it.
+ * One line read aloud, as the speech of an answer comes: its pieces (silence at 24 kHz) a
+ * little apart, then `end`. Stops when the page lets go of it. The sample line the voice
+ * Settings has, unless given.
  */
-function preview(res) {
+function readAloud(res, pieces = PREVIEW_PIECES) {
   res.writeHead(200, {
     'content-type': 'text/event-stream',
     'cache-control': 'no-cache',
@@ -2906,7 +2909,7 @@ function preview(res) {
   const started = Date.now()
   let seq = 0
   const timer = setInterval(() => {
-    const piece = PREVIEW_PIECES[seq]
+    const piece = pieces[seq]
     if (!piece) {
       clearInterval(timer)
       res.end('event: end\ndata: {}\n\n')
@@ -3907,10 +3910,11 @@ async function handle(req, res) {
   if (v0 === 'v0' && (collection === 'apps' || collection === 'waiting')) {
     return handleApps(req, res, method, parts.slice(1), url.searchParams)
   }
-  if (v0 !== 'v0' || rest.length > 0) return json(res, 404, { error: 'not_found' })
+  const askAgain = collection === 'threads' && action === 'decisions' && rest.join('/') === 'speech'
+  if (v0 !== 'v0' || (rest.length > 0 && !askAgain)) return json(res, 404, { error: 'not_found' })
   // Only an answer and an attachment name something under a chat's action:
-  // decisions/{request_id}, attachments/{attachment_id}; a spoken answer, its played; and a
-  // sign-in under way, its again and cancel.
+  // decisions/{request_id} (and its speech), attachments/{attachment_id}; a spoken answer,
+  // its played; and a sign-in under way, its again and cancel.
   const signInStep = collection === 'connections' && action === 'signin' && ['again', 'cancel'].includes(requestId)
   const speechPlayed = collection === 'threads' && action === 'speech' && requestId === 'played'
   if (requestId !== undefined && action !== 'decisions' && action !== 'attachments' && !signInStep && !speechPlayed) {
@@ -3981,7 +3985,7 @@ async function handle(req, res) {
     return json(res, 200, features)
   }
   if (collection === 'voice' && id === 'preview' && !action && method === 'POST') {
-    return preview(res)
+    return readAloud(res)
   }
   if (collection === 'about' && !id && method === 'GET') {
     return json(res, 200, { data_folder: '/Users/someone/Splash/data' })
@@ -4188,6 +4192,12 @@ async function handle(req, res) {
     thread.run.voiceMs = text.toLowerCase().includes('late voice') ? VOICE_LATE_MS : VOICE_READY_MS
     thread.run.start()
     return stream(res, thread.run, 0)
+  }
+
+  if (askAgain && method === 'POST') {
+    const asked = waitingPart(thread)?.decision
+    if (asked?.request_id !== requestId) return json(res, 404, { error: 'not_found' })
+    return readAloud(res, [{ text: asked.needs_press ? 'Press the button for this one.' : asked.title, ms: 300 }])
   }
 
   if (action === 'decisions' && requestId && method === 'POST') {

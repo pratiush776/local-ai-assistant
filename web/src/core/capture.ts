@@ -9,6 +9,10 @@ export interface VoiceFinal {
   ms: number
   error: null | 'silence' | 'failed'
   endpoint_ms?: number
+  /** Clearly speech, and its words certain: no cough or laugh that was heard as a word. */
+  clear?: boolean
+  /** When it began to be heard, on the page's clock (`performance.now`). */
+  began?: number
   // Measured on the page, including the local loopback trip.
   first_partial_ms?: number
   interrupt_ms?: number

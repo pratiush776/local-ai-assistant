@@ -120,6 +120,7 @@ def _transcribe(path: str) -> str:
 class Word:
     text: str
     start: float
+    sure: float = 1.0  # how certain the recognizer is of its letters, from 0 to 1
 
 
 def _generate(model, pcm: bytes):
@@ -144,10 +145,15 @@ def decode(pcm: bytes, offset: float = 0) -> list[Word]:
     for token in result.tokens:
         if not token.text:
             continue
+        # Whether a full stop or a comma follows is a guess even after a certain word.
+        letters = any(each.isalnum() for each in token.text)
+        sure = token.confidence if letters else 1.0
         if not words or token.text[0].isspace():
-            words.append(Word(token.text, offset + token.start))
+            words.append(Word(token.text, offset + token.start, sure))
         else:
-            words[-1] = Word(words[-1].text + token.text, words[-1].start)
+            word = words[-1]
+            sure = min(word.sure, sure)
+            words[-1] = Word(word.text + token.text, word.start, sure)
     return words
 
 

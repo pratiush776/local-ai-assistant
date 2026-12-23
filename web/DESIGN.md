@@ -573,9 +573,30 @@ goes: what will change, in plain words, and two buttons. The words come from the
 - **After a yes:** the buttons go, and the working line takes their place ("Adding the
   reminder…", from the event) until the receipt comes. After a no, both buttons are off
   until the receipt comes.
-- **It never takes the focus**, and no key outside it answers it. Its buttons are reached
+- **It never takes the focus**, and no shortcut answers it. Its buttons are reached
   like any others (Tab, a click, a tap). A screen reader hears the question when it comes
   (a polite live region) and the card is a group named by its question.
+- **It stays in full view.** An app open in the island ends above the card while it waits,
+  its list scrolling inside, and takes its own height again after the answer.
+
+**Answering it in words.** A plain yes or no does what its button does, said to a microphone
+that is on or typed into the message field. Fixed rules decide (`core/cardAnswer.ts`), on all
+of the words together:
+
+| What was said | What happens |
+|---|---|
+| Only a yes: "yes", "sure", "go ahead", "add it", the button's own words | As its button. What follows is spoken when the yes was |
+| Only a no: "no", "leave it", "never mind" | As **No** |
+| "Um", "hold on", "let me think" | Nothing; the card waits on |
+| Anything else: "yes, but make it ten" | A message, sent at once: a correction brings the card back changed |
+| Not surely an answer: "mm-hmm", "right", "yes. No, wait.", or a "yeah" that may have been a cough | "Didn't catch that.", and the question aloud once more; a second time, nothing |
+
+- **When it needs a press** (it deletes, sends, happens at an outside service or carries a
+  warning), a yes in words changes nothing: "Press the button on the card for this one." A no
+  in words is enough.
+- Words begun before the card came, or in its first half second, were not said to it.
+- A spoken answer ends after 1.25 seconds of quiet, longer than a message, so that "yes …
+  but" is heard to its end. The microphone stays on.
 
 **Correcting it is saying it.** While a card waits, the message field's placeholder is
 "Or say what to change". A message sent then answers the card: it becomes "Not added: you
@@ -811,5 +832,5 @@ An ending line is `meta`-sized muted text; **Try again** is underlined ink at we
 - **Don't** show a screen for a capability that is not real yet.
 - **Don't** write a size in `px`, or hide something behind a hover on a device that has
   none.
-- **Don't** let anything but the card's own buttons answer a question card: no focus
-  moved to it, no shortcut, no Enter from the message field.
+- **Don't** let anything answer a question card but its own buttons and a plain yes or no in
+  words: no focus moved to it, no shortcut, no Enter from an empty message field.

@@ -470,6 +470,19 @@ def test_a_question_says_the_day_and_the_time_as_a_person_does():
     ]
 
 
+@pytest.mark.parametrize(
+    "needs_press, asked, again",
+    [
+        (False, [], CARD["title"]),
+        (True, ["Press the button for this one."], "Press the button for this one."),
+    ],
+)
+def test_a_question_says_when_a_spoken_yes_is_not_enough(needs_press, asked, again):
+    card = {**CARD, "needs_press": needs_press}
+    assert aloud.question(card) == [*aloud.question(CARD), *asked]
+    assert aloud.again(card) == again
+
+
 def test_the_question_comes_after_what_it_is_about(stage):
     heard = stage.play(message(2, "decision", CARD), done(2, stopped="needs_decision"))
     words = [text for _, text in said(heard)]

@@ -42,6 +42,9 @@ log.addFilter(volatile.public_record)
 
 NOT_READ = "Nothing was done: this request could not be read. Say it another way."
 
+# The outside tools that run on this Mac all the same: their pictures stay here.
+_ON_THIS_MAC = frozenset({"pictures", "videos"})
+
 BUILT_IN: tuple[Tool, ...] = (
     knowledge.search_knowledge,
     knowledge.deep_search,
@@ -208,7 +211,7 @@ def consent(name: str) -> str | None:
     if volatile.current.get() is None:
         return None
     tool = get(name)
-    if not tool or tool.source in {"pictures", "videos"}:
+    if not tool or tool.source in _ON_THIS_MAC:
         return None
     if name == "web_search":
         return "The search provider will receive this query and may keep it."
@@ -221,6 +224,16 @@ def consent(name: str) -> str | None:
     if tool.asks:
         return "This change will remain after you end the private chat."
     return None
+
+
+def needs_press(name: str) -> bool:
+    """Whether a yes in words is not enough for the change the tool `name` makes: what
+    can not be taken back here, because it deletes, sends or happens at an outside
+    service, takes the button of its card. A name that is no tool does too."""
+    tool = get(name)
+    if tool is None or tool.deletes or tool.sends:
+        return True
+    return tool.source is not None and tool.source not in _ON_THIS_MAC
 
 
 def names() -> frozenset[str]:

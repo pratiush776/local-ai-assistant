@@ -13,6 +13,7 @@ import {
   type RefObject,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { cardAnswer } from '../core/cardAnswer'
 import { PICTURE_TYPES, pictureIntent, preparePicture } from '../core/pictures'
 import { timingsLine } from '../core/stopwatch'
 import { handsFree, idleFiller } from '../core/handsfree'
@@ -21,7 +22,7 @@ import type { OpenMessage } from '../core/live'
 import { mergeDraft, needsReview } from '../core/spokenInput'
 import { HandsFreeDock, ListeningStrip, TranscriptReview } from './SpokenInput'
 import { Tray } from '../core/tray'
-import type { Attachment, PictureIntent } from '../core/types'
+import type { Attachment, Decision, PictureIntent } from '../core/types'
 import { featuresQuery, settingsQuery, useServices, useVoice, voiceQuery } from '../services'
 import { AppIcon, SourceIcon, Glyph, MicIcon, PlusIcon, SendIcon, StopIcon } from './Icons'
 import { PictureTray } from './PictureTray'
@@ -41,6 +42,10 @@ const micError = (reason: MicError) => ({
 })[reason]
 const MIC_FAILED = "Couldn't start the microphone. Check your device and try again."
 const MISSED = "Didn't catch that."
+const PRESS_IT = 'Press the button on the card for this one.'
+
+/** Words begun sooner than this after a card came were not said to it. */
+const READ_MS = 500
 
 /**
  * The stopwatch line of a spoken turn is a developer's measure: drawn only on the
@@ -65,11 +70,20 @@ export interface MessageOptions extends PictureIntent {
   open?: (message: OpenMessage) => void
 }
 
+/** The question card that waits in the chat, for an answer in words. */
+export interface WaitingCard {
+  decision: Decision
+  /** Does what its buttons do. `spoken`: it was said, so what follows is spoken too. */
+  answer: (choice: 'yes' | 'no', spoken: boolean) => void
+  /** Says aloud that an answer did not count. */
+  again: () => void
+}
+
 interface Props {
   /** The first conversation accepts only text and speech. */
   setup?: boolean
   transferMicTo?: RefObject<string | null>
-  approvalPending?: boolean
+  card?: WaitingCard
   beforePrivate?: Ref<() => boolean>
   privateShortcuts?: boolean
   /** A turn runs in this chat: the one button is Stop, and Enter does not send. */
@@ -110,7 +124,7 @@ type Hold = 'idle' | 'opening' | 'listening' | 'working'
 export function Composer({
   running,
   setup = false,
-  approvalPending = false,
+  card,
   transferMicTo,
   saving = false,
   placeholder = 'Message Splash',
@@ -240,6 +254,12 @@ export function Composer({
 
   // The single permitted handoff is from Today to its own new thread.
   const mounted = useRef(false)
+  // The card on the screen: since when, and whether an unsure answer had it asked again.
+  const cardId = card?.decision.request_id
+  const cardSeen = useRef({ at: 0, again: false })
+  useLayoutEffect(() => {
+    cardSeen.current = { at: performance.now(), again: false }
+  }, [cardId])
   useLayoutEffect(() => {
     mounted.current = true
     return () => {
@@ -300,14 +320,16 @@ export function Composer({
       return
     }
     const busy = runningNow.current || sendingVoice.current || sending || saving
-    if (busy || (mode !== 'approved' && needsReview({
-      review: !settings || settings.review_voice, draft: keepDraft, pending: approvalPending,
-    }))) {
+    if (busy || (mode !== 'approved' && needsReview({ review: !settings || settings.review_voice, draft: keepDraft }))) {
       handsFree.letGo()
-      if (mode === 'free' && !keepDraft && !approvalPending) handsFree.pauseForReview()
+      if (mode === 'free' && !keepDraft) handsFree.pauseForReview()
       else handsFree.stop()
       voice.stopSpeaking()
       setReview(final)
+      return
+    }
+    if (card && !pictures.length && saidToCard(card, final, mode === 'approved')) {
+      handsFree.letGo()
       return
     }
     sendingVoice.current = true
@@ -315,12 +337,37 @@ export function Composer({
     setNotice(null)
     try {
       if (mode !== 'hold') voice.spoken(final, ability?.sample_rate ?? null)
-      await submit(final.text, { voiceInput: true, ...(mode === 'free' && { open: handsFree.sent }) })
+      await submit(final.text, { voiceInput: true, ...(mode === 'free' && !card && { open: handsFree.sent }) })
     } finally {
       handsFree.letGo()
       sendingVoice.current = false
       setSending(false)
     }
+  }
+
+  /** Whether what was said is no message but the card's: its answer, or nothing that counts as one. */
+  function saidToCard(card: WaitingCard, final: VoiceFinal, readOver: boolean): boolean {
+    const said = cardAnswer(card.decision, final.text, readOver || final.clear === true)
+    if (said === 'message') return false
+    const early = !readOver && final.began !== undefined && final.began < cardSeen.current.at + READ_MS
+    if (early || said === 'wait') return true
+    if (said !== 'unsure') answerCard(card, said, true)
+    else if (!cardSeen.current.again) {
+      cardSeen.current.again = true
+      setNotice(MISSED)
+      askAgain(card)
+    }
+    return true
+  }
+
+  function answerCard(card: WaitingCard, choice: 'yes' | 'no', spoken: boolean) {
+    if (choice === 'no' || !card.decision.needs_press) return card.answer(choice, spoken)
+    setNotice(PRESS_IT)
+    if (spoken) askAgain(card)
+  }
+
+  function askAgain(card: WaitingCard) {
+    if (ability?.speak && settings?.spoken_replies !== 'never') card.again()
   }
 
   useLayoutEffect(() => {
@@ -333,12 +380,13 @@ export function Composer({
 
   useLayoutEffect(() => handsFree.attach(
     final => setQueued(previous => {
-      if (idleFiller(final.text, approvalPending)) return previous
+      if (idleFiller(final.text)) return previous
       if (!previous) return final
       // What follows before the first is sent is one message with it.
       return {
         ...final, text: [previous.text, final.text].filter(Boolean).join(' '),
         error: previous.text || final.text ? null : final.error,
+        clear: previous.clear && final.clear, began: previous.began,
       }
     }),
     reason => { setQueued(null); setNotice(micError(reason)) },
@@ -349,7 +397,7 @@ export function Composer({
 
   // A message goes out by itself, and can be taken back, unless the person's yes, a draft
   // or their own reading comes first.
-  const takesBack = !approvalPending && !text.trim() && !pictures.length && !!settings && !settings.review_voice
+  const takesBack = !card && !text.trim() && !pictures.length && !!settings && !settings.review_voice
   useLayoutEffect(() => {
     handsFree.patience = takesBack ? 'open' : 'closed'
     return () => { handsFree.patience = 'closed' }
@@ -361,7 +409,7 @@ export function Composer({
   function sendReview() {
     if (!review || !review.text.trim() || running || saving || sending) return
     setReview(null)
-    if (keepDraft || approvalPending) {
+    if (keepDraft) {
       returnToTyping()
       setDraft(previous => mergeDraft(previous, { text: review.text.trim(), voiceInput: true }))
       return
@@ -423,6 +471,8 @@ export function Composer({
     }
     if (waiting) return
     setDraft({ text: '', voiceInput: false })
+    const said = card && !pictures.length && cardAnswer(card.decision, text, true)
+    if (card && (said === 'yes' || said === 'no')) return answerCard(card, said, draft.voiceInput)
     const { attachments, putBack, ...intent } = tray.take()
     // A restored recording has no active microphone gesture to wake playback.
     if (draft.voiceInput && ability?.speak && settings?.spoken_replies !== 'never') {
@@ -590,8 +640,8 @@ export function Composer({
         }`}
       >
         {review ? (
-          <TranscriptReview result={review} pending={approvalPending} draft={keepDraft}
-            resumes={free === 'review' && !!listen && !keepDraft && !approvalPending}
+          <TranscriptReview result={review} draft={keepDraft}
+            resumes={free === 'review' && !!listen && !keepDraft}
             disabled={running || sending || saving}
             onCancel={() => { setReview(null); returnToTyping() }}
             onChange={value => setReview({ ...review, text: value })}

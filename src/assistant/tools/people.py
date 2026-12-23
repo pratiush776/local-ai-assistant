@@ -638,6 +638,7 @@ delete_person = Tool(
     },
     run=_delete_person,
     destroys=True,
+    deletes=True,
     trust_changing=True,
     card=_card_delete,
     check=_check_delete,

@@ -468,7 +468,12 @@ describe('the island', () => {
     // A Knowledge page (it carries its trail) takes the taller cap, and is laid out at it;
     // every other app is laid out at its own cap, so nothing of it lies under the clip.
     expect(rule('.island-wrap:has([data-island-tall])')).toContain('--island-cap: var(--island-tall);')
-    expect(rule('.island')).toContain('height: var(--island-cap);')
+    expect(rule('.island')).toContain('height: var(--island-most);')
+    // Its cap, unless a question waits in the chat: then what is free above that card.
+    expect(rule('.island')).toContain(
+      '--island-most: min(var(--island-cap), max(var(--island-least), var(--island-room, 100dvh)));',
+    )
+    expect(rule('.island-wrap')).toContain('--island-least: 12rem;')
     // Leaving the taller cap, the box drops only once the clip has eased (the clip's own
     // time); reaching it, at once.
     expect(rule(".island-wrap[data-phase='open'][data-grown] .island")).toContain(
@@ -476,8 +481,8 @@ describe('the island', () => {
     )
     expect(rule('.island-wrap:has([data-island-tall])')).toContain('--island-drop: 0s;')
     expect(rule('.island')).toContain('max-width: 50rem;')
-    expect(rule('.island-content')).toContain('min-height: min(var(--island-floor), var(--island-cap));')
-    expect(rule('.island-content')).toContain('max-height: min(100%, var(--island-cap));')
+    expect(rule('.island-content')).toContain('min-height: min(var(--island-floor), var(--island-most));')
+    expect(rule('.island-content')).toContain('max-height: min(100%, var(--island-most));')
     expect(rule(".island-wrap[data-phase='open'] .island")).toContain(
       'clip-path: inset(0 var(--island-inset) calc(100% - var(--island-h, 100%)) round 1.75rem);',
     )

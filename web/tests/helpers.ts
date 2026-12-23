@@ -32,6 +32,7 @@ export function reminder(requestId: string, changes: Partial<Decision> = {}): De
     ],
     note: null,
     warning: null,
+    needs_press: false,
     done: 'Reminder added',
     not_done: 'Not added',
     failed: "Couldn't add the reminder",

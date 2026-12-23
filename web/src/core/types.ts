@@ -233,6 +233,8 @@ export interface Decision {
   note: string | null
   /** Set when text written by someone else was read before this was asked. */
   warning: string | null
+  /** Only its button says yes: it carries a warning, or the change can not be taken back. */
+  needs_press: boolean
   /** The receipt's words, by how it ended. */
   done: string
   not_done: string

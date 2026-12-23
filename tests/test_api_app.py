@@ -922,6 +922,7 @@ def test_a_change_stops_at_the_question_and_nothing_is_changed(
         ],
         "note": None,
         "warning": None,
+        "needs_press": False,  # a yes in words will do
         "done": "Reminder added",
         "not_done": "Not added",
         "failed": "Couldn't add the reminder",
@@ -3774,6 +3775,27 @@ def test_what_splash_says_of_an_ended_job_is_read_aloud_once(voiced, db, engines
         again.read()
         assert again.status_code == 409 and again.json() == {"error": "spoken"}
     assert voiced.post("/v0/jobs/nothing/speech").status_code == 404
+
+
+def test_a_waiting_question_is_asked_aloud_again(voiced, model_server, engines):
+    asking = tool_call("add_reminder", {"text": "buy milk", "date": "2024-05-16"})
+    model_server.script(final(tool_calls=[asking]))
+    thread_id = new_thread(voiced)
+    with send(voiced, thread_id, "remind me to buy milk tomorrow") as response:
+        [asked] = [m["data"] for m in parse(response) if m["event"] == "decision"]
+    question = f"/v0/threads/{thread_id}/decisions/{asked['request_id']}"
+
+    with voiced.stream("POST", f"{question}/speech") as heard:
+        assert heard.status_code == 200
+        assert [m["event"] for m in parse(heard)][-1] == "end"
+    assert " ".join(engines.synthesized) == "Add this reminder?"
+
+    other = f"/v0/threads/{thread_id}/decisions/other/speech"
+    assert voiced.post(other).status_code == 404
+    idle(voiced, thread_id)
+    with voiced.stream("POST", question, json={"answer": "no"}) as response:
+        list(parse(response))
+    assert voiced.post(f"{question}/speech").status_code == 404  # it is answered
 
 
 def test_what_splash_says_of_a_job_is_not_read_over_a_running_turn(

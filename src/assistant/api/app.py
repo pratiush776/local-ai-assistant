@@ -130,6 +130,7 @@ from assistant import (
 from assistant import voice as speech_engines
 from assistant.agent import engine, reading, snapshot
 from assistant.api import (
+    aloud,
     labels,
     listen,
     meeting,
@@ -1864,6 +1865,14 @@ def create_app(
             and chosen["voice"] != "pocket-alba",
         )
 
+    def read_aloud(line: str) -> Speech:
+        """`line` in the saved voice, from now, with its one reader."""
+        spoken = Speech(time.monotonic(), voice_saved())
+        spoken.speaker.feed(line)
+        spoken.speaker.end()
+        spoken.claim()
+        return spoken
+
     @app.get(f"{API}/settings")
     def get_settings() -> dict:
         """Spoken replies, voice and the default quality of new pictures."""
@@ -2439,6 +2448,20 @@ def create_app(
             return JSONResponse({"error": run}, status_code=409)
         return _stream(run, 0)
 
+    @app.post(f"{API}/threads/{{thread_id}}/decisions/{{request_id}}/speech")
+    def ask_again(thread_id: str, request_id: str):
+        """What Splash says to a spoken answer that does not count, read aloud
+        (`aloud.again`, `_speech_stream`). 404 when that question is not waiting, or the
+        speech-out engine is not installed; 409 ``voice_off`` while voice is not
+        switched on or its engines are not loaded."""
+        db_path, _ = runtime()
+        waiting = engine.pending_approval(thread_id, db_path=db_path)
+        if not speaking or waiting is None or waiting["request_id"] != request_id:
+            return _not_found()
+        if not speak_ready():
+            return JSONResponse({"error": "voice_off"}, status_code=409)
+        return _speech_stream(read_aloud(aloud.again(waiting["decision"])))
+
     @app.get(f"{API}/waiting")
     def get_waiting() -> dict:
         """The questions waiting across chats, oldest first (`snapshot.waiting`)."""
@@ -2849,11 +2872,7 @@ def create_app(
             if job_id in spoken_jobs:
                 return JSONResponse({"error": "spoken"}, status_code=409)
             spoken_jobs.add(job_id)
-        spoken = Speech(time.monotonic(), voice_saved())
-        spoken.speaker.feed(line)
-        spoken.speaker.end()
-        spoken.claim()
-        return _speech_stream(spoken)
+        return _speech_stream(read_aloud(line))
 
     @app.get(f"{API}/voice")
     def get_voice() -> dict:

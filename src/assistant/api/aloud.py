@@ -4,8 +4,8 @@ starting.
 
 Each row of `LINES` holds the lines for one kind of work, so that the same work is not
 always announced alike (`pick`). `ENDINGS` says why a turn ended without its answer, or
-with a part of it. `question` is how a change is asked about, and `receipt` how it is
-confirmed once made.
+with a part of it. `question` is how a change is asked about, `again` how it is asked
+about once more, and `receipt` how it is confirmed once made.
 """
 
 import random
@@ -71,17 +71,25 @@ ENDINGS = {
 # yes, and the most words of one value that are said: the rest is on the screen.
 _WITH_FACTS = ("reminder", "event")
 _MOST_WORDS = 12
+_PRESS = "Press the button for this one."
 
 
 def question(decision: dict) -> list[str]:
     """The sentences a question is asked in: for a reminder or an event what it is and
     when (its first two rows, each as the voice says it), then the title every question
-    has."""
+    has, and that it takes a press when a spoken yes is not enough."""
     rows = decision.get("rows", [])[:2] if decision.get("kind") in _WITH_FACTS else []
     said = [row.get("said") or row["value"] for row in rows]
     facts = [each for each in said if len(each.split()) <= _MOST_WORDS]
     about = ", ".join(facts).rstrip(".")
-    return [f"{about}.", decision["title"]] if about else [decision["title"]]
+    asked = [f"{about}.", decision["title"]] if about else [decision["title"]]
+    return [*asked, _PRESS] if decision.get("needs_press") else asked
+
+
+def again(decision: dict) -> str:
+    """What is said to an answer that does not count: that the question takes a press,
+    or, when it was not clear that somebody answered, the question once more."""
+    return _PRESS if decision["needs_press"] else decision["title"]
 
 
 def receipt(line: str) -> str:

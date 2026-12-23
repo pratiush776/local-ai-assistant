@@ -449,7 +449,10 @@ test('a spoken message preserves the picture tray for deliberate review and send
   await expect(tray).toHaveCount(0)
 })
 
-/** A listener whose words the test speaks: `says` while they are heard, `ends` when a pause has ended them. */
+/**
+ * A listener whose words the test speaks: `says` while they are heard, `ends` when a pause has
+ * ended them (`clear`: they sounded clearly like speech).
+ */
 async function listener(page: Page) {
   const quiet = { hearing: false, partial: '', certain: '', reopened: false }
   let now = quiet
@@ -467,12 +470,194 @@ async function listener(page: Page) {
     says(partial: string, reopened = false, certain = '') {
       now = { hearing: true, partial, certain, reopened }
     },
-    ends(text: string, reopened = false) {
+    ends(text: string, reopened = false, clear = true) {
       now = quiet
-      final = { text, reopened, ms: 20, error: null, endpoint_ms: 448 }
+      final = { text, reopened, clear, ms: 20, error: null, endpoint_ms: 448 }
     },
   }
 }
+
+/**
+ * A chat whose question card waits, answered by the test's own words: the microphone is on,
+ * and `did` holds what the page sent since.
+ */
+async function waitingCard(page: Page, asked: string, screen?: object) {
+  await voiceOn(page, { ...VOICE_ON, streaming: true })
+  const mic = await listener(page)
+  const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+  await page.request.post(`/v0/threads/${id}/messages`, {
+    data: { text: asked, client_id: id, voice_input: true, screen },
+  })
+  await page.goto(`/c/${id}`)
+  const did = { messages: [] as object[], answers: [] as object[], again: 0 }
+  page.on('request', req => {
+    if (isMessage(req)) did.messages.push(req.postDataJSON())
+    if (/\/decisions\/[^/]+$/.test(req.url())) did.answers.push(req.postDataJSON())
+    if (/\/decisions\/[^/]+\/speech$/.test(req.url())) did.again += 1
+  })
+  await page.getByRole('button', { name: 'Hold to talk' }).click()
+  const dock = page.getByTestId('voice-session')
+  await expect(dock).toHaveAttribute('data-voice-state', 'listening')
+  await page.waitForTimeout(600) // words begun sooner than half a second after the card are not said to it
+  /** Says `words` and waits until the page has heard them. */
+  const say = async (words: string, clear = true) => {
+    mic.says(words)
+    await expect(dock).toHaveAttribute('data-voice-state', 'hearing')
+    mic.ends(words, false, clear)
+    await expect(dock).not.toHaveAttribute('data-voice-state', 'hearing')
+  }
+  return { mic, say, did, dock, chat: page.getByRole('main') }
+}
+
+const SPOKEN = expect.any(String)
+
+test('a card is answered by voice, and the microphone stays on', async ({ page }) => {
+  for (const [words, answer, line] of [
+    ['Yeah, go ahead.', 'yes', 'Reminder added'], ['No, thanks.', 'no', 'Not added'],
+  ]) {
+    const { mic, say, did, dock, chat } = await waitingCard(page, 'Remind me Thursday at four to submit the receipt.')
+    await say('Um')
+    await say('Hold on.')
+    await say(words)
+    await expect(chat.getByText(line)).toBeVisible()
+    await expect(chat.getByRole('button', { name: 'Add reminder' })).toHaveCount(0)
+    await expect(dock).toHaveAttribute('data-voice-state', 'listening')
+    expect(did).toEqual({ messages: [], answers: [{ answer, client_id: SPOKEN }], again: 0 })
+    expect(mic.packets.some(packet => packet.get('patience') === 'closed'), 'a longer pause ends an answer').toBe(true)
+  }
+})
+
+test('a long list on the screen gives way to a card that waits, and comes back after the answer', async ({ page }) => {
+  await page.setViewportSize({ width: 756, height: 700 })
+  const { say, chat } = await waitingCard(page, 'What’s on this month?')
+  await say("What's on this month?")
+  const island = page.getByRole('region', { name: 'Calendar' })
+  const end = () => island.evaluate(section =>
+    section.getBoundingClientRect().top + parseFloat((section as HTMLElement).style.getPropertyValue('--island-h')))
+  await expect(page.locator('.island-wrap[data-grown]')).toBeVisible()
+  const full = await end()
+  await say('Remind me Thursday at four to submit the receipt.')
+  const card = chat.getByRole('group', { name: 'Add this reminder?' })
+  await expect(card).toBeVisible()
+  await expect.poll(async () => await end() < (await card.boundingBox())!.y).toBe(true)
+  await expect(island.getByText('Dentist').first()).toBeInViewport()
+  await page.waitForTimeout(600) // words begun sooner were not said to it
+  await say('No.')
+  await expect(chat.getByText('Not added')).toBeVisible()
+  await expect.poll(end).toBe(full)
+})
+
+test('what is said to a card besides yes and no is a message', async ({ page }) => {
+  const { say, did, chat } = await waitingCard(page, 'Remind me Thursday at four to submit the receipt.')
+  await say('Make it five instead.')
+  await expect(chat.getByText('5:00 PM')).toBeVisible()
+  expect(did.answers).toEqual([])
+  expect(did.messages).toMatchObject([{ text: 'Make it five instead.', voice_input: true, speak: true }])
+  expect(did.messages[0]).not.toHaveProperty('open', true)
+  await expect(chat.getByRole('button', { name: 'Add reminder' })).toHaveCount(1)
+})
+
+test('what may have been a cough is no yes: the card is asked aloud again, once', async ({ page }) => {
+  const { say, did, chat } = await waitingCard(page, 'Remind me Thursday at four to submit the receipt.')
+  const missed = page.getByText("Didn't catch that.")
+  await say('Yeah.', false)
+  await expect(missed).toBeVisible()
+  await expect.poll(() => did.again).toBe(1)
+  await say('Okay.', false)
+  await say('Ha ha.', false)
+  await expect(chat.getByRole('button', { name: 'Add reminder' })).toBeVisible()
+  expect(did).toEqual({ messages: [], answers: [], again: 1 })
+  await say('Yeah.')
+  await expect(chat.getByText('Reminder added')).toBeVisible()
+  await expect(missed).toHaveCount(0)
+})
+
+/** A card that waits for a yes to deleting something. */
+async function deletingCard(page: Page) {
+  const { rows } = await (await page.request.get('/v0/apps/reminders/items?tab=today')).json()
+  return waitingCard(page, 'Delete reminder 1', {
+    app: 'reminders', what: { tab: 'today' }, open: null,
+    rows: rows.map(({ ref, pos }: { ref: object; pos: number }) => ({ ref, pos })),
+  })
+}
+
+const PRESS_IT = 'Press the button on the card for this one.'
+
+test('a card that deletes takes a press for a spoken yes; a spoken no is enough', async ({ page }) => {
+  const { say, did, chat } = await deletingCard(page)
+  await say('Yes, delete it.')
+  await expect(page.getByText(PRESS_IT)).toBeVisible()
+  await expect.poll(() => did.again).toBe(1)
+  await expect(chat.getByRole('button', { name: 'Delete reminder' })).toBeVisible()
+  expect(did).toEqual({ messages: [], answers: [], again: 1 })
+  await say('No.')
+  await expect(chat.getByText('Not deleted')).toBeVisible()
+  expect(did.answers).toEqual([{ answer: 'no', client_id: SPOKEN }])
+})
+
+test('a card that deletes takes a press for a typed yes; a typed no is enough', async ({ page }) => {
+  const { did, chat } = await deletingCard(page)
+  await page.getByRole('button', { name: 'Hands-free is on. Click to turn it off' }).click()
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Yes')
+  await field.press('Enter')
+  await expect(page.getByText(PRESS_IT)).toBeVisible()
+  await expect(chat.getByRole('button', { name: 'Delete reminder' })).toBeVisible()
+  await expect(field).toHaveValue('')
+  await field.fill('No')
+  await field.press('Enter')
+  await expect(chat.getByText('Not deleted')).toBeVisible()
+  expect(did).toEqual({ messages: [], answers: [{ answer: 'no' }], again: 0 })
+})
+
+test('a typed yes answers the card, silently', async ({ page }) => {
+  const { did, chat, dock } = await waitingCard(page, 'Remind me Thursday at four to submit the receipt.')
+  await page.getByRole('button', { name: 'Hands-free is on. Click to turn it off' }).click()
+  await expect(dock).toHaveCount(0)
+  const field = page.getByLabel('Message Splash')
+  await field.fill('yes please')
+  await field.press('Enter')
+  await expect(chat.getByText('Reminder added')).toBeVisible()
+  await expect(field).toHaveValue('')
+  await expect(field).toBeFocused()
+  expect(did).toEqual({ messages: [], answers: [{ answer: 'yes' }], again: 0 })
+})
+
+test('words begun as the card came were not said to it', async ({ page }) => {
+  await voiceOn(page, { ...VOICE_ON, streaming: true })
+  const mic = await listener(page)
+  const answers: object[] = []
+  page.on('request', req => { if (/\/decisions\/[^/]+$/.test(req.url())) answers.push(req.postDataJSON()) })
+  const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+  await page.goto(`/c/${id}`)
+  await page.getByRole('button', { name: 'Hold to talk' }).click()
+  const dock = page.getByTestId('voice-session')
+  await expect(dock).toHaveAttribute('data-voice-state', 'listening')
+  const came = page.evaluate(() => new Promise<void>(resolve => {
+    new MutationObserver((_, watch) => {
+      if (![...document.querySelectorAll('main button')].some(button => button.textContent === 'Add reminder')) return
+      watch.disconnect()
+      resolve()
+    }).observe(document.body, { childList: true, subtree: true })
+  }))
+  mic.says('Remind me Thursday at four to submit the receipt')
+  await expect(dock).toHaveAttribute('data-voice-state', 'hearing')
+  mic.ends('Remind me Thursday at four to submit the receipt.')
+  await came
+  mic.says('Yes')
+  await expect(dock).toHaveAttribute('data-voice-state', 'hearing')
+  mic.ends('Yes.')
+  await expect(dock).not.toHaveAttribute('data-voice-state', 'hearing')
+  await page.waitForTimeout(600)
+  const card = page.getByRole('main').getByRole('button', { name: 'Add reminder' })
+  await expect(card).toBeVisible()
+  expect(answers).toEqual([])
+  mic.says('Yes')
+  await expect(dock).toHaveAttribute('data-voice-state', 'hearing')
+  mic.ends('Yes.')
+  await expect(card).toHaveCount(0)
+  expect(answers).toMatchObject([{ answer: 'yes' }])
+})
 
 for (const place of ['a chat', 'the new-chat screen', 'a private chat'] as const) {
   test(`what is being said is read along, in ${place}`, async ({ page }) => {

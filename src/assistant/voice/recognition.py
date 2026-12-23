@@ -4,6 +4,7 @@ No rewriting, tool selection or learning happens here.
 """
 
 import re
+from dataclasses import replace
 
 from . import stt
 from .vad import RATE
@@ -59,8 +60,7 @@ def _join(left: list[stt.Word], right: list[stt.Word], seam: float) -> list[stt.
         before = [w for w in left if w.start < seam]
         after = [w for w in right if w.start >= seam]
     if before and after and not after[0].text.startswith(" "):
-        first = after[0]
-        after[0] = stt.Word(" " + first.text, first.start)
+        after[0] = replace(after[0], text=" " + after[0].text)
     return before + after
 
 

@@ -1,14 +1,12 @@
 import { useLayoutEffect, useRef } from 'react'
-import { reviewPrompt } from '../core/spokenInput'
 import type { VoiceFinal } from '../core/capture'
 import { SplashFace } from './Splash'
 import { CloseIcon, StopIcon } from './Icons'
 
 const action = 'min-h-11 cursor-pointer rounded-full px-3 text-meta font-medium text-ink hover:bg-tint disabled:cursor-default disabled:text-ink-muted'
 
-export function TranscriptReview({ result, pending, draft, resumes, disabled, onChange, onCancel, onSend }: {
+export function TranscriptReview({ result, draft, resumes, disabled, onChange, onCancel, onSend }: {
   result: VoiceFinal
-  pending: boolean
   draft: boolean
   resumes?: boolean
   disabled: boolean
@@ -26,7 +24,7 @@ export function TranscriptReview({ result, pending, draft, resumes, disabled, on
   }, [result.text])
   return (
     <div className="flex min-w-0 flex-col gap-1 pb-1 pr-2 pt-2">
-      <label className="text-meta font-medium text-ink-muted" htmlFor="voice-review">{reviewPrompt(pending)}</label>
+      <label className="text-meta font-medium text-ink-muted" htmlFor="voice-review">Review your message</label>
       <textarea
         id="voice-review" ref={input} value={result.text} rows={1} autoComplete="off"
         autoCorrect="off" spellCheck={false} disabled={disabled}
@@ -42,7 +40,7 @@ export function TranscriptReview({ result, pending, draft, resumes, disabled, on
         <button type="button" className={action} onClick={onCancel}>Discard</button>
         <button type="button" disabled={disabled || !result.text.trim()} onClick={onSend}
           className="min-h-11 cursor-pointer rounded-full bg-ink px-4 text-meta font-medium text-paper disabled:cursor-default disabled:opacity-45">
-          {draft || pending ? 'Add to draft' : 'Send message'}
+          {draft ? 'Add to draft' : 'Send message'}
         </button>
       </div>
     </div>

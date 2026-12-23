@@ -244,10 +244,12 @@ export class Voice {
     return this.player?.echo(samples, rate) === true
   }
 
-  /** Only compare words that could actually have sounded. */
-  spokenWords(): string {
+  /** The sentences that sounded in the last `ms`, whole: one lasts until the next begins. */
+  spokenWords(ms: number): string {
     const time = this.context?.currentTime ?? 0
-    return this.recentWords.filter(item => item.at <= time && item.at > time - 25).map(item => item.text).join(' ')
+    const begun = this.recentWords.filter(item => item.at <= time)
+    return begun.filter((_, i) => i + 1 === begun.length || begun[i + 1].at > time - ms / 1000)
+      .map(item => item.text).join(' ')
   }
 
   unavailable(): void { this.off() }
@@ -404,7 +406,7 @@ export class Voice {
     watch.words = performance.now()
     if (hold.partialAt !== undefined) watch.firstPartialMs = Math.round(hold.partialAt - watch.capture)
     watch.endpointMs = final.endpoint_ms
-    return { kind: 'transcript', final: { ...final, first_partial_ms: watch.firstPartialMs } }
+    return { kind: 'transcript', final: { ...final, began: watch.capture, first_partial_ms: watch.firstPartialMs } }
   }
 
   /** Cancellation invalidates every outstanding partial, final and device request. */
@@ -501,6 +503,15 @@ export class Voice {
   speakJob(threadId: string, jobId: string): void {
     if (!this.canContinue(threadId) || this.state.speaking) return
     void this.play((signal) => this.api.jobSpeech(jobId, signal), null)
+  }
+
+  /**
+   * What Splash says to an answer to the waiting question `requestId` that does not count:
+   * the question once more, or that it takes a press.
+   */
+  askAgain(threadId: string, requestId: string): void {
+    if (this.chat !== threadId) return
+    void this.play((signal) => this.api.questionSpeech(threadId, requestId, signal), null)
   }
 
   /** Silences the spoken answer at once, and closes its stream; its stopwatch is recorded. */

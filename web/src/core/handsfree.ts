@@ -15,6 +15,8 @@ const ONSET_MS = 60
 /** Quiet kept after the last sound of the message. */
 export const TAIL_MS = 200
 const SPEAKER_TAIL_MS = 240
+/** How long before a sound began Splash's own words can still be what the microphone hears. */
+const ECHO_MS = 2000
 /** Do not let a sustained noise hold an answer indefinitely. */
 const UNCONFIRMED_MS = 1300
 /** Sound is loud when it is over this, and over `LOUDER` times the room's own level. */
@@ -150,7 +152,8 @@ const EMPTY: Details = { partial: '', pending: false, goesOn: null, protected: f
 
 const joined = (...parts: string[]) => parts.filter(Boolean).join(' ')
 
-function normalized(text: string): string {
+/** Words alone, in small letters, one space between two. */
+export function normalized(text: string): string {
   return text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 }
 
@@ -160,9 +163,9 @@ const NON_SPEECH = /^(?:(?:ahe+m+|u+h+|u+m+|e+r+m*|h+m+|m+m+|a+h+|cough(?:s|ing)
 const CORRECTION = /^(?:no|yes|stop|pause|wait|cancel|repeat|hold on|go on|go back)$/u
 
 // At rest, normal words like “silence” are valid requests. Ignore only a
-// single hesitation, never an answer to a confirmation or part of a phrase.
-export function idleFiller(text: string, confirming: boolean): boolean {
-  return !confirming && /^(?:u+h+|u+m+|e+r+m*|h+m+|m+m+)$/u.test(normalized(text))
+// single hesitation, never an answer or part of a phrase.
+export function idleFiller(text: string): boolean {
+  return /^(?:u+h+|u+m+|e+r+m*|h+m+|m+m+)$/u.test(normalized(text))
 }
 
 function matchesPlayback(words: string, playback: string): boolean {
@@ -302,7 +305,7 @@ export class HandsFreeSession {
   private checkSpeech(partial: string): void {
     const voice = this.voice
     if (!voice?.playing) return
-    if (this.pausedAt === undefined) this.playback = voice.spokenWords()
+    if (this.pausedAt === undefined) this.playback = this.sounded(voice)
     const words = normalized(partial)
     if (words && this.noise(words)) {
       this.resume()
@@ -318,6 +321,12 @@ export class HandsFreeSession {
       clearTimeout(this.resumeTimer)
       this.resumeTimer = undefined
     }
+  }
+
+  /** What Splash said that the microphone can have heard, in the turn being heard. */
+  private sounded(voice: Voice): string {
+    const now = performance.now()
+    return voice.spokenWords(now - (this.beginning ?? now) + ECHO_MS)
   }
 
   /** No words of the person's: a cough, a hesitation, or Splash's own sentence through the speaker. */
@@ -346,9 +355,9 @@ export class HandsFreeSession {
     this.initialBlocks = undefined
     const { candidate, hearing, partial, certain, reopened, pending, final } = update
     const now = performance.now()
-    if (voice.playing && candidate) this.playback = voice.spokenWords()
-    voice.duck(voice.playing && !this.value.protected && candidate && !hearing)
     if (candidate || hearing) this.beginning ??= now
+    if (voice.playing && candidate) this.playback = this.sounded(voice)
+    voice.duck(voice.playing && !this.value.protected && candidate && !hearing)
     if (partial) this.partialAt ??= now
     if (hearing && !this.value.protected) this.checkSpeech(partial)
     else if (pending) this.limitPause()
@@ -468,7 +477,7 @@ export class HandsFreeSession {
       ? Math.round(this.partialAt - this.beginning) : undefined
     const interrupt = this.interrupted
     const going = this.going
-    const heard = { ...final, first_partial_ms: first, interrupt_ms: interrupt }
+    const heard = { ...final, began: this.beginning, first_partial_ms: first, interrupt_ms: interrupt }
     if (going && noise) heard.error ??= 'silence'
     if (!going) this.handler?.heard(heard)
     else if (going.taken) this.give(going, heard)

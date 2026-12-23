@@ -435,6 +435,7 @@ delete_draft = Tool(
     },
     run=_delete_draft,
     destroys=True,
+    deletes=True,
     card=_card_delete,
     check=_check_delete,
 )

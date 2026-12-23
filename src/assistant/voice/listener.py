@@ -24,6 +24,15 @@ _SHORT_MS = 448
 _LONG_MS = 1248
 # How long the sound of the last ended turn is kept for `reopen`, in seconds.
 KEEP_SECONDS = 6
+# How sure the detector is that a frame is speech, from 0 to 1: a turn begins with frames
+# over the first, and goes on with frames over the second.
+_BEGINS = 0.5
+_GOES_ON = 0.35
+# A turn is clear when the detector is this sure of its sounding frames, on average, and
+# the recognizer of each of its words. A cough, a sneeze or a laugh is often recognized as
+# "Yeah." and mostly lies under one of the two; one word of a person's hardly ever does.
+_CLEAR = 0.8
+_CERTAIN = 0.8
 
 
 @dataclass
@@ -33,6 +42,7 @@ class Decoding:
     endpoint_ms: int = 0
     window_complete: bool = False
     reopened: bool = False
+    clear: bool = False
 
 
 @dataclass(frozen=True)
@@ -73,7 +83,8 @@ class Listener:
             self.preview.future.cancel()
             self.preview = None
         self.lead = bytearray()
-        self.frames = deque(maxlen=5)
+        self.frames: deque[float] = deque(maxlen=5)
+        self.sounding: list[float] = []  # of the turn's frames that are speech
         self.pcm = bytearray()
         self.spoken = 0
         self.onset = 0
@@ -146,13 +157,15 @@ class Listener:
 
     def _frame(self, block: bytes):
         probability = self.probability(block)
-        self.frames.append(probability >= 0.5)
+        self.frames.append(probability)
         if not self.hearing:
             self.lead.extend(block)
             del self.lead[: max(0, len(self.lead) - (_PAD + 5 * _FRAME))]
-            if sum(self.frames) < 3:
+            begun = [each >= _BEGINS for each in self.frames]
+            if sum(begun) < 3:
                 return
-            active = (len(self.frames) - self.frames.index(True)) * _FRAME
+            active = (len(begun) - begun.index(True)) * _FRAME
+            self.sounding = [each for each in self.frames if each >= _GOES_ON]
             self.pcm = self.lead[-(_PAD + active) :]
             self.spoken = len(self.pcm)
             self.onset = self.spoken - active
@@ -166,7 +179,8 @@ class Listener:
             or self.offset + len(self.pcm) / 32_000 > _MAX_TURN
         ):
             raise OverflowError("Microphone turn limit")
-        if probability >= 0.35:
+        if probability >= _GOES_ON:
+            self.sounding.append(probability)
             self.spoken = len(self.pcm)
             self._discard_candidate()
         elif self.mode == "handsfree":
@@ -229,6 +243,7 @@ class Listener:
                 result.endpoint_ms = delay
             else:
                 result = self._submit(min(len(self.pcm), self.spoken + _PAD), delay)
+            result.clear = sum(self.sounding) >= _CLEAR * len(self.sounding)
             self.pending.append(result)
             if self.mode == "handsfree":
                 self.last = Ended(
@@ -246,9 +261,12 @@ class Listener:
             return None
         item = self.pending.popleft()
         text = ""
+        clear = False
         error = None
         try:
-            text = recognition.text_of(item.future.result())
+            words = item.future.result()
+            text = recognition.text_of(words)
+            clear = item.clear and all(each.sure >= _CERTAIN for each in words)
             if not text:
                 error = "silence"
         except Exception:  # noqa: BLE001 - never reflect decoder errors in API responses
@@ -258,6 +276,7 @@ class Listener:
             "reopened": item.reopened,
             "ms": round((monotonic() - item.started) * 1000),
             "endpoint_ms": item.endpoint_ms,
+            "clear": clear,
             "error": error,
         }
 
@@ -296,7 +315,8 @@ class Listener:
         final = self._result()
         return {
             "hearing": self.hearing,
-            "candidate": not self.hearing and any(self.frames),
+            "candidate": not self.hearing
+            and any(each >= _BEGINS for each in self.frames),
             "partial": self.partial,
             # A turn that goes on an earlier one repeats words that were sent.
             "certain": "" if self.reopened else self.certain,

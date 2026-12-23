@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { IslandCheer, useGrown, useIslandHeight, type IslandPhase } from '../theme/island'
+import { IslandCheer, useGrown, useIslandHeight, useQuestionRoom, type IslandPhase } from '../theme/island'
 import { reducedMotion } from '../theme/motion'
 
 interface Props {
@@ -16,6 +16,10 @@ interface Props {
   /** Today's details and questions keep a readable line length and a taller cap. */
   day?: boolean
   drawer?: boolean
+  /** The question that waits in the chat under it (its id): the island ends above its card. */
+  asked?: string
+  /** The box the chat scrolls in. */
+  chat?: RefObject<HTMLElement | null>
   children: ReactNode
 }
 
@@ -34,8 +38,11 @@ interface Props {
  * droplets). It is placed against the screen beside the chats panel (Shell), so it covers
  * the top bar too. Off (inert) unless it is open.
  */
-export function Island({ ref, phase, unfolding, folded, label, fits = false, day = false, drawer = false, children }: Props) {
+export function Island({
+  ref, phase, unfolding, folded, label, fits = false, day = false, drawer = false, asked, chat, children,
+}: Props) {
   const content = useRef<HTMLDivElement>(null)
+  useQuestionRoom(asked, ref, chat)
   useIslandHeight(ref, content)
   const grown = useGrown(ref, phase)
   // Reversing a close shortens the clip transition automatically. The

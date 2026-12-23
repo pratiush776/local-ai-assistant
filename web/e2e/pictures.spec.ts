@@ -264,7 +264,8 @@ async function drawAndAnimate(page: Page, finishOnCancel = false) {
     request_id: 'pair', kind: 'picture', title: 'Make and animate this picture?', action: 'Make and animate',
     rows: [['Picture', scene], ['Size', 'Small'], ['Quality', 'Normal'], ['Motion', motion], ['Length', '4 seconds']]
       .map(([label, value]) => ({ label, value, was: null })),
-    note: 'Splash will use the new picture as the first frame.', warning: null, refs: [], replaces: null,
+    note: 'Splash will use the new picture as the first frame.', warning: null, needs_press: false,
+    refs: [], replaces: null,
     done: 'Picture and video queued', not_done: 'Not made', failed: 'Couldn’t start the picture and video',
   }
   const still = { id: 'still', kind: 'picture', state: 'working', step: 1, steps: 8, description: scene, size: 'small' }
