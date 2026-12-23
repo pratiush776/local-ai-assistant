@@ -589,6 +589,7 @@ export function createApi(base: string, session?: PrivateSession) {
     /**
      * Send the message with any uploaded picture IDs. `speak` requests audio output.
      * `voiceInput` tells Splash the user spoke, regardless of playback preferences.
+     * `pasted` holds the texts the person pasted into it, each as it stands in `text`.
      * Send `screen` even when no app is open (null). Clients without a screen omit it.
      */
     send: (
@@ -598,7 +599,7 @@ export function createApi(base: string, session?: PrivateSession) {
       speak?: boolean,
       attachments: string[] = [],
       screen: MessageScreen | null = null,
-      options?: PictureIntent & { voiceInput?: boolean; open?: boolean },
+      options?: PictureIntent & { voiceInput?: boolean; open?: boolean; pasted?: string[] },
     ) =>
       fetch(url(`${thread(id)}/messages`), {
         method: 'POST',
@@ -609,6 +610,7 @@ export function createApi(base: string, session?: PrivateSession) {
           ...(speak ? { speak: true } : {}),
           voice_input: options?.voiceInput === true,
           ...(options?.open ? { open: true } : {}),
+          ...(options?.pasted?.length ? { pasted: options.pasted } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
           ...(attachments.length > 0 && pictureIntent(options)),
           screen,

@@ -428,6 +428,7 @@ export function useAwayFollower(): void {
       const result = await live.send(message.threadId, message.text, base, {
         ...(foreground ? replyVoice(message.threadId, message.voiceInput, 'resume') : { voiceInput: message.voiceInput }),
         attachments: message.attachments,
+        pasted: message.pasted,
         ...pictureIntent(message),
         screen: message.screen,
       })

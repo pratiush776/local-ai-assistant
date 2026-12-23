@@ -137,7 +137,7 @@ export function AboutMe() {
       {profile?.meeting.state === 'skipped' && <GetToKnow />}
       <h3 className="font-display text-panel-title">Saved notes</h3>
       {!owner.isError && !notes.length && <p className="text-row text-ink-muted">
-        {owner.isPending ? 'Loading notes…' : 'What you tell Splash and choose to keep will appear here.'}
+        {owner.isPending ? 'Loading notes…' : 'What you tell Splash about yourself will appear here.'}
       </p>}
       <div>{notes.map(note => <NoteRow key={note.id + '/' + note.revision} note={note} />)}</div>
     </section>

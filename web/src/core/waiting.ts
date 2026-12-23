@@ -9,6 +9,8 @@ export interface WaitingMessage extends PictureIntent {
   readonly text: string
   readonly attachments: Attachment[]
   readonly voiceInput: boolean
+  /** The texts pasted into it, if any. */
+  readonly pasted?: string[]
   /** What was on the screen as it was sent (an app open), which it carries when it is posted. */
   readonly screen: MessageScreen | null
 }
@@ -45,7 +47,12 @@ export class WaitingMessages {
   add(
     threadId: string,
     text: string,
-    options: PictureIntent & { attachments?: Attachment[]; voiceInput?: boolean; screen?: MessageScreen | null } = {},
+    options: PictureIntent & {
+      attachments?: Attachment[]
+      voiceInput?: boolean
+      pasted?: string[]
+      screen?: MessageScreen | null
+    } = {},
   ): void {
     this.lastKey += 1
     const message = {
@@ -55,6 +62,7 @@ export class WaitingMessages {
       attachments: options.attachments ?? [],
       ...pictureIntent(options),
       voiceInput: options.voiceInput === true,
+      ...(options.pasted && { pasted: options.pasted }),
       screen: options.screen ?? null,
     }
     this.set([...this.messages, message])

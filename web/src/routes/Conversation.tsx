@@ -274,6 +274,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
     void send(turn.user, {
       attachments: turn.user_attachments,
       voiceInput: turn.voice_input === true,
+      pasted: turn.pasted,
       ...pictureIntent(turn),
     }, 'resume')
   }
@@ -293,6 +294,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
     const result = await live.send(threadId, text, thread?.turns.length ?? 0, {
       ...replyVoice(threadId, options?.voiceInput === true, mode),
       attachments: options?.attachments,
+      pasted: options?.pasted,
       ...pictureIntent(options),
       screen: onScreen,
       open: options?.open,

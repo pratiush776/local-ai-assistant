@@ -4361,6 +4361,10 @@ async function handle(req, res) {
       ids.every((id) => typeof id === 'string' && thread.files.has(id))
     if (!known) return json(res, 422, { error: 'attachments' })
     if (!text && ids.length === 0) return json(res, 422, { error: 'empty' })
+    const pasted = body.pasted ?? []
+    if (!Array.isArray(pasted) || !pasted.every((piece) => typeof piece === 'string')) {
+      return json(res, 422, { error: 'pasted' })
+    }
     // `screen` absent: a surface with no screen (Terminal, a test harness), so the chat's
     // last list counts as the screen. `null`: a page with nothing open, so a number asks.
     const sent = Object.hasOwn(body, 'screen')

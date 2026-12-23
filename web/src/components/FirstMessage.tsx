@@ -151,6 +151,7 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
         .send(id, text, 0, {
           ...replyVoice(id, options?.voiceInput === true),
           attachments: options?.attachments,
+          pasted: options?.pasted,
           ...pictureIntent(options),
           screen: onScreen,
           open: options?.open,

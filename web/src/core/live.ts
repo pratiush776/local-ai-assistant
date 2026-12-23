@@ -47,6 +47,8 @@ export interface SendOptions extends PictureIntent {
   /** Audio output and microphone input are independent preferences. */
   speak?: boolean
   voiceInput?: boolean
+  /** The texts pasted into the message, each as it stands in it. */
+  pasted?: string[]
   /** The pictures uploaded for the message, which it carries. */
   attachments?: Attachment[]
   /** What is on the screen as it is sent (`null`: no app open): sent again with a retry. */
@@ -114,7 +116,8 @@ function openedMessage(silent: boolean): Opened {
 }
 
 /** What a turn is drawn from: the message, its attachments and the parts, jobs and steps recorded for it. */
-export type Recorded = PictureIntent & Pick<Turn, 'user' | 'voice_input' | 'user_attachments' | 'parts' | 'jobs' | 'steps'>
+export type Recorded = PictureIntent & Pick<Turn, 'user' | 'voice_input' | 'user_attachments' | 'parts' | 'jobs' | 'steps'> &
+  Pick<LiveTurn, 'pasted'>
 
 export interface LiveHooks {
   /** The backend has the message (the `turn` event arrived). */
@@ -193,11 +196,11 @@ export class LiveTurns {
   send(threadId: string, text: string, base: number, options: SendOptions = {}): Promise<SendResult> {
     const clientId = crypto.randomUUID()
     const attachments = options.attachments ?? []
-    const { speak, voiceInput = false } = options
+    const { speak, voiceInput = false, pasted } = options
     const intent = pictureIntent(options)
     const key = this.begin(
       threadId,
-      { user: text, voice_input: voiceInput, user_attachments: attachments, ...intent, parts: [], jobs: [], steps: [] },
+      { user: text, pasted, voice_input: voiceInput, user_attachments: attachments, ...intent, parts: [], jobs: [], steps: [] },
       base,
     )
     const ids = attachments.map((attachment) => attachment.id)
@@ -205,7 +208,7 @@ export class LiveTurns {
     // Sending the same client_id again joins the turn it already started (web/API.md).
     const canBeTaken = !!options.open && voiceInput && ids.length === 0
     const open = () =>
-      this.api.send(threadId, text, clientId, speak, ids, screen, { ...intent, voiceInput, open: canBeTaken })
+      this.api.send(threadId, text, clientId, speak, ids, screen, { ...intent, voiceInput, pasted, open: canBeTaken })
     const { onEvent, lane } = options
     const told = onEvent && ((event: TurnEvent) => onEvent(event, clientId))
     if (canBeTaken) this.watch(threadId, key, lane)
@@ -374,6 +377,7 @@ export class LiveTurns {
       turn: {
         ...startTurn(from.user, from.parts, from.user_attachments, from.jobs, from.steps),
         voice_input: from.voice_input,
+        ...(from.pasted && { pasted: from.pasted }),
         ...pictureIntent(from),
       },
       base: grown?.base ?? base,

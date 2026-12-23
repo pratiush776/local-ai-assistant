@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mergeDraft } from '../src/core/spokenInput'
+import { EMPTY_DRAFT, mergeDraft } from '../src/core/spokenInput'
 import { WaitingMessages } from '../src/core/waiting'
 import { createApi } from '../src/core/api'
 import { speaksReply, SPOKEN_REPLIES } from '../src/core/replies'
@@ -41,10 +41,10 @@ describe("Settings' spoken replies", () => {
   })
 
   it('keeps a restored recording spoken unless combined with typed words', () => {
-    const spoken = { text: 'Friday', voiceInput: true }
-    expect(mergeDraft({ text: '', voiceInput: false }, spoken)).toEqual(spoken)
-    expect(mergeDraft({ text: 'On', voiceInput: false }, spoken)).toEqual({ text: 'On Friday', voiceInput: false })
-    expect(mergeDraft(spoken, { text: 'at four', voiceInput: true })).toEqual({ text: 'Friday at four', voiceInput: true })
+    const spoken = { text: 'Friday', voiceInput: true, pasted: [] }
+    expect(mergeDraft(EMPTY_DRAFT, spoken)).toEqual(spoken)
+    expect(mergeDraft({ ...EMPTY_DRAFT, text: 'On' }, spoken)).toEqual({ ...EMPTY_DRAFT, text: 'On Friday' })
+    expect(mergeDraft(spoken, { ...spoken, text: 'at four' })).toEqual({ ...spoken, text: 'Friday at four' })
   })
 
   it('are offered as When I speak, Always, Never', () => {

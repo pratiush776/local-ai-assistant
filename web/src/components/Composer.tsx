@@ -19,7 +19,8 @@ import { timingsLine } from '../core/stopwatch'
 import { handsFree, idleFiller } from '../core/handsfree'
 import type { MicError, VoiceFinal } from '../core/capture'
 import type { OpenMessage } from '../core/live'
-import { mergeDraft, needsReview } from '../core/spokenInput'
+import { isPaste, pastedPieces, stretchesAfter } from '../core/pasted'
+import { EMPTY_DRAFT, mergeDraft, needsReview, type MessageDraft } from '../core/spokenInput'
 import { HandsFreeDock, ListeningStrip, TranscriptReview } from './SpokenInput'
 import { Tray } from '../core/tray'
 import type { Attachment, Decision, PictureIntent } from '../core/types'
@@ -68,6 +69,8 @@ export interface ComposerHandle {
 export interface MessageOptions extends PictureIntent {
   attachments?: Attachment[]
   voiceInput: boolean
+  /** The texts pasted into the message, each as it stands in it. Absent when there are none. */
+  pasted?: string[]
   /** Said hands-free: the message can be taken back while the person goes on with it. */
   open?: (message: OpenMessage) => void
 }
@@ -151,7 +154,7 @@ export function Composer({
   const [review, setReview] = useState<VoiceFinal | null>(null)
   const [queued, setQueued] = useState<VoiceFinal | null>(null)
   const sendingVoice = useRef(false)
-  const [draft, setDraft] = useState({ text: '', voiceInput: false })
+  const [draft, setDraft] = useState(EMPTY_DRAFT)
   const { text } = draft
   const [notice, setNotice] = useState<string | null>(null)
   const [hold, setHold] = useState<Hold>('idle')
@@ -355,7 +358,10 @@ export function Composer({
     setNotice(null)
     try {
       if (mode !== 'hold') voice.spoken(final, ability?.sample_rate ?? null)
-      await submit(final.text, { voiceInput: true, ...(mode === 'free' && !card && { open: handsFree.sent }) })
+      await submit(
+        { text: final.text, voiceInput: true, pasted: [] },
+        mode === 'free' && !card ? { open: handsFree.sent } : {},
+      )
     } finally {
       handsFree.letGo()
       sendingVoice.current = false
@@ -441,7 +447,7 @@ export function Composer({
     setReview(null)
     if (keepDraft) {
       returnToTyping()
-      setDraft(previous => mergeDraft(previous, { text: review.text.trim(), voiceInput: true }))
+      setDraft(previous => mergeDraft(previous, { text: review.text.trim(), voiceInput: true, pasted: [] }))
       return
     }
     // Reopen on this gesture, before a first message navigates to its chat.
@@ -453,16 +459,22 @@ export function Composer({
     void accept(review, 'approved')
   }
 
-  /** Restore a refused message to the field with its original input mode. */
-  async function submit(message: string, options: MessageOptions, putBack?: () => void) {
-    const { voiceInput } = options
+  /** Sends `message`; refused, it returns to the field with its input mode and its pasted stretches. */
+  async function submit(
+    message: MessageDraft,
+    extras: Omit<MessageOptions, 'voiceInput' | 'pasted'>,
+    putBack?: () => void,
+  ) {
+    const { text, voiceInput } = message
+    const pasted = pastedPieces(text, message.pasted)
+    let options: MessageOptions = { ...extras, voiceInput, ...(pasted.length > 0 && { pasted }) }
     const restore = () => {
       if (mounted.current) handsFree.stop()
-      setDraft(previous => mergeDraft(previous, { text: message, voiceInput }))
+      setDraft(previous => mergeDraft(previous, message))
       putBack?.()
     }
     if (voiceInput && !options.attachments && (tray.current()[0]?.edit || tray.current()[0]?.animate)) {
-      if (tray.waiting || message.trim().length > EDIT_LIMIT) {
+      if (tray.waiting || text.trim().length > EDIT_LIMIT) {
         restore()
         return
       }
@@ -472,7 +484,7 @@ export function Composer({
     }
     let taken: boolean
     try {
-      taken = await onSend(message, options)
+      taken = await onSend(text, options)
     } catch {
       // Restore the editable field before putting the message back.
       restore()
@@ -492,7 +504,7 @@ export function Composer({
       return
     }
     if (waiting) return
-    setDraft({ text: '', voiceInput: false })
+    setDraft(EMPTY_DRAFT)
     const said = card && !pictures.length && cardAnswer(card.decision, text, true)
     if (card && (said === 'yes' || said === 'no')) return answerCard(card, said, draft.voiceInput)
     const { attachments, putBack, ...intent } = tray.take()
@@ -500,10 +512,7 @@ export function Composer({
     if (draft.voiceInput && ability?.speak && settings?.spoken_replies !== 'never') {
       voice.preparePlayback(ability.sample_rate)
     }
-    await submit(text, {
-      voiceInput: draft.voiceInput,
-      ...(attachments.length > 0 && { attachments, ...intent }),
-    }, putBack)
+    await submit(draft, attachments.length > 0 ? { attachments, ...intent } : {}, putBack)
   }
 
   /** Attaches the pictures among `files`; the field keeps the focus where it had it. */
@@ -617,7 +626,7 @@ export function Composer({
   // Only prepare an editable draft. A tool still needs its own review
   // after the person fills the details and sends the message.
   function suggest(prefix: string) {
-    setDraft({ text: prefix, voiceInput: false })
+    setDraft({ ...EMPTY_DRAFT, text: prefix })
     field.current?.focus()
   }
 
@@ -734,7 +743,15 @@ export function Composer({
             value={text}
             disabled={saving}
             placeholder={animating ? 'Describe the motion' : editing ? 'Describe your edit' : placeholder}
-            onChange={(event) => setDraft({ text: event.target.value, voiceInput: false })}
+            onChange={(event) => {
+              const typed = event.target.value
+              const paste = isPaste(event.nativeEvent)
+              setDraft((previous) => ({
+                text: typed,
+                voiceInput: false,
+                pasted: stretchesAfter(previous.text, previous.pasted, typed, paste),
+              }))
+            }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
