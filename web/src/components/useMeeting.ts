@@ -30,10 +30,10 @@ function meetingIs(client: QueryClient, meeting: Meeting): void {
 
 /**
  * The first meeting's paper while its chat `threadId` is on the screen, else null. Ending
- * it turns the microphone off and shows Today.
+ * it turns the microphone off, closes what opened by itself and shows Today.
  */
 export function useMeetingPaper(threadId: string | undefined): Paper | null {
-  const { api, voice } = useServices()
+  const { api, voice, looks } = useServices()
   const client = useQueryClient()
   const navigate = useNavigate()
   const standing = useDesktopProfile()?.meeting
@@ -76,6 +76,7 @@ export function useMeetingPaper(threadId: string | undefined): Paper | null {
       const ended = await api.keepLines(lines.map((line) => line.id))
       handsFree.stop()
       voice.stopSpeaking()
+      looks.closeOwn()
       void navigate('/today')
       openSheet(false)
       meetingIs(client, ended)

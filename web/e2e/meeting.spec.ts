@@ -298,6 +298,30 @@ test('by keyboard: Type, a paper finished by hand, a line taken off, and the res
   expect(did('POST /keep')[0].body?.lines).toHaveLength(3)
 })
 
+test('typed too, what was saved opens by itself: the tour; it is gone when the meeting ends', async ({ page }) => {
+  await talked(page, 1)
+  const chat = page.url()
+  const { rows } = await (await page.request.get('/v0/apps/reminders/items?tab=today')).json()
+  const seed = await page.request.post(`/v0/threads/${chat.split('/').at(-1)}/messages`, { data: {
+    text: 'Mark reminder 1 done', client_id: 'tour', voice_input: false, screen: {
+      app: 'reminders', what: { tab: 'today' }, open: null,
+      rows: rows.map(({ ref, pos }: { ref: object; pos: number }) => ({ ref, pos })),
+    },
+  } })
+  expect(seed.ok()).toBe(true)
+  await page.goto(chat)
+  await button(page, 'Change reminder').click()
+  const reminders = page.getByRole('region', { name: 'Reminders' })
+  await expect(reminders.locator('[data-lit]')).toContainText(rows[0].text)
+  await button(page, 'Finish').click()
+  await button(page, 'Keep these').click()
+  await expect(page).toHaveURL(/\/today$/)
+  await page.goBack()
+  await expect(page).toHaveURL(chat)
+  await expect(page.getByRole('main').getByText(/Reminder changed/)).toBeVisible()
+  await expect(reminders).toHaveCount(0)
+})
+
 test('a line that changed under the choice keeps nothing: the paper is read again', async ({ page }) => {
   await talked(page, 2)
   await button(page, 'Finish').click()

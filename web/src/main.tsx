@@ -69,7 +69,8 @@ const live = new LiveTurns(api, {
   // the chat in view, live.
   shown: (threadId, show, isLive) => void showLive(queryClient, api, looks, threadId, show, isLive),
   // Items the assistant changed: the lists and items that hold them are read again, and a
-  // list it showed lets them go. One saved by a spoken yes opens where it lives.
+  // list it showed lets them go. One saved by a spoken yes, or in the first meeting, opens
+  // where it lives.
   changed: (threadId, refs, isLive) => {
     void assistantChanged(queryClient, queryClient.getQueryData(appsQuery(api).queryKey), looks, refs)
     void savedLive(queryClient, api, looks, live, threadId, refs, isLive)
