@@ -376,17 +376,11 @@ class Narration:
 
     def prepare(self, sentence: str) -> str | None:
         """A decision card and its tool outcome are authoritative about writes."""
-        # An approval continuation can have no initiating user text. For a
-        # decline or failure, speak a deterministic result even if the model
-        # follows up with a plausible but incorrect confirmation.
-        if self.outcome in {"failed", "declined"}:
-            if (
-                self.outcome == "declined"
-                and not self.said
-                and sentence in engine.DECLINED_CHANGE.values()
-            ):
-                self.said += 1
-                return sentence
+        # An approval continuation can have no initiating user text. For a failure,
+        # speak a deterministic result even if the model follows up with a plausible
+        # but incorrect confirmation. After a no to a change no model speaks
+        # (`engine.LEFT`); after a no to a look-up its answer without it is the point.
+        if self.outcome == "failed":
             return None
         if (
             _ACK.search(sentence)
@@ -470,7 +464,7 @@ class Narration:
         if self.outcome == "failed":
             return ["I couldn't make that change."]
         if self.outcome == "declined":
-            return ["I left it as it was."]
+            return [engine.LEFT]
         if self.suppressed:
             return ["I couldn't verify that change."]
         return []

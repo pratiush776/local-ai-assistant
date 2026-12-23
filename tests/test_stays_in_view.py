@@ -230,20 +230,15 @@ def test_a_change_two_turns_after_an_email_carries_the_warning_until_it_is_short
     assert (card.kind, card.text) == ("approval_request", name)
     assert card.data["tainted"] is True
     assert card.data["decision"]["warning"] == security.TAINT_WARNINGS["email"]
-    chat.decide(False, reply("Left as it is."))
+    chat.decide(False)
 
     # once the email is no longer in view the next turn is not marked by it
     shorten(chat.thread, chat.db)
-    [*_, card] = chat.ask(
-        "do it after all", call(name, **arguments), reply("Done."), screen=None
-    )
+    [*_, card] = chat.ask("do it after all", call(name, **arguments), screen=None)
     assert MARK not in json.dumps(chat.last)
     assert chat.marked_by() == []
-    if name == "draft_email":  # asks only in a marked turn
-        assert card.kind == "done"
-    else:
-        assert (card.kind, card.data["tainted"]) == ("approval_request", False)
-        assert card.data["decision"]["warning"] is None
+    assert (card.kind, card.data["tainted"]) == ("approval_request", False)
+    assert card.data["decision"]["warning"] is None
 
 
 def test_a_page_nobody_gave_asks_while_an_email_is_in_view(mail, chat, monkeypatch):
@@ -309,7 +304,7 @@ def test_over_ten_turns_every_request_begins_with_the_one_before_it(
     chat.decide(True, reply("Never seen: archived it."))
     # 5: a card answered no
     chat.ask("cancel the lunch", call("delete_event", event_id=701))
-    chat.decide(False, reply("It stays."))
+    chat.decide(False)
     # 6: a look-up, and a reminder with a card
     chat.ask(
         "remind me to call Mark on Monday",
@@ -330,7 +325,7 @@ def test_over_ten_turns_every_request_begins_with_the_one_before_it(
     chat.ask("thanks", reply("Any time."), screen=None)
 
     assert len([e for e in chat.entries() if e.kind == "user"]) == 10
-    assert len(chat.sent) == len(chat.server.chats) == 19
+    assert len(chat.sent) == len(chat.server.chats) == 18
     assert_each_begins_with_the_one_before(chat.sent)
     text = json.dumps(chat.last)
     assert chat.notes(builder.SHORTENED) == []

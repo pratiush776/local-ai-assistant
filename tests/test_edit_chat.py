@@ -108,7 +108,7 @@ def test_chat_to_worker_and_follow_up_bind_the_last_result(db, worker, model_ser
     follow = ask_in_words(db, model_server, "a little darker")
     assert follow.data["decision"]["source_ids"] == [made.attachment_id]
     refused = accept(db, follow, yes=False)
-    assert "unchanged" in refused[-1].text
+    assert refused[-1].text == "Okay, I left it."
     assert len(jobs.of_thread(CHAT, db_path=db)) == 1
     original = ask(db, "warmer", source, edit=True)
     assert original.data["decision"]["source_ids"] == [source["id"]]

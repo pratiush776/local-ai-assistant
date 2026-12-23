@@ -416,6 +416,24 @@ def test_protected_calls_do_not_echo_failures_or_retain_thread_ids(
     assert not session.live.get(tid)
 
 
+def test_a_no_to_a_search_is_no_change_left_and_the_model_answers_without_it(
+    client, model_server, ran
+):
+    tid, h = begin(client)
+    model_server.script(
+        final(tool_calls=[tool_call("web_search", {"query": "art books"})]),
+        reply("I know of two from memory."),
+    )
+    messages = ask(client, tid, h, "Search the web for art books")
+    [card] = [m["data"] for m in messages if m["event"] == "decision"]
+    url = f"/v0/threads/{tid}/decisions/{card['request_id']}"
+    answered = client.post(url, json={"answer": "no"}, headers=h)
+    said = [m["data"]["text"] for m in web.parse(answered) if m["event"] == "delta"]
+    assert "".join(said) == "I know of two from memory."
+    assert not ran.calls
+    assert client.delete("/v0/private", headers=h).status_code == 204
+
+
 def test_a_private_search_asks_and_the_day_is_read_without_a_question(
     client, model_server, ran
 ):

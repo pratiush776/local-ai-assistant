@@ -176,7 +176,6 @@ def test_a_listed_turn_shows_its_rows_and_a_later_number_names_one_until_it_is_s
             "The bank comes first."
         ),  # after the list: asks for no tool, dropped unseen
         final(tool_calls=[tool_call("delete_reminder", {"number": 2})]),
-        reply("It stays."),
         final(tool_calls=[tool_call("delete_reminder", {"number": 2})]),
         reply("Which list do you mean?"),
     )

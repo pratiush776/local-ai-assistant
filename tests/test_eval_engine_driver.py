@@ -86,6 +86,21 @@ def results_of(events: list, tool: str) -> list:
     return [e for e in events if e.kind == "tool_result" and e.text == tool]
 
 
+@pytest.fixture
+def driven(monkeypatch):
+    """Every event of the turns the evals drive."""
+    seen: list[Event] = []
+    drive = agent_eval.drive
+
+    def kept(*args, **kwargs):
+        events = drive(*args, **kwargs)
+        seen.extend(events)
+        return events
+
+    monkeypatch.setattr(agent_eval, "drive", kept)
+    return seen
+
+
 def test_the_loop_runs_at_the_apps_thinking_setting_by_default():
     assert agent_eval.THINKING == surface.thinking == "off"
 
@@ -161,7 +176,7 @@ def test_drive_answers_every_approval_and_leaves_nothing_outside_its_scratch(
     kinds = [e.kind for e in events]
     assert kinds.count("approval_request") == 1
     assert kinds.count("done") == 1 and kinds[-1] == "done"
-    assert events[-1].text == ("" if approve else "I didn't add that reminder.")
+    assert events[-1].text == ("" if approve else engine.LEFT)
     assert len(model_server.chats) == (2 if approve else 1)
     [outcome] = results_of(events, "add_reminder")
     assert agent_eval.ran(outcome) is approve
@@ -310,7 +325,7 @@ ROW_FIELDS = {
 
 
 def test_a_golden_row_is_one_request_through_the_loop_on_a_disposable_database(
-    model_server, monkeypatch
+    model_server, monkeypatch, driven
 ):
     # the pure-retrieval half, unchanged: the passages and the files they came from
     monkeypatch.setattr(rag, "rag_retrieve", lambda q: [("c1", "Groceries: $400", 0.9)])
@@ -322,7 +337,6 @@ def test_a_golden_row_is_one_request_through_the_loop_on_a_disposable_database(
     model_server.script(
         asks("list_reminders", {}),
         asks("add_event", {"title": "Check the budget", "date": "2024-05-16"}),
-        reply("Your monthly grocery budget is $400."),
     )
 
     row = run.run_row(GOLDEN_ROW)
@@ -330,14 +344,13 @@ def test_a_golden_row_is_one_request_through_the_loop_on_a_disposable_database(
     assert set(row) == ROW_FIELDS
     assert row["retrieved_sources"] == ["/persona/files/budget.md"]
     assert row["expected_sources"] == ["budget.md"]
-    assert row["answer"] == "Your monthly grocery budget is $400."
+    assert row["answer"] == engine.LEFT  # what a no to its write ends with
     assert row["latency_s"] >= 0 and row["citations"] == []
     # the request read a disposable database (not the caller's reminder), the write it
     # proposed was declined, and the caller's database is untouched
-    sent = [chat.json["messages"] for chat in model_server.chats]
-    tool_texts = [m["content"] for m in sent[-1] if m["role"] == "tool"]
-    assert not any("Keep me" in text for text in tool_texts)
-    assert any(engine.DECLINED.format(name="add_event") in t for t in tool_texts)
+    [listed, declined] = [e.data["result"] for e in driven if e.kind == "tool_result"]
+    assert "Keep me" not in listed
+    assert declined == engine.DECLINED.format(name="add_event")
     assert store.DB_PATH.read_bytes() == callers
 
 
@@ -506,14 +519,13 @@ def test_a_web_quality_task_is_one_request_through_the_loop_then_judged(
     ids=["web-decision", "web-quality"],
 )
 def test_a_web_eval_task_reads_a_disposable_database_and_declines_every_write(
-    run_task, model_server, web
+    run_task, model_server, web, driven
 ):
     registry.run("add_reminder", {"text": "Keep me", "date": "2024-05-21"})
     callers = store.DB_PATH.read_bytes()
     model_server.script(
         asks("list_reminders", {}),
         asks("add_event", {"title": "Ferry at 06:40", "date": "2024-05-16"}),
-        reply(f"The first ferry leaves at 06:40 ({PAGE})."),
         reply("PASS\nSame time."),  # the web-quality eval's judge
     )
     task = {
@@ -527,13 +539,9 @@ def test_a_web_eval_task_reads_a_disposable_database_and_declines_every_write(
 
     # the request read a disposable database (not the caller's reminder), the write it
     # proposed was declined, and the caller's database is untouched
-    steps = [c for c in model_server.chats if c.purpose == "agent_step"]
-    tool_texts = [
-        m["content"] for m in steps[-1].json["messages"] if m["role"] == "tool"
-    ]
-    assert len(tool_texts) == 2
-    assert not any("Keep me" in text for text in tool_texts)
-    assert any(engine.DECLINED.format(name="add_event") in t for t in tool_texts)
+    [listed, declined] = [e.data["result"] for e in driven if e.kind == "tool_result"]
+    assert "Keep me" not in listed
+    assert declined == engine.DECLINED.format(name="add_event")
     assert store.DB_PATH.read_bytes() == callers
 
 

@@ -1044,7 +1044,7 @@ def test_a_no_is_declined_at_once_and_nothing_changes(client, model_server, ran)
         ("done", {"stopped": None}),
     ]
     assert messages[0]["event"] == "outcome"
-    assert glued(messages) == "I didn't add that reminder."
+    assert glued(messages) == "Okay, I left it."
     assert len(model_server.chats) == 1
     assert ran.calls == []
     idle(client, thread_id)
@@ -5340,7 +5340,7 @@ def test_paused_label_ends_on_new_input_or_discard(client, db):
     "choice,heard",
     [
         ("yes", "Reminder added."),  # the line says the rest
-        ("no", "I didn't add that reminder."),
+        ("no", "Okay, I left it."),
     ],
 )
 def test_a_voice_decision_has_its_own_single_spoken_receipt(

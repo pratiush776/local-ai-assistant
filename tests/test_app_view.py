@@ -511,15 +511,15 @@ def test_delete_by_number_asks_about_that_reminder_and_code_says_it_after_the_ye
     assert fact_line(after) == 'Deleted: "Call the bank".'
 
 
-def test_a_no_changes_nothing_and_the_model_answers(seeded, model_server, thread, db):
+def test_a_no_changes_nothing_and_no_model_is_asked(seeded, model_server, thread, db):
     listed(model_server, thread, db)
     events = asked_to(
         model_server, thread, db, "delete_reminder", {"number": 3}, "delete the third"
     )
-    after = answered(model_server, thread, db, events, False, "Left it.")
+    after = answered(model_server, thread, db, events, False)
     assert stored(seeded["Pick up the parcel"]) is not None
     assert [e for e in after if e.kind == "changed"] == []
-    assert said(after) == "Left it."
+    assert said(after) == engine.LEFT
 
 
 def test_a_stale_change_after_the_yes_ends_without_a_model_retry(
@@ -577,15 +577,17 @@ def test_two_numbers_in_one_reply_name_the_reminders_the_model_saw(
     assert asked_about(events) == "Pay rent"
 
     both = first and second
-    after = answered(model_server, thread, db, events, second, "Ok.")
+    after = answered(
+        model_server, thread, db, events, second, "Ok." if second else None
+    )
     assert (stored(seeded["Call the bank"]) is None) is first
     assert (stored(seeded["Pay rent"]) is None) is second
     assert stored(seeded["Pick up the parcel"]) is not None
     if both:  # one line per change, in the order asked, for the model only
         line = 'Deleted: "Call the bank". Deleted: "Pay rent".'
         assert fact_line(after) == line == last_reply(thread, db)
-    else:  # one was declined: the model has something to say
-        assert said(after) == "Ok."
+    else:  # one was declined: the model answers after a yes, the app after a no
+        assert said(after) == ("Ok." if second else engine.LEFT)
 
 
 def test_a_reminder_a_number_named_that_is_gone_by_its_turn_is_refused(

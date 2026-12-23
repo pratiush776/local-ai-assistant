@@ -129,7 +129,7 @@ def test_decline_never_queues_either_stage(paired, db, model_server):
     decision = preview(paired, thread, model_server)
     messages = chat.answered(paired, thread, decision, "no")
     assert "job" not in chat.events(messages) and not jobs.of_thread(thread, db_path=db)
-    assert "didn’t start" in chat.glued(messages)
+    assert chat.glued(messages) == "Okay, I left it."
 
 
 def test_switched_off_does_not_start_plain_video(paired, db, model_server):

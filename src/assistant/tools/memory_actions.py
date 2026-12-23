@@ -18,7 +18,6 @@ SELECT = "Open the exact memory in Knowledge → Memories, then ask me to forget
 CORRECT = "I can’t edit a memory in chat yet. Open it in Knowledge → Memories and choose Correct."
 CHANGED = "I couldn’t verify the selected memory. Please open it again in Knowledge."
 REMOVED = "I removed that saved memory. The original chat is unchanged."
-KEPT = "I kept the memory."
 
 _LEAD = re.compile(
     r"^(?:(?:hey |okay |ok |um |uh |so |splash |please |(?:can|could|will|would) you (?:just )?|i (?:want|need) you to ))+"

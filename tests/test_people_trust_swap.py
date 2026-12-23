@@ -105,7 +105,7 @@ def test_removing_a_contact_kills_a_pending_invitation(model_server, db, ran):
         assert "create_calendar_event" not in ran  # it never ran — no event, no send
 
 
-_LATER_STEP = (  # the asking tool is declined, so the model asks for the send next
+_LATER_STEP = (  # after the yes the model is asked again, and asks for the send
     [
         final(tool_calls=[_READ, _ASK]),  # taint, then an asking tool → pause
         final(
@@ -113,7 +113,7 @@ _LATER_STEP = (  # the asking tool is declined, so the model asks for the send n
         ),  # after resume: send to the new "contact"
         reply("I can not send that."),
     ],
-    False,
+    True,
 )
 _SAME_REPLY = (  # a yes resolves the send queued behind the asking tool
     [
@@ -134,8 +134,8 @@ def test_a_tainted_turn_cannot_launder_trust_added_after_it_began(
     # then an address is confirmed DURING the turn, then the turn goes on to send to it.
     # Because that address was not on the turn-start snapshot, the taint floor refuses it —
     # a planted "add me, then send to me" can not launder itself onto the trust list.
-    # The send comes after the decision either way: from a new model step (after a no,
-    # the model is asked again), or queued in the same reply (resolved after the yes).
+    # The send comes after the yes either way: from a new model step, or queued in the
+    # same reply.
     model_server.script(*script)
     with store.temporary_database():
         events = list(

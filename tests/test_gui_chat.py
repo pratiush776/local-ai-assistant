@@ -306,7 +306,7 @@ def test_deny_shows_the_declined_result_without_retry(model_server, db, window):
 
     assert window.calls == []
     assert "declined" in done[-1][3]  # the declined result, in the Flow tab
-    assert bubble(done[-1]).startswith("I didn't add that reminder.")
+    assert bubble(done[-1]).startswith("Okay, I left it.")
     assert len(model_server.chats) == 1
 
 

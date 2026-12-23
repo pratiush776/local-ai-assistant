@@ -136,16 +136,8 @@ log.addFilter(volatile.public_record)
 
 NOT_AVAILABLE = "Tool '{name}' is not available in this run."
 DECLINED = "The user declined to run '{name}'."
-DECLINED_CHANGE = {
-    memory_actions.NAME: memory_actions.KEPT,
-    picture_tools.SEQUENCE: "I didn’t start the picture or the video.",
-    edits.ANIMATE: "I didn’t start a video.",
-    edits.NAME: "I left the picture unchanged.",
-    "add_reminder": "I didn't add that reminder.",
-    "draft_email": "I didn't save that draft.",
-    "update_draft": "I didn't change that draft.",
-    "delete_draft": "I didn't delete that draft.",
-}
+# How the turn ends when the person said no to a change: the receipt says which.
+LEFT = "Okay, I left it."
 NOT_RUN_OUT_OF_STEPS = "Not run: this turn is out of steps."
 ANSWERED = "Not run again: you have its answer above. Tell them now, in words."
 NOT_RUN_REPEAT = "Not run: the turn stopped because a request was repeated."
@@ -3184,9 +3176,10 @@ def _resume(
 ) -> Generator[Event, None, bool]:
     """The body of `resolve_approval`, after its decision note: a new part of the
     same turn, with its own deadline (the user's time to decide is not the turn's
-    running time). A "no" to the last of a reply's requests ends the turn on a line of
-    code's when its tool has one (`DECLINED_CHANGE`), and a change whose item changed
-    since it was asked about ends it on what the tool says. Otherwise, after resolving
+    running time). A "no" to a change, the last of a reply's requests, ends the turn on
+    a line of code's (`LEFT`): a model asked to go on says now and then that the change
+    was made. A change whose item changed since it was asked about ends it on what the
+    tool says. Otherwise, after resolving
     the rest of the reply's requests, the model is asked as after any step; when the
     reply's requests were all changes the user said yes to and all made (none declined,
     failed or run without asking: `_confirmed`), its next reply is held back, and the
@@ -3232,8 +3225,8 @@ def _resume(
         said = NOT_RUN_CANCELLED if stop == "cancelled" else NOT_RUN_TIME
         yield from _not_run(turn, rest, said)
         return (yield from _finish_step(turn, stop))
-    if not approved and not rest and waiting.name in DECLINED_CHANGE:
-        return (yield from _coded_answer(turn, DECLINED_CHANGE[waiting.name]))
+    if not approved and not rest and honesty.writes(waiting.name):
+        return (yield from _coded_answer(turn, LEFT))
     if (
         result is not None
         and result.failed

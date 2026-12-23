@@ -963,7 +963,6 @@ def test_in_a_turn_a_mark_asks_and_nothing_is_sent_before_the_yes(
         final(tool_calls=[tool_call("find_emails", {"include_promotions": True})]),
         reply("Held back."),  # after the list: asks for no tool, dropped unseen
         final(tool_calls=[tool_call("mark_emails", numbered([HIKE], "read"))]),
-        reply("Left it unread."),
         final(tool_calls=[tool_call("mark_emails", numbered([BILL], "archive"))]),
     )
 
@@ -980,7 +979,7 @@ def test_in_a_turn_a_mark_asks_and_nothing_is_sent_before_the_yes(
     declined = list(
         engine.resolve_approval("t", pause.data["request_id"], False, db_path=db)
     )
-    assert declined[-1].kind == "done"
+    assert (declined[-1].kind, declined[-1].text) == ("done", engine.LEFT)
     assert labels_now(marking, HIKE)[0] == ["INBOX", "UNREAD"]
 
     archive = list(engine.run_turn("t", "archive 2", surface="gui", db_path=db))

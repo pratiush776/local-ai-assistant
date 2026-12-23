@@ -81,7 +81,7 @@ def test_erase_needs_selection_approval_and_the_same_row(db, installed, mode):
             "t", pause.data["request_id"], mode != "no", settings=PERSONAL, db_path=db
         )
     )
-    expected = {"yes": actions.REMOVED, "no": actions.KEPT, "changed": actions.CHANGED}[
+    expected = {"yes": actions.REMOVED, "no": engine.LEFT, "changed": actions.CHANGED}[
         mode
     ]
     assert answer(events) == expected

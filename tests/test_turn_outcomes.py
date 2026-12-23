@@ -25,23 +25,21 @@ def words(events):
 
 
 @pytest.mark.parametrize(
-    ("name", "args", "expected"),
+    ("name", "args"),
     [
         (
             "draft_email",
             {"to": "sam@example.org", "subject": "Lab", "body": "New copy."},
-            "I didn't save that draft.",
         ),
         (
             "update_draft",
             {"draft_id": 1, "body": "New copy."},
-            "I didn't change that draft.",
         ),
-        ("delete_draft", {"draft_id": 1}, "I didn't delete that draft."),
+        ("delete_draft", {"draft_id": 1}),
     ],
 )
 def test_declined_draft_uses_recorded_decision_even_after_reopen(
-    name, args, expected, tmp_path, model_server
+    name, args, tmp_path, model_server
 ):
     path = tmp_path / "turns.db"
     with store.temporary_database() as rows:
@@ -55,7 +53,7 @@ def test_declined_draft_uses_recorded_decision_even_after_reopen(
         card = ask(path, "Please help with my draft.")[-1]
         assert engine.pending_approval("trial", db_path=path)
         events = resolve(path, card, False)
-        assert words(events) == events[-1].text == expected
+        assert words(events) == events[-1].text == engine.LEFT
         assert [r["body"] for r in rows.execute("SELECT body FROM drafts")] == [
             "Original."
         ]
@@ -65,7 +63,7 @@ def test_declined_draft_uses_recorded_decision_even_after_reopen(
             m.content
             for m in record.messages("trial", db_path=path)
             if m.role == "assistant" and m.content
-        ] == [expected]
+        ] == [engine.LEFT]
 
 
 def test_a_standalone_date_question_can_still_explain_the_math(tmp_path, model_server):

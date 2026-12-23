@@ -379,7 +379,7 @@ def test_an_unsupported_claim_doesnt_play_before_a_pending_decision():
 
 @pytest.mark.parametrize(
     "outcome,expected",
-    [("failed", "I couldn't make that change."), ("declined", "I left it as it was.")],
+    [("failed", "I couldn't make that change."), ("declined", "Okay, I left it.")],
 )
 @pytest.mark.parametrize(
     "claim",

@@ -909,9 +909,7 @@ def test_a_declined_add_uses_the_refusal_and_a_failure_gets_an_explanation(
 
     resumed = approve(db, turn(db, "remind me to call Dana"), how == "failed")
 
-    expected = (
-        "I could not add it." if how == "failed" else "I didn't add that reminder."
-    )
+    expected = "I could not add it." if how == "failed" else "Okay, I left it."
     assert said(resumed) == done(resumed).text == expected
     assert len(model_server.chats) == (2 if how == "failed" else 1)
     assert "spoken" not in done(resumed).data
@@ -2282,11 +2280,7 @@ def test_a_sensitive_tool_carries_the_banner_while_a_strangers_text_is_in_view(
     )
     model_server.script(
         final(tool_calls=[tool_call("web_fetch", {"url": "https://example.org"})]),
-        final(tool_calls=[send]),
-        reply("I did not send it."),
-        final(tool_calls=[send]),
-        reply("I did not send it."),
-        final(tool_calls=[send]),
+        *[final(tool_calls=[send]) for _ in range(3)],
     )
 
     first = turn(db, "read that page and send it to Dana")

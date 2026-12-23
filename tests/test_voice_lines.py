@@ -515,11 +515,18 @@ def test_two_changes_in_a_row_are_each_confirmed_before_the_next_question(stage)
 
 @pytest.mark.parametrize(
     "what, line",
-    [("failed", "I couldn't make that change."), ("declined", "I left it as it was.")],
+    [("failed", "I couldn't make that change."), ("declined", "Okay, I left it.")],
 )
 def test_a_change_that_was_not_made_is_said_at_the_end(stage, what, line):
     heard = stage.play(outcome(0.2, what), done(1), request="")
     assert said(heard) == [(1, line)]
+
+
+def test_the_answer_after_a_no_to_a_look_up_is_spoken(stage):
+    heard = stage.play(
+        outcome(0.2, "declined"), words(3, "I know of two."), done(3), request=""
+    )
+    assert said(heard) == [(3, "I know of two.")]
 
 
 def test_a_look_up_after_a_yes_says_its_answer_not_its_receipt(stage):

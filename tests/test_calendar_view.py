@@ -582,15 +582,15 @@ def test_an_invite_is_said_by_code(seeded, model_server, thread, db, monkeypatch
     assert fact_line(after) == 'Added: "Sync", Saturday, December 5, 4:00–4:30 PM.'
 
 
-def test_a_no_changes_nothing_and_the_model_answers(seeded, model_server, thread, db):
+def test_a_no_changes_nothing_and_no_model_is_asked(seeded, model_server, thread, db):
     listed(model_server, thread, db)
     events = asked_to(
         model_server, thread, db, "delete_event", {"number": 2}, "cancel the second"
     )
-    after = answered(model_server, thread, db, events, False, "Left it.")
+    after = answered(model_server, thread, db, events, False)
     assert stored("4") is not None
     assert [e for e in after if e.kind == "changed"] == []
-    assert said(after) == "Left it."
+    assert said(after) == engine.LEFT
 
 
 def test_a_change_that_fails_after_the_yes_is_answered_by_the_model(
@@ -645,15 +645,17 @@ def test_two_numbers_in_one_reply_name_the_events_the_model_saw(
     assert asked_about(events) == "Team sync"
 
     both = first and second
-    after = answered(model_server, thread, db, events, second, "Ok.")
+    after = answered(
+        model_server, thread, db, events, second, "Ok." if second else None
+    )
     assert (stored("3") is None) is first
     assert (stored("4") is None) is second
     assert stored("7") is not None
     if both:  # one line per change, in the order asked, for the model only
         line = 'Deleted: "Dentist". Deleted: "Team sync".'
         assert fact_line(after) == line == last_reply(thread, db)
-    else:  # one was declined: the model has something to say
-        assert said(after) == "Ok."
+    else:  # one was declined: the model answers after a yes, the app after a no
+        assert said(after) == ("Ok." if second else engine.LEFT)
 
 
 def test_an_event_a_number_named_that_is_gone_by_its_turn_is_refused(

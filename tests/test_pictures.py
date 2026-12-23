@@ -1176,14 +1176,14 @@ def test_after_text_written_by_others_it_asks_and_a_yes_starts_the_job(
 def test_after_text_written_by_others_a_no_starts_nothing(
     client, model_server, db, reader, picture_engine
 ):
-    thread_id, messages = tainted_ask(client, model_server, reply("Okay, no picture."))
+    thread_id, messages = tainted_ask(client, model_server)
 
     after = answered(client, thread_id, messages[-2]["data"]["request_id"], "no")
 
     assert "job" not in events(after)
     assert after[0]["data"]["outcome"] == "declined"
     # set off from the sentence the turn showed before its card
-    assert glued(after) == engine.SHOWN_SEPARATOR + "Okay, no picture."
+    assert glued(after) == engine.SHOWN_SEPARATOR + engine.LEFT
     assert jobs.of_thread(thread_id, db_path=db) == []
     assert runs_of(picture_engine) == []
     idle(client, thread_id)
