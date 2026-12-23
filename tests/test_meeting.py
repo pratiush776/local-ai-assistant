@@ -285,7 +285,7 @@ def test_the_notes_make_way_and_are_made_again(client, talk, model_server, noter
     whole_turn(client, talk.id, "I feel lost.")
     noted(client)
     assert paper(client) == [("mind", "Feels lost")]
-    assert [seen.lane for seen in noter.chats] == ["background"] * 2
+    assert [seen.lane for seen in noter.chats] == ["alongside"] * 2
     assert asked(noter, 0) == asked(noter, 1)
 
 
@@ -294,7 +294,8 @@ def test_when_the_chat_goes_on_they_are_left_to_the_next_answer(
 ):
     waits = threading.Event()
 
-    def busy(until, stop):
+    def busy(until, stop, *, lane):
+        assert lane == "alongside"
         waits.set()
         assert stop.wait(5)  # the next message comes first
         return False

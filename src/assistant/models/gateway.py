@@ -22,11 +22,12 @@ Why one door:
   wrote, when the first token arrived, how full the window was, how it stopped. Records
   never hold prompt or reply text.
 * A small in-process gate lets one generation run at a time (both places share one chip)
-  and serves the calls that wait in the order of their lanes (`LANES`). A running stream
-  can be cancelled from another thread, including while the model is still silently
-  reading the prompt. A call that finds one of a later lane holding the gate stops it
-  and takes the slot once it is torn down: the caller of the one stopped gets
-  `Preempted` and does its work later. So Splash's own work makes way as soon as a
+  and serves the calls that wait in the order of their lanes (`LANES`). One pair shares
+  it: the notes of a message go on while the person's next words are read ahead. A
+  running stream can be cancelled from another thread, including while the model is
+  still silently reading the prompt. A call that finds one of a later lane holding the
+  gate stops it and takes the slot once it is torn down: the caller of the one stopped
+  gets `Preempted` and does its work later. So Splash's own work makes way as soon as a
   person begins to speak and their chat is read ahead (`read`), not only when they are
   done. The server finishes the `server.BATCH` tokens it is reading before it turns to
   the next request.
@@ -68,12 +69,25 @@ from .wire import Chunk, ModelServerError
 log = logging.getLogger(__name__)
 log.addFilter(volatile.public_record)
 
-Lane = Literal["foreground", "ahead", "background"]
+Lane = Literal["foreground", "ahead", "alongside", "background"]
 # foreground: someone is waiting on this call. ahead: a person's chat is read before
-# their next message comes (`read`). background: nobody is waiting, a job of Splash's
-# own. The gate serves the calls that wait in this order, and a call stops one of a
-# later lane that holds it.
-LANES: tuple[Lane, ...] = ("foreground", "ahead", "background")
+# their next message comes (`read`). alongside: a small job about what was just said, in
+# the side place, that goes on while they speak. background: nobody is waiting, a job of
+# Splash's own. The gate serves the calls that wait in this order, and a call stops one
+# of a later lane that holds it, but for `ahead` and `alongside`: they run side by side.
+LANES: tuple[Lane, ...] = ("foreground", "ahead", "alongside", "background")
+_PERSONS: tuple[Lane, ...] = ("foreground", "ahead")  # the lanes of a person's calls
+
+
+def _side_by_side(one: str, other: str) -> bool:
+    """Whether calls of these two lanes run at the same time. Reading a few words holds
+    up neither, and a talk has no pause long enough for a job that waits for one."""
+    return {one, other} == {"ahead", "alongside"}
+
+
+def _stops(one: str, other: str) -> bool:
+    """Whether a call of the lane `one` stops a running call of the lane `other`."""
+    return LANES.index(one) < LANES.index(other) and not _side_by_side(one, other)
 
 
 # ============================ settings: the one place ============================
@@ -398,18 +412,20 @@ def _now() -> str:
 
 class _Gate:
     """This process's queue for the model: one generation at a time, those waiting in
-    the order of their lanes (`LANES`), first come first served within a lane. A call
+    the order of their lanes (`LANES`), first come first served within a lane; only a
+    reading ahead and a call alongside it hold it together (`_side_by_side`). A call
     that finds one of a later lane holding it stops that call (`_Call.preempt`) and
     holds it as soon as the call is torn down, without waiting for its reply; a call is
     never stopped for another one of its own lane, and those waiting stay in line. It is
-    identified by the call that holds it, not by a thread, so a stream may be finished
+    identified by the calls that hold it, not by a thread, so a stream may be finished
     or abandoned on any thread."""
 
     def __init__(self) -> None:
         self._changed = threading.Condition()
-        self._running: _Call | None = None
+        self._holding: list[_Call] = []
         self._waiting: dict[str, deque[_Call]] = {lane: deque() for lane in LANES}
-        self._left = -math.inf  # when a person's call last left, by the monotonic clock
+        # When a call of each lane last left, by the monotonic clock.
+        self._left: dict[str, float] = dict.fromkeys(LANES, -math.inf)
 
     def _next(self) -> "_Call | None":
         for lane in LANES:
@@ -417,13 +433,18 @@ class _Gate:
                 return self._waiting[lane][0]
         return None
 
+    def _may_hold(self, call: "_Call") -> bool:
+        return self._next() is call and all(
+            _side_by_side(call.lane, held.lane) for held in self._holding
+        )
+
     def enter(self, call: "_Call", timeout: float) -> bool:
         """Wait for `call`'s turn. True once it holds the gate; False if it was
         cancelled while waiting; `Away` at once while the models are put away, also
         when they are put away while it waits; `httpx.PoolTimeout` after `timeout`
-        seconds. `call` stops one of a later lane that holds the gate
-        (`_Call.preempt`: once, however many calls come), and then waits for its
-        tear-down, not for its reply."""
+        seconds. `call` stops those of a later lane that hold the gate
+        (`_Call.preempt`: once, however many calls come), and then waits for their
+        tear-down, not for their reply."""
         give_up = time.monotonic() + timeout
         line = self._waiting[call.lane]
         with self._changed:
@@ -431,16 +452,14 @@ class _Gate:
             try:
                 if _away:
                     raise Away()
-                while self._running is not None or self._next() is not call:
+                while not self._may_hold(call):
                     if _away:
                         raise Away()
                     if call.cancelled:
                         return False
-                    holder = self._running
-                    if holder is not None and LANES.index(call.lane) < LANES.index(
-                        holder.lane
-                    ):
-                        holder.preempt()  # nothing after its first stop
+                    for held in self._holding:
+                        if _stops(call.lane, held.lane):
+                            held.preempt()  # nothing after its first stop
                     left = give_up - time.monotonic()
                     if left <= 0:
                         raise httpx.PoolTimeout(
@@ -449,7 +468,7 @@ class _Gate:
                     self._changed.wait(left)
                 if call.cancelled:
                     return False
-                self._running = call
+                self._holding.append(call)
                 return True
             finally:
                 line.remove(call)
@@ -457,10 +476,9 @@ class _Gate:
 
     def leave(self, call: "_Call") -> None:
         with self._changed:
-            if self._running is call:
-                self._running = None
-                if call.lane != "background":
-                    self._left = time.monotonic()
+            if call in self._holding:
+                self._holding.remove(call)
+                self._left[call.lane] = time.monotonic()
                 self._changed.notify_all()
 
     def nudge(self) -> None:
@@ -475,35 +493,36 @@ class _Gate:
     def busy(self) -> bool:
         """Whether a generation holds the gate."""
         with self._changed:
-            return self._running is not None
+            return bool(self._holding)
 
     def wanted(self) -> bool:
-        """Whether a call that is not of the background holds the gate or waits for
-        it."""
+        """Whether a person's call holds the gate or waits for it."""
         with self._changed:
-            return self._wanted()
+            return self._wanted(_PERSONS)
 
-    def _wanted(self) -> bool:
-        holder = self._running
-        return (holder is not None and holder.lane != "background") or any(
-            line for lane, line in self._waiting.items() if lane != "background"
+    def _wanted(self, lanes: Collection[str]) -> bool:
+        return any(held.lane in lanes for held in self._holding) or any(
+            self._waiting[lane] for lane in lanes
         )
 
-    def wait_unwanted(self, until: float, stop: threading.Event) -> bool:
-        """Wait until only background calls have held the gate or waited for it for
-        `_QUIET_SECONDS`: True then; False once `stop` is set or the monotonic clock
-        reaches `until`. Woken by every change of the gate, and at least every
-        `_STOP_CHECK_SECONDS` to look at `stop`."""
+    def wait_unwanted(self, until: float, stop: threading.Event, lane: str) -> bool:
+        """Wait until no person's call that stops one of `lane` has held the gate or
+        waited for it for `_QUIET_SECONDS`: True then; False once `stop` is set or the
+        monotonic clock reaches `until`. Woken by every change of the gate, and at
+        least every `_STOP_CHECK_SECONDS` to look at `stop`."""
+        stopping = [one for one in _PERSONS if _stops(one, lane)]
         with self._changed:
             while not stop.is_set():
                 now = time.monotonic()
-                quiet_at = (now if self._wanted() else self._left) + _QUIET_SECONDS
+                left = max(self._left[one] for one in stopping)
+                quiet_at = (now if self._wanted(stopping) else left) + _QUIET_SECONDS
                 if now >= quiet_at:
                     return True
                 if now >= until:
                     return False
-                left = min(quiet_at, until) - now
-                self._changed.wait(min(left, _STOP_CHECK_SECONDS))
+                self._changed.wait(
+                    min(quiet_at - now, until - now, _STOP_CHECK_SECONDS)
+                )
             return False
 
 
@@ -532,12 +551,14 @@ _STOP_CHECK_SECONDS = 0.5
 _QUIET_SECONDS = 3.0
 
 
-def wait_unwanted(until: float, stop: threading.Event) -> bool:
-    """Wait until no person's call has had the model for `_QUIET_SECONDS` (see
-    `wanted`). True then; False once `stop` is set or the monotonic clock reaches
-    `until`. For work a person waits for that gave the model to a person's call
-    (`Preempted`) and is to be done as soon as the model is free."""
-    return _gate.wait_unwanted(until, stop)
+def wait_unwanted(
+    until: float, stop: threading.Event, *, lane: Lane = "background"
+) -> bool:
+    """Wait until no person's call that stops one of `lane` has had the model for
+    `_QUIET_SECONDS` (see `wanted`). True then; False once `stop` is set or the
+    monotonic clock reaches `until`. For work a person waits for that gave the model to
+    a person's call (`Preempted`) and is to be done as soon as the model is free."""
+    return _gate.wait_unwanted(until, stop, lane)
 
 
 # ================================== generation ==================================
@@ -1030,6 +1051,8 @@ def _start(
     thread_id: str | None = None,
     only_reads: bool = False,
 ) -> ChatStream:
+    if lane == "alongside" and place != "side":
+        raise ValueError("a call alongside a person's words has the side place")
     body = wire.request(
         messages,
         tools=tools,

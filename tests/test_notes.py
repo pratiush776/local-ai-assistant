@@ -40,7 +40,7 @@ def test_one_request_in_the_side_place_that_makes_way(model_server):
     [asked] = model_server.chats
     assert (asked.purpose, asked.lane, asked.body["id_slot"]) == (
         "notes",
-        "background",
+        "alongside",
         1,
     )
     assert asked.body["logit_bias"] == [

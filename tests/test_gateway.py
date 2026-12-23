@@ -436,7 +436,8 @@ def test_foreground_is_served_before_background_when_the_slot_is_busy(
     _until(lambda: gateway.waiting()["background"] == 1)
     foreground, fg = _in_thread(lambda: gateway.chat(MSG, purpose="route"))
     _until(lambda: gateway.waiting()["foreground"] == 1)
-    assert gateway.waiting() == {"foreground": 1, "ahead": 0, "background": 1}
+    waiting = {"foreground": 1, "ahead": 0, "alongside": 0, "background": 1}
+    assert gateway.waiting() == waiting
     assert len(model_server.chats) == 1  # neither has reached the server
     time.sleep(0.06)
 
@@ -785,12 +786,14 @@ def test_without_a_socket_cancel_closes_what_the_call_owns(model_server):
 # ---------------------------------------------------------------------------
 
 
-def _background_holding_the_slot(model_server, body, purpose="distill"):
+def _background_holding_the_slot(
+    model_server, body, purpose="distill", lane="background"
+):
     """A background call that has taken the gate and is reading `body`, which has gone
     quiet (a `Stalled` that stays quiet until the connection is closed). Returns the
     stream, and the reader thread with its box."""
     model_server.script(body)
-    stream = gateway.stream_chat(MSG, purpose=purpose, lane="background")
+    stream = gateway.stream_chat(MSG, purpose=purpose, lane=lane)
     reader, box = _in_thread(lambda: [chunk.content for chunk in stream])
     assert body.stalled.wait(5)
     return stream, reader, box
@@ -1159,6 +1162,100 @@ def test_a_person_s_call_takes_the_model_from_a_reading_ahead(model_server):
     assert waited["value"] == []
     asked = [seen.purpose for seen in model_server.chats]
     assert asked == ["read_ahead", "agent_step", "read_ahead"]
+
+
+# ---------------------------------------------------------------------------
+# 5d. The notes of a message go on while the person's next words are read
+# ---------------------------------------------------------------------------
+
+
+def _notes_holding_the_slot(model_server, body):
+    return _background_holding_the_slot(model_server, body, "notes", "alongside")
+
+
+def _note(**more):
+    return gateway.chat(MSG, purpose="notes", lane="alongside", timeout=2, **more)
+
+
+def test_the_notes_go_on_while_the_person_s_words_are_read(model_server):
+    body = Stalled(piece("a"), final())
+    stream, reader, box = _notes_holding_the_slot(model_server, body)
+    assert gateway.wanted() is False  # their words need not wait for the notes
+
+    assert _reading_ahead() == [] and _reading_ahead() == []
+
+    assert not body.closed.is_set()
+    body.finish()
+    reader.join(5)
+    assert box["value"] == ["a"] and stream.result.stop_reason == "stop"
+
+
+def test_the_notes_begin_while_the_person_s_words_are_read(model_server):
+    silent = Stalled()
+    model_server.script_reading(silent)
+    first, _ = _in_thread(_reading_ahead)
+    assert silent.stalled.wait(5)
+
+    assert _note().content == "ok"
+
+    body = Stalled(piece("a"), final())
+    _, reader, _ = _notes_holding_the_slot(model_server, body)
+    second, _ = _in_thread(_reading_ahead)
+    _until(lambda: gateway.waiting()["ahead"] == 1)
+    time.sleep(0.05)
+    assert gateway.waiting()["ahead"] == 1  # the chat's place reads one at a time
+    silent.finish()
+    first.join(5)
+    second.join(5)
+    assert not second.is_alive() and not body.closed.is_set()
+    body.finish()
+    reader.join(5)
+
+
+def test_a_person_s_call_stops_the_notes_and_the_reading_beside_them(model_server):
+    body, silent = Stalled(piece("half")), Stalled()
+    _, notes, noted = _notes_holding_the_slot(model_server, body)
+    model_server.script_reading(silent)
+    reading, read = _in_thread(_reading_ahead)
+    assert silent.stalled.wait(5)
+
+    assert gateway.chat(MSG, purpose="agent_step", timeout=2).content == "ok"
+
+    for thread in (notes, reading):
+        thread.join(5)
+    assert isinstance(noted["error"], gateway.Preempted) and body.closed.is_set()
+    assert isinstance(read["error"], gateway.Preempted) and silent.closed.is_set()
+
+
+def test_the_notes_take_the_model_from_a_background_call(model_server):
+    body = Stalled(piece("half"))
+    _, reader, box = _background_holding_the_slot(model_server, body)
+    assert _note().content == "ok"
+    reader.join(5)
+    assert isinstance(box["error"], gateway.Preempted)
+
+
+def test_what_goes_alongside_waits_for_an_answer_and_not_for_words(
+    model_server, monkeypatch
+):
+    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.4)
+    later, stop = time.monotonic() + 60, threading.Event()
+
+    def waited():
+        began = time.monotonic()
+        assert gateway.wait_unwanted(later, stop, lane="alongside") is True
+        return time.monotonic() - began
+
+    _reading_ahead()
+    assert waited() < 0.2
+    gateway.chat(MSG, purpose="agent_step")
+    assert waited() > 0.2
+
+
+def test_a_call_alongside_has_the_side_place(model_server):
+    with pytest.raises(ValueError, match="side place"):
+        _note(place="chat")
+    assert model_server.chats == []
 
 
 # ---------------------------------------------------------------------------

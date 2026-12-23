@@ -126,10 +126,11 @@ class Found:
 
 def take(notes: Sequence[Line], before: Sequence[Said], said: str, day: date) -> Found:
     """What the person's message `said`, written on `day`, changes in `notes`; `before`
-    is what the two said just before it. One call on the background lane, in the side
-    place. An answer that is not in its form is logged without its text and changes
-    nothing. A failed call raises (the gateway's errors), and so does one that gave the
-    model to a person's call (`gateway.Preempted`)."""
+    is what the two said just before it. One call in the side place, on the lane that
+    goes on while the person says the next thing (``alongside``). An answer that is not
+    in its form is logged without its text and changes nothing. A failed call raises
+    (the gateway's errors), and so does one that gave the model to a person's call
+    (`gateway.Preempted`)."""
     said = said[:SAID_CHARS]
     reply = gateway.chat(
         [
@@ -138,7 +139,7 @@ def take(notes: Sequence[Line], before: Sequence[Said], said: str, day: date) ->
         ],
         purpose=PURPOSE,
         place="side",
-        lane="background",
+        lane="alongside",
         think=False,
         format_schema=_FORM,
         options=OPTIONS,

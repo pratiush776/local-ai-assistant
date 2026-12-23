@@ -981,7 +981,7 @@ class Runs:
                     message.lines, message.before, message.said, message.day
                 )
             except gateway.Preempted:
-                if not gateway.wait_unwanted(until, run.needed):
+                if not gateway.wait_unwanted(until, run.needed, lane="alongside"):
                     raise
 
     @staticmethod

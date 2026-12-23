@@ -14,6 +14,7 @@ import pytest
 import test_reading as whole
 import test_snapshot as shown
 from fake_model_server import Stalled, reply
+from test_notes import answer
 
 from assistant import meeting
 from assistant.agent import engine, reading, security, snapshot
@@ -359,6 +360,22 @@ def test_their_words_are_read_while_the_chat_gets_its_name(
     assert writing.closed.is_set()
     web.until(lambda: not web.listed(splash, thread_id)["naming"], "the name")
     assert web.listed(splash, thread_id)["title"] == "Boiler service"
+
+
+def test_their_words_are_read_while_the_notes_are_taken(splash, keeping):
+    """The notes of what they said before go on: a talk has no pause long enough."""
+    thread_id = splash.post("/v0/meeting").json()["thread_id"]
+    noting = Stalled(after=answer(("mind", "Feels lost")))
+    keeping.script(reply("Since when?"), noting)
+    web.whole_turn(splash, thread_id, "I feel lost.")
+    assert noting.stalled.wait(5)
+
+    assert ask(splash, thread_id) == 204
+
+    web.until(lambda: keeping.holds().endswith(SAID), "their words")
+    assert not noting.closed.is_set()
+    noting.finish()
+    web.until(lambda: splash.get("/v0/meeting").json()["lines"], "the notes")
 
 
 @pytest.mark.parametrize(
