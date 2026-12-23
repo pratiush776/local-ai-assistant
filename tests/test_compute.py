@@ -4,6 +4,7 @@ from datetime import date
 
 import pytest
 
+from assistant import clock
 from assistant.tools import compute
 from assistant.tools.tool import Failure
 
@@ -67,3 +68,34 @@ def test_days_between_counts_days():
     assert days_between("2024-05-15", "2024-05-22").startswith("7 days")
     assert days_between("2024-05-22", "2024-05-15").startswith("-7 days")
     assert failure(days_between, "2024-05-15", "bad").startswith("Error:")
+
+
+@pytest.mark.parametrize(
+    "end, told",
+    [
+        ("2026-12-14", "-7 days: {today}, to Monday, December 14"),
+        ("2026-12-20", "-1 day: {today}, to yesterday, Sunday, December 20"),
+        ("2026-12-21", "0 days: {today}, to today, Monday, December 21"),
+        ("2026-12-22", "1 day: {today}, to tomorrow, Tuesday, December 22"),
+        (
+            "2026-12-23",
+            "2 days: {today}, to the day after tomorrow, Wednesday, December 23",
+        ),
+        ("2026-12-26", "5 days: {today}, to Saturday, December 26"),
+        ("2026-12-28", "7 days: {today}, to Monday next week, December 28"),
+        ("2026-12-29", "8 days: {today}, to Tuesday next week, December 29"),
+        ("2027-01-03", "13 days: {today}, to Sunday next week, January 3, 2027"),
+        ("2027-01-04", "14 days: {today}, to Monday, January 4, 2027"),
+    ],
+)
+def test_the_days_counted_are_named_as_people_name_them(end, told):
+    # from two bare dates the model said "tomorrow" about the day after it
+    with clock.pinned("2026-12-21"):
+        said = days_between("2026-12-21", end)
+    assert said == told.format(today="from today, Monday, December 21")
+
+
+def test_a_day_of_next_week_that_is_near_keeps_its_plain_name():
+    with clock.pinned("2026-12-25"):  # a Friday
+        said = days_between("2026-12-25", "2026-12-29")
+    assert said == "4 days: from today, Friday, December 25, to Tuesday, December 29"

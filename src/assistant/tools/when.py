@@ -5,7 +5,8 @@ the same form everywhere: a day is 'YYYY-MM-DD'; a time of day is 'HH:MM' on the
 clock, in the computer's local time. The model reads and types times in that form
 (`label`, `span`: '2024-05-16 (Thursday) at 17:00'). It gives the weekday with a day
 too: it knows the one the user said and counts the date wrong now and then, and `day`
-refuses the two when they do not belong together. The user reads them the way the
+refuses the two when they do not belong together. A day it asked about it reads by the
+name people give it (`named`: 'the day after tomorrow'). The user reads them the way the
 Mac's clock writes them (`clock.style`; `in_words`, `span_in_words`: 'Thursday,
 December 10 at 4:00 PM'), and hears them the way people say them (`spoken`,
 `span_spoken`: 'tomorrow at 4 PM').
@@ -165,6 +166,31 @@ def span_in_words(start: datetime, end: datetime) -> str:
         f"{in_words(start.date(), f'{start:%H:%M}')} – "
         f"{in_words(end.date(), f'{end:%H:%M}')}"
     )
+
+
+# A day this many days from today, as people name it.
+_NEAR = {
+    -1: "yesterday",
+    0: "today",
+    1: "tomorrow",
+    2: "the day after tomorrow",
+}
+
+
+def named(day: date) -> str:
+    """A day as people name it on the day the app's clock shows, its weekday and its date
+    with it: 'the day after tomorrow, Wednesday, December 23', 'Saturday, December 26',
+    'Tuesday next week, December 29'. For the model to say on: how far off a day is it
+    gets wrong when it has only the two dates."""
+    today = date.fromisoformat(clock.today())
+    ahead = (day - today).days
+    if ahead in _NEAR:
+        return f"{_NEAR[ahead]}, {_day_in_words(day)}"
+    next_monday = today + timedelta(days=7 - today.weekday())
+    if ahead >= 7 and day - next_monday < timedelta(days=7):
+        # %A is English: no locale is set
+        return f"{day:%A} next week, {month_day(day)}"
+    return _day_in_words(day)
 
 
 _HOUR = timedelta(hours=1)

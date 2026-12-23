@@ -2,7 +2,8 @@
 
 LLMs are unreliable at arithmetic and date offsets, so we hand those to real code
 rather than ask the model to think harder — more robust and faster. These are
-pure functions (no DB, no network), exposed as read-only agent tools.
+functions of what they are given and of today's date (no DB, no network), exposed as
+read-only agent tools.
 
 `calculate` evaluates an expression the safe way: parse to an AST and walk it against
 an explicit allowlist of node types and functions — never `eval`. (Technique learned
@@ -17,6 +18,7 @@ import math
 import operator
 from datetime import date, timedelta
 
+from assistant.tools import when
 from assistant.tools.tool import Failure, Tool
 
 # --- calculate ---------------------------------------------------------------
@@ -145,16 +147,16 @@ def _shift_date(start: str, days: int) -> str:
 
 
 def _days_between(start: str, end: str) -> str:
-    """Whole days from `start` to `end` (negative if end is earlier), with weekdays."""
+    """Whole days from `start` to `end` (negative if end is earlier), and both days as
+    people name them (`when.named`). Given as two dates, "2 days (2026-12-21 Monday ->
+    2026-12-23 Wednesday)", the model said "that's tomorrow" about every second time."""
     try:
         a, b = _parse_date(start), _parse_date(end)
     except (ValueError, AttributeError):
         raise Failure("Error: both dates must be in YYYY-MM-DD form") from None
     delta = (b - a).days
-    return (
-        f"{delta} days ({a.isoformat()} {a.strftime('%A')} -> "
-        f"{b.isoformat()} {b.strftime('%A')})"
-    )
+    count = f"{delta} day" if abs(delta) == 1 else f"{delta} days"
+    return f"{count}: from {when.named(a)}, to {when.named(b)}"
 
 
 calculate = Tool(
