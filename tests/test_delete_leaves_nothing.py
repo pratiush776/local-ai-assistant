@@ -399,6 +399,10 @@ THE_CHATS = {
     "conversation_cursor",
     "media_jobs",
     "erased_memories",
+    "first_meeting",
+    "meeting_openings",
+    "meeting_lines",
+    "notes_read",
 }
 
 

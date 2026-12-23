@@ -27,7 +27,7 @@ export function DesktopWelcome({ children }: { children: ReactNode }) {
 /** Shared by General and Knowledge → About me. A change in either updates the greeting. */
 export function GreetingName() {
   const profile = useDesktopProfile()
-  return profile?.onboarded ? <ProfileForm key={profile.name} name={profile.name} /> : null
+  return profile ? <ProfileForm key={profile.name} name={profile.name} /> : null
 }
 
 function ProfileForm({ name }: { name: string }) {

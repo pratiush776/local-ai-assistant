@@ -125,6 +125,7 @@ from assistant import (
     knowledge_view,
     mail_copy,
     mcp,
+    meeting,
     owner,
     volatile,
 )
@@ -139,6 +140,7 @@ from assistant.api import (
     runs,
     storage_management,
 )
+from assistant.api import meeting as meeting_routes
 from assistant.api import owner as owner_routes
 from assistant.api import preparation as day_preparation
 from assistant.api.speech import Speech
@@ -2055,9 +2057,11 @@ def create_app(
         if nothing_runs(thread, live):
             reading.ready(thread_id, opened=True, db_path=db_path)
         stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
+        opening = meeting.opening(thread_id, db_path=db_path)
         return {
             "thread_id": thread_id,
             "title": thread.title,
+            **({"hello": opening.hello} if opening is not None else {}),
             **({"pinned": True} if thread.pinned else {}),
             "turns": turns(thread_id, running),
             "running": running,
@@ -2416,11 +2420,20 @@ def create_app(
         switched on or its engines are not loaded."""
         db_path, _ = runtime()
         waiting = engine.pending_approval(thread_id, db_path=db_path)
-        if not speaking or waiting is None or waiting["request_id"] != request_id:
+        asked = waiting is not None and waiting["request_id"] == request_id
+        return say(aloud.again(waiting["decision"]) if asked else None)
+
+    def say(line: str | None) -> Response:
+        """`line` read aloud; 404 when there is none, or no engine to speak it; 409
+        ``voice_off`` while voice is off or still loading."""
+        if not speaking or line is None:
             return _not_found()
         if not speak_ready():
             return JSONResponse({"error": "voice_off"}, status_code=409)
-        return _speech_stream(read_aloud(aloud.again(waiting["decision"])))
+        return _speech_stream(read_aloud(line))
+
+    if desktop:
+        meeting_routes.install(app, API, db_path, live, say)
 
     @app.get(f"{API}/waiting")
     def get_waiting() -> dict:

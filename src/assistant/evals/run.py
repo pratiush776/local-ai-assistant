@@ -321,6 +321,7 @@ OPTIONS = frozenset(
         "--samples",
         "--redteam",
         "--walkthrough",
+        "--notes",
         "--label",
         "--validate-judge",
         "--haiku",
@@ -397,6 +398,11 @@ def main() -> None:
             else 1
         )
         walkthrough_eval.run(samples)
+        return
+    if "--notes" in sys.argv:
+        from . import notes_eval
+
+        notes_eval.run()
         return
     if "--label" in sys.argv:
         label_rows()

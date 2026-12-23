@@ -101,7 +101,7 @@ from pathlib import Path
 
 import httpx
 
-from assistant import app_view, volatile
+from assistant import app_view, meeting, volatile
 from assistant.agent import (
     between_turns,
     honesty,
@@ -1082,6 +1082,7 @@ def run_turn(
         shown = None if isinstance(screen, chat_context.Selection) else screen
         if isinstance(shown, snapshot.NoScreen):
             shown = snapshot.as_screen(thread_id, db_path=db_path)
+        notepad = meeting.notepad(thread_id, db_path=db_path)
         message = record.append_user(
             thread_id,
             turn.turn_id,
@@ -1095,6 +1096,8 @@ def run_turn(
         )
         if shown is not None:
             snapshot.record(thread_id, turn.turn_id, shown, db_path=db_path)
+        if notepad is not None:
+            turn.note(builder.NOTEPAD, notepad)
         # The person's own words in the app, with nothing beside them.
         plain = not (first_step or attachments or selection)
         personal = settings.personal and volatile.current.get() is None
@@ -3527,15 +3530,19 @@ class Spoken:
     text: str = field(repr=False)
     screen: snapshot.Snapshot | None = field(default=None, repr=False)
 
-    def entries(self, thread_id: str, chat: Sequence[record.Entry]) -> tuple:
+    def entries(
+        self, thread_id: str, chat: Sequence[record.Entry], notepad: dict | None
+    ) -> tuple:
         """The turn of this message as `run_turn` records it after the entries `chat`,
-        and its id."""
+        and its id. `notepad` is what Splash's notepad says (`meeting.notepad`)."""
         turn_id = record.new_turn_id()
         said = {"text": self.text, "surface": "web", "voice_input": True}
         begun = [(record.USER, said)]
         if self.screen is not None:
             shown = {"what": snapshot.NOTE, "data": self.screen.data()}
             begun.append((record.NOTE, shown))
+        if notepad is not None:
+            begun.append((record.NOTE, {"what": builder.NOTEPAD, "data": notepad}))
         at = datetime.now(UTC).isoformat()
         last = chat[-1].id if chat else 0
         return turn_id, [
@@ -3696,7 +3703,8 @@ def _next_message_of(
     if spoken is not None:
         if begun:
             return None
-        running, turn = spoken.entries(thread_id or "", entries)
+        notepad = meeting.notepad(thread_id, db_path=db_path)
+        running, turn = spoken.entries(thread_id or "", entries, notepad)
         entries = [*entries, *turn]
     context = settings.context or context_settings()
     return builder.build(

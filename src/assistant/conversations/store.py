@@ -106,6 +106,39 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
         db.execute(
             "CREATE TABLE IF NOT EXISTS meeting_threads (thread_id TEXT PRIMARY KEY)"
         )
+        # The talk in which Splash gets to know the person (`assistant.meeting`): where it
+        # stands, what the opening of each such chat was made from, the lines on its
+        # paper, and the last message whose notes were taken.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS first_meeting (
+                id        INTEGER PRIMARY KEY CHECK (id = 1),
+                state     TEXT NOT NULL,
+                thread_id TEXT
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS meeting_openings (
+                thread_id TEXT PRIMARY KEY,
+                first     INTEGER NOT NULL,
+                name      TEXT NOT NULL
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS meeting_lines (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                thread_id   TEXT NOT NULL,
+                heading     TEXT NOT NULL,
+                text        TEXT NOT NULL,
+                turn_id     TEXT NOT NULL,
+                observed_at TEXT NOT NULL
+            )
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS notes_read (
+                thread_id TEXT PRIMARY KEY,
+                entry     INTEGER NOT NULL
+            )
+        """)
         # Retry budget for a claimed or failed chat. No transcript or error text.
         # NULL means automatic attempts have paused until the input changes.
         db.execute("""
@@ -202,17 +235,29 @@ def create_thread(
     """Open a new thread and return its stable id. `job_id` names the background job
     that starts it; None for a chat. `meeting` marks a talk about the person: it stays out
     of memory for its whole life (`meeting_threads`)."""
+    with connect(db_path) as db:
+        return create_in(db, title=title, meeting=meeting, job_id=job_id, now=now)
+
+
+def create_in(
+    db: sqlite3.Connection,
+    *,
+    title: str = "",
+    meeting: bool = False,
+    job_id: str | None = None,
+    now: str | None = None,
+) -> str:
+    """`create_thread`, on an open connection."""
     thread_id = uuid.uuid4().hex[:12]
     stamp = now or _now()
-    with connect(db_path) as db:
-        db.execute(
-            "INSERT INTO conversations "
-            "(thread_id, title, job_id, created_at, last_message_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (thread_id, title, job_id, stamp, stamp),
-        )
-        if meeting:
-            db.execute("INSERT INTO meeting_threads VALUES (?)", (thread_id,))
+    db.execute(
+        "INSERT INTO conversations "
+        "(thread_id, title, job_id, created_at, last_message_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (thread_id, title, job_id, stamp, stamp),
+    )
+    if meeting:
+        db.execute("INSERT INTO meeting_threads VALUES (?)", (thread_id,))
     return thread_id
 
 
@@ -365,8 +410,11 @@ def _erase(db: sqlite3.Connection, thread_id: str) -> set[str]:
     record and from its picture jobs (`media_jobs`, once the database has that table)
     before the record is erased; then its record erased, the marks of the memories
     erased or corrected from it (`erased_memories`, once the database has that table:
-    what keeps it from teaching their words again, `memory.store._mark`) erased, and the
-    live-chat cursor taken off it. Returns those ids."""
+    what keeps it from teaching their words again, `memory.store._mark`) erased, the
+    live-chat cursor taken off it, and the paper of a meeting there with it
+    (`meeting.deleted`). Returns those ids."""
+    from .. import meeting  # it imports this module: not at import
+
     rows = db.execute(
         "SELECT DISTINCT turn_id FROM thread_entries "
         "WHERE thread_id = ? AND turn_id IS NOT NULL",
@@ -389,6 +437,7 @@ def _erase(db: sqlite3.Connection, thread_id: str) -> set[str]:
             "INSERT OR REPLACE INTO pending_chat_cleanup VALUES (?, ?)",
             (thread_id, json.dumps(sorted(turn_ids))),
         )
+    meeting.deleted(db, thread_id)
     db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
     if _has_table(db, "erased_memories"):
         db.execute("DELETE FROM erased_memories WHERE thread_id = ?", (thread_id,))

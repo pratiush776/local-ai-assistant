@@ -116,6 +116,9 @@ STUB_OPENING = "[Short form of an earlier result. "
 # the ``fact_line`` note names its request and holds its fact line (``line``), written
 # by code. Once its result is in short form, that line follows it on a line of its own.
 FACT_LINE = "fact_line"
+# What Splash's notepad says of a talk it leads (`assistant.meeting`): the note of the
+# turn holds it (``text``), and it ends the line in front of the turn's message.
+NOTEPAD = "notepad"
 
 # Mail's lines around a list and an open email as the model reads them: sampled
 # wording, except `ROWS_TAIL`, which is not sampled. `assistant.mail_view` reads them,
@@ -392,14 +395,20 @@ class SummaryPlan:
 # ---------- how one entry is shown ----------
 
 
-def _written(payload: dict, at: "datetime | None", before: "datetime | None") -> str:
+def _written(
+    payload: dict,
+    at: "datetime | None",
+    before: "datetime | None",
+    notepad: str | None = None,
+) -> str:
     """The line in front of a message of the person, written at the local time `at`, when
     the message shown before it was written `before` (None: it is the first)::
 
         [Monday, December 21, 2026, 9:05 PM, spoken]
 
     A message of the same day as the one before gives only the time. One whose time the
-    record can not tell gives none."""
+    record can not tell gives none. What Splash's `notepad` says (`NOTEPAD`) follows as
+    a sentence of its own."""
     spoken = payload.get("voice_input") is True or payload["surface"] == VOICE
     parts = [SPOKEN if spoken else TYPED]
     if at is not None:
@@ -407,7 +416,7 @@ def _written(payload: dict, at: "datetime | None", before: "datetime | None") ->
         parts.insert(0, clock)
         if before is None or before.date() != at.date():
             parts.insert(0, f"{at:%A, %B} {at.day}, {at.year}")
-    return f"[{', '.join(parts)}]"
+    return f"[{', '.join(parts)}{f'. {notepad}' if notepad else ''}]"
 
 
 def _pictures_of(payload: dict) -> list[dict]:
@@ -602,6 +611,7 @@ def _lay_out(
     # The notes that change how earlier entries are shown. Nothing else does.
     short_through = shortened_through(entries)
     facts: dict[str, str] = {}
+    notepads: dict[str | None, str] = {}  # by the turn's id
     for entry in entries:
         if entry.kind == "note":
             what = entry.payload["what"]
@@ -615,6 +625,8 @@ def _lay_out(
             elif what == FACT_LINE:
                 data = entry.payload["data"]
                 facts[data["request_id"]] = data["line"]
+            elif what == NOTEPAD:
+                notepads[entry.turn_id] = entry.payload["data"]["text"]
     summary = ""  # what goes in front of the first message shown
     if out.summary is not None:
         out.covered = out.summary.payload["data"]["through"]
@@ -679,7 +691,7 @@ def _lay_out(
             at = times.get(entry.id)
             content = _user_content(
                 payload,
-                _written(payload, at, before),
+                _written(payload, at, before, notepads.get(entry.turn_id)),
                 sees=pictures is not None,
                 gone=len(carried) - len(images),
             )

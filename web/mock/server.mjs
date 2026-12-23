@@ -155,6 +155,11 @@
 // at once. Google Drive's first sign-in takes a client (`{"client_id", "client_secret"}`),
 // as one signed out may, and keeps it: cancelled, it is signed out. The client is kept
 // nowhere here.
+// It has a personal profile (`/v0/profile`) with no name, which nobody has talked to yet.
+// The first meeting (`/v0/meeting`) is a chat like any other, answered by the same scripts.
+// Its notes are read by no model: about a second after each answer, what the person said is
+// one line under the first heading still missing ("nothing" in it: none). The message sent
+// once none is missing closes the talk. Its lines are read aloud as silence.
 // `POST /__reset` (the browser tests', before each test; not in web/API.md) puts all of it
 // back as it starts.
 
@@ -1474,7 +1479,7 @@ const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state ==
  *   thread_id: string, title: string, last_message_at: string, created_at: string,
  *   turns: Turn[], run: Run | null, naming: boolean,
  *   memory: 'none' | 'pending' | 'saving' | 'saved', deleting: boolean,
- *   snapshots: Snapshot[], files: Map<string, Attachment & { bytes: Buffer }>
+ *   snapshots: Snapshot[], files: Map<string, Attachment & { bytes: Buffer }>, hello?: string
  * }} Thread
  */
 
@@ -1867,6 +1872,19 @@ const PREVIEW_RATE = 24000
 const VOICE_READY_MS = 300
 const VOICE_LATE_MS = 2500
 const VOICE_PIECE_MS = 600
+
+/** The first meeting: what it is to find out, in order, and how long its notes take. */
+const MEETING_WANTS = ['name', 'mind', 'day', 'way']
+const MEETING_NOTES_MS = 1000
+const MEETING_AT_START = {
+  state: 'new', thread_id: null, first: false, lines: [], closing: false, writing: false,
+  /** The turns sent with nothing missing, and those whose notes were taken, by id. */
+  closers: [], noted: [],
+}
+let profileName = ''
+let meeting = structuredClone(MEETING_AT_START)
+/** The last line's id: one is never given again. */
+let lastLine = 0
 
 /** The connections of this stand-in: one of each state the page draws a button for. */
 const CONNECTIONS = [
@@ -2672,7 +2690,8 @@ class Run {
       this.turn.stopped = data.stopped
       this.thread.last_message_at = new Date().toISOString()
       for (const timer of this.timers) clearTimeout(timer)
-      if (data.stopped === null && this.thread.turns.length === 1) name(this.thread)
+      if (meeting.thread_id === this.thread.thread_id) takeNotes(this)
+      else if (data.stopped === null && this.thread.turns.length === 1) name(this.thread)
     }
     for (const reader of [...this.readers]) {
       reader.send(message)
@@ -2707,6 +2726,7 @@ class Run {
     for (const reader of [...this.speechReaders]) reader.stop()
     thread.turns = thread.turns.filter((other) => other !== turn)
     if (this.answers) this.answers.outcome = 'waiting'
+    meeting.lines = meeting.lines.filter((line) => line.turnId !== turn.turn_id)
     thread.run = null
     return true
   }
@@ -2761,6 +2781,95 @@ function save(thread, deleteAfter) {
       thread.memory = 'saved'
     }
   }, SAVING_MS)
+}
+
+/** The headings with nothing under them yet. */
+function missingHeadings() {
+  const known = new Set(meeting.lines.map((line) => line.heading))
+  if (profileName) known.add('name')
+  return MEETING_WANTS.filter((heading) => !known.has(heading))
+}
+
+function meetingState() {
+  const { state, thread_id, lines, closing, writing } = meeting
+  return {
+    state,
+    thread_id,
+    hello: threads.get(thread_id)?.hello ?? null,
+    lines: lines.map(({ id, heading, text }) => ({ id, heading, text })),
+    missing: state === 'talking' ? missingHeadings() : [],
+    closing,
+    question: closing && lines.length > 0 ? 'Should I keep these?' : null,
+    writing,
+  }
+}
+
+function setMeeting(state) {
+  meeting = { ...structuredClone(MEETING_AT_START), state }
+}
+
+/** After an answer in the open meeting: a line of what the person said, a little later. */
+function takeNotes({ turn }) {
+  const open = meeting
+  if (turn.stopped === 'taken_back') return
+  if (open.closers.includes(turn.turn_id) && turn.stopped !== 'needs_decision') open.closing = true
+  open.writing = true
+  setTimeout(() => {
+    open.writing = false
+    const [heading] = missingHeadings()
+    if (meeting !== open || open.noted.includes(turn.turn_id) || !heading || /\bnothing\b/i.test(turn.user)) return
+    if (!threads.get(open.thread_id)?.turns.includes(turn)) return
+    open.noted.push(turn.turn_id)
+    open.lines.push({ id: ++lastLine, heading, text: turn.user.slice(0, 140), turnId: turn.turn_id })
+  }, MEETING_NOTES_MS)
+}
+
+async function handleMeeting(req, res, method, [what, id, ...rest]) {
+  const answer = () => json(res, 200, meetingState())
+  if (rest.length > 0 || (id !== undefined && what !== 'lines')) return json(res, 404, { error: 'not_found' })
+  if (what === undefined && method === 'GET') return answer()
+  if (what === undefined && method === 'POST') {
+    if (meeting.state !== 'talking') {
+      const thread = newThread('Getting to know you')
+      thread.hello = profileName
+        ? `Hi ${profileName}. Let's get to know each other. What's on your mind these days?`
+        : "Hi, I'm Splash. What should I call you?"
+      const first = meeting.state === 'new'
+      setMeeting('talking')
+      Object.assign(meeting, { thread_id: thread.thread_id, first })
+    }
+    return answer()
+  }
+  if (what === 'skip' && method === 'POST') {
+    if (meeting.state === 'new' || meeting.state === 'talking') {
+      if (threads.get(meeting.thread_id)?.turns.length === 0) threads.delete(meeting.thread_id)
+      setMeeting('skipped')
+    }
+    return answer()
+  }
+  if (what === 'lines' && method === 'DELETE') {
+    const at = meeting.lines.findIndex((line) => String(line.id) === id)
+    if (at < 0) return json(res, 404, { error: 'not_found' })
+    meeting.lines.splice(at, 1)
+    res.writeHead(204)
+    return res.end()
+  }
+  if (what === 'keep' && method === 'POST') {
+    const { lines } = await readJson(req)
+    if (!Array.isArray(lines) || !lines.every(Number.isInteger)) return json(res, 422, { error: 'lines' })
+    const there = new Map(meeting.lines.map((line) => [line.id, line]))
+    if (meeting.state !== 'talking' || !lines.every((line) => there.has(line))) return json(res, 409, { error: 'changed' })
+    for (const line of lines) if (there.get(line).heading === 'name') profileName = there.get(line).text
+    setMeeting('done')
+    return answer()
+  }
+  if (what === 'speech' && method === 'POST') {
+    const { line } = await readJson(req)
+    if (line !== 'hello' && line !== 'question') return json(res, 422, { error: 'line' })
+    const text = meetingState()[line]
+    return text ? readAloud(res, [{ text, ms: 300 }]) : json(res, 404, { error: 'not_found' })
+  }
+  return json(res, 404, { error: 'not_found' })
 }
 
 /** The chat's size, by a rule that grows with each answered turn. */
@@ -2882,6 +2991,7 @@ function summary(thread) {
   return {
     thread_id: thread.thread_id,
     title: thread.title,
+    ...(thread.hello ? { meeting: true } : {}),
     last_message_at: thread.last_message_at,
     running: running(thread),
     naming: thread.naming,
@@ -3910,6 +4020,16 @@ async function handle(req, res) {
   if (v0 === 'v0' && (collection === 'apps' || collection === 'waiting')) {
     return handleApps(req, res, method, parts.slice(1), url.searchParams)
   }
+  if (v0 === 'v0' && collection === 'meeting') return handleMeeting(req, res, method, parts.slice(2))
+  if (v0 === 'v0' && collection === 'profile' && !id && (method === 'GET' || method === 'PUT')) {
+    if (method === 'PUT') {
+      const { name: given } = await readJson(req)
+      if (typeof given !== 'string' || given.trim().length > 40 || /[<>]/.test(given)) return json(res, 422, { error: 'name' })
+      profileName = given.trim()
+    }
+    const { state, thread_id } = meeting
+    return json(res, 200, { name: profileName, meeting: { state, thread_id } })
+  }
   const askAgain = collection === 'threads' && action === 'decisions' && rest.join('/') === 'speech'
   if (v0 !== 'v0' || (rest.length > 0 && !askAgain)) return json(res, 404, { error: 'not_found' })
   // Only an answer and an attachment name something under a chat's action:
@@ -4067,6 +4187,7 @@ async function handle(req, res) {
     return json(res, 200, {
       thread_id: thread.thread_id,
       title: thread.title,
+      ...(thread.hello ? { hello: thread.hello, meeting: true } : {}),
       turns: thread.turns.map((turn) => publicTurn(thread, turn)),
       running: running(thread),
       naming: thread.naming,
@@ -4095,6 +4216,7 @@ async function handle(req, res) {
       }
     }
     threads.delete(thread.thread_id)
+    if (meeting.thread_id === thread.thread_id) setMeeting(meeting.first && thread.turns.length === 0 ? 'new' : 'skipped')
     res.writeHead(204)
     return res.end()
   }
@@ -4154,9 +4276,9 @@ async function handle(req, res) {
     if (running(thread)) return json(res, 409, { error: 'busy' })
     if (away) return json(res, 409, { error: 'away' })
     if (body.open === true && (body.voice_input !== true || ids.length > 0)) return json(res, 422, { error: 'open' })
-    if (thread.turns.length === 0) thread.title = text ? titleOf(text) : '[picture]'
+    if (thread.turns.length === 0 && !thread.hello) thread.title = text ? titleOf(text) : '[picture]'
     thread.last_message_at = new Date().toISOString()
-    thread.memory = 'pending'
+    if (!thread.hello) thread.memory = 'pending'
     // A message sent while a question waits answers it.
     const waiting = waitingPart(thread)
     if (waiting) waiting.outcome = 'left'
@@ -4179,6 +4301,8 @@ async function handle(req, res) {
       stopped: null,
       ending: null,
     }
+    // Sent with nothing missing any more: its answer brings the talk to its end.
+    if (meeting.thread_id === thread.thread_id && missingHeadings().length === 0) meeting.closers.push(turn.turn_id)
     thread.turns.push(turn)
     const seen = screen
       ? newSnapshot(thread, 'screen', screen.app, screen.what, screen.rows, screen.open)
@@ -4210,7 +4334,7 @@ async function handle(req, res) {
     }
     if (away) return json(res, 409, { error: 'away' })
     thread.last_message_at = new Date().toISOString()
-    thread.memory = 'pending'
+    if (!thread.hello) thread.memory = 'pending'
     // Recorded at once, so a join reads from here: doing for a yes, declined for a no.
     waiting.outcome = body.answer === 'yes' ? 'doing' : 'declined'
     const turn = thread.turns.at(-1)
@@ -4294,6 +4418,8 @@ function reset() {
   away = null
   wakingUntil = 0
   answers.clear()
+  profileName = ''
+  setMeeting('new')
   clearTimeout(signingIn)
   reminders.splice(0, reminders.length, ...REMINDERS_AT_START.map((reminder) => ({ ...reminder })))
   EVENTS.splice(0, EVENTS.length, ...EVENTS_AT_START.map((event) => ({ ...event })))

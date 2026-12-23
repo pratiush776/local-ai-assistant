@@ -26,6 +26,14 @@ chat. A naming call that gave the model to a person's call (`gateway.Preempted`:
 chat was opened, this one is read again) is made again once the model is free. When the
 chat's next message comes first, the name is owed, and written after that turn.
 
+In the chat of the open meeting (`assistant.meeting`), whose name is fixed, the worker
+takes the notes of what the person said instead, last of all (`Runs._take_notes`): one
+message after another, those of earlier turns first when they were not come to. How far
+the chat is read is kept in the database, so nothing is owed in memory. The chat is
+`writing` from the turn's ``done`` until its notes are through. They never hold it up: a
+call that gave the model to a person's call is made again once the model is free, and
+once the chat is needed (`Run.needed`) the rest is left to the next turn's end.
+
 A spoken message can be sent `open`: the person may still be speaking. Its turn runs as
 any other, but waits before a step that changes something, asks a question or sends
 something out of the Mac until the message is `OPEN_SECONDS` old (`Runs._may_act`); from
@@ -64,8 +72,8 @@ from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
 
-from assistant import surface, volatile
-from assistant.agent import engine, reading, security, snapshot
+from assistant import meeting, surface, volatile
+from assistant.agent import engine, notes, reading, security, snapshot
 from assistant.api import labels, narration
 from assistant.api.speech import Speech
 from assistant.conversations import record, take_back, titles
@@ -85,6 +93,7 @@ SHUTDOWN_SECONDS = 10.0  # how long shutdown waits for each stopped turn's recor
 OPEN_SECONDS = 1.5  # the age an open message reaches before anything is done for it
 FOLLOW_SECONDS = 4.0  # how long after an open run's `done` the work after it waits
 NAME_SECONDS = 60.0  # how long the naming of a chat is tried when it has to make way
+NOTES_SECONDS = 60.0  # ...and how long the notes of one message are
 TAKEN_BACK = {"stopped": "taken_back"}  # the ``done`` of a turn taken back
 
 
@@ -209,7 +218,8 @@ class Run:
     `open` says that the message can be taken back while it is not `settled`; `before`
     is how the chat stood before it (None for a run that is not open), and `owed` whether
     a name was owed to the chat then. `hurry` wakes what waits on an open run: it was
-    taken back or stopped, or its chat is needed."""
+    taken back or stopped, or its chat is needed. `needed` is set only then: another run
+    begins there, the message is taken back, the chat is held, or the app ends."""
 
     def __init__(
         self,
@@ -232,6 +242,7 @@ class Run:
         self.settled = False
         self.taken = False
         self.hurry = threading.Event()
+        self.needed = threading.Event()
         self.named = False  # its worker wrote the chat's name
         self.trace_id: str | None = None  # of its trace, once it is written
         self.stop_asked = False
@@ -250,6 +261,11 @@ class Run:
         if self.open and not read and self.ended_at is not None:
             left = self.ended_at + FOLLOW_SECONDS - time.monotonic()
             self.hurry.wait(max(0.0, left))
+
+    def leave_to_the_chat(self) -> None:
+        """Its chat is needed: the work after the answer ends as soon as it can."""
+        self.needed.set()
+        self.hurry.set()
 
     @property
     def open(self) -> bool:
@@ -332,6 +348,9 @@ class Runs:
         self._naming: set[str] = set()  # chats whose written name is on its way
         # chats whose naming gave the model to a person: named after their next turn
         self._owed_names: set[str] = set()
+        # chats whose notes are on their way, each with the run whose worker takes them
+        self._writing: dict[str, Run] = {}
+        self._noting = threading.Lock()  # one worker takes notes at a time
         # chats held for a delete or a save under way, with why: "deleting" or "saving"
         self._held: dict[str, str] = {}
         self._taking: set[str] = set()  # chats whose latest message is being taken back
@@ -414,6 +433,11 @@ class Runs:
         with self._lock:
             return thread_id in self._naming
 
+    def writing(self, thread_id: str) -> bool:
+        """True while notes of what was said in the chat are on their way."""
+        with self._lock:
+            return thread_id in self._writing
+
     def held(self, thread_id: str) -> str | None:
         """Why the chat is held (`hold`): ``"deleting"`` or ``"saving"``; None when it
         is not."""
@@ -438,7 +462,7 @@ class Runs:
             self._held[thread_id] = reason
             if run is not None:
                 run.settled = True
-                run.hurry.set()
+                run.leave_to_the_chat()
             return "held"
 
     def release(self, thread_id: str, *, gone: bool) -> None:
@@ -503,7 +527,7 @@ class Runs:
             if run is not None and not run.ended:
                 return "busy"
             if run is not None:
-                run.hurry.set()
+                run.leave_to_the_chat()
                 if run.speech is not None:
                     run.speech.cancel()
             speech = (
@@ -603,8 +627,10 @@ class Runs:
                 return "decided"
             if previous is not None and not previous.ended:
                 return "busy"
-            if previous is not None and previous.speech is not None:
-                previous.speech.cancel()
+            if previous is not None:
+                previous.needed.set()
+                if previous.speech is not None:
+                    previous.speech.cancel()
             if client_id and self.speaking():
                 run.speech = Speech(time.monotonic(), voice, request="")
             if client_id:
@@ -669,7 +695,7 @@ class Runs:
                 return False
             run.taken = True
             self._taking.add(thread_id)
-            run.hurry.set()
+            run.leave_to_the_chat()
             if run.speech is not None:
                 run.speech.cancel()
         try:
@@ -719,7 +745,7 @@ class Runs:
             for run in live:
                 run.stop_asked = True
             for run in self._runs.values():
-                run.hurry.set()
+                run.leave_to_the_chat()
         for run in live:
             engine.cancel(run.thread_id)
         for run in live:
@@ -728,14 +754,17 @@ class Runs:
 
     def _work(self, run: Run, stream: Iterator[Event]) -> None:
         """The worker: read the run's events to the end of its generator, then name
-        the chat when this run gave it its first reply with text; then the run is
-        `over`. One taken back ends with nothing done after its generator. A spoken
-        run's speech hears each message as it is published, the ``done`` that always
-        ends the run included. A job a ``job`` message names is the run's from then on
-        (`job_held`)."""
+        the chat when this run gave it its first reply with text, or take the notes of
+        the open meeting; then the run is `over`. One taken back ends with nothing done
+        after its generator. A spoken run's speech hears each message as it is
+        published, the ``done`` that always ends the run included. A job a ``job``
+        message names is the run's from then on (`job_held`)."""
         try:
             self._read(run, stream)
         finally:
+            with self._lock:
+                if self._writing.get(run.thread_id) is run:
+                    del self._writing[run.thread_id]
             run.over.set()
 
     def _read(self, run: Run, stream: Iterator[Event]) -> None:
@@ -745,7 +774,7 @@ class Runs:
         # or sending old answers to a title model.
         regular_chat = self.scoped_answer is None and volatile.current.get() is None
         answered = regular_chat and self._replied(run.thread_id, otherwise=True)
-        naming = changed = False
+        naming = changed = noting = False
         try:
             for event in stream:
                 if run.ended:
@@ -764,6 +793,7 @@ class Runs:
                             # so the screen's read of the list at the turn's end
                             # already says a name is on its way
                             naming = self._begin_naming(run.thread_id)
+                        noting = self._begin_notes(run)
                     if message[0] == "done":
                         changed = self._turn_ended(run.thread_id)
                         if run.taken:
@@ -789,8 +819,9 @@ class Runs:
             return
         if not run.ended:  # it raised, or ended without done: no reader waits forever
             changed = self._turn_ended(run.thread_id)
+            noting = regular_chat and self._begin_notes(run)
             self._publish(run, "done", {"stopped": "model_error"})
-        if naming or changed:
+        if naming or changed or noting:
             # The model shares the same chip as speech generation.
             # A response is often still being synthesized after its last token.
             run.yield_to_synthesis()
@@ -798,6 +829,8 @@ class Runs:
             reading.ready(run.thread_id, db_path=self.db_path)
         if naming and not run.taken:
             self._name(run)
+        if noting:
+            self._take_notes(run)
 
     def _turn_ended(self, thread_id: str) -> bool:
         """What the turn that ends in the chat changed for every chat
@@ -842,12 +875,22 @@ class Runs:
     def _begin_naming(self, thread_id: str) -> bool:
         """At the done of a turn that began with no reply in the chat: when the chat
         holds one now, this turn gave it its first, and the chat is `naming` from here.
-        True when it is."""
-        if not self._replied(thread_id, otherwise=False):
+        True when it is. A meeting's chat keeps the name it was made with."""
+        if self._is_a_meeting(thread_id) or not self._replied(
+            thread_id, otherwise=False
+        ):
             return False
         with self._lock:
             self._naming.add(thread_id)
         return True
+
+    def _is_a_meeting(self, thread_id: str) -> bool:
+        try:
+            thread = conversations.get_thread(thread_id, db_path=self.db_path)
+        except Exception:
+            log.exception("the row of the chat %s could not be read", thread_id)
+            return False
+        return thread is not None and thread.meeting
 
     def _owes_name(self, thread_id: str) -> bool:
         """Whether the chat's naming gave the model to a person's call (`_name`)."""
@@ -893,6 +936,52 @@ class Runs:
                 return titles.name(run.thread_id, db_path=self.db_path)
             except gateway.Preempted:
                 if not gateway.wait_unwanted(until, run.hurry):
+                    raise
+
+    def _begin_notes(self, run: Run) -> bool:
+        """At the done of a turn: whether its chat is the open meeting, whose notes the
+        worker then takes; it is `writing` from here."""
+        try:
+            if not meeting.talking(run.thread_id, db_path=self.db_path):
+                return False
+        except Exception:
+            log.exception("whether the chat is the open meeting could not be read")
+            return False
+        with self._lock:
+            self._writing[run.thread_id] = run
+        return True
+
+    def _take_notes(self, run: Run) -> None:
+        """Take the notes of every message of the meeting that waits for them, oldest
+        first, until none does or the chat is needed. A failure is logged; the messages
+        not come to are read after the next turn."""
+        try:
+            with self._noting:
+                while not run.needed.is_set():
+                    message = meeting.next_message(run.thread_id, db_path=self.db_path)
+                    if message is None:
+                        return
+                    found = self._found(run, message)
+                    if run.taken:
+                        return
+                    meeting.note(message, found, db_path=self.db_path)
+        except gateway.Preempted:
+            log.info("the notes of a talk gave the model to a person; taken later")
+        except Exception:
+            log.exception("the notes of a talk were not taken")
+
+    @staticmethod
+    def _found(run: Run, message: meeting.Message) -> notes.Found:
+        """What the message changes in the notes (`notes.take`), asked again, as a name
+        is (`_written_name`), when a call gave the model to a person's call."""
+        until = time.monotonic() + NOTES_SECONDS
+        while True:
+            try:
+                return notes.take(
+                    message.lines, message.before, message.said, message.day
+                )
+            except gateway.Preempted:
+                if not gateway.wait_unwanted(until, run.needed):
                     raise
 
     @staticmethod

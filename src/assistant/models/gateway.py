@@ -88,7 +88,8 @@ _OWN = "http://splash"  # a name only: the server is reached by its socket file
 Place = Literal["chat", "side"]
 PLACES: tuple[Place, ...] = ("chat", "side")
 
-# What a caller may choose per request: sampling and length.
+# What a caller may choose per request: sampling, how likely single words are
+# (``logit_bias``: pairs of a text and what is added to its odds), and length.
 _CALLER_OPTIONS = frozenset(
     {
         "temperature",
@@ -102,6 +103,7 @@ _CALLER_OPTIONS = frozenset(
         "frequency_penalty",
         "seed",
         "stop",
+        "logit_bias",
         "num_predict",
     }
 )

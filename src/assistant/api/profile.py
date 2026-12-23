@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from assistant import meeting
 from assistant.conversations import store
 from assistant.storage import empty_write_ahead_log
 from assistant.today import daily
@@ -55,14 +56,15 @@ class ProfileChange(BaseModel):
 
 def prepare(path: Path) -> None:
     """Make a personal database ready as the app starts, in one transaction: the
-    profile is there, and nothing of the old introduction is. The triggers go before
-    the tables they write to, so an edit of a note never meets a missing table. The
-    notes about the person, their name and their chats are not touched."""
+    profile and the first meeting are there (`meeting.prepare`), and nothing of the old
+    introduction is. The triggers go before the tables they write to, so an edit of a
+    note never meets a missing table. What the notes about the person say, their name
+    and their chats are not touched."""
     with store.connect(path) as db:  # what it drops is overwritten in the file
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS desktop_profile(
             id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL)""")
-        db.execute("INSERT OR IGNORE INTO desktop_profile VALUES(1,'')")
+        made = db.execute("INSERT OR IGNORE INTO desktop_profile VALUES(1,'')").rowcount
         for (name,) in db.execute(
             f"SELECT name FROM sqlite_master WHERE {_OLD_TRIGGERS}"
         ).fetchall():
@@ -76,6 +78,7 @@ def prepare(path: Path) -> None:
         old = [table for table in _OLD_TABLES if table in tables]
         for table in old:
             db.execute(f"DROP TABLE {table}")
+        meeting.prepare(db, known=not made)
     if old:
         try:
             empty_write_ahead_log(path)
@@ -83,21 +86,23 @@ def prepare(path: Path) -> None:
             log.exception("the old introduction's pages are still in the log")
 
 
-def _result(name: str | None) -> JSONResponse:
-    return JSONResponse(
-        {"name": name or "", "onboarded": name is not None},
-        headers={"Cache-Control": "no-store"},
-    )
-
-
 def install(app: FastAPI, prefix: str, path: Path) -> None:
+    def _result(name: str) -> JSONResponse:
+        first = meeting.state(path)
+        return JSONResponse(
+            {
+                "name": name,
+                "meeting": {"state": first.state, "thread_id": first.thread_id},
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get(f"{prefix}/profile")
     def get_profile():
         try:
-            if not path.exists():
-                return _result(None)
             with daily.connect(path) as db:
-                return _result(desktop_name(db))
+                name = desktop_name(db)
+            return _result(name or "")
         except (sqlite3.Error, OSError) as exc:
             raise HTTPException(503, "Couldn’t read your profile.") from exc
 
@@ -109,6 +114,6 @@ def install(app: FastAPI, prefix: str, path: Path) -> None:
                     "UPDATE desktop_profile SET name=? WHERE id=1", (body.name,)
                 ).rowcount:
                     raise HTTPException(503, "Couldn’t save your profile.")
-                return _result(body.name)
+            return _result(body.name)
         except (sqlite3.Error, OSError) as exc:
             raise HTTPException(503, "Couldn’t save your profile.") from exc

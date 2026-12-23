@@ -163,12 +163,57 @@ The personal Mac server marks its HTML with `data-splash-personal`. WebKit
 also sets `window.splashDesktop` before loading. Either signal requires
 reading `GET /v0/profile` before rendering a workspace.
 
-- `GET /v0/profile` returns `{"name":"…","onboarded":true}`. The profile is made
-  with an empty name when the app starts and has none, so `onboarded` is always
-  true there.
+- `GET /v0/profile` returns `{"name":"…","meeting":{"state":"new","thread_id":null}}`.
+  The profile is made with an empty name when the app starts and has none.
+  `meeting` says where the first meeting stands (below).
 - `PUT /v0/profile` takes `{"name":"…"}` and returns the same shape. An empty name
   clears the greeting. Names are trimmed and accept up to 40 printable
   characters excluding angle brackets. A validation failure returns 422.
+
+### The first meeting
+
+A chat like any other, which Splash leads: it opens with a fixed line, and what the
+person tells is noted on a paper they keep or not at the end. Only a personal app has
+it. Every answer carries `Cache-Control: no-store`.
+
+- `state` is `new` (never begun), `talking` (open), `done` (ended by the choice about
+  the notes) or `skipped`. `thread_id` is its chat while it is open, else null. Somebody
+  who had a profile before the meeting existed is `skipped`.
+- `GET /v0/meeting` returns
+
+  ```json
+  {
+    "state": "talking", "thread_id": "…",
+    "hello": "Hi, I'm Splash. What should I call you?",
+    "lines": [{"id": 7, "heading": "name", "text": "Maya"}],
+    "missing": ["mind", "day", "way"],
+    "closing": false, "question": null, "writing": false
+  }
+  ```
+
+  A `heading` is `name`, `mind`, `day`, `way` or `also`. `missing` are the headings
+  Splash still asks for: not `also`, and not what a saved note answers already. `closing`
+  is true once Splash has brought the talk to its end; the talk may go on, and is noted
+  as before. `question` is what Splash asks then, when there is a line to keep. `writing`
+  is true from an answer's `done` until its notes are through: read again until it is
+  false. While no meeting is open, `hello` and `question` are null, the lists empty and
+  the rest false.
+- `POST /v0/meeting` begins it, also after `done` and `skipped`, or gives the open one:
+  the same shape. The chat has a fixed title and no message. Its
+  `GET /v0/threads/{thread_id}` carries `hello`, the same for as long as the chat exists.
+- `POST /v0/meeting/skip` ends a `new` or open meeting as `skipped`, without its paper:
+  the same shape. A chat with a message stays an ordinary chat, an empty one is deleted.
+- `DELETE /v0/meeting/lines/{id}` takes a line off the paper: 204, or 404.
+- `POST /v0/meeting/keep` takes `{"lines": [7]}`. Those become saved notes (`name` the
+  person's name), the paper is empty, the meeting `done`: the same shape. An empty list
+  keeps nothing. 409 `changed`, and nothing kept, when a line is no longer there or no
+  meeting is open.
+- `POST /v0/meeting/speech` takes `{"line": "hello"}` or `{"line": "question"}` and reads
+  that line aloud, as a question is asked again (`…/decisions/{request_id}/speech`). 404
+  when there is no such line now, 409 `voice_off`.
+- Deleting the chat of an open meeting deletes its paper. The meeting is `skipped` then,
+  or `new` again when it was `new` before and nothing was said. A message taken back
+  takes its lines off the paper.
 
 ### Meeting chats and personal notes
 
@@ -177,7 +222,7 @@ reading `GET /v0/profile` before rendering a workspace.
   always `none`, saving it saves nothing, and deleting it needs no `unsaved`
   choice. In every other way it is an ordinary chat.
 - `GET /v0/owner` returns `{notes}` with saved owner notes for About me.
-  Each note has `id`, `kind`, `text`, `source`, `state` (`saved`), `revision`,
+  Each note has `id`, `kind` (a `heading` of the first meeting's paper), `text`, `source`, `state` (`saved`), `revision`,
   `spaces`, `undoable`, and, where applicable, `turn_id` and `memory_id`.
 - `POST /v0/owner/{note_id}` takes `{action, revision}`. Use `edit` with
   `text`, `forget`, `undo` when available, or `link` with a chosen `space_id`

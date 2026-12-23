@@ -400,7 +400,7 @@ def test_their_name_and_what_they_said_yes_to_newest_first(db, written):
 
 def test_a_long_fact_is_cut_and_the_oldest_are_left_out(db, monkeypatch):
     facts = [{"kind": "name", "text": "Sam"}] + [
-        {"kind": "project", "text": f"{n}\n" + "x" * 500} for n in range(12)
+        {"kind": "mind", "text": f"{n}\n" + "x" * 500} for n in range(12)
     ]
     monkeypatch.setattr(top.owner, "context", lambda _path: facts)
 

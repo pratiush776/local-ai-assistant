@@ -92,6 +92,7 @@ def as_it_was_left(path):
             "VALUES(?,'memory',?,'person','2026-12-18')",
             (space.id, note["memory_id"].split("-")[1]),
         )
+        db.execute("DELETE FROM first_meeting")
         db.executescript(TABLES + TRIGGERS)
         for table, values in {
             "owner_processed": (chat, "t1"),
@@ -136,14 +137,22 @@ def test_the_old_tables_go_once_and_the_notes_the_name_and_the_chat_stay(profile
     assert "remove_today_request" not in schema(path)
     assert {"owner_greeting", "owner_correct", "owner_erase"} < schema(path)
     assert SAID.encode() not in path.read_bytes()
-    assert rows(path, KEPT) == before
+    notes = [
+        (ident, "also" if kind == "fact" else kind, *rest)
+        for ident, kind, *rest in before["owner_notes"]
+    ]
+    assert rows(path, KEPT) == {**before, "owner_notes": notes}
     everything = path.read_bytes()
+    assert rows(path, ["first_meeting"]) == {"first_meeting": [(1, "skipped", None)]}
     profiles.prepare(path)
     assert path.read_bytes() == everything
 
-    assert web.get("/v0/profile").json() == {"name": "Sam", "onboarded": True}
+    assert web.get("/v0/profile").json() == {
+        "name": "Sam",
+        "meeting": {"state": "skipped", "thread_id": None},
+    }
     assert webapp.read_thread(web, chat)["turns"]
-    [found] = [n for n in web.get("/v0/owner").json()["notes"] if n["kind"] == "fact"]
+    [found] = [n for n in web.get("/v0/owner").json()["notes"] if n["kind"] == "also"]
     assert (found["text"], found["revision"]) == ("I teach art", note["revision"])
     assert len(found["spaces"]) == 1 and found["source"] == "I teach art"
     edit = {"action": "edit", "revision": found["revision"], "text": "I teach pottery"}

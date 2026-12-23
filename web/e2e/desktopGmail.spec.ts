@@ -3,7 +3,7 @@ import { expect, test } from './fixtures'
 test('from empty Mail, set up Gmail on this Mac and return to a live inbox', async ({ page }) => {
   await page.addInitScript(() => Object.assign(window, { splashDesktop: true }))
   await page.route('**/v0/profile', route =>
-    route.fulfill({ json: { name: 'Alex', onboarded: true } }))
+    route.fulfill({ json: { name: 'Alex', meeting: { state: 'skipped', thread_id: null } } }))
   const gmail = { name: 'gmail', service: 'Gmail' }
   let state = ''
   const bodies: unknown[] = []

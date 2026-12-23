@@ -17,7 +17,7 @@ import test_snapshot
 from fake_model_server import final, reply, tool_call
 from test_private_chat import ask, begin
 
-from assistant import apps, clock, surface
+from assistant import apps, clock, meeting, surface
 from assistant.agent import engine, plain_words, security, snapshot, top
 from assistant.conversations import record
 from assistant.knowledge.evidence import Evidence
@@ -136,6 +136,12 @@ def test_a_year_near_this_one_is_plain(monkeypatch):
 def test_the_fixed_lines_of_what_splash_knows_tell_nothing():
     lines = [top.NAME.format(name=""), top.NO_NAME, top.ALL_KNOWN, top.FIRST_TALK]
     lines += [top.KNOWN_HEADING, top.TALKED_BEFORE, top.PRIVATE, top.PRIVATE_NOTES]
+    led = [
+        meeting.Opening(first, name).section
+        for first in (True, False)
+        for name in ("", "Sam")
+    ]
+    lines += [*led, meeting.MISSING, meeting.CLOSE, *meeting.WANTS.values()]
     assert plain_words.telling(" ".join(lines)) == {}
 
 

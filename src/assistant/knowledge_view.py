@@ -470,7 +470,7 @@ def _memory_line(read: _Read, record: memory_store.MemoryRecord) -> tuple[str, b
     """The source label and whether it includes an outside file name."""
     if record.source_trace_id.startswith("owner:"):
         day = _day(_utc(record.observed_at.isoformat()))
-        return f"From your introduction · {day}", False
+        return f"You told Splash · {day}", False
     source = _source(record)
     if source is None:
         return SAVED.format(day=_day(_utc(record.observed_at.isoformat()))), False

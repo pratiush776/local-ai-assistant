@@ -8,7 +8,7 @@ from assistant.conversations import record, store
 from assistant.owner import store as notes
 
 
-def keep(path, text, kind="project", thread_id=None):
+def keep(path, text, kind="mind", thread_id=None):
     """Say `text` in `thread_id` (a meeting chat of its own when None) and keep it. The
     note as About me shows it."""
     profile.prepare(path)

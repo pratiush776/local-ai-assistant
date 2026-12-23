@@ -258,7 +258,7 @@ test.describe('private voice', () => {
 
 test('a private chat on Mac never reads the profile or owner notes', async ({ page }) => {
   await page.addInitScript(() => Object.assign(window, { splashDesktop: true }))
-  await page.route('**/v0/profile', route => route.fulfill({ json: { name: '', onboarded: true } }))
+  await page.route('**/v0/profile', route => route.fulfill({ json: { name: '', meeting: { state: 'skipped', thread_id: null } } }))
   const seen = await privateServer(page, 'Call me Jo')
   const personal: string[] = []
   page.on('request', request => {

@@ -15,8 +15,9 @@ import test_reading as whole
 import test_snapshot as shown
 from fake_model_server import Stalled, reply
 
+from assistant import meeting
 from assistant.agent import engine, reading, security, snapshot
-from assistant.api import private_chat
+from assistant.api import private_chat, profile
 from assistant.conversations import record, store
 from assistant.models import gateway
 
@@ -101,6 +102,7 @@ ITEM = {
         "the list still open",
         "changed by hand",
         "a new chat",
+        "the first meeting",
     ],
 )
 def test_what_is_read_along_begins_what_the_turn_sends(
@@ -113,7 +115,11 @@ def test_what_is_read_along_begins_what_the_turn_sends(
         "changed by hand": LIST,
     }.get(case)
     thread_id = None
-    if case == "the first message of a chat":
+    if case == "the first meeting":
+        profile.prepare(db)
+        thread_id, _ = meeting.begin(db)
+        send(ahead, db, thread_id, "Kofi.")
+    elif case == "the first message of a chat":
         thread_id = store.create_thread(db_path=db)
     elif case != "a new chat":
         thread_id = store.create_thread(db_path=db)
@@ -141,6 +147,7 @@ def test_what_is_read_along_begins_what_the_turn_sends(
     rest = REST if words else SAID
     assert sent[len(read) :].startswith(rest)
     assert new < len(rest) + 60
+    assert ("Still missing on your notepad" in sent) == (case == "the first meeting")
 
 
 def test_words_that_come_out_otherwise_cost_the_message_alone(ahead, db, at):

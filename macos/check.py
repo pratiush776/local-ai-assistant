@@ -70,8 +70,9 @@ def check(resources, folder=None, *, restart=False):
             forbidden("profile", 403)
             headers["Cookie"] = "splash_window=" + msg.split()[2]
             assert "demo_at" not in get("status")
+            unmet = {"state": "new", "thread_id": None}
             if not restart:
-                assert get("profile") == {"name": "", "onboarded": True}
+                assert get("profile") == {"name": "", "meeting": unmet}
                 with closing(
                     sqlite3.connect(
                         f"file:{folder / 'data/assistant.db'}?mode=ro", uri=True
@@ -83,7 +84,7 @@ def check(resources, folder=None, *, restart=False):
                 assert not get("owner")["notes"]
                 get("profile", {"name": "Jo"})
             # The saved name must survive a restart.
-            assert get("profile") == {"name": "Jo", "onboarded": True}
+            assert get("profile") == {"name": "Jo", "meeting": unmet}
             assert not get("connections")["connections"]
             assert not get("threads")["threads"]
             assert not get("preparation")["enabled"]

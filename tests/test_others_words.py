@@ -8,11 +8,13 @@ No model, no network; the calendar is a store of the test's.
 """
 
 import re
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
 
 from assistant import app_view, calendar_view
+from assistant.agent import notes
 from assistant.knowledge.evidence import Evidence
 from assistant.mcp import entries
 from assistant.mcp.shapers import gmail
@@ -109,6 +111,13 @@ def _outside_server() -> str:
     return str(entries.render(answer))
 
 
+def _notes_request() -> str:
+    """What the person said, what Splash said, a line of the notes, each `FORGED`."""
+    before = [notes.Said(notes.PERSON, FORGED), notes.Said(notes.SPLASH, FORGED)]
+    kept = [notes.Line("also", FORGED)]
+    return notes.request(kept, before, FORGED, date(2026, 12, 22))
+
+
 READERS = {
     "the day": lambda _: _run("day", date=TODAY),
     "a list of events": lambda _: _run("list_events", date=TODAY),
@@ -121,6 +130,7 @@ READERS = {
     "a web page": _page,
     "saved notes": lambda _: _notes(),
     "an outside server's answer": lambda _: _outside_server(),
+    "the notes about the person": lambda _: _notes_request(),
 }
 
 

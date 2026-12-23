@@ -76,7 +76,7 @@ def write(path: Path):
 def details(kind: str):
     return {
         "subject": "owner",
-        "purpose": {"name": "greeting", "preference": "reply style"}.get(
+        "purpose": {"name": "greeting", "way": "reply style"}.get(
             kind, "relevant help"
         ),
     }

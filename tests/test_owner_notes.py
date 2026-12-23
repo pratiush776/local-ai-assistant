@@ -44,9 +44,7 @@ def test_correction_link_and_forget(path):
     choose(path, note, "edit", text="I am restoring a dinghy")
     with daily.connect(path) as db:
         assert daily.read(db)["projects"] == "[]"
-    assert owner.context(path) == [
-        {"kind": "project", "text": "I am restoring a dinghy"}
-    ]
+    assert owner.context(path) == [{"kind": "mind", "text": "I am restoring a dinghy"}]
     with pytest.raises(LookupError):
         choose(path, note, "forget")
     (edited,) = owner.saved(path)
@@ -60,14 +58,14 @@ def test_correction_link_and_forget(path):
     "text", ["", "I don't know", "I like <b>tea</b>", "tea\ncake", "x" * 241]
 )
 def test_an_edit_needs_one_line_that_says_something(path, text):
-    note = keep(path, "I like tea", "fact")
+    note = keep(path, "I like tea", "also")
     with pytest.raises(ValueError):
         choose(path, note, "edit", text=text)
     assert owner.saved(path) == [note]
 
 
 def test_knowledge_changes_propagate(path):
-    note = keep(path, "I play piano", "interest")
+    note = keep(path, "I play piano", "also")
     mid = int(note["memory_id"].split("-")[1])
     with daily.connect(path, write=True) as db:
         db.execute("UPDATE memories SET essence='I play organ' WHERE id=?", (mid,))
@@ -102,9 +100,9 @@ def test_a_change_is_taken_back_only_while_it_is_the_latest(path):
 
 
 def test_a_deleted_chat_takes_its_passage_out_of_the_notes(path):
-    note = keep(path, "I teach art", "fact")
+    note = keep(path, "I teach art", "also")
     named = keep(path, "Cam", "name", note["thread_id"])
-    other = keep(path, "I like camping", "interest")
+    other = keep(path, "I like camping", "also")
     thread = note["thread_id"]
     assert store.delete_chat(thread, discard=True, db_path=path) == "deleted"
     left = {n["id"]: n for n in owner.saved(path)}
@@ -118,7 +116,7 @@ def test_a_deleted_chat_takes_its_passage_out_of_the_notes(path):
 
 
 def test_a_private_chat_reads_and_changes_no_note(path, tmp_path):
-    note = keep(path, "I like tea", "fact")
+    note = keep(path, "I like tea", "also")
     token = volatile.current.set(volatile.Privacy(tmp_path))
     try:
         assert not owner.saved(path) and not owner.context(path)
@@ -138,7 +136,7 @@ def test_the_routes_show_and_change_the_notes_of_a_personal_app(profile):
     empty = web.get("/v0/owner")
     assert empty.headers["cache-control"] == "no-store"
     assert empty.json() == {"notes": []}
-    note = keep(path, "I paint on weekends", "routine")
+    note = keep(path, "I paint on weekends", "day")
     url = "/v0/owner/" + note["id"]
     assert web.get("/v0/owner").json() == {"notes": [note]}
     edit = {"action": "edit", "revision": note["revision"], "text": "I draw"}

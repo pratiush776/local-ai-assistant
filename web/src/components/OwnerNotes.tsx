@@ -11,8 +11,7 @@ import { useNoteChange } from './useNotes'
 
 const action = 'min-h-10 cursor-pointer rounded-full px-3 text-row font-semibold text-ink-muted hover:bg-tint hover:text-ink disabled:opacity-50'
 const labels = {
-  name: 'Preferred name', interest: 'Interest', routine: 'Routine', project: 'Project',
-  preference: 'Preference', fact: 'About me',
+  name: 'Preferred name', mind: 'On your mind', day: 'Your days', way: 'How to talk to you', also: 'Also',
 }
 
 function SpacePicker({ note, onLink, busy }: { note: OwnerNote; onLink: (id: string) => void; busy: boolean }) {
@@ -98,7 +97,7 @@ export function AboutMe() {
       <GreetingName />
       <h3 className="font-display text-panel-title">Saved notes</h3>
       {!owner.isError && !notes.length && <p className="text-row text-ink-muted">
-        {owner.isPending ? 'Loading notes…' : 'Interests, projects and preferences you save will appear here.'}
+        {owner.isPending ? 'Loading notes…' : 'What you tell Splash and choose to keep will appear here.'}
       </p>}
       <div>{notes.map(note => <NoteRow key={note.id + '/' + note.revision} note={note} />)}</div>
     </section>

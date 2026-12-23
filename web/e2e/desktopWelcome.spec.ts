@@ -28,13 +28,13 @@ async function personalMac(page: Page, name = '') {
   const writes: unknown[] = []
   const actions: NoteChange[] = []
   const notes: OwnerNote[] = []
-  let profile: DesktopProfile = { name, onboarded: true }
+  let profile: DesktopProfile = { name, meeting: { state: 'skipped', thread_id: null } }
   await page.route('**/v0/profile', route => {
     const request = route.request()
     if (request.method() === 'PUT') {
       const body = request.postDataJSON()
       writes.push(body)
-      profile = { name: body.name, onboarded: true }
+      profile = { ...profile, name: body.name }
     }
     return route.fulfill({ json: profile })
   })
@@ -86,20 +86,20 @@ test('About me shows the saved notes, with corrections, undo, linking and forget
   const saved = { source: '', revision: 1, state: 'saved' as const, spaces: [], undoable: false }
   notes.push(
     { ...saved, id: 'owner-name', kind: 'name', text: 'Jo' },
-    { ...saved, id: 'films', kind: 'interest', text: 'I make short films', memory_id: 'memory-42' },
-    { ...saved, id: 'project', kind: 'project', text: 'Edit a short film', memory_id: 'memory-43', undoable: true },
+    { ...saved, id: 'films', kind: 'also', text: 'I make short films', memory_id: 'memory-42' },
+    { ...saved, id: 'project', kind: 'mind', text: 'Edit a short film', memory_id: 'memory-43', undoable: true },
   )
   await page.goto('/today')
   await about(page)
   await expect(page.getByLabel('Preferred name')).toHaveValue('Jo')
   await expect(page.getByRole('article')).toHaveCount(2)
   await expect(button(page, 'Get to know me')).toHaveCount(0)
-  const interest = page.getByRole('article', { name: 'Interest' })
-  await interest.getByRole('button', { name: 'Edit' }).click()
-  await interest.getByLabel('Edit interest').fill('I make documentary shorts')
-  await interest.getByRole('button', { name: 'Save' }).click()
+  const films = page.getByRole('article', { name: 'Also' })
+  await films.getByRole('button', { name: 'Edit' }).click()
+  await films.getByLabel('Edit also').fill('I make documentary shorts')
+  await films.getByRole('button', { name: 'Save' }).click()
   await expect(page.getByText('I make documentary shorts')).toBeVisible()
-  await page.getByRole('article', { name: 'Project' }).getByRole('button', { name: 'Undo' }).click()
+  await page.getByRole('article', { name: 'On your mind' }).getByRole('button', { name: 'Undo' }).click()
   await expect(page.getByText('Edit a short film')).toHaveCount(0)
   await button(page, 'Link to Space').click()
   await button(page, 'Health').click()

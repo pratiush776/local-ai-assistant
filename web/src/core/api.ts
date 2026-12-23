@@ -44,7 +44,7 @@ import type { NoteChange, OwnerNote } from './meeting'
 
 export interface DesktopProfile {
   name: string
-  onboarded: boolean
+  meeting: { state: 'new' | 'talking' | 'done' | 'skipped'; thread_id: string | null }
 }
 
 export interface FindingReply {

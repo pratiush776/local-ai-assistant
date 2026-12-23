@@ -247,7 +247,7 @@ function AppearanceSection() {
 
 function ResetSplash() {
   const profile = useDesktopProfile()
-  const request = profile?.onboarded && desktopResetRequest()
+  const request = profile && desktopResetRequest()
   if (!request) return null
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-3 border-t border-rule pt-5">

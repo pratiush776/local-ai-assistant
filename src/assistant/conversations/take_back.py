@@ -68,6 +68,9 @@ def erase(
     it held. `named`: this turn's work wrote the chat's name. For a chat no turn runs in
     and none can start in.
 
+    What was noted of the message goes too (`assistant.meeting`); a line it had taken
+    off the paper does not come back.
+
     What the turn wrote about an earlier one goes too: the results that settled what that
     one had left open (its question waits again), and a summary that covers the turn. A
     change made by hand meanwhile stays, and so does what Splash said of an earlier
@@ -107,6 +110,10 @@ def _erase_entries(
         _under_the_turn_before(db, thread_id, by_hand, before)
         db.executemany(
             "DELETE FROM thread_entries WHERE id = ?", [(e.id,) for e in gone]
+        )
+        db.executemany(  # what was noted of it
+            "DELETE FROM meeting_lines WHERE turn_id = ?",
+            [(each,) for each in turn_ids],
         )
         spoken = {record.USER, record.ASSISTANT}
         if not any(e.kind in spoken for e in since if e not in gone):

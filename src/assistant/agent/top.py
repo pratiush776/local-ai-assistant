@@ -15,12 +15,13 @@ The second holds what does. How things are now: whether the chat is kept, whethe
 Gmail is connected, whether reminders are shown as notifications. It changes when they
 connect Gmail or sign out, and is another in a private chat. Then what Splash knows about
 the person, from what they said yes to being kept (`assistant.owner`). It changes when
-they do, and in a private chat it says that nothing is known.
+they do, and in a private chat it says that nothing is known. The chat in which Splash
+gets to know the person ends with how to lead that talk (`assistant.meeting`).
 """
 
 from pathlib import Path
 
-from assistant import mail_copy, owner, voice, volatile
+from assistant import mail_copy, meeting, owner, voice, volatile
 from assistant.conversations import store as conversations
 from assistant.jobs import reminder_alerts
 from assistant.today.live import desktop_name
@@ -121,10 +122,12 @@ def instructions(db_path: Path, thread_id: str | None) -> tuple[str, str]:
         *([] if sample else [NO_GMAIL if mark is None else GMAIL]),
         ALERTS if reminder_alerts.enabled() else NO_ALERTS,
     ]
-    known = [KNOWN_HEADING, _known(db_path, thread_id)]
+    opening = meeting.opening(thread_id, db_path=db_path)
+    known = [KNOWN_HEADING, _known(db_path, thread_id, opening)]
+    led = [] if opening is None else ["", opening.section]
     return (
         f"{TEXT}\n\n{PLACES.format(settings=_settings(sample=sample))}",
-        "\n".join([*now, "", *known]),
+        "\n".join([*now, "", *known, *led]),
     )
 
 
@@ -143,9 +146,12 @@ def _settings(*, sample: bool) -> str:
     return ", ".join(pages)
 
 
-def _known(db_path: Path, thread_id: str | None) -> str:
+def _known(
+    db_path: Path, thread_id: str | None, opening: meeting.Opening | None
+) -> str:
     """The last section: the person's name, a line per fact they approved, newest first,
-    and whether the two have talked before; in a private chat, that nothing is known."""
+    and whether the two have talked before, unless the chat's own section says that they
+    never have (`opening`); in a private chat, that nothing is known."""
     privacy = volatile.current.get()
     if privacy is not None:
         return "\n".join([PRIVATE, *([PRIVATE_NOTES] if privacy.knowledge else [])])
@@ -153,7 +159,11 @@ def _known(db_path: Path, thread_id: str | None) -> str:
         name = desktop_name(db)
         before = _talked_before(db, thread_id)
     known = NAME.format(name=" ".join(name.split())) if name else NO_NAME
-    last = f"{ALL_KNOWN} {TALKED_BEFORE if before else FIRST_TALK}"
+    last = ALL_KNOWN
+    if before:
+        last += f" {TALKED_BEFORE}"
+    elif opening is None or not opening.first:
+        last += f" {FIRST_TALK}"
     return "\n".join([known, *_facts(db_path), last])
 
 

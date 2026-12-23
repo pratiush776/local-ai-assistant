@@ -6,7 +6,7 @@ export const ABOUT_TAB = 'about-me'
 
 export interface OwnerNote {
   id: string
-  kind: 'name' | 'interest' | 'project' | 'routine' | 'preference' | 'fact'
+  kind: 'name' | 'mind' | 'day' | 'way' | 'also'
   text: string
   source: string
   state: 'saved'

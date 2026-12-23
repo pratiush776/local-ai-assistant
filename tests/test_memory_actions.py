@@ -95,7 +95,7 @@ def test_erase_needs_selection_approval_and_the_same_row(db, installed, mode):
 
 def test_lists_and_manual_change_are_truthful_after_reopening(db, installed, knowledge):
     mid = view.memory(db, "The user likes tea", source="owner:one")
-    assert "From your introduction" in str(knowledge.open(f"memory-{mid}"))
+    assert "You told Splash" in str(knowledge.open(f"memory-{mid}"))
     assert "any Spaces" in answer(send(db, "Show me my Spaces."))
     assert "one saved memory" in answer(send(db, "What about memories?"))
     assert actions.SELECT == answer(send(db, "Please delete it", shown()))

@@ -9,7 +9,7 @@ from assistant.api import app, private_chat
 profile = planner.profile
 PROFILE = "/v0/profile"
 PREP = "/v0/preparation"
-FRESH = {"name": "", "onboarded": True}
+FRESH = {"name": "", "meeting": {"state": "new", "thread_id": None}}
 
 
 def client(profile, *, desktop=True, **kw):
@@ -34,7 +34,7 @@ def test_clean_start_blank_name_restart_and_rename(profile):
     assert restarted.get("/v0/threads").json()["threads"] == []
     restarted.put(PROFILE, json={"name": "  Zoë  "}).raise_for_status()
     assert planner.overview(restarted)["name"] == "Zoë"
-    assert client(profile).get(PROFILE).json() == {"name": "Zoë", "onboarded": True}
+    assert client(profile).get(PROFILE).json() == {**FRESH, "name": "Zoë"}
     restarted.put(PROFILE, json={"name": ""}).raise_for_status()
     assert restarted.get(PROFILE).json() == result.json()
 
