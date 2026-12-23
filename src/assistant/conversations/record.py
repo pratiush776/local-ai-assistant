@@ -513,7 +513,7 @@ def append_assistant(
 _RESULT_GOES_HERE = "\x00the result goes here\x00"
 
 
-def fence_for(tool_name: str) -> list[str] | None:
+def fence_for(tool_name: str, nonce: str | None = None) -> list[str] | None:
     """The opening and closing text of the untrusted-data fence (`security.fence`)
     around a result of the tool `tool_name`, or None when layer b is off. It depends on
     the name only, not on the tool list: whether a result is trusted is settled by the
@@ -524,11 +524,12 @@ def fence_for(tool_name: str) -> list[str] | None:
     model is built: the fence carries a random marker (so text inside it cannot fake
     the closing line), and a request has to come out the same every time it is built.
     Making the fence once, when the result arrives, keeps both. It also means an old
-    result keeps the fence it was first shown with if the wording changes later.
+    result keeps the fence it was first shown with if the wording changes later. What
+    is rendered more than once gives the marker (`security.nonce_of` its text).
     """
     if not security.LAYER_B:
         return None
-    wrapped = security.fence(tool_name, _RESULT_GOES_HERE)
+    wrapped = security.fence(tool_name, _RESULT_GOES_HERE, nonce)
     opening, found, closing = wrapped.partition(_RESULT_GOES_HERE)
     if not found or _RESULT_GOES_HERE in closing:
         raise RecordError(

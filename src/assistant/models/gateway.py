@@ -835,13 +835,13 @@ def _generate(call: _Call) -> Iterator[Chunk]:
             run = _run()
             in_chat = call.place == "chat"
             if in_chat:
-                reading = files.Reading.of(call.body)
+                reading = files.Reading.of(call.body, asks=not call.only_reads)
                 done = _bring(call, client, run, record)
                 if call.only_reads:
                     final = _read_on(call, client, run, done)
         if entered and not call.cancelled and final is None:
             if in_chat:
-                _chat_place.sent(run, call.thread_id)
+                _chat_place.sent(run, reading, call.thread_id)
             sent = time.perf_counter()
             request = client.build_request(
                 "POST",
@@ -865,14 +865,17 @@ def _generate(call: _Call) -> Iterator[Chunk]:
             if in_chat:
                 _chat_place.begun(reading, call.thread_id)
             for piece in wire.read(lines):
-                wrote = isinstance(piece, wire.End) or (
-                    piece.content or piece.thinking or piece.calling
-                )
-                if wrote and in_chat:
-                    _chat_place.read()
                 if isinstance(piece, wire.End):
                     final = piece
+                    if in_chat:
+                        _chat_place.read(piece.new)
+                        # Thinking is no part of the reply the chat goes on with.
+                        if piece.stop_reason == "stop" and not any(thinking):
+                            _chat_place.replied()
                     break
+                wrote = piece.content or piece.thinking or piece.calling
+                if wrote and in_chat and record.first_token_ms is None:
+                    _chat_place.read()
                 if wrote and record.first_token_ms is None:
                     record.first_token_ms = _ms(time.perf_counter() - sent)
                 visible = strip.feed(piece.content) if piece.content else ""
@@ -1087,10 +1090,11 @@ def read(
     timeout: float = 120.0,
 ) -> ChatStream:
     """Have the chat's place read a request to the end of `messages`, ahead of the
-    message that will go on from there. A last message of pictures with no text is read
-    to the end of its last picture: its words are still to come. Nothing is written: the
-    stream has no `Chunk`, and its record says what was read. On the background lane, so
-    a person's call stops it (`Preempted`), and what was read up to there still serves.
+    message that will go on from there. A last message of pictures with no text, or one
+    marked ``"unfinished": True``, is read to the end of its last picture or word: the
+    rest is still to come. Nothing is written: the stream has no `Chunk`, and its record
+    says what was read. On the background lane, so a person's call stops it
+    (`Preempted`), and what was read up to there still serves.
     `kept`, `thread_id` and `timeout` as in `stream_chat`."""
     return _start(
         messages,
@@ -1129,7 +1133,8 @@ def holds(
 ) -> bool:
     """Whether a `read` of these has nothing to do: the chat's place has read them all,
     and when they are one of the beginnings `kept`, its file is there. A reply at the
-    end counts as read: the place wrote it."""
+    end counts as read: the place wrote it. So does a chat the place has gone on from
+    since, as long as it can go back to its end."""
     run, reading = _run(), _reading(messages, tools, think)
     if _chat_place.holds(run, reading):
         folder = _folder()
@@ -1138,9 +1143,12 @@ def holds(
             or len(messages) not in kept
             or (folder / reading.file(server.chat.made_of())).is_file()
         )
-    return messages[-1]["role"] == "assistant" and _chat_place.holds(
+    if messages[-1]["role"] == "assistant" and _chat_place.holds(
         run, reading.first(len(messages) - 1)
-    )
+    ):
+        return True
+    whole = _chat_place.reaches(run, reading) == len(messages)
+    return whole and len(messages) not in kept
 
 
 def has_read(thread_id: str) -> bool:

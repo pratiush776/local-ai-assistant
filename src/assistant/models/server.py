@@ -349,17 +349,22 @@ TAKES: tuple[str, ...] = ("image",)
 # conversation out of the server's memory; the second costs 0.6 GB.
 WINDOW = 16384  # tokens, each place's own
 PLACES = 2
+BATCH = 2048  # tokens of a long text the server reads at a time
+# How many places inside what it has read the server can go back to, for each of
+# `PLACES`: its bookmarks, 65 MB each. `kept.Place` keeps a list of the same length.
+BOOKMARKS = 6
 
 # Its experts stay on the disk and in ordinary memory, and the graphics chip keeps the
-# 3,500 MiB of them used most. Long texts are read 2,048 tokens at a time.
+# 3,500 MiB of them used most.
 #
 # Besides the end of what a place has read, the server can go on from a bookmark it set
-# on the way. Each costs 65 MB and one more pass while it reads. Splash needs only the
-# one just before the end of the last request, for a reply that was cut off or replaced:
-# what every chat begins with comes from a file (`kept.py`), and a conversation is only
-# added to. So: at most three (`-ctxcp`), and none on the way through a long text
-# (`-cms`, in tokens, is the whole window). `--cache-ram 0`: no other memory of earlier
-# conversations, which would grow with every call.
+# on the way: two or three with every request. Splash needs the one at the end of the
+# chat before the person's message. That message is read while they speak, in two steps,
+# and may be sent in other words than were read, or go on after it was sent, and it is
+# then read again from its own beginning. Its bookmarks and two before it are
+# `BOOKMARKS` (`-ctxcp`); with fewer, the whole chat would be read again. None is set on
+# the way through a long text (`-cms`, in tokens, is the whole window). `--cache-ram 0`:
+# no other memory of earlier conversations, which would grow with every call.
 #
 # The part that sees pictures runs on the graphics chip, where it reads twice as fast as
 # on the processor, and costs about 1 GB.
@@ -368,8 +373,8 @@ chat = Server(
     (
         *("-c", str(WINDOW * PLACES), "-np", str(PLACES), "--jinja"),
         *("-ngl", "99", "--cpu-moe", "--moe-cache-mib", "3500"),
-        *("-ub", "2048", "-b", "2048"),
-        *("-ctxcp", "3", "-cms", str(WINDOW), "--cache-ram", "0"),
+        *("-ub", str(BATCH), "-b", str(BATCH)),
+        *("-ctxcp", str(BOOKMARKS), "-cms", str(WINDOW), "--cache-ram", "0"),
     ),
     sight=MODELS / "mmproj-F16.gguf",
     lock=MODELS / ".in-use",

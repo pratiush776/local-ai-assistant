@@ -103,7 +103,7 @@ describe('the hands-free endpointer', () => {
 })
 
 function sessionRig(aec = true) {
-  let next: ListenResult = { hearing: false, candidate: false, pending: false, partial: '', reopened: false, final: null }
+  let next: ListenResult = { hearing: false, candidate: false, pending: false, partial: '', certain: '', reopened: false, final: null }
   const close = vi.fn()
   const device = {
     start: vi.fn(async () => 'on'),
@@ -133,12 +133,13 @@ function sessionRig(aec = true) {
   const heard = vi.fn()
   const interrupted = vi.fn()
   const onBarge = vi.fn()
-  session.attach(heard, interrupted, onBarge)
+  const saying = vi.fn()
+  session.attach(heard, interrupted, onBarge, saying)
   return {
-    voice, device, session, heard, interrupted, onBarge, playback, transport,
+    voice, device, session, heard, interrupted, onBarge, saying, playback, transport,
     start: () => session.start(voice, true),
     tick: async (result: Partial<ListenResult> = {}) => {
-      next = { hearing: false, candidate: false, pending: false, partial: '', reopened: false, final: null, ...result }
+      next = { hearing: false, candidate: false, pending: false, partial: '', certain: '', reopened: false, final: null, ...result }
       device.receive?.(new Float32Array(1024).fill(0.2))
       await Promise.resolve()
     },
@@ -432,6 +433,58 @@ describe("hands-free's microphone", () => {
     expect(await starting).toBe('stopped')
     expect(stopped).toEqual(['track'])
     expect(microphone.usable).toBe(false)
+  })
+})
+
+describe('what is read along while the person speaks', () => {
+  const words = ['', '', 'What is on', 'What is on my', 'What is on my list']
+  async function says(rig: ReturnType<typeof sessionRig>) {
+    for (const certain of words) await rig.tick({ hearing: true, partial: certain + ' and', certain })
+  }
+
+  it('is asked for as speech begins and at the first four certain words, in each turn', async () => {
+    const rig = sessionRig()
+    rig.session.patience = 'open'
+    await rig.start()
+    await rig.tick({ candidate: true })
+    expect(rig.saying).not.toHaveBeenCalled()
+    await says(rig)
+    expect(rig.saying.mock.calls).toEqual([[''], ['What is on my']])
+    await rig.tick({ final: { text: 'What is on my list and', ms: 22, error: null } })
+    await says(rig)
+    expect(rig.saying.mock.calls).toHaveLength(4)
+  })
+
+  it('is not asked for when the message waits for the person’s own send', async () => {
+    const rig = sessionRig()
+    await rig.start()
+    await says(rig)
+    expect(rig.saying).not.toHaveBeenCalled()
+  })
+
+  it('is not asked for while Splash may be hearing itself', async () => {
+    const rig = sessionRig(false)
+    rig.session.patience = 'open'
+    rig.playback.playing = true
+    await rig.start()
+    await says(rig)
+    expect(rig.session.details().protected).toBe(true)
+    expect(rig.saying).not.toHaveBeenCalled()
+  })
+
+  it('is not asked for while the message before may be gone on with', async () => {
+    const rig = sessionRig()
+    rig.session.patience = 'open'
+    await rig.start()
+    const message = {
+      text: 'Tell me', open: true, grow: vi.fn(), takeBack: vi.fn(async () => true),
+      sendAgain: vi.fn(), letGo: vi.fn(), close: vi.fn(),
+    }
+    rig.session.sent(message as unknown as Parameters<typeof rig.session.sent>[0])
+    await rig.tick({ hearing: true })
+    await says(rig)
+    expect(message.takeBack).toHaveBeenCalledOnce()
+    expect(rig.saying).not.toHaveBeenCalled()
   })
 })
 

@@ -97,7 +97,7 @@ function rig({ spoken = true } = {}) {
   })
   /** One packet of sound, and what the listener makes of it. */
   const hear = async (result: Partial<ListenResult> = {}) => {
-    next = { hearing: false, candidate: false, pending: false, partial: '', reopened: false, final: null, ...result }
+    next = { hearing: false, candidate: false, pending: false, partial: '', certain: '', reopened: false, final: null, ...result }
     device.receive?.(new Float32Array(1024).fill(0.2))
     await soon()
   }

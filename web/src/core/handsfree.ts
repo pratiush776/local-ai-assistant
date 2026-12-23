@@ -117,8 +117,13 @@ interface Details {
   protected: boolean
 }
 
+/** This many certain words are worth a second reading while the person speaks. */
+const READ_WORDS = 4
+
 interface Handler {
   heard: (final: VoiceFinal) => void
+  /** What is certain of the message being said, for the model to read along: "" once speech begins, then its first words. */
+  saying?: (words: string) => void
   interrupted?: (reason: MicError) => void
   onBarge?: () => void
 }
@@ -200,6 +205,8 @@ export class HandsFreeSession {
   private beginning?: number
   private interrupted?: number
   private partialAt?: number
+  /** How much of this turn was given to be read along (`READ_WORDS` at the second time). */
+  private readAlong?: number
   private legacyQueue = Promise.resolve()
   private legacyPending = 0
   private legacyBytes = 0
@@ -207,8 +214,11 @@ export class HandsFreeSession {
   /** Whether the next message can be taken back: the page says so for the listener's patience. */
   patience: Patience = 'closed'
 
-  attach(heard: Handler['heard'], interrupted?: Handler['interrupted'], onBarge?: Handler['onBarge']): () => void {
-    const handler = { heard, interrupted, onBarge }
+  attach(
+    heard: Handler['heard'], interrupted?: Handler['interrupted'], onBarge?: Handler['onBarge'],
+    saying?: Handler['saying'],
+  ): () => void {
+    const handler = { heard, interrupted, onBarge, saying }
     this.handler = handler
     return () => {
       if (this.handler === handler) this.handler = undefined
@@ -334,7 +344,7 @@ export class HandsFreeSession {
     const voice = this.voice
     if (!voice) return
     this.initialBlocks = undefined
-    const { candidate, hearing, partial, reopened, pending, final } = update
+    const { candidate, hearing, partial, certain, reopened, pending, final } = update
     const now = performance.now()
     if (voice.playing && candidate) this.playback = voice.spokenWords()
     voice.duck(voice.playing && !this.value.protected && candidate && !hearing)
@@ -345,8 +355,22 @@ export class HandsFreeSession {
     this.set(hearing ? 'hearing' : 'listening', { ...this.value, partial, pending })
     if (hearing && !this.value.protected && !this.noise(normalized(partial))) this.goOn()
     if (hearing && partial) this.grow(partial, reopened)
+    if (hearing) this.readOn(certain)
     if (final) this.accept(final)
     else if (!hearing && !pending && !candidate) this.clearTurn()
+  }
+
+  /**
+   * Has the message being said read along, at most twice: when speech begins, and at its
+   * first certain words. Not one that waits for the person's own send, that may go on the
+   * one before, or that may be Splash's own voice.
+   */
+  private readOn(certain: string): void {
+    if (this.patience !== 'open' || this.going || this.message?.open || this.value.protected) return
+    const many = certain && certain.split(/\s+/).length >= READ_WORDS ? READ_WORDS : 0
+    if (this.readAlong !== undefined && many <= this.readAlong) return
+    this.readAlong = many
+    this.handler?.saying?.(many ? certain : '')
   }
 
   /** The person goes on with the message sent last, which their words reached in time: it is taken back. */
@@ -541,7 +565,7 @@ export class HandsFreeSession {
     this.resume()
     this.expired = false
     this.playback = ''
-    this.beginning = this.partialAt = this.interrupted = undefined
+    this.beginning = this.partialAt = this.interrupted = this.readAlong = undefined
   }
 
   private reset(): void {

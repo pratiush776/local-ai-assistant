@@ -23,7 +23,7 @@ describe('the microphone resampler', () => {
 })
 
 describe('ordered local voice packets', () => {
-  const idle: ListenResult = { hearing: false, pending: false, partial: '', reopened: false, candidate: false, final: null }
+  const idle: ListenResult = { hearing: false, pending: false, partial: '', certain: '', reopened: false, candidate: false, final: null }
   const final = { text: 'Friday', error: null, ms: 23 }
   const closed = async () => {}
   const mic = () => new Float32Array(1024).fill(0.45)

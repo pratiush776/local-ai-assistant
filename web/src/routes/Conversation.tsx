@@ -219,6 +219,9 @@ export function ConversationView({ threadId }: { threadId: string }) {
     }, 'resume')
   }
 
+  /** What a message says is on the screen as it is sent: the app open and its rows in sight. */
+  const onScreenOf = (chat: string) => looks.get(chat) === null ? null : (screen.current?.() ?? null)
+
   async function send(text: string, options?: MessageOptions, mode?: 'resume'): Promise<boolean> {
     following.current = true
     setPressed(null)
@@ -231,8 +234,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
     }
     const target = start ? await createChat(api, queryClient, true) : threadId
     if (start) navigate(`/c/${encodeURIComponent(target)}`)
-    // The message says what is on the screen as it is sent: the app open and its rows in sight.
-    const onScreen = start || looks.get(target) === null ? null : (screen.current?.() ?? null)
+    const onScreen = start ? null : onScreenOf(target)
     // Splash is away rendering media, or messages wait already: this one waits after them.
     if (messagesWait.waits) {
       waiting.add(target, text, { ...options, screen: onScreen })
@@ -414,6 +416,8 @@ export function ConversationView({ threadId }: { threadId: string }) {
             chat={() => Promise.resolve(threadId)}
             onSend={send}
             onStop={() => void live.stop(threadId)}
+            onSaying={privateSession || introduction ? undefined
+              : words => api.ahead(threadId, words, onScreenOf(threadId))}
           />
         </div>
       </div>

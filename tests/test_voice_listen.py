@@ -138,6 +138,28 @@ def test_completed_statement_supersedes_an_unfinished_preview(audio, monkeypatch
     assert final["text"] == "Remind me to stretch." and final["endpoint_ms"] == 448
 
 
+def test_the_words_two_decodings_agree_on_are_certain(audio, monkeypatch):
+    heard = ["What is", "What is on", "What is on, my", "what is on my list"]
+    phrases = iter([*heard, heard[-1], "Next"])
+    monkeypatch.setattr(stt, "decode", lambda *_: [stt.Word(next(phrases), 0)])
+    mic = listener.Listener("handsfree")
+    said = []
+    for _ in heard:
+        mic.feed(SPEECH * 25)
+        runtime.run(lambda: None)
+        event = mic.feed(b"")
+        said.append((event["partial"], event["certain"]))
+    assert [partial for partial, _ in said] == heard
+    # as they are written: a comma or a capital makes another word
+    assert [certain for _, certain in said] == ["", "What is", "What is", ""]
+
+    ended(mic, b"")
+    mic.feed(SPEECH * 25)
+    runtime.run(lambda: None)
+    event = mic.feed(b"")
+    assert (event["partial"], event["certain"]) == ("Next", "")  # another turn
+
+
 def test_unfinished_preview_holds_a_slow_final_without_resubmission(audio, monkeypatch):
     mic = listener.Listener("handsfree")
     monkeypatch.setattr(stt, "decode", lambda *_: [stt.Word("Remind me to", 0)])
@@ -232,6 +254,7 @@ def test_a_reopened_turn_is_recognised_as_one(audio, monkeypatch):
     runtime.run(lambda: None)
     both = mic.feed(SPEECH, patience="open")
     assert both["reopened"] is True and both["partial"].split()[0] == "0"
+    assert both["certain"] == ""  # words that were sent before
 
     final = ended(mic, SPEECH * 30)
     assert final["reopened"] is True

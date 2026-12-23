@@ -45,7 +45,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from assistant import apps, volatile
-from assistant.agent import between_turns
+from assistant.agent import between_turns, security
 from assistant.app_view import (
     KINDS,
     OUTSIDE_KINDS,
@@ -758,11 +758,12 @@ def _kinds_of(app: str) -> tuple[str, ...]:
 # ---------- what the model reads ----------
 
 
-def _fence(tool: str | None) -> tuple[str, str]:
-    """The untrusted-data fence around text written by others, made by
+def _fence(tool: str, text: str) -> tuple[str, str]:
+    """The untrusted-data fence around `text`, written by others, made by
     `record.fence_for` for `tool` (the app's list or open tool, as for its results;
-    the app's name for an app with none, Knowledge)."""
-    fence = thread_record.fence_for(tool) if tool else None
+    the app's name for an app with none, Knowledge). The same text gets the same fence:
+    what is read while the person speaks then begins what their message sends."""
+    fence = thread_record.fence_for(tool, security.nonce_of(text))
     return (fence[0], fence[1]) if fence else ("", "")
 
 
@@ -815,8 +816,8 @@ def render(snapshot: Snapshot) -> Rendered:
             listed = words.empty.format(what=snapshot.what.label)
         else:
             head = words.rows_head.format(count=words.count(len(shown)))
-            opening, closing = _fence(source) if outside else ("", "")
             lines = "\n".join(read[pos][1] for pos, _ in shown)
+            opening, closing = _fence(source, lines) if outside else ("", "")
             listed = f"{head}\n{opening}{lines}{closing}\n{words.rows_tail}"
     rows = None
     if listed is not None or gone_lines:
@@ -848,7 +849,7 @@ def _open_part(snapshot: Snapshot, words: App, provider) -> Part | None:
         else OPEN_ALONE.format(noun=words.noun)
     )
     source = words.open_tool or words.name
-    opening, closing = _fence(source) if outside else ("", "")
+    opening, closing = _fence(source, text) if outside else ("", "")
     return Part(
         text=f"{head}\n{opening}{text}{closing}\n{words.open_tail}",
         outside=source if outside else None,
@@ -1005,6 +1006,7 @@ def texts(
     settings: builder.Settings,
     *,
     running: str | None,
+    keeping: bool = True,
 ) -> dict[int, builder.Beside]:
     """What the model reads, by entry id, of what was on the screen and shown
     (`builder.build`'s `snapshots`): before a message, the quiet lines of the changes
@@ -1012,7 +1014,8 @@ def texts(
     open in Today; after a result, the snapshot of the list or item it showed.
 
     A snapshot reads as the text kept of it (`kept`). Only one of the turn `running`
-    (None between turns) is rendered (`render`), the first time it is needed; one of an
+    (None between turns) is rendered (`render`), the first time it is needed, and kept,
+    unless `keeping` is off: for a turn that has not begun and may never. One of an
     earlier turn with no text in memory, and one a ``shortened`` note or a summary
     covers, reads as one line (`line`).
 
@@ -1092,7 +1095,9 @@ def texts(
             laid.add([], short)
             continue
         if text is None and e.turn_id == running:
-            text = keep(thread_id, snapshot.id, render(snapshot))
+            text = render(snapshot)
+            if keeping:
+                text = keep(thread_id, snapshot.id, text)
         if text is None:
             laid.add(short, short)
             continue

@@ -315,7 +315,8 @@ class KeepsTheTop:
     what the person erased is in none of them once they are told it is gone.
 
     Not after a ``GET``, which changes nothing; not after the voice's requests, which
-    come many a second and change no text; not in a private chat, of which nothing is in
+    come many a second and change no text, or what is read while the person speaks
+    (``/ahead``), which waits for nothing; not in a private chat, of which nothing is in
     those files."""
 
     def __init__(self, app: ASGIApp) -> None:
@@ -349,7 +350,7 @@ class KeepsTheTop:
 
 
 def _of_the_voice(path: str) -> bool:
-    return path.startswith(f"{API}/voice/") or path.endswith(
+    return path.startswith((f"{API}/voice/", f"{API}/ahead")) or path.endswith(
         ("/speech", "/speech/played")
     )
 
@@ -1088,6 +1089,17 @@ class NewMessage(BaseModel):
     # what is on the person's screen (`snapshot.from_screen`), null for nothing open;
     # checked by the call, which also tells it from a message that has none
     screen: object = None
+
+
+class Ahead(BaseModel):
+    """The next message while the person is saying it: its chat (None: a new one), the
+    words that are certain, and the `screen` it will carry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: str | None
+    text: str
+    screen: dict | None
 
 
 class TakeBack(BaseModel):
@@ -2177,6 +2189,49 @@ def create_app(
             if not handed_over:
                 live.release(thread_id, gone=False)
 
+    def shown(
+        thread_id: str, screen: object, db_path: Path
+    ) -> snapshot.Snapshot | chat_context.Selection | None:
+        """What a message's `screen` says is on it, as its turn takes it. Raises
+        ValueError for one that can not be read."""
+        if screen is None:
+            return None
+        if isinstance(screen, dict) and screen.get("app") == "today":
+            if not with_today:
+                return None
+            return chat_context.Selection.model_validate(screen)
+        found = snapshot.from_screen(thread_id, screen, db_path=db_path)
+        if found is None:
+            raise ValueError("this is no screen")
+        # with no words for the app, the model reads what it reads with none open
+        return found if found.app in apps.APPS else None
+
+    @app.post(f"{API}/ahead", status_code=204)
+    def ahead(message: Ahead) -> None:
+        """The person is saying their next message: the model reads what is certain of
+        it, while they speak (`reading.along`). Nothing waits for that, and nothing is
+        kept of the words. Nothing is read of a chat that is not there, in which
+        something runs, or that is private, of a scope or the first conversation; nor
+        with an item of Today open, a screen that can not be read, or pictures uploaded
+        for the message (`engine.read_ahead`)."""
+        db_path, live = runtime()
+        thread_id = message.thread_id
+        if scoped_chat or private_chat.current() is not None:
+            return
+        if onboarding and onboarding.thread_id:
+            return
+        if thread_id is not None:
+            thread = chat(thread_id)
+            if thread is None or not nothing_runs(thread, live):
+                return
+        try:
+            on_screen = shown(thread_id or "", message.screen, db_path)
+        except ValueError:
+            return
+        if isinstance(on_screen, chat_context.Selection):
+            return
+        reading.along(thread_id, message.text.strip(), on_screen, db_path=db_path)
+
     @app.post(f"{API}/threads/{{thread_id}}/messages")
     def send(thread_id: str, message: NewMessage):
         """Send a message and start its turn (`runs.Runs.start`). Its files are ids
@@ -2230,26 +2285,10 @@ def create_app(
             and private_chat.current() is None
             and "screen" in message.model_fields_set
         ):
-            on_screen = None
-            if (
-                isinstance(message.screen, dict)
-                and message.screen.get("app") == "today"
-            ):
-                if with_today:
-                    try:
-                        on_screen = chat_context.Selection.model_validate(
-                            message.screen
-                        )
-                    except ValueError:
-                        return JSONResponse({"error": "screen"}, status_code=422)
-            elif message.screen is not None:
-                on_screen = snapshot.from_screen(
-                    thread_id, message.screen, db_path=db_path
-                )
-                if on_screen is None:
-                    return JSONResponse({"error": "screen"}, status_code=422)
-                if on_screen.app not in apps.APPS:
-                    on_screen = None  # the model reads what it reads with none open
+            try:
+                on_screen = shown(thread_id, message.screen, db_path)
+            except ValueError:
+                return JSONResponse({"error": "screen"}, status_code=422)
         run = live.start(
             thread_id,
             text,

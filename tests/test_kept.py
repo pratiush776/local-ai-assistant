@@ -6,7 +6,6 @@ which reads as the engine does and counts what was new to it, and keeps its file
 test's folder. No model, no network.
 """
 
-import json
 import threading
 
 import drawn
@@ -19,6 +18,7 @@ from fake_model_server import (
     reply,
     text_of,
     tool_call,
+    written,
 )
 
 from assistant import volatile
@@ -93,12 +93,12 @@ def last(fake, messages=None):
     `messages` of that request are (None: all but the two instruction messages)."""
     sent = fake.chats[-1].body["messages"]
     asked = sent[2:] if messages is None else sent[-messages:]
-    return fake.reads[-1].new, sum(len(json.dumps(m)) + 1 for m in asked)
+    return fake.reads[-1].new, sum(len(written(m)) for m in asked)
 
 
 def restarted(fake):
     """The same server started again: nothing read, its files still there."""
-    fake._held = {0: "", 1: ""}
+    fake._held, fake._marks = {0: "", 1: ""}, {0: [], 1: []}
     gateway.use_transport(httpx.MockTransport(fake.handle))
 
 
@@ -118,7 +118,7 @@ def test_the_next_request_of_a_chat_is_read_from_its_last_message_on(
 
     first, second = keeping.chats[-2:]
     new = keeping.reads[-2].new
-    assert new == len(json.dumps(first.body["messages"][-1])) + 1  # the message alone
+    assert new == len(written(first.body["messages"][-1]))  # the message alone
     assert last(keeping, 1)[0] == last(keeping, 1)[1]  # the result alone
     assert second.body["messages"][-1]["role"] == "tool"
 
@@ -147,10 +147,14 @@ def test_a_new_chat_after_a_long_one_begins_from_the_file(
     assert model_calls[-1]["prepare_ms"] is not None
 
 
-@pytest.mark.parametrize("made", ["summary", builder.SHORTENED])
-def test_a_chat_that_was_made_shorter_begins_from_the_file(
-    keeping, db, chat, made, monkeypatch
+@pytest.mark.parametrize(
+    ("made", "loaded"), [("summary", ["2"]), (builder.SHORTENED, [])]
+)
+def test_a_chat_that_was_made_shorter_goes_on_from_what_is_the_same(
+    keeping, db, chat, made, loaded, monkeypatch
 ):
+    """A summary takes the first message's place: from the file. A result in short form
+    leaves the message before it: from there."""
     long = ToolResult("One thing at nine. " * 200)
     monkeypatch.setattr(registry, "run", lambda name, args: long)
     look = tool_call("list_events", {"date": "2024-05-16"})
@@ -164,9 +168,9 @@ def test_a_chat_that_was_made_shorter_begins_from_the_file(
 
     turn(db, chat, "and now?")
 
-    assert loads(keeping) == ["2"]
+    assert loads(keeping) == loaded
     new, own = last(keeping)
-    assert new == own
+    assert new == own if loaded else new < own
 
 
 def test_after_a_start_the_first_message_waits_for_no_reading(keeping, db, chat):
@@ -218,7 +222,7 @@ def test_a_chat_with_pictures_is_read_ahead_like_any_other(keeping, db, chat):
     sent = [drawn.as_sent(drawn.picture(colour=c)) for c in ("red", "blue", "green")]
     assert ahead.body["prompt"]["multimodal_data"] == sent
     assert ahead.body["prompt"]["prompt_string"].count(MARK) == 3
-    assert loads(keeping) == ["2", "2"]  # each time from what every chat begins with
+    assert loads(keeping) == []  # what every chat begins with is still there
 
     turn(db, chat, "thanks")
     new, message = last(keeping, 1)
@@ -388,11 +392,12 @@ def test_the_name_changes_with_what_shapes_the_reading_and_with_nothing_else(
 # ---------- a private chat ----------
 
 
-def test_a_private_chat_uses_the_first_file_and_leaves_none(
+def test_a_private_chat_goes_on_from_the_first_text_and_leaves_no_file(
     keeping, db, chat, tmp_path
 ):
     keeping.script(*[reply("Hello.")] * 3)
     turn(db, chat, "hi")
+    restarted(keeping)
     before = {f.name: f.read_text() for f in keeping.folder.iterdir()}
     asked = len(keeping.files)
     token = volatile.current.set(volatile.Privacy(tmp_path / "private"))

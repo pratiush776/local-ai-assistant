@@ -96,6 +96,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -3559,6 +3560,32 @@ class Stop(_Running):
     begun."""
 
 
+@dataclass(frozen=True)
+class Spoken:
+    """The next message as far as the person has said it, while they speak: the words
+    that are certain (`text`, "" when none is yet) and what is on their screen, as
+    `run_turn` takes both. They may never send it: it is recorded nowhere."""
+
+    text: str = field(repr=False)
+    screen: snapshot.Snapshot | None = field(default=None, repr=False)
+
+    def entries(self, thread_id: str, chat: Sequence[record.Entry]) -> tuple:
+        """The turn of this message as `run_turn` records it after the entries `chat`,
+        and its id."""
+        turn_id = record.new_turn_id()
+        said = {"text": self.text, "surface": "web", "voice_input": True}
+        begun = [(record.USER, said)]
+        if self.screen is not None:
+            shown = {"what": snapshot.NOTE, "data": self.screen.data()}
+            begun.append((record.NOTE, shown))
+        at = datetime.now(UTC).isoformat()
+        last = chat[-1].id if chat else 0
+        return turn_id, [
+            record.Entry(last + n, thread_id, turn_id, kind, payload, at)
+            for n, (kind, payload) in enumerate(begun, start=1)
+        ]
+
+
 def parts_started() -> int:
     """How many parts of turns have started in this process, on any thread."""
     with _background_lock:
@@ -3582,6 +3609,7 @@ def read_ahead(
     since: int | None = None,
     stop: Stop | None = None,
     uploaded: Sequence[tuple[str, str]] = (),
+    spoken: Spoken | None = None,
 ) -> bool:
     """Have the model read a request ahead of time, while nobody waits. The model
     server goes on from the end of what it has read: what is read here is not read
@@ -3592,6 +3620,13 @@ def read_ahead(
     message. With a `thread_id`: that thread's next request, menu included, up to the
     end of the pictures the next message has so far. Those are the ones among `uploaded`
     (attachment id, and when, as the record writes it) that came after the last message.
+
+    With `spoken`, the message the person is saying: the request goes on to the end of
+    its last certain word, or of the line in front of it. It is built as the turn's own
+    is, so it is a beginning of what the turn sends when they go on with these words.
+    Nothing is read when the message has pictures too, or when the chat waits for an
+    answer: the turn settles that first. No room is made, since that would keep the
+    model for seconds.
 
     If room is due in that thread (a long conversation carried over from the old store
     has never had any made; a turn can have stopped it), it is made first, exactly as
@@ -3613,7 +3648,8 @@ def read_ahead(
     if since is None:
         since = parts_started()
     with _background_slot(thread_id, since, stop) as slot:
-        if thread_id is not None and volatile.current.get() is None:
+        room = thread_id is not None and spoken is None
+        if room and volatile.current.get() is None:
             # No turn is running: the notes belong to none, and the part is only the
             # place a turn's own settings live (it never holds the thread).
             between = _Turn(
@@ -3625,7 +3661,7 @@ def read_ahead(
             )
             for _ in _make_room(between, slot):
                 pass  # the ``compaction`` events: nobody is listening
-        return _read_ahead(thread_id, settings, db_path, slot, uploaded)
+        return _read_ahead(thread_id, settings, db_path, slot, uploaded, spoken)
 
 
 def _read_ahead(
@@ -3634,18 +3670,30 @@ def _read_ahead(
     db_path: Path,
     slot: _Running,
     uploaded: Sequence[tuple[str, str]] = (),
+    spoken: Spoken | None = None,
 ) -> bool:
     """The body of `read_ahead`, under a slot already registered."""
-    built = _next_message_of(thread_id, settings, db_path, uploaded)
+    if spoken is not None and thread_id is not None:
+        open_ = record.unanswered_requests(thread_id, db_path=db_path)
+        if any(request.still_open for request in open_):
+            return True
+    built = _next_message_of(thread_id, settings, db_path, uploaded, spoken)
+    if built is None:
+        return True
     if not built.fits or slot.interruption():
         return False
     if built.waiting_on:  # a result is still to come, and the next request has it
         return False
-    kept = _kept(built.tools)
-    if gateway.holds(built.messages, built.tools, think=settings.think, kept=kept):
+    kept, messages = _kept(built.tools), built.messages
+    if spoken is not None:
+        *before, last = messages
+        # With no word yet, the line in front ends with its line break all the same.
+        said = last["content"] if spoken.text else last["content"] + "\n"
+        messages = [*before, {**last, "content": said, "unfinished": True}]
+    if gateway.holds(messages, built.tools, think=settings.think, kept=kept):
         return True
     stream = gateway.read(
-        built.messages,
+        messages,
         built.tools,
         think=settings.think,
         kept=kept,
@@ -3670,11 +3718,13 @@ def _next_message_of(
     settings: Settings,
     db_path: Path,
     uploaded: Sequence[tuple[str, str]] = (),
-) -> builder.Request | builder.DoesNotFit:
+    spoken: Spoken | None = None,
+) -> builder.Request | builder.DoesNotFit | None:
     """What a turn starting now with `settings` has the model read before its message,
     built as the turn builds it (`_Turn.build`): its instructions (`top.instructions`),
     its menu (`_menu`), and the chat up to here (None: of a chat still to begin), then
-    the pictures `uploaded` for that message since the last one."""
+    the pictures `uploaded` for that message since the last one, or what is `spoken` of
+    it so far; None for a message with both."""
     entries = record.entries(thread_id, db_path=db_path) if thread_id else []
     said = [e.created_at for e in entries if e.kind == "user"]
     begun = [
@@ -3682,13 +3732,21 @@ def _next_message_of(
         for picture_id, at in uploaded
         if "image" in gateway.takes() and (not said or at > said[-1])
     ]
+    running = None
+    if spoken is not None:
+        if begun:
+            return None
+        running, turn = spoken.entries(thread_id or "", entries)
+        entries = [*entries, *turn]
     context = settings.context or context_settings()
     return builder.build(
         entries,
         instructions=top.instructions(db_path, thread_id),
         tools=_menu(settings, settings.tools) or None,
         settings=context,
-        snapshots=snapshot.texts(thread_id or "", entries, context, running=None),
+        snapshots=snapshot.texts(
+            thread_id or "", entries, context, running=running, keeping=False
+        ),
         times=local_times(entries),
         pictures=(
             _reader(thread_id, db_path)

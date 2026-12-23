@@ -9,6 +9,9 @@ when the files no longer hold what a new chat begins with. A surface says what h
   one first: clicking through chats reads nothing.
 * `uploaded`: a picture was uploaded to a chat, for the message a person is writing.
   The chat is read up to the end of that picture while they write (`ready`).
+* `along`: the person is saying their next message. The chat is read up to its last
+  certain word, at once: it stops the reading of another chat, and not one of this
+  chat, which reads the beginning of the same request.
 * `refresh`: something was changed, so what every chat begins with may be another text.
   The files that no longer fit are deleted before it returns: what the person erased must
   not stay in one. If one is missing then, the chat served or opened last is read again,
@@ -36,7 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from assistant import volatile
-from assistant.agent import engine
+from assistant.agent import engine, snapshot
 from assistant.conversations import store as conversations
 from assistant.models import gateway
 
@@ -63,6 +66,7 @@ class _Wish:
     chat: _Chat
     due: float  # by the monotonic clock
     since: int  # the count of parts of turns started when it was made
+    spoken: engine.Spoken | None = None  # what is said of the next message (`along`)
 
 
 class _Reader:
@@ -114,6 +118,20 @@ class _Reader:
         with self._changed:
             pictures = self._uploaded.setdefault(thread_id, [])
             pictures.append((attachment_id, datetime.now(UTC).isoformat()))
+
+    def along(
+        self, thread_id: str | None, spoken: engine.Spoken, db_path: Path | None
+    ) -> None:
+        chat = self.new
+        if thread_id is not None:
+            context = contextvars.copy_context()
+            chat = _Chat(thread_id, db_path or self.new.db_path, context)
+        with self._changed:
+            now = time.monotonic()
+            self._wish = _Wish(chat, now, engine.parts_started(), spoken)
+            if self._reading is not None and self._reading.thread_id != thread_id:
+                self._stop.cancel()
+            self._changed.notify_all()
 
     def _ask(self, chat: _Chat, due: float) -> None:
         self._wish = _Wish(chat, due, engine.parts_started())
@@ -246,6 +264,7 @@ class _Reader:
                 since=wish.since,
                 stop=stop,
                 uploaded=uploaded,
+                spoken=wish.spoken,
             )
 
         def logged() -> bool:
@@ -305,6 +324,21 @@ def uploaded(thread_id: str, attachment_id: str) -> None:
     is sent there, it is part of what the chat's next request begins with."""
     if (reader := _reader) is not None:
         reader.uploaded(thread_id, attachment_id)
+
+
+def along(
+    thread_id: str | None,
+    text: str,
+    screen: snapshot.Snapshot | None,
+    *,
+    db_path: Path | None = None,
+) -> None:
+    """The person is saying their next message in the chat `thread_id` (None: in a new
+    one) and `text` is certain of it, "" when no word is yet. Have the model read on to
+    there. `screen` is what is on their screen, as the message will say. Nothing of it
+    is recorded, and what a chat's words are promised (`gone`) holds for these too."""
+    if (reader := _reader) is not None:
+        reader.along(thread_id, engine.Spoken(text, screen), db_path)
 
 
 def refresh() -> None:

@@ -9,7 +9,7 @@ import { pictureIntent } from '../core/pictures'
 import type { Finding } from '../core/day'
 import { NEW_CHAT, screenOf } from '../core/looks'
 import { dayPlaceholder } from './todayScreen'
-import type { Screen, TodayScreen } from '../core/types'
+import type { MessageScreen, Screen, TodayScreen } from '../core/types'
 import {
   appsQuery,
   PrivateDoor,
@@ -114,6 +114,14 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
     return made
   }
 
+  /** What the message says is on the screen: the app or the item open on Today. */
+  function onScreenNow(): MessageScreen | null {
+    const look = looks.get(NEW_CHAT)
+    if (aboutMe(look)) return null
+    return look === null ? context ?? null : screen.current?.() ??
+      screenOf(look, queryClient.getQueryData(appsQuery(api).queryKey)?.find(app => app.app === look.app), [], [])
+  }
+
   async function start(text: string, options?: MessageOptions): Promise<boolean> {
     if (starting.current) return true // a second press while the chat is being made
     starting.current = true
@@ -122,7 +130,6 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
     try {
       // Capture at Send, before making the chat. A later fold, refresh or
       // queued delivery must never substitute a different item.
-      const look = looks.get(NEW_CHAT)
       const requested = !!profile && !pictureChat.current && asksForMeeting(text)
       if (requested && profile?.resume) {
         const target = `/c/${encodeURIComponent(profile.resume)}`
@@ -131,8 +138,7 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
         return true
       }
       const meeting = hello || requested
-      const onScreen = requested || aboutMe(look) ? null : look === null ? context ?? null : screen.current?.() ??
-        screenOf(look, queryClient.getQueryData(appsQuery(api).queryKey)?.find(app => app.app === look.app), [], [])
+      const onScreen = requested ? null : onScreenNow()
       const id = await (pictureChat.current ?? createChat(api, queryClient, meeting))
       // An app open on Today comes along with the first message.
       if (requested) looks.set(NEW_CHAT, null)
@@ -217,6 +223,7 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
           placeholder={messagesWait.placeholder ?? placeholder}
           chat={chatForPictures}
           onSend={start}
+          onSaying={hello ? undefined : words => api.ahead(null, words, onScreenNow())}
         />
       </div>
     </div>

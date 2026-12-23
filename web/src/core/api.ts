@@ -806,6 +806,18 @@ export function createApi(base: string, session?: PrivateSession) {
       await fetch(url('/v0/prepare'), { method: 'POST' })
     },
 
+    /**
+     * The person is saying their next message in the chat (null: a new one): the backend
+     * reads what is certain of it while they speak. If it can not be told, the first word
+     * of the answer is only slower.
+     */
+    ahead(threadId: string | null, text: string, screen: MessageScreen | null): void {
+      void fetch(url('/v0/ahead'), {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ thread_id: threadId, text, screen }),
+      }).catch(() => {})
+    },
+
     /** The next packet of what the microphone hears. `turn`: how a hands-free turn ends, and whether the last one goes on. */
     async listen(
       id: string, seq: number, mode: 'hold' | 'handsfree', pcm: ArrayBuffer, finish: boolean, signal: AbortSignal,

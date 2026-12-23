@@ -3941,7 +3941,7 @@ async function handle(req, res) {
       away,
     })
   }
-  if (collection === 'prepare' && !id && method === 'POST') {
+  if ((collection === 'prepare' || collection === 'ahead') && !id && method === 'POST') {
     res.writeHead(204)
     return res.end()
   }

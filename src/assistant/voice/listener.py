@@ -4,6 +4,7 @@ Detection never waits for the MLX worker. At most one preview per microphone
 runs at a time. Results are collected on the next frame or explicit poll.
 """
 
+import re
 from collections import deque
 from concurrent.futures import Future
 from contextvars import copy_context
@@ -44,6 +45,16 @@ class Ended:
     at: float
 
 
+def _alike(before: str, now: str) -> str:
+    """The words `now` begins with that `before` begins with too, as they are written."""
+    end = 0
+    for word, same in zip(re.finditer(r"\S+", now), before.split(), strict=False):
+        if word[0] != same:
+            break
+        end = word.end()
+    return now[:end]
+
+
 class Listener:
     def __init__(self, mode: str):
         self.mode = mode
@@ -70,6 +81,8 @@ class Listener:
         self.offset = 0.0
         self.next_preview = 0
         self.partial = ""
+        # The words at the start of `partial` that the decoding before it had too.
+        self.certain = ""
         self.hearing = False
         # What is heard follows the turn before it (`reopen`), and whether `partial`
         # holds the words of both.
@@ -108,7 +121,8 @@ class Listener:
         if job.exception() is not None:
             return  # preview failures never promote a partial or skip the final pass
         words = job.result()
-        self.partial = recognition.text_of(words)
+        before, self.partial = self.partial, recognition.text_of(words)
+        self.certain = _alike(before, self.partial)
         self.partial_reopened = self.reopened
         if advance:
             # A full window was decoded. Advance to its overlap, anchoring the
@@ -284,6 +298,8 @@ class Listener:
             "hearing": self.hearing,
             "candidate": not self.hearing and any(self.frames),
             "partial": self.partial,
+            # A turn that goes on an earlier one repeats words that were sent.
+            "certain": "" if self.reopened else self.certain,
             "reopened": self.partial_reopened,
             "pending": bool(self.pending),
             "final": final,

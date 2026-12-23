@@ -5,9 +5,10 @@ scripts the replies it wants and then reads back what the gateway put on the wir
 headers, the body as it was sent (`Seen.body`), and the same request in the shapes the
 rest of Splash speaks (`Seen.json`), which is what nearly every test asks about.
 
-It reads as the engine does: each of its places holds a text, a request goes on from
-there only when it begins with all of it, and otherwise is read from its first
-character (`Read`). A picture is a part of that text. In the text of a request it
+It reads as the engine does: each of its places holds a text, and a request goes on from
+there only when it begins with all of it. Otherwise it goes on from the last bookmark
+the two share, and with none is read from its first character (`Read`). The rule of the
+bookmarks is in tests/test_bookmarks.py; here every text is a short one. A picture is a part of that text. In the text of a request it
 answers with (`wire.TEXT`), a mark of its own stands for each, another one every time;
 in what a place is sent to read (`wire.READ`), `MARK` does. Given a folder, it also
 keeps what a place holds in files there and loads them; a test that wants the gateway to
@@ -15,6 +16,7 @@ ask for that says so (`keeping` in conftest.py), and the others see none of it.
 """
 
 import json
+import os
 import re
 import secrets
 import threading
@@ -25,7 +27,7 @@ from pathlib import Path
 
 import httpx
 
-from assistant.models import wire
+from assistant.models import server, wire
 
 MARK = f"<__media_{'5' * 32}__>"  # stands for a picture, as `server.Server.mark` says
 
@@ -94,9 +96,19 @@ class Seen:
 
 def text_of(body: dict) -> str:
     """The text a request is read as here: a line for the menu and the settings, and one
-    for each message. So the text of its first messages is the beginning of it."""
+    for each message (`written`). So the text of its first messages is the beginning of
+    it."""
     top = [body.get("tools"), body["chat_template_kwargs"]]
-    return "".join(json.dumps(part) + "\n" for part in (top, *body["messages"]))
+    return json.dumps(top) + "\n" + "".join(map(written, body["messages"]))
+
+
+def written(message: dict) -> str:
+    """A message in the text of a request: JSON, with its words as they are."""
+    words = message.get("content")
+    if not isinstance(words, str):
+        return json.dumps(message) + "\n"
+    around = json.dumps({**message, "content": "\x00"})
+    return around.replace('"\\u0000"', f"\x02{words}\x03") + "\n"
 
 
 def _marked(body: dict) -> dict:
@@ -124,9 +136,15 @@ def read_text(prompt: str | dict) -> str:
 
 
 def _asked(text: str) -> dict:
-    """The request whose text this is. It may end with a picture."""
-    if not text.endswith("\n"):
+    """The request whose text this is. It may end inside a message: with a picture, or
+    with its words so far."""
+    if text.count("\x02") > text.count("\x03"):
+        text += "\x03}"
+    elif not text.endswith("\n"):
         text += '"}}]}'
+    text = re.sub(
+        "\x02(.*?)\x03", lambda words: json.dumps(words[1]), text, flags=re.DOTALL
+    )
     (tools, template), *messages = map(json.loads, text.splitlines())
     asked = {"messages": messages, "chat_template_kwargs": template}
     return asked if tools is None else {**asked, "tools": tools}
@@ -370,6 +388,7 @@ class FakeModelServer:
         self.reads: list[Read] = []
         self.refuses: set[str] = set()  # "save", "restore": answered with an error
         self._held: dict[int, str] = {0: "", 1: ""}
+        self._marks: dict[int, list[int]] = {0: [], 1: []}
         self._wrote: set[int] = set()  # places that hold a reply after that text
         self._script: deque = deque()
         self._readings: deque = deque()
@@ -410,12 +429,23 @@ class FakeModelServer:
     def _read(self, seen: Seen, place: int, text: str, *, half: bool) -> Read:
         """The place reads `text` (`half`: is stopped half-way through what is new)."""
         held = self._held[place]
-        known = len(held) if text.startswith(held) else 0
+        same = len(os.path.commonprefix([held, text]))
+        known = len(held) if same == len(held) else 0
         if known and place in self._wrote:
-            reply, _, _ = text[known:].partition("\n")
-            if reply and json.loads(reply)["role"] == "assistant":
-                known += len(reply) + 1  # it wrote that itself
+            reply = re.match("[^\x02]*(\x02.*?\x03)?[^\n]*\n", text[known:], re.DOTALL)
+            if reply and '"role": "assistant"' in reply[0]:
+                known += len(reply[0])  # it wrote that itself
+        if not known:
+            known = max((at for at in self._marks[place] if at <= same), default=0)
         new = len(text) - known
+        marks = [at for at in self._marks[place] if at <= min(known, same)]
+        person = text.rfind('{"role": "user"')
+        if seen.path == wire.CHAT and person > known:
+            marks += [known, person]
+        else:
+            marks += [known]
+        end = [] if half else [len(text) - 4]
+        self._marks[place] = [at for at in [*marks, *end] if at][-server.BOOKMARKS :]
         self._held[place] = text[: known + new // 2] if half else text
         self._wrote.discard(place)
         read = Read(seen.purpose, place, new, len(text))
@@ -429,7 +459,7 @@ class FakeModelServer:
             return httpx.Response(501, json={"error": "no folder for this"})
         if action == "erase":
             self._wrote.discard(place)
-            self._held[place] = ""
+            self._held[place], self._marks[place] = "", []
             return httpx.Response(200, json={"n_erased": 1})
         file = self.folder / seen.body["filename"]
         if action == "save":
@@ -438,7 +468,8 @@ class FakeModelServer:
             file.write_text(self._held[place])
             return httpx.Response(200, json={"n_saved": len(self._held[place])})
         self._wrote.discard(place)
-        self._held[place] = ""  # as the engine's: a refused load leaves nothing
+        # as the engine's: a refused load leaves nothing
+        self._held[place], self._marks[place] = "", []
         if "restore" in self.refuses or not file.is_file():
             return refused
         text = file.read_text()

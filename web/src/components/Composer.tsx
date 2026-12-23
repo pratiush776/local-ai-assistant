@@ -86,6 +86,8 @@ interface Props {
   /** Resolves false when the message was not taken; it then returns to the field, its pictures to the tray. */
   onSend: (text: string, options?: MessageOptions) => Promise<boolean>
   onStop?: () => void
+  /** Said hands-free, and not sent yet: the words that are certain, "" as speech begins. */
+  onSaying?: (words: string) => void
   ref?: Ref<ComposerHandle>
 }
 
@@ -115,6 +117,7 @@ export function Composer({
   chat,
   onSend,
   onStop,
+  onSaying,
   beforePrivate,
   privateShortcuts,
   ref,
@@ -339,6 +342,9 @@ export function Composer({
       }
     }),
     reason => { setQueued(null); setNotice(micError(reason)) },
+    undefined,
+    // What follows a message that waits here is sent as one with it.
+    words => { if (!queued) onSaying?.(words) },
   ))
 
   // A message goes out by itself, and can be taken back, unless the person's yes, a draft

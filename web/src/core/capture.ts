@@ -19,6 +19,8 @@ export interface ListenResult {
   candidate: boolean
   pending: boolean
   partial: string
+  /** The words at the start of `partial` that the decoding before it had too: they will hardly change. */
+  certain: string
   /** `partial` begins with the words of the turn before, put back in front (`reopen`). */
   reopened: boolean
   final: VoiceFinal | null

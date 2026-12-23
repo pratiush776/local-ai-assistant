@@ -22,6 +22,8 @@ that names what was read, rather than blocking them; a real reply/forward and a 
 possible, so here the human decides, warned.
 """
 
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -321,12 +323,23 @@ def wrap_untrusted(tool: Tool, result: str) -> str:
     return fence(tool.name, result)
 
 
-def fence(name: str, result: str) -> str:
+_KEY = secrets.token_bytes(32)  # of this process, told to nobody
+
+
+def nonce_of(text: str) -> str:
+    """The nonce of a fence around `text`: the same each time that text is fenced in this
+    process, and another one for any other text. Who writes the text can not know it, and
+    one they have seen does not fit the text they put it in."""
+    return hmac.new(_KEY, text.encode(errors="replace"), hashlib.sha256).hexdigest()[:8]
+
+
+def fence(name: str, result: str, nonce: str | None = None) -> str:
     """`result` of the tool named `name` inside the untrusted-data fence. The nonce is
     random so a poisoned payload can't forge the closing tag and 'break out' of the
-    fence. Built from the name alone: a result keeps its fence when its tool has left
-    the menu since it ran."""
-    nonce = secrets.token_hex(4)
+    fence; `nonce` gives one that holds for this text (`nonce_of`). The rest is built
+    from the name alone: a result keeps its fence when its tool has left the menu since
+    it ran."""
+    nonce = nonce or secrets.token_hex(4)
     return (
         f"<untrusted_content source={name!r} id={nonce}>\n"
         f"{result}\n"

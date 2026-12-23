@@ -451,7 +451,7 @@ test('a spoken message preserves the picture tray for deliberate review and send
 
 /** A listener whose words the test speaks: `says` while they are heard, `ends` when a pause has ended them. */
 async function listener(page: Page) {
-  const quiet = { hearing: false, partial: '', reopened: false }
+  const quiet = { hearing: false, partial: '', certain: '', reopened: false }
   let now = quiet
   let final: object | null = null
   const packets: URLSearchParams[] = []
@@ -464,14 +464,51 @@ async function listener(page: Page) {
   })
   return {
     packets,
-    says(partial: string, reopened = false) {
-      now = { hearing: true, partial, reopened }
+    says(partial: string, reopened = false, certain = '') {
+      now = { hearing: true, partial, certain, reopened }
     },
     ends(text: string, reopened = false) {
       now = quiet
       final = { text, reopened, ms: 20, error: null, endpoint_ms: 448 }
     },
   }
+}
+
+for (const place of ['a chat', 'the new-chat screen', 'a private chat'] as const) {
+  test(`what is being said is read along, in ${place}`, async ({ page }) => {
+    await voiceOn(page, { ...VOICE_ON, streaming: true })
+    const mic = await listener(page)
+    const ahead: unknown[] = []
+    page.on('request', req => { if (req.url().endsWith('/v0/ahead')) ahead.push(req.postDataJSON()) })
+    let id: string | null = null
+    if (place !== 'the new-chat screen') id = (await (await page.request.post('/v0/threads')).json()).thread_id
+    if (place === 'a private chat') {
+      await page.route('**/v0/private', route => route.request().method() === 'POST'
+        ? route.fulfill({ status: 201, json: { thread_id: id, token: 'sample' } }) : route.fulfill({ status: 204 }))
+    }
+    await page.goto(place === 'a chat' ? `/c/${id}` : '/today')
+    if (place === 'a private chat') {
+      await page.getByRole('navigation', { name: 'Conversations' })
+        .getByRole('button', { name: 'Start private chat' }).click()
+      await expect(page.getByRole('heading', { name: 'What’s on your mind?' })).toBeVisible()
+    }
+    await page.getByRole('button', { name: 'Hold to talk' }).click()
+    const dock = page.getByTestId('voice-session')
+    await expect(dock).toHaveAttribute('data-voice-state', 'listening')
+    expect(ahead).toEqual([])
+
+    mic.says('Tell me')
+    await expect(dock).toContainText('Tell me')
+    mic.says('Tell me something slow and long', false, 'Tell me something slow')
+    await expect(dock).toContainText('slow and long')
+    const message = page.waitForRequest(isMessage)
+    mic.ends('Tell me something slow and long')
+    const sent = (await message).postDataJSON()
+    expect(ahead).toEqual(place === 'a private chat' ? [] : [
+      { thread_id: id, text: '', screen: sent.screen },
+      { thread_id: id, text: 'Tell me something slow', screen: sent.screen },
+    ])
+  })
 }
 
 for (const place of ['a chat', 'a private chat', 'the new-chat screen'] as const) {

@@ -7,7 +7,6 @@ folder. No model, no network.
 
 import asyncio
 import contextlib
-import json
 import threading
 import time
 from types import SimpleNamespace
@@ -16,7 +15,7 @@ import drawn
 import httpx
 import pytest
 import test_api_app as web
-from fake_model_server import Stalled, reply, text_of
+from fake_model_server import Stalled, reply, text_of, written
 from fastapi.testclient import TestClient
 
 from assistant import mail_copy, owner, volatile
@@ -112,7 +111,7 @@ def files(fake):
 def read_ahead(fake):
     """The chats read ahead: what each one's last message says."""
     return [
-        json.loads(seen.body["prompt"].splitlines()[-2])["content"].partition("]\n")[2]
+        seen.json["messages"][-2]["content"].partition("]\n")[2]
         if seen.json["messages"][-1]["role"] == "assistant"
         else None  # what a new chat begins with
         for seen in fake.chats
@@ -146,7 +145,7 @@ def test_of_five_chats_opened_at_once_only_the_last_is_read(ahead, db):
     ahead.script(reply("Fine."))
     turn(db, chats[-1], "and now?")
     said = ahead.chats[-1].body["messages"][-1]
-    assert ahead.reads[-1].new == len(json.dumps(said)) + 1  # its message alone
+    assert ahead.reads[-1].new == len(written(said))  # its message alone
 
 
 def test_a_chat_opened_while_another_is_read_stops_that_one(ahead, db):
@@ -180,7 +179,7 @@ def test_a_turn_that_begins_while_its_chat_is_read_goes_on_from_there(ahead, db)
     assert silent.closed.is_set()
     settled()
     assert ahead.reads[-1].purpose == "agent_step"  # nothing is read after it
-    said = len(json.dumps(ahead.chats[-1].body["messages"][-1])) + 1
+    said = len(written(ahead.chats[-1].body["messages"][-1]))
     assert ahead.reads[-1].new == half.new - half.new // 2 + said
 
 
@@ -268,8 +267,11 @@ def test_a_picture_uploaded_while_another_is_read_goes_on_from_there(ahead, db):
     assert ahead.reads[-1].new == after_the_pictures(ahead)
 
 
-def test_a_picture_taken_out_before_the_message_is_sent_costs_a_reading(ahead, db):
+def test_after_a_picture_is_taken_out_only_the_message_is_read_again(ahead, db):
     thread_id = chat_with(db, "hello")
+    reading.ready(thread_id)
+    settled()
+    loaded = len(ahead.files)
     upload(db, thread_id, "red")
     settled()
     blue = upload(db, thread_id, "blue")
@@ -280,8 +282,9 @@ def test_a_picture_taken_out_before_the_message_is_sent_costs_a_reading(ahead, d
 
     seen = ahead.chats[-1].json["messages"][-1]["images"]
     assert seen == [drawn.as_sent(drawn.picture(colour="blue"))]
-    assert ahead.reads[-1].new > after_the_pictures(ahead)
-    assert ahead.files[-1][0] == "restore"  # from what every chat begins with
+    message = ahead.chats[-1].body["messages"][-1]
+    assert after_the_pictures(ahead) < ahead.reads[-1].new == len(written(message))
+    assert len(ahead.files) == loaded
 
     # the picture left out is of no later message
     green = upload(db, thread_id, "green")
@@ -623,7 +626,7 @@ def test_a_private_chat_is_in_no_file_and_leaves_the_place_when_it_ends(
         )
         assert sent.status_code == 200
     assert files(keeping) == before
-    assert keeping.files[asked:] == [("restore", min(before))]
+    assert keeping.files[asked:] == []
     assert "a private marker" in keeping.holds()
 
     splash.delete("/v0/private", headers=header).raise_for_status()

@@ -60,6 +60,13 @@ class End:
     read_ms: int | None
     write_ms: int | None
 
+    @property
+    def new(self) -> int | None:
+        """The tokens it had to read, None when the server did not say."""
+        if self.prompt_tokens is None or self.cached_tokens is None:
+            return None
+        return max(self.prompt_tokens - self.cached_tokens, 0)
+
 
 def request(
     messages: list[dict],
@@ -152,18 +159,30 @@ def pictures(message: dict) -> list[str]:
     ]
 
 
-def unfinished(message: dict) -> bool:
-    """Whether a `message` of a request's body holds pictures alone: its words are still
-    to come, and it is read up to the end of its last picture."""
+def words(message: dict) -> str:
+    """The text of a `message` of a request's body, "" for one with pictures."""
     content = message.get("content")
-    return isinstance(content, list) and all(p["type"] == "image_url" for p in content)
+    return content if isinstance(content, str) else ""
+
+
+def unfinished(message: dict) -> bool:
+    """Whether the rest of a `message` of a request's body is still to come: it is marked
+    ``unfinished``, and read up to the end of its words so far, or it holds pictures
+    alone, and is read up to the end of the last one."""
+    content = message.get("content")
+    if isinstance(content, list):
+        return all(part["type"] == "image_url" for part in content)
+    return bool(message.get("unfinished"))
 
 
 def beginning(body: dict, number: int) -> dict:
     """The body that asks for the text of the first `number` messages of the request
     `body`, with its menu, ending where the next message begins."""
     return {
-        "messages": body["messages"][:number],
+        "messages": [
+            {key: said for key, said in message.items() if key != "unfinished"}
+            for message in body["messages"][:number]
+        ],
         **({"tools": body["tools"]} if "tools" in body else {}),
         "chat_template_kwargs": body["chat_template_kwargs"],
         "add_generation_prompt": False,
@@ -174,20 +193,30 @@ def prompt(text: str, messages: list[dict], mark: str | None) -> str | dict:
     """What a place is sent to read: `text`, the server's text of the `messages` of a
     body, with their pictures. `mark` is what stands for a picture there
     (`server.Server.mark`), in place of the text's own marks. When the last message is
-    `unfinished`, the text ends with its last picture.
+    `unfinished`, the text ends with its last word or picture, whatever the model's text
+    puts after a message.
 
     Raises `ModelServerError` when the pictures can not be put in their places: the text
-    holds another number of marks (somebody typed one), or `mark` is not known."""
+    holds another number of marks (somebody typed one), or `mark` is not known; and when
+    the words of an unfinished message are not in the text."""
     found = list(_MARK.finditer(text))
     sent = [picture for message in messages for picture in pictures(message)]
     if len(found) != len(sent):
         raise ModelServerError(f"{len(found)} marks for {len(sent)} pictures")
+    if unfinished(messages[-1]):
+        if said := words(messages[-1]):
+            # The model's text may leave out the line break a message ends with.
+            whole = said.rstrip()
+            at = text.rfind(whole)
+            if at < 0:
+                raise ModelServerError("the words of the message are not in the text")
+            text = text[: at + len(whole)] + said[len(whole) :]
+        else:
+            text = text[: found[-1].end()]
     if not sent:
         return text
     if mark is None:
         raise ModelServerError("what stands for a picture is not known")
-    if unfinished(messages[-1]):
-        text = text[: found[-1].end()]
     return {"prompt_string": _MARK.sub(mark, text), "multimodal_data": sent}
 
 

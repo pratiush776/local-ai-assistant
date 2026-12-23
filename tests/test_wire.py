@@ -265,3 +265,51 @@ def test_a_stream_that_stops_early_has_no_end():
 def test_a_server_that_fails_mid_reply_is_an_error(line, words):
     with pytest.raises(wire.ModelServerError, match=words):
         list(wire.read([OPENED, line]))
+
+
+# ---------- a message whose rest is still to come ----------
+
+
+def unfinished(words, *before):
+    said = {"role": "user", "content": words, "unfinished": True}
+    return request([*before, said])["messages"]
+
+
+@pytest.mark.parametrize("closing", ["<end>\n", "\n<|im_end|>\n"])
+def test_an_unfinished_message_is_read_up_to_its_last_word(closing):
+    messages = unfinished("[9:41 AM]\nwhat is on")
+    text = f"<user>[9:41 AM]\nwhat is on{closing}"
+    assert wire.prompt(text, messages, None) == "<user>[9:41 AM]\nwhat is on"
+
+
+def test_the_line_break_in_front_of_the_words_is_put_back():
+    # the model's text leaves out the white space a message ends with
+    messages = unfinished("[9:41 AM]\n")
+    assert wire.prompt("<user>[9:41 AM]<end>\n", messages, None) == "<user>[9:41 AM]\n"
+
+
+def test_words_said_before_are_not_taken_for_the_unfinished_ones():
+    before = {"role": "user", "content": "yes"}
+    text = "<user>yes<end><user>yes<end>"
+    read = wire.prompt(text, unfinished("yes", before), None)
+    assert read == "<user>yes<end><user>yes"
+
+
+def test_an_unfinished_message_after_a_picture():
+    before = {"role": "user", "content": "This one", "images": ["aGk="]}
+    text = "<user><__media_a1__>This one<end><user>and<end>"
+    assert wire.prompt(text, unfinished("and", before), "<img>") == {
+        "prompt_string": "<user><img>This one<end><user>and",
+        "multimodal_data": ["aGk="],
+    }
+
+
+def test_words_that_are_not_in_the_text_are_not_guessed():
+    with pytest.raises(wire.ModelServerError):
+        wire.prompt("<user>something else<end>", unfinished("hello"), None)
+
+
+def test_the_server_is_not_told_of_the_mark():
+    body = request([{"role": "user", "content": "and", "unfinished": True}])
+    asked = wire.beginning(body, 1)
+    assert asked["messages"] == [{"role": "user", "content": "and"}]

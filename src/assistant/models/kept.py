@@ -1,17 +1,17 @@
 """What the chat's place at the model server has read, and the files the beginning of
 every chat is kept in.
 
-The server goes on from the exact end of what a place has read; for anything else it
-reads from the start again. Every chat begins with the same text and menu, about 3,600
-tokens, 15 seconds of reading. So the server writes what a place holds after that
-beginning to a file, and loads it in a tenth of a second when another chat was there
-last, or after a start.
+The server goes on from the exact end of what a place has read, or from a bookmark it
+set on the way; for anything else it reads from the start again. Every chat begins with
+the same text and menu, about 3,600 tokens, 15 seconds of reading. So the server writes
+what a place holds after that beginning to a file, and loads it in a tenth of a second
+when another chat was there last, or after a start.
 
-`Place` knows what the place holds, as digests (`Reading`): no text is kept. Before a
-request is sent (`Place.bring`):
+`Place` knows what the place holds and what its bookmarks are at, as digests
+(`Reading`): no text is kept. Before a request is sent (`Place.bring`):
 
-1. it begins with what the place holds: nothing is loaded;
-2. otherwise the longest of its beginnings that has a file is loaded;
+1. the longest of these that it begins with is where the server goes on;
+2. a beginning of it that reaches further and has a file is loaded instead;
 3. a beginning the caller named that has no file is read by itself and kept, unless the
    place is past it already.
 
@@ -24,27 +24,42 @@ erased must not stay in one.
 Nothing here fails a reply. A file the server refuses is deleted; what can not be read
 ahead, loaded or written is logged, and the request is sent without it.
 
-A message's pictures come before its words, so they can be read while the words are
-still being written: the place then holds a message that is not finished, and the whole
-one goes on from there when it begins with the same pictures."""
+A message can be read while it is still being written or spoken: its pictures, which
+come before its words, or its words so far. The place then holds a message that is not
+finished, and the whole one goes on from there when it begins the same.
+
+The bookmarks (llama.cpp b13597, `server-context.cpp`). With every request the server
+sets one where it goes on, or, when more than `server.BATCH` tokens are new, one that
+far before the end instead; one where the last message of the person starts, when it
+writes a reply and that lies in the new part; and one 4 tokens before the end. It keeps
+the newest `server.BOOKMARKS`. Going back to one deletes those after it. `Place` counts
+every one that may have been set, and knows what it is at only when that is certain: so
+it may take one for gone that is there, and never the other way, which would cost the
+person the reading of the whole chat, up to half a minute."""
 
 import hashlib
 import json
 import logging
+import re
 import threading
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 import httpx
 
 from assistant import volatile
 
-from . import wire
+from . import server, wire
 
 log = logging.getLogger(__name__)
 log.addFilter(volatile.public_record)
+
+
+# What a token is at most: a word, a number or a run of signs, with the space before it.
+_PIECE = re.compile(r" ?\w+| ?[^\w\s]+[\r\n]*|\s+")
+_BEFORE_END = 4  # how many tokens before the end of a request its bookmark is
 
 
 def _digest(value: object) -> str:
@@ -56,16 +71,30 @@ def _digest(value: object) -> str:
 class Reading:
     """What a request has the model read, as digests: `shape`, the menu and the settings
     its text is written with, each message, and the pictures of each. When it is
-    `unfinished`, only the pictures of the last message are read, up to their end."""
+    `unfinished`, only the beginning of the last message is read: its pictures, or its
+    words so far, of which `said` is the length and the digest, and `near` those of the
+    part before the bookmark at its end."""
 
     shape: str
     messages: tuple[str, ...]
     pictures: tuple[tuple[str, ...], ...]
     unfinished: bool = False
+    said: tuple[int, str] | None = None
+    near: tuple[int, str] | None = None
+    # A reply is asked for: after the last message it holds the beginning of one.
+    asks: bool = field(default=False, compare=False)
+    # The messages themselves, for as long as their request is being made. A `Place`
+    # keeps none (`digests`).
+    sent: tuple[dict, ...] = field(default=(), compare=False, repr=False)
 
     @classmethod
-    def of(cls, body: dict) -> "Reading":
-        """The reading of the request `body` (`wire.request`)."""
+    def of(cls, body: dict, *, asks: bool = False) -> "Reading":
+        """The reading of the request `body` (`wire.request`), which `asks` for a reply
+        or has the messages read alone."""
+        last = body["messages"][-1]
+        unfinished = wire.unfinished(last)
+        words = wire.words(last) if unfinished else ""
+        near = "".join(_PIECE.findall(words)[:-_BEFORE_END])
         return cls(
             _digest([body.get("tools"), body["chat_template_kwargs"]]),
             tuple(_digest(message) for message in body["messages"]),
@@ -73,25 +102,73 @@ class Reading:
                 tuple(_digest(picture) for picture in wire.pictures(message))
                 for message in body["messages"]
             ),
-            wire.unfinished(body["messages"][-1]),
+            unfinished,
+            (len(words), _digest(words)) if words else None,
+            (len(near), _digest(near)) if words else None,
+            asks,
+            tuple(body["messages"]),
         )
+
+    @property
+    def whole(self) -> int:
+        """How many messages of it are whole."""
+        return len(self.messages) - self.unfinished
 
     def begins_with(self, other: "Reading") -> bool:
-        whole = len(other.messages) - other.unfinished
+        """Whether the text of `other` is the beginning of this one's. When `other` ends
+        inside a message or with the beginning of a reply, that is known only while this
+        one's request is being made (`sent`)."""
+        whole = other.whole
         if self.shape != other.shape or self.messages[:whole] != other.messages[:whole]:
             return False
+        if other.asks:
+            return self.role(whole) == "assistant" or (
+                self.asks and len(self.messages) == whole
+            )
         if not other.unfinished:
             return True
-        begun = other.pictures[whole]
+        if len(self.messages) <= whole:
+            return False
+        if other.said is None:
+            begun = other.pictures[whole]
+            return self.pictures[whole][: len(begun)] == begun
+        return self._says(whole, other.said)
+
+    def _says(self, number: int, begun: tuple[int, str]) -> bool:
+        """Whether the words of the message `number` begin with those of this length and
+        digest."""
+        length, digest = begun
+        words = wire.words(self.sent[number]) if number < len(self.sent) else ""
+        return len(words) >= length and _digest(words[:length]) == digest
+
+    def nears(self, other: "Reading") -> bool:
+        """Whether this one may begin with `other` up to the bookmark at its end, 4 tokens
+        before it, though not with all of it: the last word was another one."""
+        whole = other.whole
         return (
-            len(self.messages) > whole and self.pictures[whole][: len(begun)] == begun
+            other.near is not None
+            and self.shape == other.shape
+            and self.messages[:whole] == other.messages[:whole]
+            and self._says(whole, other.near)
         )
 
+    def role(self, number: int) -> str | None:
+        """Whose the message `number` is, None when there is none."""
+        return self.sent[number]["role"] if number < len(self.sent) else None
+
     def first(self, number: int) -> "Reading":
-        unfinished = self.unfinished and number >= len(self.messages)
+        if number >= len(self.messages):
+            return self
         return Reading(
-            self.shape, self.messages[:number], self.pictures[:number], unfinished
+            self.shape,
+            self.messages[:number],
+            self.pictures[:number],
+            sent=self.sent[:number],
         )
+
+    def digests(self) -> "Reading":
+        """It without the messages themselves."""
+        return replace(self, sent=())
 
     def file(self, made_of: str) -> str:
         """The name of the file it is kept in, by a server `made_of` this."""
@@ -124,8 +201,28 @@ class Brought:
 
     def add(self, end: wire.End) -> None:
         self.tokens = end.prompt_tokens
-        self.read += max((end.prompt_tokens or 0) - (end.cached_tokens or 0), 0)
+        self.read += end.new or 0
         self.read_ms += end.read_ms or 0
+
+
+@dataclass(frozen=True)
+class _Set:
+    """The bookmarks the server sets with one request, None where it is not certain what
+    one is at: where it goes on (`went`), where the person's last message starts
+    (`start`, empty when none is set there), and its end. `short`: it is certain that no
+    more than `server.BATCH` tokens are new."""
+
+    went: Reading | None
+    start: tuple[Reading | None, ...]
+    end: Reading | None
+    short: bool
+
+    def all(self, short: bool) -> tuple[Reading | None, ...]:
+        if short:
+            return (self.went, *self.start, self.end)
+        # One in the middle of the new part, which may be older than `start` or not:
+        # counted as the newer one, `start` is never thought to be there for too long.
+        return (*self.start, None, self.end)
 
 
 class Place:
@@ -139,6 +236,12 @@ class Place:
         self._run: object = None
         self._held: Reading | None = None  # None: nothing, or it is not known
         self._whole = False  # it was read to its end
+        # What the server wrote after it: a reply, whole or a part of one.
+        self._reply: Literal["", "part", "whole"] = ""
+        # The server's bookmarks, the oldest first: each a beginning of what it holds,
+        # None for one that may be there, or that it is not certain what it is at.
+        self._marks: tuple[Reading | None, ...] = ()
+        self._set: _Set | None = None  # the newest of them, set by the last request
         self._chats: frozenset[str] = frozenset()  # whose words may be in it
         self._names: frozenset[str] | None = None  # the files to keep (`only`)
 
@@ -163,24 +266,142 @@ class Place:
         with self._lock:
             return run is not None and run == self._run and thread_id in self._chats
 
-    def sent(self, run: object, thread_id: str | None) -> None:
-        """A request of the chat `thread_id` is on its way (None: of no chat). What the
-        place holds is not known until the server has begun on it."""
+    def reaches(self, run: object, reading: Reading) -> int:
+        """How many messages of `reading` the server does not read again: it goes on from
+        what the place holds, or from a bookmark."""
         with self._lock:
-            before = self._chats if run == self._run else frozenset()
-            self._run, self._held, self._whole = run, None, False
+            if run is None or run != self._run:
+                return 0
+            return max(
+                (
+                    known.whole
+                    for known in (*self._marks, self._held)
+                    if known is not None and reading.begins_with(known)
+                ),
+                default=0,
+            )
+
+    def sent(self, run: object, reading: Reading, thread_id: str | None) -> None:
+        """The request of `reading`, which holds words of the chat `thread_id` (None: of
+        no chat), is on its way. What the place holds is not known until the server has
+        begun on it. The bookmarks it may set are counted."""
+        with self._lock:
+            before = self._chats
+            if run != self._run:
+                before, self._held, self._marks = frozenset(), None, ()
+            stay, self._set = self._goes_on(reading)
+            self._mark(stay, short=False, known=False)
+            self._run, self._held, self._whole, self._reply = run, None, False, ""
             self._chats = before | ({thread_id} if thread_id else frozenset())
 
     def begun(self, reading: Reading, thread_id: str | None) -> None:
         """The server has begun on `reading`: what the place held besides is gone."""
         with self._lock:
-            self._held, self._whole = reading, False
+            self._held, self._whole = reading.digests(), False
             self._chats = frozenset({thread_id} if thread_id else ())
 
-    def read(self) -> None:
-        """What it holds was read to its end."""
+    def read(self, new: int | None = None) -> None:
+        """What it holds was read to its end, `new` tokens of it with the last request
+        (None: not known)."""
         with self._lock:
             self._whole = True
+            if self._held is not None and self._held.asks and not self._reply:
+                self._reply = "part"
+            if self._set is not None:
+                short = self._set.short if new is None else new <= server.BATCH
+                stay = self._marks[: -len(self._set.all(short))]
+                self._mark(stay, short=short, known=True)
+
+    def replied(self) -> None:
+        """The reply after what it holds is whole, as the chat goes on with it."""
+        with self._lock:
+            self._reply = "whole"
+
+    def _loaded(self, run: object, reading: Reading | None) -> None:
+        """A file was loaded, and the place holds `reading`; None: one is about to be,
+        and nothing is known."""
+        with self._lock:
+            if run != self._run:
+                self._chats = frozenset()
+            self._run, self._marks, self._set, self._reply = run, (), None, ""
+            self._held = None if reading is None else reading.digests()
+            self._whole = reading is not None
+            if reading is not None:
+                self._chats = frozenset()
+
+    # ---------- its bookmarks (under `_lock`) ----------
+
+    def _mark(
+        self, stay: tuple[Reading | None, ...], *, short: bool, known: bool
+    ) -> None:
+        """The bookmarks that `stay`, then those of the last request, or as many that
+        are not `known`."""
+        new = self._set.all(short)
+        self._marks = (*stay, *(new if known else (None,) * len(new)))[
+            -server.BOOKMARKS :
+        ]
+
+    def _goes_on(self, asked: Reading) -> tuple[tuple[Reading | None, ...], _Set]:
+        """The bookmarks that stay when the server goes on with the request `asked`, and
+        those it sets."""
+        marks, held = self._marks, self._held
+        # From the end of what it holds, with the reply after that.
+        on = held is not None and asked.begins_with(held)
+        if on and self._reply:
+            on = asked.role(len(held.messages)) == "assistant"
+        found = None
+        if on:
+            stay, found = marks, held
+            went: Reading | None = held
+            if self._reply == "whole":
+                went = found = asked.first(len(held.messages) + 1)
+            elif self._reply or not self._whole:
+                went = None  # inside what it was reading, or inside the reply
+            certain = self._whole or not held.asks
+        else:
+            at = next(
+                (
+                    n
+                    for n in reversed(range(len(marks)))
+                    if marks[n] is not None and asked.begins_with(marks[n])
+                ),
+                -1,
+            )
+            stay, after = marks[: at + 1], marks[at + 1 :]
+            found = marks[at] if at >= 0 else None
+            # Those after it are deleted, but for one that the request may reach all the
+            # same.
+            left = [known for known in after if known is None or asked.nears(known)]
+            stay += (None,) * len(left)
+            certain = found is not None and not left
+            went = found if certain else None
+        end = None if asked.unfinished and asked.said is None else asked.digests()
+        return stay, _Set(
+            None if went is None else went.digests(),
+            self._start(asked, found, certain, on) if asked.asks else (),
+            end,
+            found is not None and _size(asked, found.whole) <= server.BATCH,
+        )
+
+    def _start(
+        self, asked: Reading, found: Reading | None, certain: bool, on: bool
+    ) -> tuple[Reading | None, ...]:
+        """The bookmark where the last message of the person starts in `asked`, when the
+        server goes on from `found`: the tools' results count as such a message, since a
+        model's text may write them as one."""
+        at = len(asked.messages) - 1
+        while at >= 0 and asked.role(at) not in ("user", "tool"):
+            at -= 1
+        while at > 0 and asked.role(at) == asked.role(at - 1) == "tool":
+            at -= 1
+        if at < 0:
+            return ()
+        if found is not None and at < len(found.messages):
+            # The server goes on after it, unless that was not read to its end.
+            return (None,) if on and not self._whole else ()
+        if found is None or not certain or asked.role(at) == "tool":
+            return (None,)
+        return (asked.first(at).digests(),)
 
     # ---------- its files ----------
 
@@ -243,10 +464,13 @@ class Place:
             if number <= len(whole.messages)
         }
         try:
-            held = self.held(run)
-            at = len(held.messages) if held and whole.begins_with(held) else 0
-            if not at:
-                at = self._load(line, run, whole, files, done)
+            at = self.reaches(run, whole)
+            # A beginning alone is not gone back to: the server can not go on from the
+            # very end of a request.
+            alone = len(whole.messages) if self.held(run) != whole else None
+            further = {n: file for n, file in files.items() if n > at or n == alone}
+            self._load(line, run, whole, further, done)
+            at = self.reaches(run, whole)
             for number, file in files.items():
                 if number < at or file.is_file() or not self._wanted(file.name):
                     continue
@@ -266,12 +490,12 @@ class Place:
         whole: Reading,
         files: dict[int, Path],
         done: Brought,
-    ) -> int:
-        """Load the longest beginning that has a file: how many messages that is."""
+    ) -> None:
+        """Load the longest beginning that has a file."""
         for number, file in sorted(files.items(), reverse=True):
             if not file.is_file():
                 continue
-            self.sent(run, None)
+            self._loaded(run, None)
             try:
                 said = line.ask(
                     wire.slot(self.number, "restore"), {"filename": file.name}
@@ -280,11 +504,9 @@ class Place:
                 log.warning("a file of what the model read is no good: %s", refused)
                 _delete(file)
                 continue
-            self.begun(whole.first(number), None)
-            self.read()
+            self._loaded(run, whole.first(number))
             done.loaded, done.tokens = number, said.get("n_restored")
-            return number
-        return 0
+            return
 
     def read_on(
         self,
@@ -299,11 +521,12 @@ class Place:
         write nothing. They hold words of the chat `thread_id` (None: of no chat)."""
         asked = wire.beginning(body, number)
         text = line.ask(wire.TEXT, asked)["prompt"]
-        prompt = wire.prompt(text, asked["messages"], line.mark)
+        prompt = wire.prompt(text, body["messages"][:number], line.mark)
         reading = Reading.of(body).first(number)
-        self.sent(run, thread_id)
-        done.add(line.read(prompt, lambda: self.begun(reading, thread_id)))
-        self.read()
+        self.sent(run, reading, thread_id)
+        end = line.read(prompt, lambda: self.begun(reading, thread_id))
+        self.read(end.new)
+        done.add(end)
 
     def _save(self, line: Line, file: Path) -> None:
         """Have the server write what the place holds to `file`: under another name
@@ -319,6 +542,13 @@ class Place:
             _delete(written)
             raise
         self._keep(written, file)
+
+
+def _size(asked: Reading, whole: int) -> int:
+    """More than the tokens of the messages of `asked` after the first `whole`: a token
+    is a character at least, and what stands around a message is longer here. A picture
+    counts as very long."""
+    return sum(len(json.dumps(message)) for message in asked.sent[whole:])
 
 
 def _delete(file: Path) -> None:
