@@ -7,7 +7,8 @@ model, started when the model is first needed.
 * One copy of a big model at a time on this Mac: a second Splash open at the same time
   would load the model again, which the memory can not hold. It gets `NotRunning`.
 * What the chat's server has read can be kept in files beside the app's database
-  (`Server.reading`, `kept.py`), which only this user can open.
+  (`Server.reading`, `kept.py`), which only this user can open. What is the same for
+  everyone is kept beside the model as well (`Server.shared`), for the next profile.
 * What the server prints is read here and kept in memory only: its last lines go to the
   log when it fails. It prints nothing of a conversation.
 
@@ -50,7 +51,7 @@ MODELS = (
     Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/Application Support/Splash/Models"
 )
 
-# From the start to the first answer: 13 s on the M3 Pro, longer while the Mac is short
+# From the start to the first answer: 5 s on the M3 Pro, longer while the Mac is short
 # of memory.
 START_SECONDS = 180.0
 _LOOK_SECONDS = 0.1  # how often a start is looked at
@@ -109,8 +110,9 @@ class Server:
     """One model in a server process of its own: `engine` run with the file `model` and
     `flags`. `sight` is the file of the model's part that sees pictures, when it has
     one. With `lock`, a file, only one such server runs on this Mac. With `reading`,
-    a folder, the server can write what it has read to files there and load it again.
-    Any thread may call it."""
+    a folder, the server can write what it has read to files there and load it again;
+    `shared` is the folder for those of them that hold nothing of a person, the same one
+    for every profile on this Mac. Any thread may call it."""
 
     def __init__(
         self,
@@ -120,6 +122,7 @@ class Server:
         sight: Path | None = None,
         lock: Path | None = None,
         reading: Path | None = None,
+        shared: Path | None = None,
         engine: Path = ENGINE,
     ) -> None:
         self.model = model
@@ -127,6 +130,7 @@ class Server:
         self.sight = sight
         self.lock = lock
         self.reading = None if reading is None else reading.absolute()
+        self.shared = shared
         self.engine = engine
         self._changing = threading.Lock()
         self._run: _Run | None = None
@@ -227,18 +231,20 @@ class Server:
         return _Run((*command, *self._files()), self.lock)
 
     def _files(self) -> tuple[str, ...]:
-        """The flag that names the folder `reading`, which is made first. The server
-        does not start with a folder that is not there, so it gets no flag then."""
+        """The flag that names the folder `reading`, which is made first, and `shared`
+        with it. The server does not start with a folder that is not there, so it gets
+        no flag then."""
         if self.reading is None:
             return ()
-        try:
-            self.reading.mkdir(mode=0o700, parents=True)
-        except FileExistsError:
-            pass
-        except OSError as error:
-            log.warning("what the model reads is not kept in files: %s", error)
-        else:
-            _leave_out_of_backups(self.reading)
+        for folder in (self.reading, self.shared):
+            try:
+                if folder is not None:
+                    folder.mkdir(mode=0o700, parents=True)
+                    _leave_out_of_backups(folder)
+            except FileExistsError:
+                pass
+            except OSError as error:
+                log.warning("what the model reads is not kept in files: %s", error)
         if not self.reading.is_dir():
             return ()
         return ("--slot-save-path", f"{self.reading}/")
@@ -369,6 +375,13 @@ BOOKMARKS = 6
 #
 # The part that sees pictures runs on the graphics chip, where it reads twice as fast as
 # on the processor, and costs about 1 GB.
+#
+# At a start the server has the Mac read a model into its file cache that is not bigger
+# than the Mac's memory: 8 of 13 s, everything else pushed out, and for nothing, since
+# the experts are read past that cache (`_ENVIRONMENT`). It leaves out one table of 11 GB,
+# a row for each word, that it reads by itself. `--lazy-mode off`: it does not, so the
+# model is too big for a Mac with 18 GB. Writing is up to 5 % slower. To be looked at
+# again with another engine (b13597, `llama-model.cpp`) or a Mac with more memory.
 chat = Server(
     MODELS / "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
     (
@@ -376,10 +389,12 @@ chat = Server(
         *("-ngl", "99", "--cpu-moe", "--moe-cache-mib", "3500"),
         *("-ub", str(BATCH), "-b", str(BATCH)),
         *("-ctxcp", str(BOOKMARKS), "-cms", str(WINDOW), "--cache-ram", "0"),
+        *("--lazy-mode", "off"),
     ),
     sight=MODELS / "mmproj-F16.gguf",
     lock=MODELS / ".in-use",
     reading=APP_DB_PATH.with_name("reading"),
+    shared=MODELS / "reading",
 )
 
 # The small model that turns a text into 768 numbers, so that saved things are found by

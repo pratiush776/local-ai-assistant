@@ -9,6 +9,7 @@ import threading
 
 import numpy as np
 import pytest
+from docling import chunking, document_converter
 from sqlite_vec import serialize_float32
 
 from assistant.retrieval import sqlite as sq
@@ -98,12 +99,19 @@ class _FakeConverter:
         return type("R", (), {"document": self._texts})()
 
 
+def _reads(monkeypatch, texts: list[str]) -> None:
+    """Every file has these passages."""
+    monkeypatch.setattr(
+        document_converter, "DocumentConverter", lambda: _FakeConverter(texts)
+    )
+    monkeypatch.setattr(chunking, "HybridChunker", lambda: _FakeChunker(texts))
+
+
 def test_context_label_rides_the_search_index_not_the_shown_text(backend, monkeypatch):
     # fake the parser/splitter so no Docling runs; two passages whose bodies never say
     # "Aetna" — only the context label does.
     bodies = ["primary care visit copay thirty", "emergency room copay two fifty"]
-    monkeypatch.setattr(sq, "DocumentConverter", lambda: _FakeConverter(bodies))
-    monkeypatch.setattr(sq, "HybridChunker", lambda: _FakeChunker(bodies))
+    _reads(monkeypatch, bodies)
     from assistant.knowledge import rag
 
     qv = np.array(_unit_vec(0), dtype="float32")
@@ -155,10 +163,7 @@ def test_index_write_is_atomic_across_the_three_tables(tmp_path, monkeypatch):
     # ingest (failed-then-retried) lands exactly one complete document in all three indexes.
     monkeypatch.setattr(sq, "DB_PATH", tmp_path / "rag.db")
     monkeypatch.setattr(sq, "_local", threading.local())
-    monkeypatch.setattr(
-        sq, "DocumentConverter", lambda: _FakeConverter(["alpha", "beta"])
-    )
-    monkeypatch.setattr(sq, "HybridChunker", lambda: _FakeChunker(["alpha", "beta"]))
+    _reads(monkeypatch, ["alpha", "beta"])
     from assistant.knowledge import rag
 
     qv = np.array(_unit_vec(0), dtype="float32")

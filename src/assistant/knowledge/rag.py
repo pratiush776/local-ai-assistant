@@ -14,7 +14,6 @@ from collections.abc import Callable
 from typing import Literal
 
 import numpy as np
-from sentence_transformers import CrossEncoder
 
 from assistant.models import gateway
 from assistant.retrieval import get_backend
@@ -116,9 +115,12 @@ def focus(query: str, text: str, *, budget_chars: int) -> str:
 
 
 # ---------------------------- reranking / kept-set (backend-agnostic) ----------------------------
-def _reranker() -> CrossEncoder:
+def _reranker():
     global _RERANKER
     if _RERANKER is None:
+        # here: it takes four seconds, which every start of the app would wait for
+        from sentence_transformers import CrossEncoder
+
         _RERANKER = CrossEncoder(RERANKER_NAME)
     return _RERANKER
 

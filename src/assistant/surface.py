@@ -21,13 +21,11 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-import anthropic
 import httpx
 
 from . import mcp
 from .agent import engine, reading
 from .events import MODEL_BUSY_TAIL, Event
-from .models import claude
 from .storage import APP_DB_PATH
 
 log = logging.getLogger(__name__)
@@ -199,6 +197,11 @@ def ask_paid_model(
     noting which model answered); if the thread stayed busy for the whole wait, a
     warning is logged and one ``status`` event says the answer was not saved. Nothing
     is recorded when the stream is closed before its end."""
+    # here: only this command needs them, and every start of the app would wait for them
+    import anthropic
+
+    from .models import claude
+
     started = time.perf_counter()
     history = engine.history(thread_id, db_path=db_path)
     model = claude.MODEL

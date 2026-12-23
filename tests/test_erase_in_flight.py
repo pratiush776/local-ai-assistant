@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from docling import chunking, document_converter
 from test_delete_leaves_nothing import chat_saying
 from test_erase_leaves_nothing import erase, memory, token, unit
 
@@ -116,14 +117,14 @@ def test_passage_embedding_publishes_only_the_current_version(
 
     monkeypatch.setattr(rag, "embed", vectors)
     monkeypatch.setattr(
-        index,
+        document_converter,
         "DocumentConverter",
         lambda: SimpleNamespace(
             convert=lambda p: SimpleNamespace(document=Path(p).read_text())
         ),
     )
     monkeypatch.setattr(
-        index,
+        chunking,
         "HybridChunker",
         lambda: SimpleNamespace(
             chunk=lambda text: [text], contextualize=lambda chunk: chunk

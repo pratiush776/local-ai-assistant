@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -5467,3 +5468,16 @@ def test_direct_gesture_uses_local_voice_and_keeps_clean_history(voiced, engines
     assert engines.synthesized == ["<laugh> Ha ha!"]
     idle(voiced, thread)
     assert text_of(read_thread(voiced, thread)["turns"][0]) == "Ha ha!"
+
+
+def test_the_app_is_loaded_without_the_big_libraries():
+    """They take six seconds, which every start would wait for: each is imported where it
+    is used."""
+    said = subprocess.run(
+        [sys.executable, "-c", "import sys, assistant.api.app; print(*sys.modules)"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    big = {"anthropic", "docling", "sentence_transformers", "sklearn", "torch"}
+    assert not big & set(said.stdout.split())

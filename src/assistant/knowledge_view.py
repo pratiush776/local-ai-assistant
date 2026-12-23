@@ -45,7 +45,6 @@ from functools import cached_property
 from pathlib import Path
 
 import httpx
-from docling.document_converter import DocumentConverter
 
 from assistant import app_view, ingest
 from assistant.app_view import (
@@ -945,6 +944,9 @@ def read_text(path: Path) -> str:
     """The words of the file at `path` as plain text, in reading order, read as the
     file reader reads a file (Docling's converter, `retrieval`'s ingest), its paragraphs
     apart by an empty line."""
+    # here: it takes a second or more, which every start of the app would wait for
+    from docling.document_converter import DocumentConverter
+
     return DocumentConverter().convert(path).document.export_to_text()
 
 

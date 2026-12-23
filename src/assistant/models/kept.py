@@ -21,6 +21,10 @@ Its file is named by all of that and by what the server reads with
 file for each number of messages. `Place.only` deletes the others: what the person
 erased must not stay in one.
 
+The first message alone holds nothing of a person or a chat (`agent.top`). Its file is
+also kept in a folder that every profile on this Mac shares, so a new one, or one that
+was reset, does not begin with those 15 seconds.
+
 Nothing here fails a reply. A file the server refuses is deleted; what can not be read
 ahead, loaded or written is logged, and the request is sent without it.
 
@@ -40,6 +44,7 @@ person the reading of the whole chat, up to half a minute."""
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 from collections.abc import Callable, Collection
@@ -60,6 +65,10 @@ log.addFilter(volatile.public_record)
 # What a token is at most: a word, a number or a run of signs, with the space before it.
 _PIECE = re.compile(r" ?\w+| ?[^\w\s]+[\r\n]*|\s+")
 _BEFORE_END = 4  # how many tokens before the end of a request its bookmark is
+_SHARED = 1  # how many messages hold nothing of a person
+# How many files of them stay in the shared folder: with Gmail connected the menu is
+# another one. Each is 290 MB, but the same file as a profile's own takes no more room.
+_SHARED_FILES = 2
 
 
 def _digest(value: object) -> str:
@@ -450,10 +459,12 @@ class Place:
         folder: Path | None,
         made_of: str,
         stopped: Callable[[], bool],
+        shared: Path | None = None,
     ) -> Brought:
         """Bring the place as far as the beginnings `kept` of the request `body` go
         (numbers of messages), by loading and by reading. Without a `folder` nothing is
-        done. A call that was `stopped` raises; whatever else goes wrong is logged."""
+        done; `shared` is the folder of the files that are every profile's. A call that
+        was `stopped` raises; whatever else goes wrong is logged."""
         done = Brought()
         if folder is None or not kept or not folder.is_dir():
             return done
@@ -463,19 +474,26 @@ class Place:
             for number in sorted(kept)
             if number <= len(whole.messages)
         }
+        everyones = files.get(_SHARED) if shared is not None else None
         try:
+            if everyones is not None and self._wanted(everyones.name):
+                _link(shared / everyones.name, everyones)
             at = self.reaches(run, whole)
             # A beginning alone is not gone back to: the server can not go on from the
             # very end of a request.
             alone = len(whole.messages) if self.held(run) != whole else None
             further = {n: file for n, file in files.items() if n > at or n == alone}
-            self._load(line, run, whole, further, done)
+            for refused in self._load(line, run, whole, further, done):
+                if refused == everyones:
+                    _delete(shared / refused.name)
             at = self.reaches(run, whole)
             for number, file in files.items():
                 if number < at or file.is_file() or not self._wanted(file.name):
                     continue
                 self.read_on(line, run, body, number, None, done)
                 self._save(line, file)
+                if file == everyones:
+                    _share(file, shared)
                 at = number
         except Exception:
             if stopped():
@@ -490,8 +508,10 @@ class Place:
         whole: Reading,
         files: dict[int, Path],
         done: Brought,
-    ) -> None:
-        """Load the longest beginning that has a file."""
+    ) -> list[Path]:
+        """Load the longest beginning that has a file. Returns the files the server
+        refused, which are deleted."""
+        refused = []
         for number, file in sorted(files.items(), reverse=True):
             if not file.is_file():
                 continue
@@ -500,13 +520,15 @@ class Place:
                 said = line.ask(
                     wire.slot(self.number, "restore"), {"filename": file.name}
                 )
-            except httpx.HTTPStatusError as refused:
-                log.warning("a file of what the model read is no good: %s", refused)
+            except httpx.HTTPStatusError as error:
+                log.warning("a file of what the model read is no good: %s", error)
                 _delete(file)
+                refused.append(file)
                 continue
             self._loaded(run, whole.first(number))
             done.loaded, done.tokens = number, said.get("n_restored")
-            return
+            break
+        return refused
 
     def read_on(
         self,
@@ -549,6 +571,27 @@ def _size(asked: Reading, whole: int) -> int:
     is a character at least, and what stands around a message is longer here. A picture
     counts as very long."""
     return sum(len(json.dumps(message)) for message in asked.sent[whole:])
+
+
+def _link(there: Path, file: Path) -> None:
+    """Have `file` be the file `there` as well, when that is there and `file` is not."""
+    try:
+        os.link(there, file)
+        os.utime(file)  # used now: `_share` keeps the newest
+    except OSError:
+        pass  # none was read yet, or it is on another disk: it is read then
+
+
+def _share(file: Path, shared: Path) -> None:
+    """Keep `file` in the folder `shared` as well, and no more there than the newest."""
+    try:
+        os.link(file, shared / file.name)
+        files = sorted(shared.glob(f"{_SHARED}-*.bin"), key=lambda f: f.stat().st_mtime)
+    except OSError as error:
+        log.info("what the model read is not shared: %s", error)
+        return
+    for old in files[:-_SHARED_FILES]:
+        _delete(old)
 
 
 def _delete(file: Path) -> None:

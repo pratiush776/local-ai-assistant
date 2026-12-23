@@ -793,6 +793,7 @@ def _bring(
         body=call.body,
         kept=call.kept,
         folder=_folder(),
+        shared=server.chat.shared,
         made_of=server.chat.made_of() if call.kept else "",
         stopped=lambda: call.cancelled,
     )

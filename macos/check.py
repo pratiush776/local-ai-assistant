@@ -95,6 +95,14 @@ def check(resources, folder=None, *, restart=False):
             assert morning["live"] and morning["name"] == "Jo"
             assert not any(morning[key] for key in ("items", "ideas", "findings"))
             assert (folder / "data/assistant.db").is_file()
+            if not restart:
+                # The packaged engine and the model work: it reads what every chat
+                # begins with, which the next profile on this Mac then has.
+                until = time.monotonic() + 120
+                while not any((folder / "data/reading").glob("1-*.bin")):
+                    if time.monotonic() > until:
+                        raise TimeoutError("The model read nothing. Is Splash open?")
+                    time.sleep(0.2)
             return
 
         assert get("status")["demo_at"]

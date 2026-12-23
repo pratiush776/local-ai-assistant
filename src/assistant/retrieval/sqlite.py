@@ -30,8 +30,6 @@ from pathlib import Path
 
 import numpy as np
 import sqlite_vec
-from docling.chunking import HybridChunker  # type: ignore[reportPrivateImportUsage]
-from docling.document_converter import DocumentConverter
 from sqlite_vec import serialize_float32
 
 from .base import Contextualize, OnPrepared, PreparedDoc, Sanitize
@@ -185,6 +183,12 @@ class SQLiteBackend:
         contextualize: Contextualize | None = None,
         sanitize: Sanitize | None = None,
     ) -> dict:
+        # here: it takes a second or more, and only a new file needs it, not a search
+        from docling.chunking import (
+            HybridChunker,  # type: ignore[reportPrivateImportUsage]
+        )
+        from docling.document_converter import DocumentConverter
+
         from assistant.knowledge import rag
 
         def report(stage: str, done: int, total: int) -> None:

@@ -431,6 +431,93 @@ def test_the_first_chat_of_all_may_be_private_and_only_the_first_text_is_kept(
     )
 
 
+# ---------- what is the same for everyone ----------
+
+
+@pytest.fixture
+def shared(tmp_path, monkeypatch):
+    """The folder beside the model that every profile on this Mac has."""
+    folder = tmp_path / "beside-the-model"
+    folder.mkdir()
+    monkeypatch.setattr(server.chat, "shared", folder)
+    return folder
+
+
+def new_profile(keeping, monkeypatch, path):
+    """The app started with a profile nobody has talked in: its record."""
+    path.mkdir()
+    keeping.folder = path / "reading"
+    keeping.folder.mkdir()
+    monkeypatch.setattr(server.chat, "reading", keeping.folder)
+    restarted(keeping)
+    keeping.requests.clear()
+    keeping.reads.clear()
+    return path / "app.db"
+
+
+def test_a_new_profile_begins_with_what_another_has_read(
+    keeping, db, chat, shared, monkeypatch, tmp_path
+):
+    turn(db, chat, "hi")
+    first, _ = names(keeping.folder)
+    assert names(shared) == [first]
+    everyones = len((shared / first).read_text())
+
+    db = new_profile(keeping, monkeypatch, tmp_path / "new")
+    turn(db, store.create_thread(db_path=db), "hello")
+
+    assert keeping.files[0] == ("restore", first)
+    assert (
+        sum(read.new for read in keeping.reads) == keeping.reads[-1].whole - everyones
+    )
+    assert numbers(keeping.folder) == ["1", "2"] and names(shared) == [first]
+
+
+def test_a_damaged_file_of_everyones_is_read_and_shared_again(
+    keeping, db, chat, shared, monkeypatch, tmp_path
+):
+    turn(db, chat, "hi")
+    (first,) = names(shared)
+    text = (shared / first).read_text()
+    (shared / first).write_text("half of it")
+    keeping.script(reply("Hello."))
+
+    db = new_profile(keeping, monkeypatch, tmp_path / "new")
+
+    assert answers(turn(db, store.create_thread(db_path=db), "hello")) == "Hello."
+    assert loads(keeping) == ["1"]
+    assert (shared / first).read_text() == text
+
+
+def test_of_everyones_files_the_two_used_last_stay(
+    keeping, db, chat, shared, monkeypatch, tmp_path
+):
+    turn(db, chat, "hi")
+    (first,) = names(shared)
+    turn(db, chat, "think about it", thinking="low")
+    (second,) = {*names(shared)} - {first}
+
+    db = new_profile(keeping, monkeypatch, tmp_path / "new")
+    chat = store.create_thread(db_path=db)
+    turn(db, chat, "hi")  # with the first one
+    turn(db, chat, "think hard", thinking="high")
+
+    assert len(names(shared)) == 2
+    assert first in names(shared) and second not in names(shared)
+
+
+def test_a_folder_on_another_disk_shares_nothing(
+    keeping, db, chat, shared, monkeypatch
+):
+    def other_disk(*args):
+        raise OSError(18, "Cross-device link")
+
+    monkeypatch.setattr(kept.os, "link", other_disk)
+    keeping.script(reply("Hello."))
+    assert answers(turn(db, chat, "hi")) == "Hello."
+    assert numbers(keeping.folder) == ["1", "2"] and names(shared) == []
+
+
 # ---------- something goes wrong ----------
 
 

@@ -304,15 +304,15 @@ def no_backup(monkeypatch):
 
 
 def test_what_it_has_read_only_this_user_can_open(make, tmp_path, no_backup):
-    folder = tmp_path / "profile" / "reading"
-    one = make("writes", reading=folder)
+    folder, shared = tmp_path / "profile" / "reading", tmp_path / "model" / "reading"
+    one = make("writes", reading=folder, shared=shared)
     one.address()
-    assert folder.stat().st_mode & 0o777 == 0o700
+    assert folder.stat().st_mode & 0o777 == shared.stat().st_mode & 0o777 == 0o700
     assert (folder / "1-a.bin").stat().st_mode & 0o777 == 0o600
-    assert no_backup == [folder]
+    assert no_backup == [folder, shared]
     one.stop()
     one.address()
-    assert no_backup == [folder]  # once, when it is made
+    assert no_backup == [folder, shared]  # once, when they are made
 
 
 def test_without_a_folder_it_starts_all_the_same(make, tmp_path, no_backup, caplog):
@@ -347,6 +347,7 @@ sys.modules["assistant"] = package = types.ModuleType("assistant")
 package.__path__ = [sys.argv[1]]  # without its start, which imports the whole app
 from assistant.models import server
 print(server.chat.reading, server.embeddings.reading, *server.chat.flags)
+print(server.chat.shared == server.chat.model.with_name("reading"))
 print(server.chat.model_files()[-1].name, server.TAKES[0])
 """
     package = str(Path(assistant.__file__).parent)
@@ -359,7 +360,7 @@ print(server.chat.model_files()[-1].name, server.TAKES[0])
     ).stdout.split()
     assert said[:2] == [str(tmp_path / "data" / "reading"), "None"]
     assert " -ctxcp 6 -cms 20480 " in " ".join(said)
-    assert "--mmproj" in said and said[-2:] == ["mmproj-F16.gguf", "image"]
+    assert "--mmproj" in said and said[-3:] == ["True", "mmproj-F16.gguf", "image"]
     assert not (tmp_path / "data").exists()  # made at the first start
 
 
