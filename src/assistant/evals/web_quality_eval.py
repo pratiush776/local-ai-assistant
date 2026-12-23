@@ -9,7 +9,7 @@ stays, the specific answers do not (that is why axis 2 is a temporary set, unlik
 decision set, whose labels — which SOURCE to reach for — don't age).
 
 Two numbers:
-  answer accuracy : an LLM judge (qwen, the dev-time judge) grades the answer against the
+  answer accuracy : an LLM judge (the built-in model) grades the answer against the
                     snapshot's expected answer — meaning, not wording.
   citation rate   : of the answers that used the web, how many cite a page (its tag),
                     so the user can check the source. Grounding, not a lucky guess.
