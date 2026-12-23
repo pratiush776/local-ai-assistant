@@ -617,6 +617,10 @@ def test_one_thing_saved_about_a_person_is_taken_out_by_its_words(maya):
     assert taken_out(maya, "7946 0018") == {
         "remove_handle_id": handles["+44 20 7946 0018"]
     }
+    people.add_note(maya, "An old friend of Ben's, 18 years")
+    assert taken_out(maya, "the old number ending in 18") == {
+        "remove_handle_id": handles["+44 20 7946 0018"]
+    }
     assert taken_out(maya, ADDRESS) == {"remove_handle_id": handles[ADDRESS]}
     assert taken_out(maya, "her landlord") == {
         "remove_relation_id": card["relations"][0]["id"]

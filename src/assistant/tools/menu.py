@@ -471,10 +471,12 @@ def _forget(card: dict, said: str) -> dict:
     name, saved = card["display_name"], _saved(card)
     if not saved:
         raise Failure(NOTHING_SAVED.format(name=name))
-    # a number is compared by its digits, however it is written
-    digits = re.sub(r"\D", "", said) if people.looks_like_handle(said) else ""
+    # a number is compared by its digits, written out or only described ("the number
+    # ending in 12")
+    digits = re.sub(r"\D", "", said)
+    a_number = people.looks_like_handle(said) or re.search(r"\b(number|phone)\b", said)
     things = [thing for _, thing in saved]
-    if digits and "@" not in said:
+    if len(digits) > 1 and a_number and "@" not in said:
         found = [t for t in things if t.id.startswith("handle") and digits in t.more]
     else:
         found, _ = which.fitting(said, things, _KIND)
