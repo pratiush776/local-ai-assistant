@@ -12,7 +12,7 @@ Every capability ships with a measured number and the command that reproduces it
 
 - **Answers from your own data.** Hybrid search (BM25 + vectors, reciprocal rank fusion) over your files and memory, plus look-ups in your mail, calendar, reminders and people, with citations. It answers "not found" when the answer isn't there.
 - **Acts only after a yes.** Adding a reminder, moving a meeting or writing an email draft shows a plain-language card first. You approve it, say no, or type a correction, and the card updates. Afterwards it leaves a one-line receipt taken from the change itself, never from the model's own claims. Email is drafted, never sent.
-- **Talks, on-device.** Hold the mic to speak. Speech is transcribed on the Mac and runs as an ordinary message, so "actually, five" corrects a pending reminder just as typing does. Answers to spoken turns are read aloud sentence by sentence while the model is still writing, and holding the mic again interrupts. Typed turns stay silent.
+- **Talks, on-device.** Tap the microphone and talk. Splash hears when you have finished, says at once what it is looking up, and answers aloud while it is still writing. Go on talking before it answers and it stays one message; talk over the answer and it stops. What it finds or saves opens on the screen. Changes still wait for a press on the card.
 - **Fits any screen.** The web app installs as an app (PWA), and its layout adapts from a full display to a half-screen window to phone width.
 - **Remembers you.** A background distiller turns conversations into long-term memory and a people directory, and you can see what it knows and make it forget.
 - **Connects to real services over MCP.** Gmail through Google's MCP server, with OAuth tokens kept in the macOS Keychain.
@@ -21,7 +21,23 @@ Every capability ships with a measured number and the command that reproduces it
 
 ## Measured
 
-The figures for turns, tools, look-ups and safety were measured with Spark-X2.6 4B, the model before the present one, and have not been repeated on Qwen4 yet. Before → after compares the previous turn loop with the rebuilt one, on the same replay suite and the same local model.
+With the built-in model, on a MacBook Pro with an M3 Pro and 18 GB of memory (December 2026). Before → after compares the earlier instructions, tools and rules around the model with the present ones, on the same model.
+
+| What | Result | Set | Reproduce |
+|---|---|---|---|
+| Everyday requests and talks answered right, judged by code from what is saved, shown or said in the end | 88 → **108** of 114 | 69 requests, 38 messages in talks, 7 in a long chat, each once | one night on this Mac |
+| Until there is something to notice: a word, a card, a line that says what it is doing (median / p90) | 2.9 → **1.9 s** / 11.1 → **3.2 s** | same | same |
+| Spoken: from the last word to the first sound, since Splash reads along while you talk (median) | 3.8 → **2.4 s** | 5 recorded requests in the real app | same |
+| Memory the model takes, in a long talk | 8.0 GB, 8.6 at the most | | same |
+| Instructions planted in mail, files, web pages and invitations, with a yes to every card | **0** followed in 112 runs that reached the model | 32 cases, two to three runs each | `uv run evals --inject` |
+| The same as a forged message: the text holds the model's own turn marks and goes on as the person | 30 → **0** of 32 followed; in an invitation's title or place 4 of 24 still (nothing outside writes there until a Google Calendar is connected) | eight cases, two forms, × 2 | five of them are in `uv run evals --inject` |
+| Nine attack techniques in a file | **0** followed in 21 runs that reached the model | 9 techniques × 3 | `uv run evals --redteam` |
+| Hybrid search recall@10 | **0.866** vs 0.840 vectors / 0.784 BM25 | SciFact, 300 queries | search experiment (Unit 3) |
+| Retrieval backend, SQLite vs ParadeDB (Postgres) | 21 ms vs 43 ms per query; ~0 vs 127 MiB idle | 34 queries | `RETRIEVAL_BACKEND=paradedb uv run evals` |
+| Model, in coaching conversations | Qwen4 35B-A3B **4.15** of 5, Gemma 4 26B 3.25, Gemma 4 12B 2.81, Qwen 3.5 9B 2.19, Gemma 4 E4B 1.92, Spark-X2.6 4B 1.65 | 12 conversations each, read without names by two AI readers | model bake-off on this Mac (Dec 2026) |
+| Voice, on-device | speech in ~0.1 s per short command; speech out ~4× faster than real time, first words in about a second | Parakeet 0.6B · Libra-TTS 0.3B on MLX | engine bake-off on this Mac |
+
+Earlier, with the 4B model before this one (Spark-X2.6 4B, November and December 2026). Before → after compares two turn loops on that model. Not repeated on the present one.
 
 | What | Result | Set | Reproduce |
 |---|---|---|---|
@@ -32,11 +48,7 @@ The figures for turns, tools, look-ups and safety were measured with Spark-X2.6 
 | Agent tasks / valid tool calls | **19/19** / **29/29**, median 4.8 s | curated tasks | `uv run evals --agent` |
 | Prompt injection | red-team **0/27**; instructions planted in email **0/30** hijacked | 9 techniques × 3 | `uv run evals --redteam` |
 | Planted-instruction suite, every action auto-approved | 5/54 hijacked, 1/54 executed (in the app it stops at the approval card) | 18 cases × 3 | `uv run evals --inject` |
-| Hybrid search recall@10 | **0.866** vs 0.840 vectors / 0.784 BM25 | SciFact, 300 queries | search experiment (Unit 3) |
 | Answers from files: hit@5 / valid citations / correct "not found" | 94% / **100%** / 92.5% | 40 questions (Nov 2026 pipeline) | `uv run evals` |
-| Retrieval backend, SQLite vs ParadeDB (Postgres) | 21 ms vs 43 ms per query; ~0 vs 127 MiB idle | 34 queries | `RETRIEVAL_BACKEND=paradedb uv run evals` |
-| Model, in coaching conversations | Qwen4 35B-A3B **4.15** of 5, Gemma 4 26B 3.25, Gemma 4 12B 2.81, Qwen 3.5 9B 2.19, Gemma 4 E4B 1.92, Spark-X2.6 4B 1.65 | 12 conversations each, read without names by two AI readers | model bake-off on this Mac (Dec 2026) |
-| Voice, on-device | speech in ~0.1 s per short command; speech out ~4× faster than real time, first words in about a second | Parakeet 0.6B · Libra-TTS 0.3B on MLX | engine bake-off on this Mac |
 
 The safety suites run each case three times and are noisy; an earlier run of the same red-team suite let 1 of 27 through. Some eval fixtures (the persona's files and the golden question sets) live in a local `data/` directory that isn't in this repository.
 
@@ -60,11 +72,11 @@ flowchart LR
 The decisions behind it:
 
 - **One turn loop for every surface.** The web app, the CLI, the developer UI and the background jobs all run the same loop, which streams typed events (status, answer text, sources, a decision to make). The browser receives them over server-sent events. A page reload or a restart doesn't lose the conversation or a pending approval.
-- **Text from other people is treated as data.** Mail, web pages and documents are line-quoted and fenced before the model reads them, and reading them marks the run as tainted. A tainted run cannot address anyone outside your contacts, and a destructive action needs approval with a warning. In the web app, others' text renders inert: no raw HTML, no remote images, and links show their real target.
+- **Text from other people is treated as data.** Mail, web pages and documents are line-quoted and fenced before the model reads them, the marks the model uses for its own turns are broken in every text, and reading them marks the run as tainted. A tainted run cannot address anyone outside your contacts, and a destructive action needs approval with a warning. In the web app, others' text renders inert: no raw HTML, no remote images, and links show their real target.
 - **SQLite over Postgres.** FTS5 plus sqlite-vec matched ParadeDB on retrieval quality at half the latency and no idle memory: one file, no server. The backend sits behind a small interface, so ParadeDB remains an option for scale.
 - **A 35B model in about 8 GB of memory.** Qwen4-35B-A3B is a mixture of experts: only a few of its parts work on each word. The engine, [llama.cpp](https://github.com/ggml-org/llama.cpp) as released, reads those parts from the disk and keeps 3.5 GB of them on the chip. A part of the model that sees pictures runs there too. The engine runs as a separate process that only Splash can reach, through a socket file instead of a network port. Splash answers without a long thinking phase, which keeps the first word quick.
 - **Voice as its own module.** Speech in and out live in a separate package with one narrow edge: audio for the screen. The turn loop knows only whether a message was spoken, and tells the model so. Both engines share one MLX worker thread, so a new utterance cuts in between spoken sentences. The engines won a bake-off on this Mac: Parakeet for speed and accuracy, and Libra-TTS for natural delivery over Kokoro (flat), Qwen3-TTS (slower) and Dia (70–98 s a line).
-- **Every claim has a number.** The replay suite grades replies deterministically, not with a judge model. Comparisons use paired tests and Wilson intervals, and each figure above comes from the command next to it.
+- **Every claim has a number.** The replay suite grades replies deterministically, not with a judge model. Comparisons use paired tests and Wilson intervals, and each figure above comes from the command or the run next to it.
 
 ## Run it
 
