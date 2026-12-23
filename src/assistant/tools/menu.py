@@ -487,11 +487,17 @@ def _save_person(args: dict, waiting: dict | None) -> tuple[str, dict]:
 # ---------- the web, sums and pictures ----------
 
 
+# A page named the way people say it, "example.com/jobs": the name of a site, and
+# whatever follows it.
+_SITE = re.compile(r"(?:[\w-]+\.)+[a-z]{2,}(?=[:/?#]|$)", re.IGNORECASE)
+
+
 def _web(args: dict, waiting: dict | None) -> tuple[str, dict]:
     page, search = _text(args, "page"), _text(args, "search")
     if page is not None:
         about = {"query": search} if search is not None else {}
-        return _there("web_fetch"), {"url": page, **about}
+        url = f"https://{page}" if _SITE.match(page) else page
+        return _there("web_fetch"), {"url": url, **about}
     if search is None:
         raise Failure("Nothing looked up: say what to search for, or which page.")
     return _there("web_search"), {"query": search}

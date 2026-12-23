@@ -292,7 +292,9 @@ def web_warning(
         return None
     asked = args.get("query" if name == "web_search" else "url")
     asked = asked.strip() if isinstance(asked, str) else ""
-    if name == "web_fetch" and asked and (asked in found or asked in _written(said)):
+    # an address as they wrote it, or with the "https://" `tools.menu` puts before it
+    written = not _written(said).isdisjoint({asked, asked.removeprefix("https://")})
+    if name == "web_fetch" and asked and (asked in found or written):
         return None
     known = set().union(*map(telling, said), *map(telling, public))
     telling_words = {

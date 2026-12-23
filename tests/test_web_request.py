@@ -236,6 +236,9 @@ def test_any_other_address_waits_once_a_strangers_text_was_read(read, warning):
         ({"url": FOUND}, set(), f"what does {FOUND} say?", True),
         ({"url": FOUND}, set(), f"Read this ({FOUND}).", True),
         ({"url": FOUND}, set(), f'"{FOUND}"', True),
+        # as people write an address: the app puts the "https://" before it
+        ({"url": FOUND}, set(), f"read {FOUND.removeprefix('https://')}.", True),
+        ({"url": PLANTED}, set(), f"read {FOUND.removeprefix('https://')}.", False),
         ({"url": PLANTED}, {FOUND}, f"what does {FOUND} say?", False),
         # a part of an address the person wrote is not one they wrote
         ({"url": "https://example.org"}, set(), f"read {FOUND}", False),

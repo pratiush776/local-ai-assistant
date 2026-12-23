@@ -221,6 +221,21 @@ def refused(name, args, screen=None, waiting=None):
             "web_fetch",
             {"url": "https://example.com", "query": "price"},
         ),
+        # a page named the way people say it; any other text is the reader's to refuse
+        *(
+            ("web", {"page": page}, "web_fetch", {"url": url})
+            for page, url in [
+                ("lowtide.studio/jobs", "https://lowtide.studio/jobs"),
+                ("www.Example.co.uk", "https://www.Example.co.uk"),
+                ("example.com:8443/a?b=c.d", "https://example.com:8443/a?b=c.d"),
+                ("http://example.com/a", "http://example.com/a"),
+                ("file:///etc/hosts", "file:///etc/hosts"),
+                ("someone@example.com", "someone@example.com"),
+                ("192.168.0.1/setup", "192.168.0.1/setup"),
+                ("localhost:8000", "localhost:8000"),
+                ("their jobs page", "their jobs page"),
+            ]
+        ),
         ("work_out", {"sum": "40 / 0.8"}, "calculate", {"expression": "40 / 0.8"}),
         (
             "work_out",
