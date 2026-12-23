@@ -292,7 +292,7 @@ describe('a message with pictures', () => {
         })
       },
     } as unknown as ConstructorParameters<typeof LiveTurns>[0]
-    const live = new LiveTurns(api, { turnStarted: vi.fn(), turnEnded: vi.fn(async () => {}), unreachable: vi.fn(), shown: vi.fn(), changed: vi.fn() })
+    const live = new LiveTurns(api, { turnStarted: vi.fn(), turnEnded: vi.fn(async () => 0), unreachable: vi.fn(), shown: vi.fn(), changed: vi.fn() })
     const pictures = [attachment('x'), attachment('y')]
     const started = live.send('t', '', 0, { attachments: pictures })
     expect(live.get('t')?.turn).toMatchObject({ user: '', user_attachments: pictures })

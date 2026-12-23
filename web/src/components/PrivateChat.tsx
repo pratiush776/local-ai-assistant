@@ -28,9 +28,7 @@ function privateProfile(session: PrivateSession) {
   })
   const live = new LiveTurns(api, {
     turnStarted() {},
-    turnEnded: async (id) => {
-      await client.fetchQuery({ ...threadQuery(api, id), staleTime: 0 })
-    },
+    turnEnded: async (id) => (await client.fetchQuery({ ...threadQuery(api, id), staleTime: 0 })).turns.length,
     unreachable() {},
     shown() {},
     changed() {},

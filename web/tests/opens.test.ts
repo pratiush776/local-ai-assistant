@@ -45,7 +45,7 @@ async function answered({ voice = true, answer = 'yes', outcome = 'done' }: { vo
   const looks = new Looks()
   looks.enter('t')
   const live = new LiveTurns(api, {
-    turnStarted() {}, turnEnded: async () => {}, unreachable() {}, shown() {}, changed() {},
+    turnStarted() {}, turnEnded: async () => 0, unreachable() {}, shown() {}, changed() {},
   })
   const turn = { user: 'hi', voice_input: voice, user_attachments: [], parts: [asked(reminder('r1'))], jobs: [], steps: [] }
   await live.answer('t', 'r1', answer, 0, turn)

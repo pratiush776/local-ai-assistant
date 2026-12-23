@@ -39,7 +39,7 @@ function fakeApi(script: {
 function hooks() {
   return {
     turnStarted: vi.fn(),
-    turnEnded: vi.fn(async () => {}),
+    turnEnded: vi.fn(async () => 0),
     unreachable: vi.fn(),
     shown: vi.fn(),
     changed: vi.fn(),
@@ -163,6 +163,33 @@ describe('LiveTurns', () => {
     expect(live.get('t')?.turn).toMatchObject({ ended: true, stopped: 'cut_off' })
   })
 
+  it('a message sent as the answer before it ends waits until that answer is read back', async () => {
+    const answers = ['One', 'Two'].map((words) => [
+      sse(1, 'turn', { thread_id: 't', client_id: 'c' }), sse(2, 'delta', { text: words }), sse(3, 'done', { stopped: null }),
+    ])
+    const { api, calls } = fakeApi({ send: () => eventStream(answers.shift()!) })
+    let read = (_turns: number) => {}
+    const h = { ...hooks(), turnEnded: vi.fn(() => new Promise<number>((resolve) => (read = resolve))) }
+    const live = new LiveTurns(api, h)
+    const drawn: string[] = []
+    let sent: Promise<unknown> | undefined
+    live.subscribe(() => {
+      const entry = live.get('t')
+      drawn.push(entry ? `${entry.turn.user} after ${entry.base}` : 'the record')
+      // A message that waited for the answer goes out in the moment it is over (Composer).
+      if (entry?.turn.ended && !sent) sent = live.send('t', 'And then?', 3)
+    })
+
+    await live.send('t', 'Hi', 3)
+    await vi.waitFor(() => expect(h.turnEnded).toHaveBeenCalled())
+    expect(new Set(drawn), 'the exchange is not in the record as the page has it').toEqual(new Set(['Hi after 3']))
+    read(4)
+    await sent
+    expect(h.turnEnded).toHaveBeenCalledOnce()
+    expect(calls).toHaveLength(2)
+    expect(drawn.slice(drawn.indexOf('the record')).slice(0, 2)).toEqual(['the record', 'And then? after 4'])
+  })
+
   it('keeps a turn the backend refused as busy: nothing recorded it', async () => {
     const { api } = fakeApi({
       send: () => eventStream([sse(1, 'turn', { thread_id: 't', client_id: 'c' }), sse(2, 'done', { stopped: 'busy' })]),
@@ -243,7 +270,7 @@ describe('LiveTurns answering a question', () => {
     const h = hooks()
     // the chat is read again only once the steps have been looked at
     let release = () => {}
-    h.turnEnded.mockImplementation(() => new Promise<void>((resolve) => (release = resolve)))
+    h.turnEnded.mockImplementation(() => new Promise<number>((resolve) => (release = () => resolve(1))))
     const live = new LiveTurns(api, h)
 
     const result = live.answer('t', 'call_1', 'yes', 0, { ...recorded, steps: [before] })
@@ -267,7 +294,7 @@ describe('LiveTurns answering a question', () => {
     })
     const h = hooks()
     let release = () => {}
-    h.turnEnded.mockImplementation(() => new Promise<void>((resolve) => (release = resolve)))
+    h.turnEnded.mockImplementation(() => new Promise<number>((resolve) => (release = () => resolve(1))))
     const live = new LiveTurns(api, h)
     live.join('t', { ...recorded, parts: [], steps: [searched] }, 0)
     expect(live.get('t')?.turn.steps).toEqual([])

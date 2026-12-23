@@ -179,7 +179,7 @@ describe('the show and changed events', () => {
     } as unknown as Api
     const hooks = {
       turnStarted: noop,
-      turnEnded: vi.fn(async () => {}),
+      turnEnded: vi.fn(async () => 0),
       unreachable: noop,
       shown: vi.fn(),
       changed: vi.fn(),
@@ -206,7 +206,7 @@ describe('the show and changed events', () => {
         return new Response(streamOf([sse(2, 'show', show), sse(3, 'done', { stopped: null })]))
       },
     } as unknown as Api
-    const hooks = { turnStarted: noop, turnEnded: vi.fn(async () => {}), unreachable: noop, shown: vi.fn(), changed: vi.fn() }
+    const hooks = { turnStarted: noop, turnEnded: vi.fn(async () => 0), unreachable: noop, shown: vi.fn(), changed: vi.fn() }
     await new LiveTurns(api, hooks).send('t', 'Any mail from Northwind?', 0)
     await vi.waitFor(() => expect(hooks.turnEnded).toHaveBeenCalled(), { timeout: 3000 })
     expect(after).toEqual([1])

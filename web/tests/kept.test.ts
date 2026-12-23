@@ -159,7 +159,7 @@ describe("Mail's rows and emails", () => {
     const api = { answer: async () => new Response(new ReadableStream()) } as unknown as Api
     const live = new LiveTurns(api, {
       turnStarted() {},
-      turnEnded: async () => {},
+      turnEnded: async () => 0,
       unreachable() {},
       shown() {},
       changed() {},

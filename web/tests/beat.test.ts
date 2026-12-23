@@ -228,7 +228,7 @@ describe('a live turn spoken', () => {
     const shown = vi.fn()
     const live = new LiveTurns(api, {
       turnStarted: vi.fn(),
-      turnEnded: vi.fn(async () => {}),
+      turnEnded: vi.fn(async () => 0),
       unreachable: vi.fn(),
       shown,
       changed: vi.fn(),

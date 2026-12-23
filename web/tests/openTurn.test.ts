@@ -50,7 +50,7 @@ function rig({ spoken = true } = {}) {
       return { taken }
     },
   } as unknown as Api
-  const read = vi.fn(async () => {})
+  const read = vi.fn(async () => 0)
   const live = new LiveTurns(api, {
     turnStarted() {}, turnEnded: read, unreachable() {}, shown() {}, changed() {},
   })

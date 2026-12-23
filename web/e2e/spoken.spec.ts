@@ -765,6 +765,42 @@ for (const place of ['a chat', 'a private chat', 'the new-chat screen'] as const
   })
 }
 
+test('the exchange before stays on the screen as a message that waited for its answer goes out', async ({ page }) => {
+  // An answer that is not spoken stands from its first words drawn.
+  await page.request.put('/v0/settings', { data: { spoken_replies: 'never' } })
+  await voiceOn(page, { ...VOICE_ON, streaming: true })
+  const mic = await listener(page)
+  const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+  await page.goto(`/c/${id}`)
+  await page.getByRole('button', { name: 'Hold to talk' }).click()
+  const dock = page.getByTestId('voice-session')
+  await expect(dock).toHaveAttribute('data-voice-state', 'listening')
+  const say = async (words: string) => {
+    mic.says(words)
+    await expect(dock).toHaveAttribute('data-voice-state', 'hearing')
+    mic.ends(words)
+  }
+  const answers = page.getByRole('main').locator('.answer')
+  await say('Tell me something slow')
+  await expect(answers).toContainText('Part 1.')
+  // Your messages in every frame from here on.
+  await page.evaluate(() => {
+    const seen: string[] = []
+    Object.assign(window, { seen })
+    const look = () => {
+      const now = [...document.querySelectorAll('main .bg-bubble')].map(one => one.textContent).join(' | ')
+      if (seen.at(-1) !== now) seen.push(now)
+      requestAnimationFrame(look)
+    }
+    look()
+  })
+  await say('And what comes then?')
+  await expect(answers).toHaveCount(2, { timeout: 20_000 })
+  await expect(page.getByRole('button', { name: 'Copy answer' })).toHaveCount(2, { timeout: 20_000 })
+  expect(await page.evaluate(() => (window as unknown as { seen: string[] }).seen))
+    .toEqual(['Tell me something slow', 'Tell me something slow | And what comes then?'])
+})
+
 /** `/v0/voice` and `/v0/features` of a backend whose voice is where `at()` says. */
 async function voiceSwitchable(page: Page, at: () => 'ready' | 'off' | 'away') {
   await page.route('**/v0/voice', (route) =>

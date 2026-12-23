@@ -1356,7 +1356,7 @@ describe('a spoken message', () => {
       },
       stop: async () => ({ stopped: true }),
     } as unknown as Api
-    const live = new LiveTurns(api, { turnStarted: vi.fn(), turnEnded: vi.fn(async () => {}), unreachable: vi.fn(), shown: vi.fn(), changed: vi.fn() })
+    const live = new LiveTurns(api, { turnStarted: vi.fn(), turnEnded: vi.fn(async () => 0), unreachable: vi.fn(), shown: vi.fn(), changed: vi.fn() })
     const told: [TurnEvent['event'], string][] = []
 
     await live.send('t', 'Hi', 0, { speak: true, onEvent: (event, clientId) => told.push([event.event, clientId]) })

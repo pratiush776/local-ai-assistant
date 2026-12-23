@@ -21,6 +21,8 @@ export interface LiveEntry {
    */
   readonly goesOn: string | null
   readonly turn: LiveTurn
+  /** The backend said its turn is over: the chat, read again, holds it. */
+  readonly over: boolean
   /** How many of the chat's recorded turns come before this one. */
   readonly base: number
   /**
@@ -122,8 +124,11 @@ export type Recorded = PictureIntent &
 export interface LiveHooks {
   /** The backend has the message (the `turn` event arrived). */
   turnStarted(threadId: string): void
-  /** The turn is over: read the chat again. The live turn is dropped once this resolves. */
-  turnEnded(threadId: string): Promise<void>
+  /**
+   * The turn is over: read the chat again. Resolves with how many turns it has then, and
+   * the live turn is dropped.
+   */
+  turnEnded(threadId: string): Promise<number>
   /** The backend stopped answering in the middle of a turn. */
   unreachable(threadId: string): void
   /**
@@ -162,6 +167,8 @@ export class LiveTurns {
   private readonly entries = new Map<string, LiveEntry>()
   /** The messages sent `open`, by the key of their entry. */
   private readonly opened = new Map<number, Opened>()
+  /** The readings of a chat under way after a turn, by the key of its entry (`reread`). */
+  private readonly readings = new Map<number, Promise<number | null>>()
   private readonly listeners = new Set<() => void>()
   private lastKey = 0
 
@@ -191,9 +198,12 @@ export class LiveTurns {
    * message ('started'), refused it because a turn already runs there ('busy') or Splash
    * is away making a video ('away'), or does not know the chat ('missing'). All but the
    * first leave nothing on screen. A message taken back in this chat is replaced by it, in
-   * its place.
+   * its place. One that waited for the answer before goes out in the moment that one is
+   * over: it shows once the chat was read again, or the exchange before would be nowhere.
    */
-  send(threadId: string, text: string, base: number, options: SendOptions = {}): Promise<SendResult> {
+  async send(threadId: string, text: string, base: number, options: SendOptions = {}): Promise<SendResult> {
+    const before = this.entries.get(threadId)
+    if (before?.over && before.goesOn === null) base = (await this.reread(threadId, before.key)) ?? base
     const clientId = crypto.randomUUID()
     const attachments = options.attachments ?? []
     const { speak, voiceInput = false, pasted } = options
@@ -302,8 +312,6 @@ export class LiveTurns {
             turn: { ...startTurn(entry.turn.user), voice_input: entry.turn.voice_input, ended: true, stopped: TAKEN_BACK },
           }
         : { ...entry, goesOn: null })
-      // What the person said since is a message of its own: this turn is recorded before it.
-      if (!taken && entry.turn.ended) await this.reread(threadId, key)
     }
     opened.close()
     return taken
@@ -380,6 +388,7 @@ export class LiveTurns {
         ...(from.pasted && { pasted: from.pasted }),
         ...pictureIntent(from),
       },
+      over: false,
       base: grown?.base ?? base,
       seeded: from.parts.length,
       seededJobs: from.jobs.length,
@@ -516,7 +525,7 @@ export class LiveTurns {
       }
       if (drawn.length === 0) return
       // One update for all of them: what was held lands in the same frame.
-      this.put(threadId, { ...entry, turn })
+      this.put(threadId, { ...entry, turn, over: drawn.some(({ event }) => event === 'done') })
       this.reached(threadId, key)
       for (const event of drawn) {
         told?.(event)
@@ -552,14 +561,23 @@ export class LiveTurns {
     await this.reread(threadId, key)
   }
 
-  private async reread(threadId: string, key: number): Promise<void> {
-    try {
-      await this.hooks.turnEnded(threadId)
-    } catch {
-      // The chat could not be read again; the ended turn stays on screen as it is.
-      return
-    }
-    this.drop(threadId, key)
+  /**
+   * Reads the chat again, once however many ask, and drops the live turn. Resolves with how
+   * many turns the chat has, or null when it could not be read: the ended turn then stays
+   * on screen as it is.
+   */
+  private reread(threadId: string, key: number): Promise<number | null> {
+    const under = this.readings.get(key)
+    if (under) return under
+    const reading = this.hooks.turnEnded(threadId).then(
+      (turns) => {
+        this.drop(threadId, key)
+        return turns
+      },
+      () => null,
+    ).finally(() => this.readings.delete(key))
+    this.readings.set(key, reading)
+    return reading
   }
 
   /**

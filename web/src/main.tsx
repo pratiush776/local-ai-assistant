@@ -66,6 +66,7 @@ const live = new LiveTurns(api, {
     await queryClient.cancelQueries({ queryKey })
     const thread = await queryClient.fetchQuery({ ...threadQuery(api, threadId), staleTime: 0 })
     if (!thread.noting && thread.turns.at(-1)?.noted) void refreshOwner(queryClient)
+    return thread.turns.length
   },
   // Asking for the chats again is how the page finds out, and says, that the backend is
   // not there (Shell).
