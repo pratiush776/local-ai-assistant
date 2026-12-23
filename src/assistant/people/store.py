@@ -800,12 +800,13 @@ _STOPWORD_TEXT = (
 _STOPWORDS = frozenset(_STOPWORD_TEXT.split())
 
 
-def _note_terms(query: str) -> list[str]:
-    """The content words of a note query: lower-cased word tokens, stopwords and single
-    characters dropped. Empty when the query is all function words (search then abstains)."""
+def content_words(text: str) -> list[str]:
+    """The content words of a note query or of a line: lower-cased word tokens, stopwords
+    and single characters dropped. Empty when it is all function words (a search then
+    abstains)."""
     return [
         t
-        for t in re.findall(r"\w+", query.lower())
+        for t in re.findall(r"\w+", text.lower())
         if t not in _STOPWORDS and len(t) > 1
     ]
 
@@ -817,7 +818,7 @@ def _keyword_hits(
     Content words only, so a function-word-only query matches nothing. `person_id` scopes to
     one person (reaching an old fact on a large profile). Returns (note_id, person_id, text);
     empty when the index is absent (a bare context)."""
-    terms = _note_terms(query)
+    terms = content_words(query)
     if not terms:
         return []
     match = " OR ".join(f'"{t}"' for t in terms)

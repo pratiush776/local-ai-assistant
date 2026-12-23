@@ -411,6 +411,8 @@ export interface Turn extends PictureIntent {
   /** Whether this message came from the microphone. Legacy turns may omit this. */
   voice_input?: boolean
   user: string
+  /** The texts the person pasted into it, when there are any. */
+  pasted?: string[]
   /** The files attached to the person's message. */
   user_attachments: Attachment[]
   parts: Part[]

@@ -19,8 +19,8 @@ import { timingsLine } from '../core/stopwatch'
 import { handsFree, idleFiller } from '../core/handsfree'
 import type { MicError, VoiceFinal } from '../core/capture'
 import type { OpenMessage } from '../core/live'
-import { isPaste, pastedPieces, stretchesAfter } from '../core/pasted'
-import { EMPTY_DRAFT, mergeDraft, needsReview, type MessageDraft } from '../core/spokenInput'
+import { isPaste } from '../core/pasted'
+import { EMPTY_DRAFT, editDraft, mergeDraft, needsReview, pastedInto, type MessageDraft } from '../core/spokenInput'
 import { HandsFreeDock, ListeningStrip, TranscriptReview } from './SpokenInput'
 import { Tray } from '../core/tray'
 import type { Attachment, Decision, PictureIntent } from '../core/types'
@@ -359,7 +359,7 @@ export function Composer({
     try {
       if (mode !== 'hold') voice.spoken(final, ability?.sample_rate ?? null)
       await submit(
-        { text: final.text, voiceInput: true, pasted: [] },
+        { ...EMPTY_DRAFT, text: final.text, voiceInput: true },
         mode === 'free' && !card ? { open: handsFree.sent } : {},
       )
     } finally {
@@ -447,7 +447,7 @@ export function Composer({
     setReview(null)
     if (keepDraft) {
       returnToTyping()
-      setDraft(previous => mergeDraft(previous, { text: review.text.trim(), voiceInput: true, pasted: [] }))
+      setDraft(previous => mergeDraft(previous, { ...EMPTY_DRAFT, text: review.text.trim(), voiceInput: true }))
       return
     }
     // Reopen on this gesture, before a first message navigates to its chat.
@@ -466,7 +466,7 @@ export function Composer({
     putBack?: () => void,
   ) {
     const { text, voiceInput } = message
-    const pasted = pastedPieces(text, message.pasted)
+    const pasted = pastedInto(message)
     let options: MessageOptions = { ...extras, voiceInput, ...(pasted.length > 0 && { pasted }) }
     const restore = () => {
       if (mounted.current) handsFree.stop()
@@ -746,11 +746,7 @@ export function Composer({
             onChange={(event) => {
               const typed = event.target.value
               const paste = isPaste(event.nativeEvent)
-              setDraft((previous) => ({
-                text: typed,
-                voiceInput: false,
-                pasted: stretchesAfter(previous.text, previous.pasted, typed, paste),
-              }))
+              setDraft((previous) => editDraft(previous, typed, paste))
             }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}

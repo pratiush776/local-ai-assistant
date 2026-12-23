@@ -41,7 +41,7 @@ describe("Settings' spoken replies", () => {
   })
 
   it('keeps a restored recording spoken unless combined with typed words', () => {
-    const spoken = { text: 'Friday', voiceInput: true, pasted: [] }
+    const spoken = { ...EMPTY_DRAFT, text: 'Friday', voiceInput: true }
     expect(mergeDraft(EMPTY_DRAFT, spoken)).toEqual(spoken)
     expect(mergeDraft({ ...EMPTY_DRAFT, text: 'On' }, spoken)).toEqual({ ...EMPTY_DRAFT, text: 'On Friday' })
     expect(mergeDraft(spoken, { ...spoken, text: 'at four' })).toEqual({ ...spoken, text: 'Friday at four' })

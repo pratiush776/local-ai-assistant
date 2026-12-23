@@ -988,15 +988,17 @@ def run_turn(
     edit: bool = False,
     animate: bool = False,
     region: files.Region | None = None,
+    pasted: Sequence[str] = (),
     screen: snapshot.Snapshot
     | snapshot.NoScreen
     | chat_context.Selection
     | None = snapshot.NO_SCREEN,
     db_path: Path = APP_DB_PATH,
 ) -> Iterator[Event]:
-    """Answer `text` in the thread `thread_id`, as events. `attachments` are the files
-    the message carries, as its record holds them (`record.append_user`): a model that
-    sees pictures is sent its pictures, on this turn and every later one; a message with
+    """Answer `text` in the thread `thread_id`, as events. `pasted` are the texts pasted
+    into the message, `attachments` the files it carries, as its record holds them
+    (`record.append_user`): a model that sees pictures is sent its pictures, on this turn
+    and every later one; a message with
     pictures sent while the model in use does not see them ends the turn with no model
     call, ``stopped: "unsupported"`` (`UNSUPPORTED`). An explicit `edit` with an optional
     `region`, an explicit `animate`, and a direct edit instruction with a picture
@@ -1084,6 +1086,7 @@ def run_turn(
             attachments=attachments,
             **({"edit": True, "region": region} if edit else {}),
             **({"animate": True} if animate else {}),
+            pasted=pasted,
             db_path=db_path,
         )
         if shown is not None:
@@ -1427,7 +1430,8 @@ def history(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
 def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     """The turns of the thread, oldest first, from the record alone, as ``{"turn_id",
     "user", "user_attachments", "parts", "reply_attachments", "stopped", "ending",
-    "sources"}``, plus ``"voice_input"`` when specified. The user's message (empty
+    "sources"}``, plus ``"voice_input"`` when specified and ``"pasted"``, the texts
+    pasted into the message, when there are any. The user's message (empty
     for a reply with no user message before it, which a migrated thread can have)
     and the files it carries; what the turn showed, in
     order, without the sentence it ended with (`_turn_parts`), and the files its replies
@@ -1468,7 +1472,7 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
                 key: e.payload[key]
                 for e in own
                 if e.kind == "user"
-                for key in ("edit", "region", "animate", "voice_input")
+                for key in ("edit", "region", "animate", "voice_input", "pasted")
                 if key in e.payload
             },
             "parts": _turn_parts(own, decisions, replaced),

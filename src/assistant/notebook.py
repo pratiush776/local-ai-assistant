@@ -7,16 +7,20 @@ In the open meeting that is its paper (`assistant.meeting`), which becomes knowl
 when the person keeps it. In every other chat it is the notes about them
 (`assistant.owner`), which every new chat begins with.
 
-Only what the person says themselves is read for notes: not a job's own message, and in
-a private chat nobody takes notes. What Splash said before it goes along only while the
-chat has read nothing written by others. No code here reads their words for meaning.
+Only what the person says themselves is read for notes: not a job's own message, not a
+long text they pasted into theirs, and in a private chat nobody takes notes. What Splash
+said before it goes along only while the chat has read nothing written by others. What the
+answer asks to save about somebody they know belongs in People: it is not noted as well,
+so a no to that card leaves nothing of it. No code here reads their words for meaning.
 
 How far a chat has been read is a row (`notes_read`); a chat with none has had nothing
 read."""
 
 import json
 import logging
+import re
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -26,6 +30,7 @@ from assistant.agent import notes, reading, snapshot
 from assistant.context.history import local_times
 from assistant.conversations import record
 from assistant.conversations import store as conversations
+from assistant.people import store as people
 from assistant.today.live import desktop_name
 
 log = logging.getLogger(__name__)
@@ -34,6 +39,8 @@ log.addFilter(volatile.public_record)
 NOTED_AT_ONCE = 4  # the most messages of a chat whose notes are caught up with
 CAUGHT_UP_DAYS = 7  # how far back a start looks for chats to catch up with
 NEWEST, NEAREST = 12, 12  # how many notes stand in a request, besides the name
+# The operations that save something about somebody the person knows (`tools.menu`).
+OF_SOMEBODY = ("add_person", "update_person")
 
 _FIRST_START = "notes_in_every_chat"  # its mark among what is done once in a database
 
@@ -63,6 +70,8 @@ class Message:
     standing: tuple[Standing, ...] = field(repr=False)
     on_paper: bool  # what is found goes on the paper of the open meeting
     known: str = field(repr=False)  # what Splash called them when it was read
+    # What its answer asked to save about people they know, the words of each request.
+    saving: tuple[str, ...] = field(default=(), repr=False)
 
     @property
     def lines(self) -> list[notes.Line]:
@@ -123,7 +132,11 @@ def _waiting(db: sqlite3.Connection, thread_id: str) -> list[int]:
 
 
 def _is_theirs(payload: dict) -> bool:
-    return bool(payload["text"].strip()) and not payload["surface"].startswith("job:")
+    return bool(_own_words(payload)) and not payload["surface"].startswith("job:")
+
+
+def _own_words(payload: dict) -> str:
+    return notes.own_words(payload["text"], payload.get("pasted", ()))
 
 
 def next_message(thread_id: str, *, db_path: Path) -> Message | None:
@@ -139,7 +152,7 @@ def next_message(thread_id: str, *, db_path: Path) -> Message | None:
         entries = record.entries_in(db, thread_id, after=0)
     entry_id = waiting[-NOTED_AT_ONCE:][0]
     [message] = [entry for entry in entries if entry.id == entry_id]
-    said = message.payload["text"]
+    said = _own_words(message.payload)
     opening = meeting.opening(thread_id, db_path=db_path)
     return Message(
         entry_id=entry_id,
@@ -152,6 +165,7 @@ def next_message(thread_id: str, *, db_path: Path) -> Message | None:
         standing=_standing(db_path, said, paper or []),
         on_paper=paper is not None,
         known=known,
+        saving=_saving(entry for entry in entries if entry.turn_id == message.turn_id),
     )
 
 
@@ -173,7 +187,7 @@ def _standing(
     chosen, older = others[:NEWEST], others[NEWEST:]
     if len(older) > NEAREST:
         near = owner.nearest(
-            db_path, said[: notes.SAID_CHARS], [note.id for note in older], NEAREST
+            db_path, notes.shortened(said), [note.id for note in older], NEAREST
         )
         older = [note for note in older if note.id in near]
     return (*name, *reversed([*chosen, *older]), *on_paper)
@@ -193,37 +207,77 @@ def _before(
     if any(_of_others(e) for e in entries if e.turn_id in turn_ids):
         answer = None
     last = earlier[-1].payload
-    theirs = (notes.Said(notes.PERSON, last["text"]),) if _is_theirs(last) else ()
+    theirs = (notes.Said(notes.PERSON, _own_words(last)),) if _is_theirs(last) else ()
     return theirs if answer == "" else (*theirs, notes.Said(notes.SPLASH, answer))
 
 
 def _of_others(entry: record.Entry) -> bool:
     """Whether a turn with this entry has read something written by others: the result
-    of a tool that brings such text, a file or a picture, or such text on the screen or
-    from an earlier turn (`snapshot.READ`)."""
+    of a tool that brings such text, a file or a picture, a long text the person pasted,
+    or such text on the screen or from an earlier turn (`snapshot.READ`)."""
     payload = entry.payload
     if entry.kind == record.TOOL:
         return not payload["trusted"]
     if entry.kind == record.NOTE:
         return payload["what"] == snapshot.READ
-    return entry.kind == record.USER and bool(payload.get("attachments"))
+    return entry.kind == record.USER and bool(
+        payload.get("attachments") or notes.of_others(payload.get("pasted", ()))
+    )
+
+
+def _saving(turn: Iterable[record.Entry]) -> tuple[str, ...]:
+    """What the turn with these entries asked to save about people they know: the words
+    of each request, as the operation has them and as the model said them."""
+    requests = [
+        request
+        for entry in turn
+        if entry.kind == record.ASSISTANT
+        for request in entry.payload["requests"]
+        if request["name"] in OF_SOMEBODY
+    ]
+    return tuple(
+        " ".join(
+            str(value)
+            for asked in (request, request.get("said", {}))
+            for value in asked.get("arguments", {}).values()
+        )
+        for request in requests
+    )
 
 
 # ---------- what was found in it ----------
+
+
+def _is_in(line: str, saved: str) -> bool:
+    """Whether a line says no more than what is `saved` about somebody they know: it has
+    no word of its own but small ones, or it holds the number or the address that is
+    saved."""
+    contact = re.search(r"\S+@\S+|\d[\d ().-]{5,}\d", line)
+    return set(people.content_words(line)) <= set(people.content_words(saved)) or (
+        contact is not None and _signs(contact[0]) in _signs(saved)
+    )
+
+
+def _signs(text: str) -> str:
+    return re.sub(r"[^\w@]", "", text.casefold())
 
 
 def keep(message: Message, found: notes.Found, *, db_path: Path) -> None:
     """Keep what the notes request found in `message`, and mark the message as read
     (`owner.tell`; on the paper: `meeting.write_down`, where only a line of the paper can
     go). Nothing is written once the message is gone."""
+
+    def goes_to_people(text: str) -> bool:
+        return any(_is_in(text, each) for each in message.saving)
+
     wrong = [message.standing[n - 1] for n in found.wrong]
     told = {
         "thread_id": message.thread_id,
         "turn_id": message.turn_id,
         "entry_id": message.entry_id,
         "at": message.at,
-        "lines": found.lines,
-        "name": found.name,
+        "lines": [line for line in found.lines if not goes_to_people(line.text)],
+        "name": None if goes_to_people(found.name or "") else found.name,
     }
     if message.on_paper:
         lines = [each.id for each in wrong if isinstance(each.id, int)]

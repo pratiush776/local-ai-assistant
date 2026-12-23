@@ -506,6 +506,7 @@ class Runs:
         edit: bool = False,
         animate: bool = False,
         region: tuple[float, float, float, float] | None = None,
+        pasted: Sequence[str] = (),
         voice_input: bool | None = None,
         open: bool = False,
     ) -> Run | str:
@@ -518,6 +519,7 @@ class Runs:
         ``"away"`` while `away()`, ``"busy"`` while another message's turn runs there
         or the chat is held for its delete or its save. `voice_input` says whether the
         message was spoken; whether the answer is read aloud is a separate choice.
+        `pasted` are the texts the person pasted into it.
         `open`: it can be taken back (`take_back`)."""
         with self._lock:
             if thread_id in self._held or thread_id in self._taking:
@@ -583,6 +585,7 @@ class Runs:
                 screen=screen,
                 **({"edit": True, "region": region} if edit else {}),
                 **({"animate": True} if animate else {}),
+                **({"pasted": pasted} if pasted else {}),
                 db_path=self.db_path,
             )
         self._begin(run, stream)

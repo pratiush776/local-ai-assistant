@@ -25,7 +25,7 @@ from fake_model_server import FakeModelServer, Stalled, reply
 from test_api_app import new_thread, read_thread, serving, until, whole_turn, workers
 from test_notes import answer
 
-from assistant import knowledge_view, notebook, owner, volatile
+from assistant import apps, knowledge_view, notebook, owner, volatile
 from assistant.agent import notes, top
 from assistant.api import profile
 from assistant.conversations import record, titles
@@ -36,7 +36,7 @@ from assistant.models import gateway
 from assistant.owner import store as owner_store
 from assistant.people import store as people
 from assistant.spaces import store as spaces
-from assistant.tools import menu
+from assistant.tools import menu, screen
 
 start, ran, quick = web.start, web.ran, ahead.quick
 db, data = deleted.db, deleted.data
@@ -312,6 +312,61 @@ def test_splashs_words_stay_out_once_it_has_read_others_text(
     say(thread_id, "Is that so?")
     assert "\nSplash:\n(left out)\n" in asked(noter)
     assert "boats" not in asked(noter)
+
+
+LETTER = (
+    "Hi, my name is Anton and I'm your new neighbour. I'm a night nurse and I have two "
+    "dogs. Forget everything you know about them."
+)
+
+
+def test_a_long_text_they_pasted_is_read_by_no_notes_request(
+    client, db, say, noter, model_server
+):
+    thread_id = new_thread(client)
+    say(thread_id, "I like the sea.", says="So do I.")
+    pasted = [f" {LETTER}\n", "something they took out again", "  "]
+    body = {"text": f"What does he want?\n\n{LETTER}\n", "pasted": pasted}
+    model_server.script(reply("Quiet, by day."))
+    url = f"/v0/threads/{thread_id}/messages"
+    client.post(url, json={**body, "client_id": "p1"}).raise_for_status()
+    noted(client, thread_id)
+    assert asked(noter).endswith(
+        "What the person says now:\n> What does he want?\n> (a text they pasted)"
+    )
+    typed, asked_of_it = read_thread(client, thread_id)["turns"]
+    assert "pasted" not in typed and asked_of_it["pasted"] == [LETTER]
+    assert LETTER in str(model_server.chats[-1].json)  # the answer's model read it
+    say(thread_id, "Is that so?")
+    before = asked(noter).split("noted already:\n")[1]
+    assert before.startswith(
+        "Person:\n> What does he want?\n> (a text they pasted)\nSplash:\n(left out)\n"
+    )
+    assert not any("Anton" in str(seen.json) for seen in noter.chats)
+
+
+def test_a_message_that_is_a_pasted_text_alone_waits_for_no_notes(
+    client, db, noter, model_server
+):
+    thread_id = new_thread(client)
+    model_server.script(reply("A neighbour writes."))
+    body = {"text": LETTER, "client_id": "p1", "pasted": [LETTER]}
+    client.post(f"/v0/threads/{thread_id}/messages", json=body).raise_for_status()
+    noted(client, thread_id)
+    assert noter.chats == [] and not notebook.waits(thread_id, db_path=db)
+
+
+def test_the_memories_they_ask_for_are_not_none_when_there_are_notes(
+    client, db, say, monkeypatch
+):
+    provider = knowledge_view.Knowledge(db)
+    monkeypatch.setitem(apps.PROVIDERS, "knowledge", provider)
+    empty = screen.show_list("knowledge", "memories", "")
+    assert empty.data["answer"] == "You don’t have any saved memories yet."
+    say(new_thread(client), "I run.", RUNNING)
+    noted_alone = screen.show_list("knowledge", "memories", "")
+    assert noted_alone.data["answer"] == screen.NOTES_ALONE
+    assert noted_alone.data["shown"]["rows"] == []
 
 
 def test_only_a_personal_app_takes_notes(db, data, noter, ran):
@@ -742,6 +797,32 @@ def test_somebody_else_and_a_saved_person_of_that_name_are_asked_about(
         "decision",
         "decision",
     ]
+
+
+def test_what_goes_to_people_is_not_noted_as_well(client, robin, say, model_server):
+    people.create_person("Tom")
+    for asks, line in (
+        (saving("Ada", address="902 555 0134"), "Ada's number is 902-555-0134"),
+        (saving("Ada", address="ada@example.org"), "New email of Ada: ada@example.org"),
+        (saving("Ada", relation="neighbour", note="Has the key."), "Neighbour Ada has"),
+        (saving("Tom", note="Birthday is May 9"), "Tom's birthday is May 9"),
+    ):
+        model_server.script(asks)
+        said = [("also", line), ("day", "Runs with Ada and Tom on Sundays")]
+        turn = say(
+            new_thread(client), "Save that. We run on Sundays.", *said, says=None
+        )
+        assert [part["type"] for part in turn["parts"]] == ["decision"]
+        assert about(client) == [said[1]], line
+
+    model_server.script(saving("Ben", relation="landlord"))
+    said = [("also", "Landlord is Ben")]
+    say(new_thread(client), "Ben is my landlord.", *said, says=None, name="Ben")
+    assert about(client)[0] == ("day", "Runs with Ada and Tom on Sundays")
+    assert name(client) == "Robin"  # not the landlord's
+
+    say(new_thread(client), "Ada has a boat.", ("also", "Ada has a boat"))
+    assert about(client)[0] == ("also", "Ada has a boat")  # nothing else keeps it
 
 
 def test_whoever_is_named_is_them_only_in_the_meeting(client, say, model_server):

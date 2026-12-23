@@ -90,6 +90,11 @@ MOVED = {
 }
 SWITCHED = "Switched to {tab}."
 OPENED = "Opened {title}."
+# For the memories, when there is nothing but the notes about the person, which are no
+# row of that list.
+NOTES_ALONE = (
+    "Nothing else is saved yet. What you told me about yourself is in About me."
+)
 # After an item opened by its number: what the model is told (the item's text follows
 # it, as the screen shows it, `snapshot.render`) and code's answer.
 OPENED_ITEM = ("{Noun} {n} is open on the screen.", "Opened {noun} {n}.")
@@ -230,7 +235,9 @@ def show_list(app: str, tab: str | None, answer: str) -> ToolResult:
     shown = {"app": app, "what": What(tab, None, label), "rows": rows, "open": None}
     if app == "knowledge" and tab in ("memories", "spaces"):
         noun = "saved memories" if tab == "memories" else "Spaces"
-        if not rows:
+        if not rows and tab == "memories" and provider.has_notes():
+            answer = NOTES_ALONE
+        elif not rows:
             answer = f"You don’t have any {noun} yet."
         elif listed.next is not None:
             answer = f"Here are the first {len(rows)} {noun}."

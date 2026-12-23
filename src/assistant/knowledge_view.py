@@ -1008,6 +1008,13 @@ class Knowledge:
     def __init__(self, db_path: Path = APP_DB_PATH) -> None:
         self.db_path = db_path
 
+    def has_notes(self) -> bool:
+        """Whether there are notes about the person, which no tab lists."""
+        return any(
+            record.source_trace_id.startswith(memory_store.OWNER)
+            for record in memory_store.list_memories(path=self.db_path)
+        )
+
     def list(self, tab: str | None, q: str | None, cursor: str | None) -> Listed:
         """One batch of a tab's items (its kinds, `TAB_KINDS`): newest first (a tie by
         kind, then by id); on the Spaces tab the active spaces, the most recently

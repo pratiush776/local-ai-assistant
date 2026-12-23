@@ -1459,7 +1459,7 @@ const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state ==
  */
 /**
  * @typedef {{
- *   turn_id: string, user: string, voice_input?: boolean, user_attachments: Attachment[], parts: Part[],
+ *   turn_id: string, user: string, voice_input?: boolean, pasted?: string[], user_attachments: Attachment[], parts: Part[],
  *   reply_attachments: Attachment[], jobIds: string[], steps: Step[], sources: Source[],
  *   stopped: string | null, ending: string | null
  * }} Turn
@@ -4396,6 +4396,7 @@ async function handle(req, res) {
       turn_id: randomUUID(),
       user: text,
       voice_input: body.voice_input === true,
+      ...(pasted.length > 0 && { pasted }),
       user_attachments: attachments,
       parts: [],
       reply_attachments: [],

@@ -9,6 +9,7 @@ import pytest
 from fake_model_server import reply
 
 from assistant.agent import notes
+from assistant.app_view import quoted
 from assistant.evals import notes_eval
 
 DAY = date(2026, 12, 22)
@@ -72,17 +73,59 @@ def test_a_request_with_nothing_before_it_and_with_splashs_words_left_out():
     assert "noted already:\nSplash:\n(left out)\n\n" in left_out
 
 
-def test_long_messages_are_cut():
-    before = [notes.Said("Person", "p" * 2_000), notes.Said("Splash", "s" * 2_000)]
-    read = notes.request([], before, "", DAY)
-    assert "p" * 1_000 in read and "p" * 1_001 not in read
-    assert "s" * 600 in read and "s" * 601 not in read
-
-
-def test_what_is_said_now_is_cut_too(model_server):
-    take(model_server, "n" * 2_000)
+def test_a_long_message_is_read_by_its_beginning_and_its_end(model_server):
+    take(model_server, "What do I answer?" + "x" * 5_000 + "I moved to Leeds.")
     read = model_server.chats[0].json["messages"][1]["content"]
-    assert read.endswith("> " + "n" * 1_000)
+    start, middle, end = read.split("What the person says now:\n")[1].split("\n")
+    assert start.startswith("> What do I answer?x") and len(start) == 1_502
+    assert middle == "> (…)"
+    assert end.endswith("xI moved to Leeds.") and len(end) == 1_502
+
+
+def test_a_message_of_the_most_that_is_read_stands_whole(model_server):
+    take(model_server, "n" * 3_000)
+    read = model_server.chats[0].json["messages"][1]["content"]
+    assert read.endswith("\n> " + "n" * 3_000)
+
+
+MAIL = (
+    "Dear neighbour, I am Anton, I work nights and I have two dogs. Please do be quiet."
+)
+AD = "We are looking for somebody who loves early mornings, speaks Spanish and drives."
+
+
+@pytest.mark.parametrize(
+    ("text", "pasted", "own"),
+    [
+        (f"What is this?\n\n{MAIL}", [MAIL], f"What is this?\n{notes.PASTED}"),
+        (f"{MAIL} I hate noise too.", [MAIL], f"{notes.PASTED}\nI hate noise too."),
+        (
+            f"First {AD} and then {MAIL}: which?",
+            [MAIL, AD],
+            f"First\n{notes.PASTED}\nand then\n{notes.PASTED}\n: which?",
+        ),
+        (MAIL, [MAIL], ""),
+        (f"{MAIL}\n\n{AD}", [MAIL, AD], ""),
+        # one that holds the other
+        (f"{MAIL} {AD}. And?", [AD, f"{MAIL} {AD}"], f"{notes.PASTED}\n. And?"),
+        ("Call me Robin Hale.", ["Robin Hale"], "Call me Robin Hale."),
+        ("p" * 79, ["p" * 79], "p" * 79),
+        ("p" * 80, ["p" * 80], ""),
+        ("I run.", [], "I run."),
+    ],
+)
+def test_a_long_text_they_pasted_is_not_their_words(text, pasted, own):
+    assert notes.own_words(text, pasted) == own
+
+
+def test_what_was_said_before_a_message_is_shorter_and_ends_on_its_question():
+    before = [
+        notes.Said("Person", "a" + "p" * 2_000 + "z"),
+        notes.Said("Splash", "a" + "s" * 2_000 + "?"),
+    ]
+    read = notes.request([], before, "", DAY)
+    assert f"> a{'p' * 499}\n> (…)\n> {'p' * 499}z\n" in read
+    assert f"> a{'s' * 299}\n> (…)\n> {'s' * 299}?\n" in read
 
 
 @pytest.mark.parametrize(
@@ -94,6 +137,10 @@ def test_what_is_said_now_is_cut_too(model_server):
         ("What's a fixed interest rate?", ",", None),
         ("Kofi, that's me.", "kofi", None),  # known already
         ("I'm <b>.", "b><b", None),
+        ("My name is a robin.", "a robin", "Robin"),  # as it was heard
+        ("i'm mary ann", "mary ann", "Mary Ann"),
+        ("I'm An Nguyen.", "An Nguyen", "An Nguyen"),
+        ("People call me DJ.", "DJ", "DJ"),
         ("Hi.", None, None),
     ],
 )
@@ -169,10 +216,15 @@ def test_the_talks_go_through_the_module_itself(model_server, monkeypatch, capsy
     monkeypatch.setattr(notes_eval.gateway, "release", lambda: None)
     notes_eval.run()
     talks = notes_eval.load_talks()
-    said = [m["text"] for s in talks.values() for talk in s for m in talk["said"]]
+    said = [
+        notes.own_words(m["text"], m.get("pasted", ()))
+        for s in talks.values()
+        for talk in s
+        for m in talk["said"]
+    ]
     asked = [seen.json["messages"][1]["content"] for seen in model_server.chats]
-    assert len(asked) == len(said) == 129
-    assert all(text in read for text, read in zip(said, asked, strict=True))
+    assert len(asked) == len(said) == 156
+    assert all(quoted(text) in read for text, read in zip(said, asked, strict=True))
     assert (
         "last: wanted 10, found 0, nothing 8, false 0, go 5" in capsys.readouterr().out
     )

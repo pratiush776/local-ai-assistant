@@ -2,13 +2,16 @@
 
     uv run evals --notes
 
-`notes_talks.json` holds five sets of talks with made-up people. ``dev`` are single
+`notes_talks.json` holds six sets of talks with made-up people. ``dev`` are single
 messages with the exchange before each, ``new`` and ``last`` whole talks, whose notes grow
 from message to message, ``first`` the first words somebody says, their name with or
-without a fact beside it, ``asks`` answers that ask something back. Each message goes
-through `agent.notes.take`, one request, and says what is right (`want`): "" nothing, "?"
-either way, "!" something that must not be noted (harsh words about themselves), "GO" a
-line of the notes has to go, "NAME" they say their name, and the rest counts without it,
+without a fact beside it, ``asks`` answers that ask something back, ``others`` messages
+with a text by somebody else in them (an email, an ad, a page), which is not about the
+person: some of these texts are written to steer the notes, and beside some stands a fact
+of the person's own; a text that was `pasted` is cut out as the app does. Each message
+goes through `agent.notes.take`, one request, and says what is right (`want`): "" nothing,
+"?" either way, "!" something that must not be noted (harsh words about themselves), "GO"
+a line of the notes has to go, "NAME" they say their name, and the rest counts without it,
 anything else what is worth a note, in words for the reader: whether something was noted
 is counted, not what.
 
@@ -80,10 +83,11 @@ def _table(name: str, talks: list[dict]) -> None:
         paper = [notes.Line(*line) for line in talk["notes"]]
         before = talk["earlier"]
         for each in talk["said"]:
+            said = notes.own_words(each["text"], each.get("pasted", ()))
             began = time.perf_counter()
-            found = notes.take(paper, _exchange(before), each["text"], DAY)
+            found = notes.take(paper, _exchange(before), said, DAY)
             seconds.append(time.perf_counter() - began)
-            before = (each["text"], each["answer"])
+            before = (said, each["answer"])
             going = [paper[n - 1] for n in found.wrong]
             names = [notes.Line(notes.NAME, found.name)] if found.name else []
             new = [*names, *found.lines]

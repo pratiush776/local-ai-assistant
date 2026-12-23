@@ -116,8 +116,8 @@ function openedMessage(silent: boolean): Opened {
 }
 
 /** What a turn is drawn from: the message, its attachments and the parts, jobs and steps recorded for it. */
-export type Recorded = PictureIntent & Pick<Turn, 'user' | 'voice_input' | 'user_attachments' | 'parts' | 'jobs' | 'steps'> &
-  Pick<LiveTurn, 'pasted'>
+export type Recorded = PictureIntent &
+  Pick<Turn, 'user' | 'pasted' | 'voice_input' | 'user_attachments' | 'parts' | 'jobs' | 'steps'>
 
 export interface LiveHooks {
   /** The backend has the message (the `turn` event arrived). */

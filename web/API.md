@@ -113,7 +113,8 @@ always groups activity by the device's local date, even during a demo.
   there are none. `user` contains the submitted text, including any corrections
   to a transcript, or `""` for pictures alone. When supplied, `voice_input` is
   `true` for a microphone message and `false` for a typed one. Older turns may
-  omit the field. A **part** is one of `{"type": "text", "text"}` (Markdown,
+  omit the field. `pasted` is there when texts were pasted into the message, as it was
+  sent with it. A **part** is one of `{"type": "text", "text"}` (Markdown,
   without any closing sentence about how the turn ended; the texts of replies that follow
   one another are one part, joined by a blank line; never empty), `{"type": "decision",
   "decision": Decision, "outcome": Outcome}`: a question asked before a change, and what

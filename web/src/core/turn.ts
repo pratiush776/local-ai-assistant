@@ -6,7 +6,7 @@ export interface LiveTurn extends PictureIntent {
   voice_input?: boolean
   /** Your message. */
   user: string
-  /** The texts pasted into it, for sending it again. Only on a message this page sent. */
+  /** The texts pasted into it, for sending it again. */
   pasted?: string[]
   /** The files attached to your message. */
   user_attachments: Attachment[]

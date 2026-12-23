@@ -15,7 +15,8 @@ Four kinds of entry, the same four things a chat model's own conversation format
     identifies how the person sent the message. Playback and audio are not stored.
     ``"attachments"`` when it carries files. Explicit
     media requests also store ``"edit"`` with optional normalized ``"region"``
-    or ``"animate"`` with one source picture for a retried message. `surface` is
+    or ``"animate"`` with one source picture for a retried message. ``"pasted"`` when
+    texts were pasted into it: each as it stands in `text`. `surface` is
     where the message came from ("gui", "cli", "voice", ...): any non-empty string.
     `attachments` are the files the message carries, in order, each ``{"id", "kind",
     "media_type"}`` (`attachments.described`; `kind` one of `attachments.KINDS`): never
@@ -234,6 +235,7 @@ _OPTIONAL: dict[str, dict[str, _Check]] = {
         "edit": _FLAG,
         "animate": _FLAG,
         "region": _LIST,
+        "pasted": _LIST,
     },
     ASSISTANT: {"attachments": _LIST},
 }
@@ -422,14 +424,15 @@ def append_user(
     edit: bool = False,
     animate: bool = False,
     region: files.Region | None = None,
+    pasted: Sequence[str] = (),
     now: str | None = None,
     db_path: Path = APP_DB_PATH,
 ) -> Entry:
     """Record a message from the user. `turn_id` is the id of the turn it starts
     (`new_turn_id()`); `surface` is where it came from; `attachments` are the files it
-    carries (see the module docstring). The thread's index row is brought up to date in
-    the same transaction (`store.message_added`): a message with no text is named
-    there by its picture (`attachments.MARKER`)."""
+    carries, `pasted` the texts pasted into it (see the module docstring). The thread's
+    index row is brought up to date in the same transaction (`store.message_added`): a
+    message with no text is named there by its picture (`attachments.MARKER`)."""
     stamp = now or _now()
     payload = _with_attachments({"text": text, "surface": surface}, attachments)
     if voice_input is not None:
@@ -440,6 +443,8 @@ def append_user(
         payload["animate"] = True
     if region is not None:
         payload["region"] = list(region)
+    if pasted:
+        payload["pasted"] = list(pasted)
     with store.connect(db_path) as db:
         entry = _insert(db, thread_id, turn_id, USER, payload, stamp)
         shown = text

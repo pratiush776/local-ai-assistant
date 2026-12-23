@@ -47,6 +47,32 @@ test('a message says which of its text was pasted: the piece as it stands, never
   expect(typed).not.toHaveProperty('pasted')
 })
 
+test('a pasted text that Undo brings back is still a pasted one', async ({ page }) => {
+  await page.goto('/')
+  await paste(page, AD)
+  await field(page).press('ControlOrMeta+a')
+  await field(page).press('Backspace')
+  await expect(field(page)).toHaveValue('')
+  await field(page).press('ControlOrMeta+z')
+  await expect(field(page)).toHaveValue(AD)
+  expect(await send(page)).toMatchObject({ text: AD, pasted: [AD] })
+})
+
+test('a stopped message tried again after a reload still says what was pasted', async ({ page }) => {
+  await page.goto('/')
+  const slow = `Something slow. ${AD}`
+  await paste(page, slow)
+  await send(page)
+  await expect(page.getByText('Part 1.')).toBeVisible()
+  await page.getByRole('button', { name: 'Stop' }).click()
+  await expect(page.getByText('You stopped this answer.')).toBeVisible()
+  await page.reload()
+  const again = page.waitForRequest(isMessage)
+  await page.getByRole('button', { name: 'Try again' }).click()
+  expect((await again).postDataJSON()).toMatchObject({ text: slow, pasted: [slow] })
+  await page.getByRole('button', { name: 'Stop' }).click()
+})
+
 test('a message put back, tried again or kept waiting still says what was pasted', async ({ page }) => {
   await page.goto('/')
   await field(page).fill('Hello')

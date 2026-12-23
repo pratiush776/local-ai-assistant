@@ -29,9 +29,16 @@ log = logging.getLogger(__name__)
 log.addFilter(volatile.public_record)
 
 PURPOSE = "notes"
-SAID_CHARS = 1_000  # of the person's message, the most that is read
-ANSWER_CHARS = 600  # ...and of what Splash said before it
+SAID_CHARS = 3_000  # of the person's message, the most that is read
+BEFORE_CHARS = 1_000  # ...of their message before it
+ANSWER_CHARS = 600  # ...and of what Splash said to that
 NAME_CHARS, LINE_CHARS = 40, 140
+# A text this long that was pasted into a message is an email, an ad, a page: somebody
+# else's words, or words written for the model that takes the notes. No wording kept it
+# from noting them as the person's own, or from taking their notes out, so it never reads
+# them. A shorter one is a name or an address in a sentence of theirs.
+PASTED_CHARS = 80
+PASTED = "(a text they pasted)"  # what stands in its place
 
 NAME, NONE = "name", "none"
 # How the model answers. How readily it notes something is a number, not a wording:
@@ -131,7 +138,7 @@ def take(notes: Sequence[Line], before: Sequence[Said], said: str, day: date) ->
     in its form is logged without its text and changes nothing. A failed call raises
     (the gateway's errors), and so does one that gave the model to a person's call
     (`gateway.Preempted`)."""
-    said = said[:SAID_CHARS]
+    said = shortened(said)
     reply = gateway.chat(
         [
             {"role": "system", "content": INSTRUCTIONS},
@@ -161,6 +168,24 @@ def take(notes: Sequence[Line], before: Sequence[Said], said: str, day: date) ->
     )
 
 
+def of_others(pasted: Sequence[str]) -> list[str]:
+    """Those of the texts `pasted` into a message that are not the person's own words,
+    the longest first."""
+    return sorted(
+        (text for text in pasted if len(text) >= PASTED_CHARS), key=len, reverse=True
+    )
+
+
+def own_words(text: str, pasted: Sequence[str]) -> str:
+    """What the person says themselves in a message they `pasted` texts into; "" when it
+    holds nothing else."""
+    parts = [text]
+    for theirs in of_others(pasted):
+        parts = [each for part in parts for each in part.split(theirs)]
+    parts = [part.strip() for part in parts]
+    return f"\n{PASTED}\n".join(parts).strip() if any(parts) else ""
+
+
 def request(notes: Sequence[Line], before: Sequence[Said], said: str, day: date) -> str:
     """The text the model reads of the notes and of what was said."""
     lines = "\n".join(
@@ -176,10 +201,18 @@ def request(notes: Sequence[Line], before: Sequence[Said], said: str, day: date)
     )
 
 
+def shortened(text: str, most: int = SAID_CHARS) -> str:
+    """The text as it is read: a longer one without its middle. What somebody says of
+    a text they paste stands before it or after it, and an answer ends on its question."""
+    if len(text) <= most:
+        return text
+    return f"{text[: most // 2]}\n(…)\n{text[-(most // 2) :]}"
+
+
 def _earlier(who: str, text: str | None) -> str:
     if text is None:
         return LEFT_OUT
-    return quoted(text[: ANSWER_CHARS if who == SPLASH else SAID_CHARS])
+    return quoted(shortened(text, ANSWER_CHARS if who == SPLASH else BEFORE_CHARS))
 
 
 def _read(text: str) -> dict | None:
@@ -202,8 +235,13 @@ def _read(text: str) -> dict | None:
 
 def _name(name: str | None, said: str) -> str | None:
     """The name without the punctuation around it, when each of its words stands in
-    what the person `said`: the model sometimes gives one out of nothing."""
+    what the person `said`: the model sometimes gives one out of nothing. As a name is
+    written: a small article before it is what a microphone heard ("a robin"), and one
+    in small letters gets its capitals."""
     name = re.sub(r"^\W+|\W+$", "", one_line(name or ""))[:NAME_CHARS]
+    name = re.sub(r"^(?:a|an|the) +", "", name)
+    if name.islower():
+        name = name.title()
     spoken = set(re.findall(r"\w+", said.casefold()))
     if not name or not set(re.findall(r"\w+", name.casefold())) <= spoken:
         return None

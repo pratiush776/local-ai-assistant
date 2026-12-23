@@ -1091,6 +1091,8 @@ class NewMessage(BaseModel):
     edit: StrictBool = False
     animate: StrictBool = False
     region: tuple[StrictFloat, StrictFloat, StrictFloat, StrictFloat] | None = None
+    # the texts the person pasted into it, each as it stands in `text`
+    pasted: list[str] = []
     # what is on the person's screen (`snapshot.from_screen`), null for nothing open;
     # checked by the call, which also tells it from a message that has none
     screen: object = None
@@ -2290,6 +2292,11 @@ def create_app(
             edit=message.edit,
             animate=message.animate,
             region=message.region,
+            pasted=[
+                piece
+                for each in message.pasted
+                if (piece := each.strip()) and piece in text
+            ],
         )
         if isinstance(run, str):
             return JSONResponse({"error": run}, status_code=409)

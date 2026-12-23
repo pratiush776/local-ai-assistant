@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createApi, type Api } from '../src/core/api'
 import { LiveTurns, type OpenMessage } from '../src/core/live'
 import { isPaste, pastedPieces, stretchesAfter, type Stretch } from '../src/core/pasted'
-import { EMPTY_DRAFT, mergeDraft } from '../src/core/spokenInput'
+import { EMPTY_DRAFT, editDraft, mergeDraft, pastedInto } from '../src/core/spokenInput'
 import { WaitingMessages, type WaitingMessage } from '../src/core/waiting'
 
 /** A message field: each edit puts `words` in the place of `[from, to)`, as a person does. */
@@ -173,8 +173,23 @@ describe('the pasted texts of a message', () => {
     const both = mergeDraft(pastedDraft('See A letter.  \n', 'A letter.  \n'), refused)
     expect(both.text).toBe(`See A letter. Sum up: ${AD}`)
     expect(pastedPieces(both.text, both.pasted)).toEqual(['A letter.', AD])
-    const said = mergeDraft(refused, { text: 'Is it for me?', voiceInput: true, pasted: [] })
+    const said = mergeDraft(refused, { ...EMPTY_DRAFT, text: 'Is it for me?', voiceInput: true })
     expect(pastedPieces(said.text, said.pasted)).toEqual([AD])
+  })
+
+  it('count one that was taken out only once Undo has brought it back', () => {
+    const cleared = editDraft(editDraft(EMPTY_DRAFT, AD, true), '', false)
+    expect(pastedInto(cleared)).toEqual([])
+    const back = editDraft(cleared, AD, false) // Undo does not say that it was pasted
+    expect(back.pasted).toEqual([])
+    expect(pastedInto(editDraft(back, `${AD} Is it for me?`, false))).toEqual([AD])
+    expect(pastedInto(mergeDraft({ ...EMPTY_DRAFT, text: 'Look:' }, back))).toEqual([AD])
+  })
+
+  it('hold each once, as it stands after an edit', () => {
+    const draft = editDraft(EMPTY_DRAFT, `${AD}\n`, true)
+    expect(pastedInto(draft)).toEqual([AD])
+    expect(pastedInto(editDraft(draft, 'We hire a plumber', false))).toEqual(['We hire a plumber'])
   })
 
   it('are in the body when there are any, and only then', async () => {
