@@ -54,10 +54,11 @@
      },
      "only": {
       "type": "string",
-      "description": "Only these.",
+      "description": "Only these. Promotions are adverts and newsletters.",
       "enum": [
        "unread",
        "starred",
+       "promotions",
        "done"
       ]
      },
@@ -113,7 +114,7 @@
      },
      "time": {
       "type": "string",
-      "description": "Start, 'HH:MM' (24h)."
+      "description": "Start, with AM or PM: '7:30 AM', '10 PM'."
      },
      "minutes": {
       "type": "integer",
@@ -153,7 +154,7 @@
      },
      "time": {
       "type": "string",
-      "description": "New start, 'HH:MM' (24h)."
+      "description": "New start, with AM or PM: '7:30 AM', '10 PM'."
      },
      "minutes": {
       "type": "integer",
@@ -188,7 +189,7 @@
      },
      "time": {
       "type": "string",
-      "description": "'HH:MM' (24h). Leave it out when they gave no time."
+      "description": "The time, with AM or PM: '7:30 AM', '10 PM'. Leave it out when they gave no time."
      },
      "in_minutes": {
       "type": "integer",
@@ -227,7 +228,7 @@
      },
      "time": {
       "type": "string",
-      "description": "New time, 'HH:MM' (24h)."
+      "description": "New time, with AM or PM: '7:30 AM', '10 PM'."
      },
      "done": {
       "type": "boolean",
@@ -328,10 +329,11 @@
      },
      "only": {
       "type": "string",
-      "description": "Only these.",
+      "description": "Only these. Promotions are adverts and newsletters.",
       "enum": [
        "unread",
-       "starred"
+       "starred",
+       "promotions"
       ]
      },
      "label": {

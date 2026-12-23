@@ -96,6 +96,24 @@ def _days(args: dict, **names: str) -> dict:
     }
 
 
+# An hour that may be the morning's or the evening's: '9:30', but not '12:30' or '21:30'.
+_EITHER_HALF = re.compile(r"(0?[1-9]|1[01])(:\d\d)?")
+AM_OR_PM = "Nothing done: {given!r} may be morning or evening. Say it like '10 PM'."
+
+
+def _time(args: dict) -> dict:
+    """`_taken`, for the time of day: as the operations take one, 'HH:MM'. The model
+    writes it as people say it: on the 24-hour clock it mixed up the hour said and the
+    hour written, "ten" as 22:10. `Failure` for one it left open."""
+    said = _taken(args, time="time")
+    if not said:
+        return {}
+    given = str(said["time"]).strip()
+    if _EITHER_HALF.fullmatch(given):
+        raise Failure(AM_OR_PM.format(given=given))
+    return {"time": when.time_of_day(given)}
+
+
 # ---------- into an operation, by entry ----------
 
 
@@ -104,6 +122,7 @@ def _day(args: dict, waiting: dict | None) -> tuple[str, dict]:
 
 
 WHAT = "what is one of events, reminders, emails, drafts, people or notes."
+ONLY_MAIL = ("unread", "starred", "promotions")
 NO_WORDS = "Nothing looked for: give one or two words to look for in their notes."
 
 
@@ -120,9 +139,7 @@ def _find(args: dict, waiting: dict | None) -> tuple[str, dict]:
         return _there("list_reminders"), {**done, **_taken(args, words="words")}
     if what == "emails":
         found = _taken(args, words="words", who="sender", days="newer_than_days")
-        only = (
-            {"which": args["only"]} if args.get("only") in ("unread", "starred") else {}
-        )
+        only = {"which": args["only"]} if args.get("only") in ONLY_MAIL else {}
         return _there("find_emails"), {**found, **only}
     if what == "drafts":
         return _there("list_drafts"), {}
@@ -208,8 +225,8 @@ def _addresses(said: str) -> str:
 
 
 def _add_event(args: dict, waiting: dict | None) -> tuple[str, dict]:
-    event = _taken(args, title="title", time="time", minutes="duration_min")
-    event |= _days(args, date="date")
+    event = _taken(args, title="title", minutes="duration_min")
+    event |= _time(args) | _days(args, date="date")
     invite = args.get("invite")
     if isinstance(invite, list):
         invite = ", ".join(map(str, invite))
@@ -228,8 +245,9 @@ def _change_event(args: dict, waiting: dict | None) -> tuple[str, dict]:
         if not named:
             raise Failure(NEVER_ADDED.format(kind="event"))
         return _there("delete_event"), named
-    new = _taken(args, title="title", time="time", minutes="duration_min")
-    return _there("update_event"), {**named, **new, **_days(args, date="date")}
+    new = _taken(args, title="title", minutes="duration_min")
+    new |= _time(args) | _days(args, date="date")
+    return _there("update_event"), {**named, **new}
 
 
 def _next(time: str | None) -> str:
@@ -249,7 +267,7 @@ def _add_reminder(args: dict, waiting: dict | None) -> tuple[str, dict]:
     if args.get("in_minutes") is not None:
         _there("add_reminder_from_now")
         return "add_reminder_from_now", {**said, "minutes": args["in_minutes"]}
-    said |= _taken(args, time="time") | _days(args, date="date")
+    said |= _time(args) | _days(args, date="date")
     if "date" not in said:
         said["date"] = _next(said.get("time"))
     return _there("add_reminder"), said
@@ -263,7 +281,7 @@ def _change_reminder(args: dict, waiting: dict | None) -> tuple[str, dict]:
         return _there("delete_reminder"), named
     new = _taken(args, text="text") | _days(args, date="date")
     if args.get("time") is not None:
-        new["time"] = args["time"]  # an empty one removes it
+        new |= _time(args) or {"time": ""}  # an empty one removes it
     if args.get("done") is not None:
         new["done"] = args["done"]
     return _there("update_reminder"), {**named, **new}
@@ -507,6 +525,8 @@ def _picture(args: dict, waiting: dict | None) -> tuple[str, dict]:
 # ---------- the entries ----------
 
 _DAY = "'YYYY-MM-DD (Weekday)'"
+_TIME = "with AM or PM: '7:30 AM', '10 PM'"
+_ONLY = "Only these. Promotions are adverts and newsletters."
 
 
 @dataclass(frozen=True)
@@ -575,7 +595,7 @@ ASKS: tuple[Ask, ...] = (
         words=("string", "One or two words it is about. Leave out to list them all."),
         who=("string", "For emails: who sent them, a person or a company."),
         days=("integer", "For emails: only from the last N days."),
-        only=("string", "Only these.", ["unread", "starred", "done"]),
+        only=("string", _ONLY, [*ONLY_MAIL, "done"]),
         deep=(
             "boolean",
             "For notes: true to read every file through. Slow, only when the first look found nothing and they want it.",
@@ -597,7 +617,7 @@ ASKS: tuple[Ask, ...] = (
         _add_event,
         title=("string*", "A short title."),
         date=("string*", _DAY),
-        time=("string", "Start, 'HH:MM' (24h)."),
+        time=("string", f"Start, {_TIME}."),
         minutes=("integer", "How long. 60 when left out."),
         invite=(
             "string",
@@ -611,7 +631,7 @@ ASKS: tuple[Ask, ...] = (
         event=("string*", "Words of its title, or its number on the screen."),
         title=("string", "New title."),
         date=("string", f"New day, {_DAY}."),
-        time=("string", "New start, 'HH:MM' (24h)."),
+        time=("string", f"New start, {_TIME}."),
         minutes=("integer", "New length."),
         cancel=("boolean", "true to cancel it."),
     ),
@@ -621,7 +641,7 @@ ASKS: tuple[Ask, ...] = (
         _add_reminder,
         text=("string*", "What to be reminded of, without the time."),
         date=("string", _DAY),
-        time=("string", "'HH:MM' (24h). Leave it out when they gave no time."),
+        time=("string", f"The time, {_TIME}. Leave it out when they gave no time."),
         in_minutes=("integer", "Instead of date and time: this many minutes from now."),
         note=("string", "More details, if they gave any."),
     ),
@@ -632,7 +652,7 @@ ASKS: tuple[Ask, ...] = (
         reminder=("string*", "Words of its text, or its number on the screen."),
         text=("string", "New text."),
         date=("string", f"New day, {_DAY}."),
-        time=("string", "New time, 'HH:MM' (24h)."),
+        time=("string", f"New time, {_TIME}."),
         done=("boolean", "true when they have done it."),
         delete=("boolean", "true to delete it."),
     ),
@@ -677,7 +697,7 @@ ASKS: tuple[Ask, ...] = (
         who=("string", "Who sent them."),
         words=("string", "Words they contain."),
         days=("integer", "Only from the last N days."),
-        only=("string", "Only these.", ["unread", "starred"]),
+        only=("string", _ONLY, [*ONLY_MAIL]),
         label=("string", "The label's name."),
     ),
     _ask(

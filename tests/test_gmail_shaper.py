@@ -222,6 +222,13 @@ def opened(chat, found: ToolResult, number: int, **arguments) -> ToolResult:
             [INVOICE],
         ),
         ({"include_promotions": True}, "in:inbox", [INVOICE, PARTY, SALE, TRIP]),
+        # adverts and newsletters alone
+        ({"which": "promotions"}, "in:inbox category:promotions", [SALE]),
+        (
+            {"which": "promotions", "sender": "shoply"},
+            "from:shoply category:promotions",
+            [SALE],
+        ),
         (
             {"words": " ", "sender": "", "which": ""},
             "in:inbox -category:promotions",
@@ -299,7 +306,7 @@ def test_a_failed_count_of_the_adverts_says_nothing_about_them(one_advert, monke
     ("arguments", "said"),
     [
         ({"newer_than_days": True}, "days is a whole number, such as 5."),
-        ({"which": "flagged"}, "Only unread or starred emails can be asked for."),
+        ({"which": "flagged"}, "Only unread, starred or promotions can be asked for."),
         ({"has_attachment": "maybe"}, "has_attachment is true or false."),
     ],
 )
@@ -325,11 +332,22 @@ def test_the_listing_tells_the_model_how_many_and_no_id(
     result = find()
     assert str(result) == (
         "Mail is now open on the screen, showing 3 emails (the newest). The user can "
-        "see them. Do not read them out."
+        "see them. If they asked you to read them out, say all of them from here; else "
+        "do not. Not in this list: what is under Promotions, adverts and newsletters."
     )
     assert result.data["answer"] == "Here are your 3 latest emails."
     for id in listed(result):
         assert id not in str(result)
+
+
+def test_a_list_without_promotions_says_so_and_no_other_does(synthetic):
+    for arguments in ({"newer_than_days": 5}, {"which": "unread"}):
+        assert str(find(**arguments)).endswith(shaper.NO_PROMOTIONS)
+    for arguments in ({"sender": "tom"}, {"words": "invoice"}, {"which": "promotions"}):
+        assert "Promotions, " not in str(find(**arguments))
+    adverts = find(which="promotions")
+    assert "showing 1 email (under Promotions)." in str(adverts)
+    assert adverts.data["shown"]["what"].label == "emails under Promotions"
 
 
 def test_nothing_matched_says_what_was_asked(synthetic):

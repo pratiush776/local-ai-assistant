@@ -184,19 +184,19 @@ def refused(name, args, screen=None, waiting=None):
         ),
         (
             "add_reminder",
-            {"text": "Call the bank", "date": "2026-12-23", "time": "10:00"},
+            {"text": "Call the bank", "date": "2026-12-23", "time": "10 AM"},
             "add_reminder",
             {"text": "Call the bank", "date": "2026-12-23", "time": "10:00"},
         ),
         (  # no day: today, while the time is still ahead
             "add_reminder",
-            {"text": "Call the bank", "time": "10:00"},
+            {"text": "Call the bank", "time": "10 AM"},
             "add_reminder",
             {"text": "Call the bank", "time": "10:00", "date": TODAY},
         ),
         (  # and tomorrow once it has passed
             "add_reminder",
-            {"text": "Call the bank", "time": "08:00"},
+            {"text": "Call the bank", "time": "8 AM"},
             "add_reminder",
             {"text": "Call the bank", "time": "08:00", "date": "2026-12-23"},
         ),
@@ -269,6 +269,32 @@ def test_a_day_is_given_with_its_weekday_and_the_two_belong_together():
         "shift_date",
         {"start": "2026-12-26", "days": 7},
     )
+
+
+def test_a_time_is_given_as_people_say_it_with_its_half_of_the_day():
+    event("4", "Lunch with Maya")
+    reminder(7, "Call the bank")
+    for name, args in (
+        ("add_event", {"title": "Run", "date": "2026-12-26 (Saturday)"}),
+        ("change_event", {"event": "lunch"}),
+        ("add_reminder", {"text": "Run"}),
+        ("change_reminder", {"reminder": "bank"}),
+    ):
+        for said, kept in (
+            ("10 PM", "22:00"),
+            ("7:30 am", "07:30"),
+            ("21:40", "21:40"),
+            ("12:15", "12:15"),
+        ):
+            _, given = became(name, {**args, "time": said})
+            assert given["time"] == kept, name
+        for left_open in ("10:00", "11:30", "9"):
+            assert refused(name, {**args, "time": left_open}) == (
+                f"Nothing done: {left_open!r} may be morning or evening. "
+                "Say it like '10 PM'."
+            )
+    _, given = became("change_reminder", {"reminder": "bank", "time": ""})
+    assert given["time"] == ""  # its time is taken away
 
 
 def test_an_event_a_reminder_and_a_draft_are_named_by_their_words():
@@ -361,6 +387,10 @@ def test_emails_are_found_and_marked_by_what_the_person_said(demo_mail):
         "find_emails",
         {"words": "rent", "sender": "Ann", "newer_than_days": 7, "which": "unread"},
     )
+    assert became("find", {"what": "emails", "only": "promotions"}) == (
+        "find_emails",
+        {"which": "promotions"},
+    )
     marked = {
         "action": "archive",
         "all": False,
@@ -378,6 +408,8 @@ def test_emails_are_found_and_marked_by_what_the_person_said(demo_mail):
     }.items() <= given.items()
     assert "count" not in given  # the newest one, unless they mean every one
     assert became("mark_emails", {**marked, "all": True})[1]["count"] == 10
+    newsletters = {**marked, "all": True, "only": "promotions"}
+    assert became("mark_emails", newsletters)[1]["which"] == "promotions"
     for action, those in (("read", "all"), ("archive", "all"), ("unstar", "starred")):
         everything = {"action": action, "all": True}
         assert became("mark_emails", everything) == (

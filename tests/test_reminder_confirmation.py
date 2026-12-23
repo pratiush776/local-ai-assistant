@@ -21,7 +21,7 @@ def propose(db, model_server, text, *calls):
 
 def add(day):
     return tool_call(
-        "add_reminder", {"text": "Thaw the pie", "date": day, "time": "09:00"}
+        "add_reminder", {"text": "Thaw the pie", "date": day, "time": "9 AM"}
     )
 
 

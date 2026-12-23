@@ -563,10 +563,7 @@ def world(tmp_path, monkeypatch):
         (
             "create_calendar_event",
             {"title": "x", "date": "2024-05-16", "time": "4 o'clock"},
-            (
-                '"4 o\'clock" is not a time. Give it as HH:MM on the 24-hour clock, for '
-                "example 17:00."
-            ),
+            "\"4 o'clock\" is not a time. Give it like '10 PM' or '17:00'.",
         ),
         (
             # outside a chat turn no list was shown: a number names nothing

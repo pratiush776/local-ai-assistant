@@ -90,6 +90,7 @@ def test_a_date_that_is_another_weekday_is_a_failure_with_the_days_it_may_mean(
         ("9:05 am", "09:05"),
         ("12:30 AM", "00:30"),  # midnight
         ("12:00 PM", "12:00"),  # noon
+        ("Noon", "12:00"),
         ("12 am", "00:00"),
         ("11:59 PM", "23:59"),
     ],
@@ -107,7 +108,7 @@ def test_a_time_of_day_is_read_in_either_form_and_kept_as_hh_mm(given, read):
         "17:00:00",
         "17.00",
         "1700",
-        "noon",
+        "midnight",
         "9:5",
         "13:00 PM",
         "0:30 AM",
@@ -122,8 +123,7 @@ def test_any_other_time_is_a_failure_that_says_the_form(given):
     with pytest.raises(Failure) as failed:
         when.time_of_day(given)
     assert str(failed.value) == (
-        f"{str(given).strip()!r} is not a time. Give it as HH:MM on the 24-hour clock, "
-        "for example 17:00."
+        f"{str(given).strip()!r} is not a time. Give it like '10 PM' or '17:00'."
     )
 
 

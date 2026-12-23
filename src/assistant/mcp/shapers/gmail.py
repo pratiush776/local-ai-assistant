@@ -96,6 +96,10 @@ LISTED_LATEST = "Here are your {count} latest emails."
 LISTED_LATEST_ONE = "Here is your latest email."
 LISTED = "{count} {what} are on the screen."
 LISTED_ONE = "1 email {what} is on the screen."
+# After the listing of the newest or the unread emails: what it does not show, so that
+# "no newsletters" is never read from it.
+NO_PROMOTIONS = " Not in this list: what is under Promotions, adverts and newsletters."
+UNDER_PROMOTIONS = "under Promotions"
 # The owner, and the start of a conversation of only the owner's messages, on Mail's
 # row (`_people`), as Gmail's list writes them: "Mark Davies, me"; "To: Sarah Baker".
 ME = "me"
@@ -133,10 +137,10 @@ FIND_PARAMETERS = {
         },
         "which": {
             "type": "string",
-            "enum": ["all", "unread", "read", "starred"],
+            "enum": ["all", "unread", "read", "starred", "promotions"],
             "description": "all = read and unread together (the default); unread = "
             "only the unread ones; read = only the ones already read; starred = only "
-            "the starred ones.",
+            "the starred ones; promotions = only adverts and newsletters.",
         },
         "has_attachment": {
             "type": "boolean",
@@ -197,8 +201,9 @@ MARK_PARAMETERS = {
         },
         "which": {
             "type": "string",
-            "enum": ["all", "unread", "read", "starred"],
-            "description": "all (the default), unread, read or starred emails only.",
+            "enum": ["all", "unread", "read", "starred", "promotions"],
+            "description": "all (the default), unread, read or starred emails only, or "
+            "promotions: adverts and newsletters.",
         },
         "newer_than_days": {
             "type": "integer",
@@ -543,6 +548,7 @@ class _Ask:
     promotions: bool
     label: str | None = None  # one of the user's own labels, by name
     starred: bool = False
+    adverts: bool = False  # only what Gmail files under Promotions
 
     @classmethod
     def of(
@@ -561,8 +567,8 @@ class _Ask:
             who = _POSSESSIVE.sub("", who.replace('"', "")).strip() or None
         days = _whole(newer_than_days, "days")
         which = (_text(which) or "all").lower()
-        if which not in ("all", "unread", "read", "starred"):
-            raise Failure("Only unread or starred emails can be asked for.")
+        if which not in ("all", "unread", "read", "starred", "promotions"):
+            raise Failure("Only unread, starred or promotions can be asked for.")
         number = _whole(count, "count")
         named = _text(label)
         if named is not None:
@@ -583,6 +589,7 @@ class _Ask:
             promotions=_yes(include_promotions, "include_promotions"),
             label=named,
             starred=starred,
+            adverts=which == "promotions",
         )
 
     @property
@@ -601,7 +608,7 @@ class _Ask:
         """The newest emails and the unread ones leave adverts out. What is looked for
         by its words or its sender is looked for everywhere, as Gmail's search does: a
         newsletter is filed among the adverts."""
-        return not (self.promotions or self.filed or self.filtered)
+        return not (self.promotions or self.adverts or self.filed or self.filtered)
 
     @property
     def plain(self) -> bool:
@@ -609,6 +616,7 @@ class _Ask:
         return not (
             self.filtered
             or self.filed
+            or self.adverts
             or self.days
             or self.unread
             or self.read
@@ -640,6 +648,8 @@ class _Ask:
         return " ".join(terms)
 
     def query(self) -> str:
+        if self.adverts:
+            return f"{self.filters()} category:promotions"
         if not self.hides_adverts:
             return self.filters()
         return f"{self.filters()} -category:promotions"
@@ -663,6 +673,8 @@ class _Ask:
             parts.append("read only")
         if self.attachment:
             parts.append("with an attachment")
+        if self.adverts:
+            parts.append(UNDER_PROMOTIONS)
         return "; ".join(parts)
 
     def what(self) -> str:
@@ -685,6 +697,8 @@ class _Ask:
             parts.append(f'with "{self.words}"')
         if self.attachment:
             parts.append("with an attachment")
+        if self.adverts:
+            parts.append(UNDER_PROMOTIONS)
         if self.days is not None:
             parts.append(
                 "from today" if self.days == 1 else f"from the last {self.days} days"
@@ -708,6 +722,8 @@ class _Ask:
             after.append(f'with "{self.words}"')
         if self.attachment:
             after.append("with an attachment")
+        if self.adverts:
+            after.append(UNDER_PROMOTIONS)
         if self.days is not None:
             after.append(
                 "from today" if self.days == 1 else f"from the last {self.days} days"
@@ -726,7 +742,8 @@ class _Gmail:
         """Show the first `mail_view.BATCH` emails of what was asked as a list: a tab's
         list from the copy when it holds that list (`_tab`), else Gmail's search, its
         emails added to the copy. The model is told only how many emails were shown,
-        and what Google held back. Its result carries the list shown
+        that Promotions are not among them, and what Google held back. Its result
+        carries the list shown
         (``data["shown"]``); with nothing held back, also the turn's one-line answer
         (``data["answer"]``, `_listed`). A search that found nothing
         shows its list empty: the model is told what was asked, and the adverts left
@@ -759,6 +776,8 @@ class _Gmail:
         }
         if found:
             said = mail_view.APP.shown(len(found), ask.what())
+            if ask.hides_adverts:
+                said += NO_PROMOTIONS
             if held:
                 return ToolResult("\n".join([said, *held]), data={"shown": shown})
             answer = _listed(ask, len(found))

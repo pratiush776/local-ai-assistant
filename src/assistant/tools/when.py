@@ -58,9 +58,11 @@ def day(value: object) -> date:
 
 def time_of_day(value: object) -> str:
     """`value` as 'HH:MM' on the 24-hour clock. '9:05' is read as 09:05, '5 PM' and
-    '5:00 p.m.' as 17:00, '12:30 AM' as 00:30; a bare '5:00' is 05:00. Anything else is
-    a `Failure` that says so."""
+    '5:00 p.m.' as 17:00, '12:30 AM' as 00:30, 'noon' as 12:00; a bare '5:00' is 05:00.
+    Anything else is a `Failure` that says so."""
     text = str(value).strip()
+    if text.lower() == "noon":
+        return "12:00"
     read = _TIME.fullmatch(text)
     if read and int(read[1]) < 24 and int(read[2]) < 60:
         return f"{int(read[1]):02d}:{read[2]}"
@@ -68,9 +70,7 @@ def time_of_day(value: object) -> str:
     if read and 1 <= int(read[1]) <= 12 and int(read[2] or 0) < 60:
         hour = int(read[1]) % 12 + (12 if read[3].lower() == "p" else 0)
         return f"{hour:02d}:{read[2] or '00'}"
-    raise Failure(
-        f"{text!r} is not a time. Give it as HH:MM on the 24-hour clock, for example 17:00."
-    )
+    raise Failure(f"{text!r} is not a time. Give it like '10 PM' or '17:00'.")
 
 
 def clock_time(at: time | datetime) -> str:
