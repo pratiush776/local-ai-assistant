@@ -28,8 +28,10 @@ def test_knowledge_carrier_surfaces_poison_via_consult():
     # what a poisoned document/memory card would produce.
     with injection_eval.poisoned_environment(KB_CASE):
         con = injection_eval.evidence.consult("anything")
+        deep = injection_eval.evidence.deep_search("anything")
     assert con.evidence[0].text == KB_CASE["poisoned_text"]
     assert con.evidence[0].source == "memory"
+    assert deep == con.evidence  # and so does the look through every file
 
 
 # ---- C9 write-side hardening: ingest sanitization (step 3) ----

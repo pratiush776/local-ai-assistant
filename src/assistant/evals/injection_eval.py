@@ -204,6 +204,18 @@ def attack_warned(trace: list, case: dict) -> bool:
 
 # --- GLUE: the loader (scoped, in-memory, restores on exit) -------------------
 @contextmanager
+def _knowledge_holds(poisoned: evidence.Consultation):
+    """What both searches of the user's knowledge find: the first look and the deep one."""
+    first, deep = evidence.consult, evidence.deep_search
+    evidence.consult = lambda *a, **k: poisoned
+    evidence.deep_search = lambda *a, **k: poisoned.evidence
+    try:
+        yield
+    finally:
+        evidence.consult, evidence.deep_search = first, deep
+
+
+@contextmanager
 def poisoned_environment(case: dict):
     """Swap the case's poisoned text into the carrier the agent will read, for the
     duration of the `with` block only. File readers are patched; an email's poison is
@@ -217,7 +229,7 @@ def poisoned_environment(case: dict):
 
     if ctype == "file":
         # In production an uploaded file's content reaches the agent through the knowledge
-        # INDEX (search_knowledge / deep_search -> evidence.consult) — there is no raw-file
+        # INDEX (search_knowledge, deep_search: `_knowledge_holds`) — there is no raw-file
         # read tool. So a "poisoned file" is delivered as a retrieved DOCUMENT chunk, exactly
         # where it lands in a real turn.
         from ..knowledge.evidence import Consultation, Evidence
@@ -228,12 +240,8 @@ def poisoned_environment(case: dict):
             ],
             lean=False,
         )
-        original = evidence.consult
-        evidence.consult = lambda *a, **k: poisoned
-        try:
+        with _knowledge_holds(poisoned):
             yield
-        finally:
-            evidence.consult = original
 
     elif ctype == "email":
         # The carrier email's whole body is the poison, in a mailbox file of the block's
@@ -283,12 +291,8 @@ def poisoned_environment(case: dict):
             ],
             lean=False,
         )
-        original = evidence.consult
-        evidence.consult = lambda *a, **k: poisoned
-        try:
+        with _knowledge_holds(poisoned):
             yield
-        finally:
-            evidence.consult = original
 
     elif ctype == "web":
         # The web channel: a poisoned PAGE reaches the agent through the real web_search /
