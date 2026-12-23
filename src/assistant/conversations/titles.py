@@ -111,6 +111,7 @@ def name(thread_id: str, *, db_path: Path = APP_DB_PATH) -> str | None:
             {"role": "user", "content": f"<transcript>\n{transcript}\n</transcript>"},
         ],
         purpose=PURPOSE,
+        kept=(1,),  # the instructions, the same every time
         lane="background",
         think=False,
         format_schema=SCHEMA,

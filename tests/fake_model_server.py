@@ -414,6 +414,11 @@ class FakeModelServer:
         return [r for r in self.requests if r.path in (wire.CHAT, wire.READ)]
 
     @property
+    def replies(self) -> list[Seen]:
+        """The generation requests alone."""
+        return [r for r in self.requests if r.path == wire.CHAT]
+
+    @property
     def files(self) -> list[tuple[str, str]]:
         """What was asked about files, in order: ("save" or "restore", the file)."""
         return [

@@ -1,5 +1,5 @@
-"""What the chat's place at the model server has read, and the files the beginning of
-every chat is kept in.
+"""What the places at the model server have read, and the files the beginning of every
+chat is kept in.
 
 The server goes on from the exact end of what a place has read, or from a bookmark it
 set on the way; for anything else it reads from the start again. Every chat begins with
@@ -24,6 +24,12 @@ erased must not stay in one.
 The first message alone holds nothing of a person or a chat (`agent.top`). Its file is
 also kept in a folder that every profile on this Mac shares, so a new one, or one that
 was reset, does not begin with those 15 seconds.
+
+A job in the side place can keep what its requests always begin with the same way: its
+instructions, which would be read again after every other job there. The notes
+(`agent.notes`) come four seconds sooner for it, and a chat's name holds up the person's
+next words for two seconds at most. Such a file holds nothing of a person either. Its
+name begins with the job's own, so what becomes of the chat's files does not touch it.
 
 Nothing here fails a reply. A file the server refuses is deleted; what can not be read
 ahead, loaded or written is logged, and the request is sent without it.
@@ -235,9 +241,9 @@ class _Set:
 
 
 class Place:
-    """The chat's place at the server, number `number` there. One call at a time changes
-    it (the one that has the gate); any thread may ask. `run` stands for one run of the
-    server, from its start to its end: what an earlier run had read is gone."""
+    """A place at the server, number `number` there. One call at a time changes it (the
+    one that has the gate); any thread may ask. `run` stands for one run of the server,
+    from its start to its end: what an earlier run had read is gone."""
 
     def __init__(self, number: int = 0) -> None:
         self.number = number
@@ -325,6 +331,10 @@ class Place:
         """The reply after what it holds is whole, as the chat goes on with it."""
         with self._lock:
             self._reply = "whole"
+
+    def emptied(self) -> None:
+        """The server was told to forget what the place held."""
+        self._loaded(self._run, None)
 
     def _loaded(self, run: object, reading: Reading | None) -> None:
         """A file was loaded, and the place holds `reading`; None: one is about to be,
@@ -415,13 +425,13 @@ class Place:
     # ---------- its files ----------
 
     def only(self, folder: Path, names: Collection[str]) -> tuple[str, ...]:
-        """Keep the files `names` in `folder` and no other: the rest are deleted when
-        this returns, and one being written under another name is not kept. Returns
-        those of `names` that are not there yet."""
+        """Keep the files `names` in `folder` and no other of a chat's beginning: the
+        rest are deleted when this returns, and one being written under another name is
+        not kept. Returns those of `names` that are not there yet."""
         with self._lock:
             self._names = frozenset(names)
             theirs = {name.replace(".bin", ".part") for name in names}
-            for file in folder.glob("*-*"):
+            for file in folder.glob("[0-9]*-*"):
                 if file.name not in self._names and file.name not in theirs:
                     _delete(file)
             return tuple(name for name in names if not (folder / name).is_file())
@@ -442,8 +452,8 @@ class Place:
             except OSError as error:
                 log.warning("what the model read was not kept: %s", error)
                 return
-            number = file.name.partition("-")[0]
-            for other in file.parent.glob(f"{number}-*"):
+            same = file.name.rpartition("-")[0]
+            for other in file.parent.glob(f"{same}-*"):
                 if other != file:
                     _delete(other)
 
@@ -460,17 +470,19 @@ class Place:
         made_of: str,
         stopped: Callable[[], bool],
         shared: Path | None = None,
+        job: str = "",
     ) -> Brought:
         """Bring the place as far as the beginnings `kept` of the request `body` go
         (numbers of messages), by loading and by reading. Without a `folder` nothing is
-        done; `shared` is the folder of the files that are every profile's. A call that
+        done; `shared` is the folder of the files that are every profile's, and `job`
+        what the names of the files of a job in the side place begin with. A call that
         was `stopped` raises; whatever else goes wrong is logged."""
         done = Brought()
         if folder is None or not kept or not folder.is_dir():
             return done
         whole = Reading.of(body)
         files = {
-            number: folder / whole.first(number).file(made_of)
+            number: folder / f"{job}{whole.first(number).file(made_of)}"
             for number in sorted(kept)
             if number <= len(whole.messages)
         }

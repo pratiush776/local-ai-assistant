@@ -23,6 +23,7 @@ import test_reading as ahead
 import test_take_back
 from fake_model_server import FakeModelServer, Stalled, reply
 from test_api_app import new_thread, read_thread, serving, until, whole_turn, workers
+from test_chat_titles import named
 from test_notes import answer
 
 from assistant import apps, knowledge_view, notebook, owner, volatile
@@ -75,9 +76,15 @@ def model_server(keeping):
 
 
 @pytest.fixture
-def noter(model_server):
+def namer():
+    """The model's answers when it names a chat."""
+    return FakeModelServer()
+
+
+@pytest.fixture
+def noter(model_server, namer):
     """The model's answers to the notes requests. Unscripted: nothing new."""
-    noter, namer = FakeModelServer(), FakeModelServer()
+    noter = FakeModelServer(model_server.folder)  # one server, as in the app
     apart = {notes.PURPOSE: noter, titles.PURPOSE: namer}
 
     def route(request):
@@ -89,8 +96,7 @@ def noter(model_server):
 
 
 @pytest.fixture
-def client(db, data, noter, ran, quick, monkeypatch):
-    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.01)
+def client(db, data, noter, ran, quick):
     with serving(db, desktop=True) as client:
         client.post("/v0/meeting/skip").raise_for_status()
         yield client
@@ -294,7 +300,7 @@ def test_a_jobs_own_message_is_not_theirs(client, db, say, noter):
     record.append_user(thread_id, record.new_turn_id(), "Write the brief.", **job)
     assert not notebook.waits(thread_id, db_path=db)
     say(thread_id, "I run.", RUNNING)
-    assert len(noter.chats) == 1 and "Write the brief" not in asked(noter)
+    assert len(noter.replies) == 1 and "Write the brief" not in asked(noter)
 
 
 @pytest.mark.parametrize(
@@ -342,7 +348,7 @@ def test_a_long_text_they_pasted_is_read_by_no_notes_request(
     assert before.startswith(
         "Person:\n> What does he want?\n> (a text they pasted)\nSplash:\n(left out)\n"
     )
-    assert not any("Anton" in str(seen.json) for seen in noter.chats)
+    assert not any("Anton" in str(seen.json) for seen in noter.replies)
 
 
 def test_a_message_that_is_a_pasted_text_alone_waits_for_no_notes(
@@ -502,7 +508,7 @@ def test_they_make_way_and_are_made_again(client, say, noter):
     noter.script(gateway.Preempted("notes"))
     say(new_thread(client), "I run.", RUNNING)
     assert about(client) == [RUNNING]
-    assert [(seen.lane, seen.body["id_slot"]) for seen in noter.chats] == [
+    assert [(seen.lane, seen.body["id_slot"]) for seen in noter.replies] == [
         ("alongside", 1)
     ] * 2
 
@@ -537,6 +543,38 @@ def test_a_chat_that_is_needed_does_not_wait_for_another_ones_notes(
     go_on.set()
     noted(client, second)
     assert read == ["I run.", "Hello.", "And hello."]
+
+
+def test_a_note_is_there_before_the_chat_has_its_name(client, say, namer):
+    thread_id, seen = new_thread(client), []
+
+    def naming(_):
+        chat = read_thread(client, thread_id)
+        seen.append((chat["naming"], chat["noting"], about(client)))
+        return named("Running")
+
+    namer.script(naming)
+    say(thread_id, "I run.", RUNNING)
+    until(lambda: read_thread(client, thread_id)["title"] == "Running", "the name")
+    assert seen == [(True, False, [RUNNING])]
+
+
+def test_the_next_message_comes_before_both(client, model_server, noter, namer):
+    """The name is owed then, and written after the notes of the next turn."""
+    thread_id, seen, late = new_thread(client), [], Stalled()
+
+    def naming(_):
+        seen.append(about(client))
+        return named("Running")
+
+    model_server.script(reply("Good."), reply("And?"))
+    noter.script(late, answer(RUNNING), answer())
+    namer.script(naming)
+    whole_turn(client, thread_id, "I run.", "m1")
+    assert late.stalled.wait(5)
+    whole_turn(client, thread_id, "A lot.", "m2")
+    until(lambda: read_thread(client, thread_id)["title"] == "Running", "the name")
+    assert seen == [[RUNNING]]
 
 
 # ---------- caught up with when the app starts ----------
@@ -580,7 +618,7 @@ def test_a_start_reads_what_was_said_last_before_the_app_was_closed(
     with serving(db, desktop=True):
         behind.run()
 
-    said = [asked(noter, n).rpartition("> ")[2] for n in range(len(noter.chats))]
+    said = [asked(noter, n).rpartition("> ")[2] for n in range(len(noter.replies))]
     assert said == ["I eat no meat.", "I run.", "I run."]  # it made way once
     assert set(about(client)) == {VEGETARIAN, RUNNING}
 
@@ -788,10 +826,10 @@ def test_somebody_else_and_a_saved_person_of_that_name_are_asked_about(
     client, robin, say, model_server
 ):
     cards = []
-    for named in ("Ada", "Robin"):
-        if named == "Robin":  # a friend with their own name
+    for who in ("Ada", "Robin"):
+        if who == "Robin":  # a friend with their own name
             people.create_person("Robin")
-        model_server.script(saving(named, note="Likes tea"))
+        model_server.script(saving(who, note="Likes tea"))
         cards.append(say(new_thread(client), "Save that.", says=None))
     assert [part["type"] for turn in cards for part in turn["parts"]] == [
         "decision",

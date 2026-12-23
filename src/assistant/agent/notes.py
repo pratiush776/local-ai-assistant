@@ -146,6 +146,7 @@ def take(notes: Sequence[Line], before: Sequence[Said], said: str, day: date) ->
         ],
         purpose=PURPOSE,
         place="side",
+        kept=(1,),  # the instructions, the same every time
         lane="alongside",
         think=False,
         format_schema=_FORM,

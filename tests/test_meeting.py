@@ -50,8 +50,7 @@ def noter(model_server):
 
 
 @pytest.fixture
-def client(db, data, noter, ran, monkeypatch):
-    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.01)
+def client(db, data, noter, ran):
     with serving(db, desktop=True) as client:
         yield client
 
@@ -105,7 +104,7 @@ def about(client):
 
 
 def asked(noter, n=-1):
-    return noter.chats[n].json["messages"][1]["content"]
+    return noter.replies[n].json["messages"][1]["content"]
 
 
 def read_by_the_model(model_server):
@@ -234,7 +233,7 @@ def test_each_message_is_noted_after_its_answer(client, db, talk, noter):
     read = asked(noter)
     assert "1. name: Kofi\n2. day: Drives a night bus" in read
     assert "Person:\n> Kofi. I drive a night bus.\nSplash:\n> And then?" in read
-    assert read.endswith("now:\n> Days since May.") and len(noter.chats) == 2
+    assert read.endswith("now:\n> Days since May.") and len(noter.replies) == 2
 
     talk.say("Call me Koko.", ("day", "Drives by day"), name="Koko")
     assert paper(client) == [("day", "Drives by day"), ("name", "Koko")]
@@ -285,7 +284,7 @@ def test_the_notes_make_way_and_are_made_again(client, talk, model_server, noter
     whole_turn(client, talk.id, "I feel lost.")
     noted(client)
     assert paper(client) == [("mind", "Feels lost")]
-    assert [seen.lane for seen in noter.chats] == ["alongside"] * 2
+    assert [seen.lane for seen in noter.replies] == ["alongside"] * 2
     assert asked(noter, 0) == asked(noter, 1)
 
 
@@ -317,9 +316,9 @@ def test_what_was_not_come_to_is_read_from_the_database(client, db, talk, noter)
     for n in range(6):  # said, and the app was gone before any of it was noted
         turn_id = record.new_turn_id()
         record.append_user(talk.id, turn_id, f"Word {n}.", surface="web", db_path=db)
-    before = len(noter.chats)
+    before = len(noter.replies)
     talk.say("Word 6.")
-    said = [asked(noter, n)[-7:] for n in range(before, len(noter.chats))]
+    said = [asked(noter, n)[-7:] for n in range(before, len(noter.replies))]
     assert said == ["Word 3.", "Word 4.", "Word 5.", "Word 6."]  # the last four
 
 
@@ -562,13 +561,13 @@ def test_once_it_is_over_its_chat_is_one_like_any_other(
     """What was said up to then has had its choice, and is not read again."""
     talk.say("Kofi. I drive a night bus.", ("day", "Drives a night bus"), name="Kofi")
     client.post("/v0/meeting/skip").raise_for_status()
-    before = len(noter.chats)
+    before = len(noter.replies)
     noter.script(answer(("mind", "Feels lost")))
     model_server.script(reply("Fine."))
     whole_turn(client, talk.id, "I feel lost.", "later")
     until(lambda: not workers(), "the turn's work")
     assert "notepad" not in in_front_of(model_server)
-    assert len(noter.chats) == before + 1
+    assert len(noter.replies) == before + 1
     assert "The notes so far:\n(nothing yet)" in asked(noter)
     assert about(client) == {("mind", "Feels lost")} and paper(client) == []
 

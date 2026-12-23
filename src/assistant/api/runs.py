@@ -19,21 +19,22 @@ for (`Runs.settle`). What the turn changed for every chat is worked out before `
 too (`reading.turn_ended`): what the person erased is in no file by then. An ended run
 can still be joined for `KEEP_SECONDS`.
 
+In a personal app the worker then takes the notes of what the person said, first of all
+(`Runs._take_notes`, `assistant.notebook`): the next chat begins with them. One message
+after another, those of earlier turns first when they were not come to. How far the chat
+is read is kept in the database, so nothing is owed in memory, and what the app was closed
+on is caught up with at its next start (`Runs.catch_up`). The chat is `noting` from the
+turn's ``done`` until its notes are through. They never hold it up: a call that gave the
+model to a person's call is made again once the model is free, and once the chat is needed
+(`Run.needed`) the rest is left to the next turn's end.
+
 A run that gave its chat the first reply with text also gives the chat a written name
 (`titles`): the chat is `naming` from that turn's ``done`` until the name is written,
-after the generator's end. The model writes it in its other place, so it still holds the
-chat. A naming call that gave the model to a person's call (`gateway.Preempted`: another
-chat was opened, this one is read again) is made again once the model is free. When the
-chat's next message comes first, the name is owed, and written after that turn.
-
-In a personal app the worker then takes the notes of what the person said, last of all
-(`Runs._take_notes`, `assistant.notebook`): one message after another, those of earlier
-turns first when they were not come to. How far the chat is read is kept in the database,
-so nothing is owed in memory, and what the app was closed on is caught up with at its next
-start (`Runs.catch_up`). The chat is `noting` from the turn's ``done`` until its notes are
-through. They never hold it up: a call that gave the model to a person's call is made
-again once the model is free, and once the chat is needed (`Run.needed`) the rest is left
-to the next turn's end.
+after the notes and in a pause, once no person's call has had the model for a moment. The
+model writes both in its other place, so it still holds the chat. A naming call that gave
+the model to a person's call (`gateway.Preempted`: another chat was opened, this one is
+read again) is made again in the next pause. When the chat's next message comes first, the
+name is owed, and written after that turn.
 
 A spoken message can be sent `open`: the person may still be speaking. Its turn runs as
 any other, but waits before a step that changes something, asks a question or sends
@@ -760,18 +761,16 @@ class Runs:
                 log.warning("the turn in thread %s did not stop in time", run.thread_id)
 
     def _work(self, run: Run, stream: Iterator[Event]) -> None:
-        """The worker: read the run's events to the end of its generator, then name
-        the chat when this run gave it its first reply with text, and take the notes of
-        what was said; then the run is `over`. One taken back ends with nothing done
+        """The worker: read the run's events to the end of its generator, then take the
+        notes of what was said, and name the chat when this run gave it its first reply
+        with text; then the run is `over`. One taken back ends with nothing done
         after its generator. A spoken run's speech hears each message as it is
         published, the ``done`` that always ends the run included. A job a ``job``
         message names is the run's from then on (`job_held`)."""
         try:
             self._read(run, stream)
         finally:
-            with self._lock:
-                if self._noting.get(run.thread_id) is run:
-                    del self._noting[run.thread_id]
+            self._notes_through(run)
             run.over.set()
 
     def _read(self, run: Run, stream: Iterator[Event]) -> None:
@@ -834,10 +833,11 @@ class Runs:
             run.yield_to_synthesis()
         if changed:
             reading.ready(run.thread_id, db_path=self.db_path)
-        if naming and not run.taken:
-            self._name(run)
         if noting:
             self._take_notes(run)
+            self._notes_through(run)
+        if naming and not run.taken:
+            self._name(run)
 
     def _turn_ended(self, thread_id: str) -> bool:
         """What the turn that ends in the chat changed for every chat
@@ -906,8 +906,8 @@ class Runs:
 
     def _name(self, run: Run) -> None:
         """Write the chat's name (`_written_name`) and end `naming`. A failure is
-        logged: the title it has stays, and the turn and its record are as they were. To
-        have made way until the next message (`gateway.Preempted`) is no failure:
+        logged: the title it has stays, and the turn and its record are as they were.
+        To have made way until the next message (`gateway.Preempted`) is no failure:
         nothing is written, and the name is owed to the chat's next turn
         (`_owes_name`). Nothing is written either once the run was taken back."""
         thread_id, owed = run.thread_id, False
@@ -933,17 +933,16 @@ class Runs:
                         self._owed_names.discard(thread_id)
 
     def _written_name(self, run: Run) -> str | None:
-        """The name the model gives the chat (`titles.name`). A call that gave the model
-        to a person's call is made again once the model is free
-        (`gateway.wait_unwanted`), until `NAME_SECONDS` from now or until the chat is
-        needed (`Run.hurry`): `gateway.Preempted` is raised then."""
+        """The name the model gives the chat (`titles.name`), asked for in a pause
+        (`gateway.wait_unwanted`), since a call that has begun holds up the person's next
+        words for a moment. One that gave the model to a person's call is made again in
+        the next. `gateway.Preempted` is raised `NAME_SECONDS` from now, or once the chat
+        is needed (`Run.needed`)."""
         until = time.monotonic() + NAME_SECONDS
-        while True:
-            try:
+        while gateway.wait_unwanted(until, run.needed):
+            with contextlib.suppress(gateway.Preempted):
                 return titles.name(run.thread_id, db_path=self.db_path)
-            except gateway.Preempted:
-                if not gateway.wait_unwanted(until, run.hurry):
-                    raise
+        raise gateway.Preempted(titles.PURPOSE)
 
     def _begin_notes(self, run: Run) -> bool:
         """At the done of a turn: whether a message of its chat waits for its notes,
@@ -957,6 +956,12 @@ class Runs:
         with self._lock:
             self._noting[run.thread_id] = run
         return True
+
+    def _notes_through(self, run: Run) -> None:
+        """The chat is `noting` no more, unless a later run of it is."""
+        with self._lock:
+            if self._noting.get(run.thread_id) is run:
+                del self._noting[run.thread_id]
 
     def _take_notes(self, run: Run) -> None:
         """Take the notes of every message of the chat that waits for them, oldest first,

@@ -104,9 +104,10 @@ def turn(db, thread_id, text):
 
 
 def files(fake):
-    """What is in each file; a half-written one is not there under its name yet."""
+    """What is in each file of the chat's place; a half-written one is not there under
+    its name yet."""
     found = {}
-    for file in fake.folder.glob("*.bin"):
+    for file in fake.folder.glob("[0-9]*.bin"):
         with contextlib.suppress(FileNotFoundError):  # deleted meanwhile
             found[file.name] = file.read_text()
     return found
@@ -546,7 +547,7 @@ def test_the_words_go_also_when_the_first_try_fails(ahead, db):
 
     ahead.handle = busy
     run = httpx.MockTransport(lambda request: ahead.handle(request))
-    gateway._chat_place._run = run  # the same run of the server
+    gateway._places["chat"]._run = run  # the same run of the server
     gateway.use_transport(run)
 
     reading.gone(thread_id)
@@ -690,7 +691,6 @@ def test_a_chat_gets_its_name_though_a_reading_takes_the_model_from_it(
 ):
     """The reading of another chat, which they open meanwhile, or of this one again,
     after a turn that changed what every chat begins with."""
-    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.05)
     other, thread_id = chat_with(db, "an older chat"), web.new_thread(splash)
     writing, read = Stalled(), engine.read_ahead
     names.script(writing, web.named("Boiler service"))

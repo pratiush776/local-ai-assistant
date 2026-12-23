@@ -6,7 +6,9 @@ which reads as the engine does and counts what was new to it, and keeps its file
 test's folder. No model, no network.
 """
 
+import json
 import threading
+from datetime import date
 
 import drawn
 import httpx
@@ -22,9 +24,9 @@ from fake_model_server import (
 )
 
 from assistant import volatile
-from assistant.agent import engine, security, top
+from assistant.agent import engine, notes, security, top
 from assistant.context import builder
-from assistant.conversations import attachments, record, store
+from assistant.conversations import attachments, record, store, titles
 from assistant.models import gateway, kept, server, wire
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
@@ -196,8 +198,8 @@ def test_a_request_stopped_while_it_is_read_does_not_count_as_read(keeping, db, 
 
     asked = kept.Reading.of(keeping.chats[-1].body)
     run = gateway._run()
-    assert gateway._chat_place.held(run) == asked  # it goes on from there
-    assert not gateway._chat_place.holds(run, asked)  # and has to be read on
+    assert gateway._places["chat"].held(run) == asked  # it goes on from there
+    assert not gateway._places["chat"].holds(run, asked)  # and has to be read on
 
 
 # ---------- pictures ----------
@@ -516,6 +518,46 @@ def test_a_folder_on_another_disk_shares_nothing(
     keeping.script(reply("Hello."))
     assert answers(turn(db, chat, "hi")) == "Hello."
     assert numbers(keeping.folder) == ["1", "2"] and names(shared) == []
+
+
+# ---------- the side place ----------
+
+
+def test_each_job_in_the_side_place_begins_from_its_own_file(keeping, db, chat):
+    def noted(text):
+        found = {"wrong": [], "name": None, "lines": [{"heading": "none", "line": ""}]}
+        keeping.script(reply(json.dumps(found)))
+        notes.take([], [], text, date(2026, 12, 23))
+        message_alone()
+
+    def named():
+        keeping.script(reply(json.dumps({"title": "Running"})))
+        assert titles.name(chat, db_path=db) == "Running"
+        message_alone()
+
+    def message_alone():
+        asked = keeping.chats[-1].body["messages"][-1]
+        assert keeping.reads[-1].new == len(written(asked))
+
+    turn(db, chat, "good morning")
+    noted("I run.")
+    named()
+    own = [name for name in names(keeping.folder) if not name[0].isdigit()]
+    assert [name.rpartition("-")[0] for name in own] == ["chat_title-1", "notes-1"]
+    for name in own:  # nothing the person said
+        text = (keeping.folder / name).read_text()
+        assert "good morning" not in text and "I run" not in text
+
+    noted("And I swim.")
+    noted("And I row.")  # it holds the beginning still
+    named()
+    assert loads(keeping) == ["notes", "chat_title"]
+
+    gateway.forget_files()  # those of the chats come and go
+    assert names(keeping.folder) == own
+    gateway.clear_side()
+    named()
+    assert loads(keeping) == ["notes", "chat_title", "chat_title"]
 
 
 # ---------- something goes wrong ----------

@@ -299,11 +299,13 @@ def _empty_mail_copy(monkeypatch):
 @pytest.fixture(autouse=True)
 def _fresh_gateway(monkeypatch):
     """Every test starts with the gateway's process-wide state as a new process has it:
-    no call holding the gate, the models not put away, nothing known of what the chat's
-    place has read."""
+    no call holding the gate, the models not put away, nothing known of what its places
+    have read. A pause (`wait_unwanted`) is over at once."""
     monkeypatch.setattr(gateway, "_gate", gateway._Gate())
+    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.01)
     monkeypatch.setattr(gateway, "_away", False)
-    monkeypatch.setattr(gateway, "_chat_place", kept.Place())
+    for number, place in enumerate(gateway.PLACES):
+        monkeypatch.setitem(gateway._places, place, kept.Place(number))
 
 
 @pytest.fixture(autouse=True)

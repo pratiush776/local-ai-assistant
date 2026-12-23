@@ -1044,10 +1044,7 @@ def test_wanted_says_whether_a_person_s_call_has_the_model(model_server, monkeyp
     assert gateway.wanted() is False
 
 
-def test_wait_unwanted_returns_once_no_person_s_call_has_the_model(
-    model_server, monkeypatch
-):
-    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.05)
+def test_wait_unwanted_returns_once_no_person_s_call_has_the_model(model_server):
     stop = threading.Event()
     later = time.monotonic() + 60
     assert gateway.wait_unwanted(later, stop) is True  # free already
