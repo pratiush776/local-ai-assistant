@@ -580,7 +580,7 @@ words are labels only: no sentence explains it.
 - **After either** the microphone is off, the chats panel is back in the paper's place, and
   Today is there. No receipt.
 - **Come back to**, the app opens on the open meeting's chat with its paper as it was. Knowledge
-  → About me has "Get to know me" for somebody who skipped it.
+  → About me has "Get to know me" for somebody who skipped it, with the same Talk and Type.
 
 ### The working line
 The amber dot and one plain sentence in `status`, muted ink, where the answer will appear.

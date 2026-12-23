@@ -101,6 +101,14 @@ async function spoken(page: Page, mic: Awaited<ReturnType<typeof listener>>) {
   return seen
 }
 
+/** "Get to know me" in Knowledge, About me. */
+async function getToKnow(page: Page) {
+  await button(page, 'Open apps').click()
+  await page.getByRole('menuitem', { name: 'Knowledge' }).click()
+  await button(page, 'About me').click()
+  return page.getByRole('region', { name: 'Get to know me' })
+}
+
 /** The paper holds `count` lines, and no more are being written. */
 async function noted(page: Page, count: number) {
   await expect.poll(async () => {
@@ -317,13 +325,24 @@ test('look around: Today at once, and About me begins the meeting later', async 
   expect(sent.map(({ what }) => what)).toEqual(['POST /skip'])
   await page.reload()
   await expect(today(page)).toBeVisible()
-  await button(page, 'Open apps').click()
-  await page.getByRole('menuitem', { name: 'Knowledge' }).click()
-  await button(page, 'About me').click()
-  await button(page, 'Get to know me').click()
+  await (await getToKnow(page)).getByRole('button', { name: 'Type' }).click()
   await inChat(page)
   await expect(page.getByRole('main').getByText(HELLO)).toBeVisible()
   await expect(field(page)).toBeFocused()
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+})
+
+test('begun from About me by voice: the first line is spoken in its chat, and it listens', async ({ page }) => {
+  await voiceOn(page, STREAMING)
+  const mic = await listener(page)
+  const { asked } = await open(page)
+  await button(page, 'Look around on my own').click()
+  await expect(today(page)).toBeVisible()
+  await (await getToKnow(page)).getByRole('button', { name: 'Talk' }).click()
+  await inChat(page)
+  await expect(page.getByRole('main').getByText(HELLO)).toBeVisible()
+  await expect.poll(() => asked('hello')).toBe(1)
+  await mic.listens()
   await expect(page.locator('.island-wrap')).toHaveCount(0)
 })
 

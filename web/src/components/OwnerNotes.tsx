@@ -1,14 +1,17 @@
 import { useState } from 'react'
 import { useMatch } from 'react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import type { VoiceAbility } from '../core/api'
+import { mayListen } from '../core/capture'
 import { DANGER, FILLED, QUIET } from '../core/hand'
 import { HEADINGS, OWNER, type OwnerNote } from '../core/meeting'
 import { SPACES_TAB } from '../core/spaces'
 import type { KnowledgeRow } from '../core/types'
 import { NEW_CHAT } from '../core/looks'
-import { itemsQuery, rowsOf, useServices, useShell } from '../services'
+import { itemsQuery, rowsOf, useServices, useShell, type Opening } from '../services'
 import { GreetingName } from './DesktopWelcome'
 import { FIELD } from './RowEdit'
+import { TalkOrType } from './TalkOrType'
 import { useDesktopProfile } from './useDesktopProfile'
 import { useBeginMeeting } from './useMeeting'
 import { useNoteChange } from './useNotes'
@@ -87,16 +90,37 @@ function NoteRow({ note }: { note: OwnerNote }) {
   )
 }
 
-export function AboutMe() {
-  const { api, looks } = useServices()
-  const profile = useDesktopProfile()
+/** The first meeting for somebody who has not had it: its chat takes the place of this one. */
+function GetToKnow() {
+  const { voice, looks } = useServices()
   const begin = useBeginMeeting()
   const shell = useShell()
   const here = useMatch('/c/:threadId')?.params.threadId ?? NEW_CHAT
-  /** The first meeting for somebody who has not had it: its chat takes the place of this one. */
-  async function getToKnow() {
-    if (await begin(shell.setOpening, 'type')) looks.set(here, null)
+  const [busy, setBusy] = useState(false)
+
+  async function start(by: () => Opening['by'] | Promise<Opening['by']>) {
+    setBusy(true)
+    if (await begin(shell.setOpening, await by())) looks.set(here, null)
+    setBusy(false)
   }
+
+  function talk(ability: VoiceAbility) {
+    voice.preparePlayback(ability.sample_rate) // the press wakes the sound for the first line
+    // Its chat opens the microphone: this one's message box would take it with it as it goes.
+    void start(async () => (await mayListen() ? 'talk' : 'type'))
+  }
+
+  return (
+    <section aria-labelledby="get-to-know" className="flex flex-col gap-2">
+      <h3 id="get-to-know" className="font-display text-panel-title">Get to know me</h3>
+      <TalkOrType busy={busy} onTalk={talk} onType={() => void start(() => 'type')} />
+    </section>
+  )
+}
+
+export function AboutMe() {
+  const { api } = useServices()
+  const profile = useDesktopProfile()
   const owner = useQuery({ queryKey: OWNER, queryFn: api.owner, gcTime: 0, retry: 1 })
   const notes = (owner.data?.notes ?? []).filter(note => note.kind !== 'name')
   return (
@@ -105,9 +129,7 @@ export function AboutMe() {
         <button className={action} onClick={() => void owner.refetch()}>Try again</button>
       </div>}
       <GreetingName />
-      {profile?.meeting.state === 'skipped' && (
-        <button type="button" className={QUIET + ' self-start'} onClick={() => void getToKnow()}>Get to know me</button>
-      )}
+      {profile?.meeting.state === 'skipped' && <GetToKnow />}
       <h3 className="font-display text-panel-title">Saved notes</h3>
       {!owner.isError && !notes.length && <p className="text-row text-ink-muted">
         {owner.isPending ? 'Loading notes…' : 'What you tell Splash and choose to keep will appear here.'}

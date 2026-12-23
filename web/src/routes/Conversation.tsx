@@ -157,8 +157,10 @@ export function ConversationView({ threadId }: { threadId: string }) {
     setOpening(null)
     if (begun === 'type') document.getElementById(MESSAGE_FIELD_ID)?.focus()
     else if (listens) {
-      const talk = handsFree.current() === 'off' ? composer.current?.talk() : undefined
-      void Promise.resolve(talk).then(() => {
+      // The message box of the screen before turns the microphone off as it goes, just after
+      // this: only then is it turned on here.
+      queueMicrotask(async () => {
+        if (handsFree.current() === 'off') await composer.current?.talk()
         if (says) voice.speakMeeting(threadId, 'hello')
       })
     }

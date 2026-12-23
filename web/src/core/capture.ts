@@ -180,6 +180,14 @@ export class Capture {
   }
 }
 
+/** Whether the microphone may be used, asked for on this press; it is closed again. */
+export async function mayListen(): Promise<boolean> {
+  const device = new Capture()
+  const started = await device.start()
+  device.close()
+  return started === 'on'
+}
+
 const RATE = 16000
 const HOP = 1024 // two 32 ms detector frames per request
 const TAPS = 32

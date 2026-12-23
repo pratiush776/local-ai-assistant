@@ -1,28 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Capture } from '../core/capture'
-import { FILLED, QUIET } from '../core/hand'
+import type { VoiceAbility } from '../core/api'
+import { mayListen } from '../core/capture'
 import { handsFree } from '../core/handsfree'
-import { useServices, voiceQuery, type Opening } from '../services'
+import { useServices, type Opening } from '../services'
 import { afterTransitions } from '../theme/motion'
 import { MESSAGE_FIELD_ID } from './Composer'
-import { MicIcon } from './Icons'
 import { SplashFace } from './Splash'
+import { TalkOrType } from './TalkOrType'
 import { useBeginMeeting, useSkipMeeting } from './useMeeting'
-
-/** Whether the microphone may be used, asked for on this press; it is closed again. */
-async function allowed(): Promise<boolean> {
-  const device = new Capture()
-  const started = await device.start()
-  device.close()
-  return started === 'on'
-}
 
 /**
  * The first meeting's hello, over the whole window: Splash, its first line, and the two
  * ways to answer it, or none. Talk asks for the microphone first, so the talk begins
- * hands-free; refused, the same chat begins by typing. Where Splash can not listen there is
- * only Type. Once it is decided the hello fades out over what is under it.
+ * hands-free; refused, the same chat begins by typing. Once it is decided the hello fades
+ * out over what is under it.
  */
 export function Hello({ open, unreachable, onBegun }: {
   open: boolean
@@ -52,8 +43,7 @@ export function Hello({ open, unreachable, onBegun }: {
 }
 
 function Ways({ unreachable, onBegun }: { unreachable: boolean; onBegun: (opening: Opening) => void }) {
-  const { api, voice } = useServices()
-  const { data: ability, isPending } = useQuery(voiceQuery(api))
+  const { voice } = useServices()
   const face = useRef<HTMLElement>(null)
   const begin = useBeginMeeting()
   const skip = useSkipMeeting()
@@ -63,7 +53,6 @@ function Ways({ unreachable, onBegun }: { unreachable: boolean; onBegun: (openin
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const talks = ability?.listen === true || ability?.state === 'loading'
 
   async function run(what: () => Promise<unknown>) {
     if (busy) return
@@ -72,12 +61,12 @@ function Ways({ unreachable, onBegun }: { unreachable: boolean; onBegun: (openin
     if (mounted.current) setBusy(false)
   }
 
-  async function talk() {
-    voice.preparePlayback(ability?.sample_rate ?? null) // the press wakes the sound for the first line
+  async function talk(ability: VoiceAbility) {
+    voice.preparePlayback(ability.sample_rate) // the press wakes the sound for the first line
     // While voice still loads there is nothing to listen with yet: only the permission is asked for.
-    const on = ability?.listen
+    const on = ability.listen
       ? (await handsFree.start(voice, ability.streaming === true)) === 'on'
-      : await allowed()
+      : await mayListen()
     if (!await begin(onBegun, on ? 'talk' : 'type')) handsFree.stop()
   }
 
@@ -89,16 +78,9 @@ function Ways({ unreachable, onBegun }: { unreachable: boolean; onBegun: (openin
         </span>
         <h1 id="hello" className="font-display text-display text-balance">Hi, I’m Splash.</h1>
         <p className="text-title font-normal text-ink-muted">What should I call you?</p>
-        <div className={`mt-4 flex flex-wrap justify-center gap-2.5 ${isPending ? 'invisible' : ''}`}>
-          {talks && (
-            <button type="button" disabled={busy} onClick={() => void run(talk)} className={`${FILLED} gap-2 px-6`}>
-              <MicIcon />Talk
-            </button>
-          )}
-          <button type="button" disabled={busy} onClick={() => void run(() => begin(onBegun, 'type'))}
-            className={`${talks ? QUIET : FILLED} px-6`}>
-            Type
-          </button>
+        <div className="mt-4">
+          <TalkOrType busy={busy} onTalk={(ability) => void run(() => talk(ability))}
+            onType={() => void run(() => begin(onBegun, 'type'))} />
         </div>
         {unreachable && (
           <p role="status" className="text-meta text-ink-muted">Can't reach Splash on this Mac. Is it running?</p>

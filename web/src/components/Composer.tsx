@@ -206,9 +206,17 @@ export function Composer({
     return true
   }, [review, queued, sending, hold, free, hasDraft])
 
+  /** A click on the microphone: it stays open, and each pause sends what was said. */
+  const startHandsFree = useCallback(async () => {
+    voice.preparePlayback(ability?.sample_rate ?? null) // the click wakes the sound for the answers
+    const started = await handsFree.start(voice, ability?.streaming === true)
+    if (started === 'denied') setNotice(MIC_REFUSED)
+    if (started === 'failed') setNotice(MIC_FAILED)
+  }, [voice, ability])
+
   useImperativeHandle(ref, () => ({
     showBusy: () => setNotice(BUSY),
-    talk: () => startNow.current(),
+    talk: startHandsFree,
     choosePicture(attachment, action) {
       if (saving) return
       handsFree.stop()
@@ -219,7 +227,7 @@ export function Composer({
         field.current?.focus()
       }).catch(() => setNotice('Couldn’t load this picture. Try again.'))
     },
-  }), [api, chat, saving, tray, privateSession])
+  }), [api, chat, saving, tray, privateSession, startHandsFree])
 
   useLayoutEffect(() => {
     runningNow.current = running
@@ -442,17 +450,6 @@ export function Composer({
     }
     void accept(review, 'approved')
   }
-
-  /** A click on the microphone: it stays open, and each pause sends what was said. */
-  async function startHandsFree() {
-    voice.preparePlayback(ability?.sample_rate ?? null) // the click wakes the sound for the answers
-    const started = await handsFree.start(voice, ability?.streaming === true)
-    if (started === 'denied') setNotice(MIC_REFUSED)
-    if (started === 'failed') setNotice(MIC_FAILED)
-  }
-
-  const startNow = useRef(startHandsFree)
-  useLayoutEffect(() => { startNow.current = startHandsFree })
 
   /** Restore a refused message to the field with its original input mode. */
   async function submit(message: string, options: MessageOptions, putBack?: () => void) {
