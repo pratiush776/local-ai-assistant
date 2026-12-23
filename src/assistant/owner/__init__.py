@@ -3,7 +3,8 @@ About me.
 
 A message changes them whole and at once (`tell`), and what it changed can be taken back
 whole (`untell`). What a message took out for that is kept in memory alone, until the app
-ends: words the person wanted gone are never written down again to undo that."""
+ends: words the person wanted gone are never written down again to undo that. So is what they
+tick off by hand of what is still open (`act`)."""
 
 import logging
 import sqlite3
@@ -39,6 +40,8 @@ class _Out:
 
 # By the turn of the message, for each database.
 _out: dict[Path, dict[str, _Out]] = {}
+# What they ticked off, by the note's id: its rows (`store.remove`).
+_done: dict[Path, dict[str, dict[str, list[dict]]]] = {}
 _lock = threading.RLock()
 
 
@@ -86,7 +89,9 @@ def _wording(note: dict, body: dict):
 
 
 def act(path: Path, ident: str, body: dict) -> None:
-    """Fail closed on stale revisions, including changes through ordinary Knowledge."""
+    """Fail closed on stale revisions, including changes through ordinary Knowledge.
+    ``done`` takes out something still open that is settled: nothing was wrong with it,
+    so its chat gets no mark. ``undone`` puts it back as it was."""
     if not _personal(path):
         raise LookupError("Note unavailable.")
     action = body.get("action")
@@ -99,6 +104,9 @@ def act(path: Path, ident: str, body: dict) -> None:
             raise LookupError("Note changed.")
         return note
 
+    if action == "undone":
+        _undone(path, ident, body["revision"])
+        return
     text, vectors = "", []
     if action == "edit" and "text" in body:
         with daily.connect(path) as db:
@@ -106,15 +114,32 @@ def act(path: Path, ident: str, body: dict) -> None:
         text = _wording(note, body)
         if note["id"] != store.NAME:
             vectors = store.vectors([text])  # before the transaction: it takes a while
-    elif action not in ("forget", "link"):
+    elif action not in ("forget", "link", "done"):
         raise ValueError("Choose edit or forget.")
-    with store.write(path) as db:
+    with _lock, store.write(path) as db:
         note = current(db)
         if action == "link":
             store.link(db, note, body.get("space_id"))
             return
-        store.change(db, note, text, *vectors)
+        if action == "done":
+            if note["kind"] != "open":
+                raise ValueError("Only something still open can be done.")
+            _done.setdefault(path, {})[ident] = store.remove(db, note)
+        else:
+            store.change(db, note, text, *vectors)
     _gone(path, [note] if text != note["text"] else [])
+
+
+def _undone(path: Path, ident: str, revision: int) -> None:
+    with _lock:
+        rows = _done.get(path, {}).get(ident)
+        if rows is None or rows["owner_notes"][0]["revision"] != revision:
+            raise LookupError("Nothing to put back.")
+        with store.write(path) as db:
+            if store.holds(db, rows["memories"][0]["essence"]):
+                raise LookupError("Knowledge holds its words again.")
+            store.put_back(db, rows)
+        del _done[path][ident]
 
 
 def _gone(path: Path, notes: Sequence[dict], *, said_in: str | None = None) -> None:
@@ -197,33 +222,39 @@ def tell(
 
 
 def noted(path: Path, thread_id: str) -> dict[str, dict]:
-    """What the messages of a chat changed in the notes, by turn: the `lines` they gave
-    that stand as they were written, and how many notes they took `out` that can be put
-    back. Only the turns with either."""
+    """What the messages of a chat changed in the notes, by turn: the lines they gave
+    that stand as they were written, those of something still `open` apart from the
+    other `lines`; and how many notes they took out that can be put back, the open
+    things they `settled` apart from the others (`out`). Only the turns with any."""
     if not _personal(path):
         return {}
     found: dict[str, dict] = {}
+
+    def of(turn_id: str) -> dict:
+        nothing = {"lines": [], "open": [], "out": 0, "settled": 0}
+        return found.setdefault(turn_id, nothing)
+
     with _lock, daily.connect(path) as db:
         if not store.exists(db, "owner_notes"):
             return {}
         for note in reversed(store.approved(db)):  # the oldest first
             if note["thread_id"] == thread_id and note["turn_id"]:
-                of_turn = found.setdefault(note["turn_id"], {"lines": [], "out": 0})
+                of_turn = of(note["turn_id"])
                 if note["id"] == store.NAME:
                     of_turn["lines"].insert(0, f"You go by {note['text']}")
                 else:
-                    of_turn["lines"].append(note["text"])
+                    which = "open" if note["kind"] == "open" else "lines"
+                    of_turn[which].append(note["text"])
         name = desktop_name(db)
         for turn_id, out in _out.get(path, {}).items():
             if out.thread_id != thread_id:
                 continue
-            count = sum(
-                not store.holds(db, rows["memories"][0]["essence"])
-                for rows in out.notes
-            )
-            count += out.name is not None and out.called == name == ""
-            if count:
-                found.setdefault(turn_id, {"lines": [], "out": 0})["out"] = count
+            for rows in out.notes:
+                if not store.holds(db, rows["memories"][0]["essence"]):
+                    settled = rows["owner_notes"][0]["kind"] == "open"
+                    of(turn_id)["settled" if settled else "out"] += 1
+            if out.name is not None and out.called == name == "":
+                of(turn_id)["out"] += 1
     return found
 
 
@@ -291,15 +322,16 @@ def dropped(path: Path, thread_id: str) -> None:
 
 def _forget_origin(path: Path, thread_id: str) -> None:
     """What the chat's messages took out can not be put back any more, and what others
-    took out comes back without the chat."""
+    took out, or the person ticked off, comes back without the chat."""
     outs = _out.get(path, {})
     for turn_id in [t for t, out in outs.items() if out.thread_id == thread_id]:
         del outs[turn_id]
-    for out in outs.values():
-        notes = [row for rows in out.notes for row in rows["owner_notes"]]
-        for note in [*notes, *([out.name] if out.name else [])]:
-            if note["thread_id"] == thread_id:
-                note.update(thread_id=None, turn_id=None, source="")
+    taken = [*_done.get(path, {}).values()]
+    taken += [rows for out in outs.values() for rows in out.notes]
+    notes = [row for rows in taken for row in rows["owner_notes"]]
+    for note in [*notes, *(out.name for out in outs.values() if out.name)]:
+        if note["thread_id"] == thread_id:
+            note.update(thread_id=None, turn_id=None, source="")
 
 
 def find_all(path: Path) -> None:
@@ -343,3 +375,4 @@ def nearest(path: Path, said: str, idents: Collection[str], most: int) -> set[st
 def close(path: Path) -> None:
     with _lock:
         _out.pop(path, None)
+        _done.pop(path, None)

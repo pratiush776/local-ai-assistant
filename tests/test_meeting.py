@@ -242,6 +242,14 @@ def test_each_message_is_noted_after_its_answer(client, db, talk, noter):
     assert line[4:] == (said.turn_id, said.created_at)
 
 
+def test_what_is_still_open_goes_on_the_paper_and_becomes_a_note(client, talk):
+    talk.say("I should redo my CV.", ("open", "Redo the CV"))
+    assert paper(client) == [("open", "Redo the CV")]
+    assert "open" not in stands(client)["missing"]
+    keep_all(client)
+    assert ("open", "Redo the CV") in about(client)
+
+
 def test_the_page_hears_that_the_notes_are_on_their_way(
     client, talk, model_server, noter
 ):

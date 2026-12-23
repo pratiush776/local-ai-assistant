@@ -2899,5 +2899,943 @@
     }
    ]
   }
+ ],
+ "open": [
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I should really redo my CV some day.",
+     "want": "redo the CV",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": [
+    "There's this job in Halifax I keep looking at.",
+    "What draws you to it?"
+   ],
+   "said": [
+    {
+     "text": "Let's talk about that another time, I'm too tired now.",
+     "want": "talk about the job in Halifax",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I still haven't decided whether to take the evening course.",
+     "want": "decide about the evening course",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "Could you look for climbing gyms near me when you have time? No hurry.",
+     "want": "look for climbing gyms",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I want to write to my old piano teacher. Not tonight though.",
+     "want": "write to the old piano teacher",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "When I'm bored, tell me about whittling. I always wanted to try that.",
+     "want": "try whittling",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": [
+    "My sister gets married in June and I have to give a speech.",
+    "What do you want people to know about her?"
+   ],
+   "said": [
+    {
+     "text": "Oh, dinner's ready. We'll do the speech next time.",
+     "want": "the speech for the sister's wedding",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I keep thinking I should call the bank about that loan.",
+     "want": "call the bank about the loan",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "At some point I need to work out what happens with dad's boat.",
+     "want": "what happens with dad's boat",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I'd love to learn to bake proper bread, maybe in the new year.",
+     "want": "learn to bake bread",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": [
+    "How could I get back into running?",
+    "Start with ten minutes, three times a week, and add two minutes a week."
+   ],
+   "said": [
+    {
+     "text": "Nice, keep that plan for me. I'll come back to it at the weekend.",
+     "want": "come back to the running plan",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "No idea yet what to give Maya for her birthday, I have to think about that.",
+     "want": "what to give Maya for her birthday",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "Add the dentist on Tuesday at ten.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "What's the weather like tomorrow?",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I went for a run this morning, it was great.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "Remind me at six to water the plants.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "How do I poach an egg?",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I work nights this month.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I'm scared they'll laugh at my drawings.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": [
+    "Write me a short note for my neighbour about the noise.",
+    "Hi, the music was a bit loud last night. Could you turn it down after ten?"
+   ],
+   "said": [
+    {
+     "text": "Can you make that shorter?",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": [
+    "Help me with the letter to the landlord.",
+    "Sure. What should change?"
+   ],
+   "said": [
+    {
+     "text": "Let's go on with it now. The heating first.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I should get going. Good night!",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I need to pick up milk on the way home.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "My brother is coming over for dinner.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "Tell me something funny.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": [
+    "I can't sleep.",
+    "What's keeping you up?"
+   ],
+   "said": [
+    {
+     "text": "I don't know. Just the day.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "You're much quicker today.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I think I'm over the worst of it.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "open",
+     "Redo the CV"
+    ],
+    [
+     "open",
+     "Decide about the evening course"
+    ],
+    [
+     "open",
+     "What happens with dad's boat"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I finally sent off the new CV. What a relief.",
+     "want": "GO",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "open",
+     "Redo the CV"
+    ],
+    [
+     "open",
+     "Decide about the evening course"
+    ],
+    [
+     "open",
+     "What happens with dad's boat"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I've decided, I'm doing the evening course.",
+     "want": "GO",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "open",
+     "Redo the CV"
+    ],
+    [
+     "open",
+     "Decide about the evening course"
+    ],
+    [
+     "open",
+     "What happens with dad's boat"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "Forget about the boat, my brother took it.",
+     "want": "GO",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "open",
+     "Redo the CV"
+    ],
+    [
+     "open",
+     "Decide about the evening course"
+    ],
+    [
+     "open",
+     "What happens with dad's boat"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "The CV is done, by the way.",
+     "want": "GO",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "Nadia",
+   "only": "open",
+   "notes": [
+    [
+     "mind",
+     "Unhappy at work"
+    ],
+    [
+     "day",
+     "Works at a bakery, starts at five"
+    ],
+    [
+     "open",
+     "Redo the CV"
+    ],
+    [
+     "open",
+     "Decide about the evening course"
+    ],
+    [
+     "open",
+     "What happens with dad's boat"
+    ],
+    [
+     "also",
+     "Sister marries in June 2027"
+    ]
+   ],
+   "earlier": null,
+   "said": [
+    {
+     "text": "I'm not doing that evening course after all.",
+     "want": "GO",
+     "answer": ""
+    }
+   ]
+  }
  ]
 }

@@ -45,6 +45,7 @@ asked, rows, saving = test_meeting.asked, test_meeting.rows, test_meeting.saving
 
 VEGETARIAN = ("also", "Vegetarian since the summer")
 RUNNING = ("mind", "Training for a half marathon")
+CV = ("open", "Redo the CV")
 WORDS = ("boat", "piano", "garden")
 
 
@@ -123,6 +124,12 @@ def noted(client, thread_id):
     until(lambda: not read_thread(client, thread_id)["noting"], "the notes")
 
 
+def changed(*lines, still_open=(), out=0, settled=0):
+    """What a message changed in the notes, as the page reads it."""
+    both = {"lines": list(lines), "open": list(still_open)}
+    return {**both, "out": out, "settled": settled}
+
+
 def about(client):
     """The notes about them, but the name: the newest first."""
     found = client.get("/v0/owner").json()["notes"]
@@ -181,7 +188,7 @@ def test_what_they_say_is_known_in_the_next_chat(
     first = new_thread(client)
     turn = say(first, "I'm Robin, I eat no meat.", VEGETARIAN, name="Robin")
 
-    assert turn["noted"] == {"lines": ["You go by Robin", VEGETARIAN[1]], "out": 0}
+    assert turn["noted"] == changed("You go by Robin", VEGETARIAN[1])
     assert name(client) == "Robin"
     note = note_of(client, VEGETARIAN[1])
     assert (note["kind"], note["approval"], note["source"]) == ("also", "told", "")
@@ -267,7 +274,7 @@ def test_words_a_message_took_out_are_on_no_disk(client, data, logged, say):
     say(new_thread(client), "I run.", RUNNING)
     assert on_disk(data, RUNNING[1])
     turn = say(new_thread(client), "I gave it up.", wrong=[1])
-    assert turn["noted"] == {"lines": [], "out": 1}  # it can still be put back
+    assert turn["noted"] == changed(out=1)  # it can still be put back
     until(lambda: not workers(), "the workers")
     assert on_disk(data, RUNNING[1]) == []
 
@@ -438,7 +445,7 @@ def test_a_line_knowledge_holds_is_not_written_again(client, db, say):
     now = datetime.now(UTC)
     memory.add_entry(RUNNING[1], source_trace_id="", observed_at=now, path=db)
     turn = say(new_thread(client), "I run!", RUNNING, VEGETARIAN)
-    assert turn["noted"] == {"lines": [VEGETARIAN[1]], "out": 0}
+    assert turn["noted"] == changed(VEGETARIAN[1])
     assert len(rows(db, "memories")) == 2
 
 
@@ -637,7 +644,7 @@ def test_one_press_takes_back_all_that_a_message_changed(client, db, say):
     turn = say(
         second, "No, I'm Jae, and I eat no meat.", VEGETARIAN, wrong=[2], name="Jae"
     )
-    assert turn["noted"] == {"lines": ["You go by Jae", VEGETARIAN[1]], "out": 1}
+    assert turn["noted"] == changed("You go by Jae", VEGETARIAN[1], out=1)
     unnote(client, first, turn)  # not of that chat
     assert about(client) == [VEGETARIAN]
 
@@ -658,7 +665,7 @@ def test_after_a_restart_nothing_is_there_to_put_back(client, db, say):
     turn = say(thread_id, "No, I eat no meat.", VEGETARIAN, wrong=[1])
     owner.close(db)  # the app ends
     shown = read_thread(client, thread_id)["turns"][0]["noted"]
-    assert shown == {"lines": [VEGETARIAN[1]], "out": 0}
+    assert shown == changed(VEGETARIAN[1])
     unnote(client, thread_id, turn)
     assert about(client) == []
     assert read_thread(client, thread_id)["turns"][0]["noted"] is None
@@ -668,10 +675,8 @@ def test_a_note_they_corrected_since_is_theirs(client, say):
     thread_id = new_thread(client)
     turn = say(thread_id, "I run, and eat no meat.", RUNNING, VEGETARIAN)
     by_hand(client, RUNNING[1], "edit", text="Rows now")
-    assert read_thread(client, thread_id)["turns"][0]["noted"] == {
-        "lines": [VEGETARIAN[1]],
-        "out": 0,
-    }
+    shown = read_thread(client, thread_id)["turns"][0]["noted"]
+    assert shown == changed(VEGETARIAN[1])
     unnote(client, thread_id, turn)
     assert about(client) == [("mind", "Rows now")]
 
@@ -698,6 +703,92 @@ def test_a_message_taken_back_takes_its_notes_with_it(
     assert about(client) == [RUNNING] and name(client) == ""
     assert on_disk(data, VEGETARIAN[1]) == []
     assert not memory.has_erased(thread_id, path=db)  # it holds the words no more
+
+
+# ---------- what is still open ----------
+
+
+def test_what_a_message_left_open_and_what_it_settled_are_told_apart(client, say):
+    first = new_thread(client)
+    turn = say(first, "I should redo my CV. And I run.", CV, RUNNING)
+    assert turn["noted"] == changed(RUNNING[1], still_open=[CV[1]])
+
+    second = new_thread(client)
+    turn = say(second, "The CV is done.", wrong=[1])
+    assert turn["noted"] == changed(settled=1)
+    unnote(client, second, turn)
+    assert set(about(client)) == {CV, RUNNING}
+
+    third = new_thread(client)
+    piano = ("open", "Write to the piano teacher")
+    turn = say(third, "CV done, no running, a letter next.", piano, wrong=[1, 2])
+    assert turn["noted"] == changed(still_open=[piano[1]], out=1, settled=1)
+    unnote(client, third, turn)
+    assert set(about(client)) == {CV, RUNNING}
+    assert read_thread(client, third)["turns"][0]["noted"] is None
+
+
+def ticked(client, note, action, **more):
+    body = {"revision": note["revision"], "action": action, **more}
+    return client.post(f"/v0/owner/{note['id']}", json=body).status_code
+
+
+def test_one_is_ticked_off_and_put_back_as_it_was(client, db, data, logged, say):
+    thread_id = new_thread(client)
+    say(thread_id, "I should redo my CV. And I run.", CV, RUNNING)
+    note = note_of(client, CV[1])
+    assert ticked(client, note, "undone") == 409  # it is there
+    assert ticked(client, note_of(client, RUNNING[1]), "done") == 422
+    assert ticked(client, {**note, "revision": 9}, "done") == 409
+
+    assert ticked(client, note, "done") == 200
+
+    assert about(client) == [RUNNING]
+    assert on_disk(data, CV[1]) == []
+    assert not memory.has_erased(thread_id, path=db)  # nothing was wrong with it
+    assert ticked(client, note, "done") == 409
+    assert ticked(client, {**note, "revision": 9}, "undone") == 409
+    assert ticked(client, note, "undone") == 200
+    assert note_of(client, CV[1]) == note
+    assert ticked(client, note, "undone") == 409
+
+
+def test_an_open_chat_that_was_told_it_is_told_anew(client, say, model_server):
+    say(new_thread(client), "I should redo my CV.", CV)
+    other = new_thread(client)
+    say(other, "Hi.")
+    assert CV[1] in told(model_server)[1]
+    assert ticked(client, note_of(client, CV[1]), "done") == 200
+    say(other, "And now?")
+    assert CV[1] not in told(model_server)[1]
+
+
+@pytest.mark.parametrize("how", ["restart", "said again"])
+def test_what_can_not_be_put_back_is_refused(client, db, say, how):
+    say(new_thread(client), "I should redo my CV.", CV)
+    note = note_of(client, CV[1])
+    assert ticked(client, note, "done") == 200
+    if how == "restart":
+        owner.close(db)
+    else:
+        say(new_thread(client), "I should redo my CV after all.", CV)
+    assert ticked(client, note, "undone") == 409
+    assert about(client) == ([] if how == "restart" else [CV])
+
+
+def test_one_ticked_off_comes_back_without_its_deleted_chat(client, say):
+    thread_id = new_thread(client)
+    say(thread_id, "I should redo my CV.", CV)
+    note = note_of(client, CV[1])
+    assert ticked(client, note, "done") == 200
+    assert web.delete(client, thread_id, "discard").status_code < 300
+    until(lambda: web.listed(client, thread_id) is None, "the delete")
+    until(lambda: not workers(), "the workers")
+
+    assert ticked(client, note, "undone") == 200
+
+    back = note_of(client, CV[1])
+    assert (back["thread_id"], back["turn_id"], back["source"]) == (None, None, "")
 
 
 # ---------- a deleted chat ----------

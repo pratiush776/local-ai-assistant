@@ -225,7 +225,8 @@ def persist(db, note: dict, text: str, vector: bytes = _NO_VECTOR):
 def change(db, note: dict, text: str, vector: bytes = _NO_VECTOR):
     """The person corrects a note to `text`, whose vector is `vector`, or takes it out
     (""). The chat it came from is marked, as for a memory they erase or correct
-    (`memory.mark_chat`), so its write-up does not bring the words back."""
+    (`memory.mark_chat`), so its write-up does not bring the words back, and the lines
+    that offered it leave the record (`memory.forget_offers`)."""
     if note["id"] == NAME:
         db.execute("UPDATE desktop_profile SET name=? WHERE id=1", (text,))
         if text:
@@ -238,6 +239,7 @@ def change(db, note: dict, text: str, vector: bytes = _NO_VECTOR):
     if text != note["text"]:
         [was] = db.execute("SELECT embedding FROM memories WHERE id=?", (mid,))
         memory.mark_chat(db, note["thread_id"], was["embedding"])
+        memory.forget_offers(db, note["id"])
     if not text:
         remove(db, note)
         return

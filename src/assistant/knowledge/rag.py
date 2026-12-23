@@ -40,7 +40,7 @@ _RERANKER = None  # module-level cache, starts empty
 
 def embed(
     texts: list[str],
-    task_prefix: Literal["search_query", "search_document"],
+    task_prefix: Literal["search_query", "search_document", "classification"],
     *,
     lane: gateway.Lane = "foreground",
 ) -> np.ndarray:

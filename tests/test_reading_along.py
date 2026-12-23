@@ -14,9 +14,10 @@ import pytest
 import test_reading as whole
 import test_snapshot as shown
 from fake_model_server import Stalled, reply
+from kept_note import keep
 from test_notes import answer
 
-from assistant import meeting
+from assistant import meeting, still_open
 from assistant.agent import engine, reading, security, snapshot
 from assistant.api import private_chat, profile
 from assistant.conversations import record, store
@@ -103,10 +104,11 @@ ITEM = {
         "changed by hand",
         "a new chat",
         "the first meeting",
+        "a chat with room",
     ],
 )
 def test_what_is_read_along_begins_what_the_turn_sends(
-    ahead, db, shelves, at, case, words
+    ahead, db, shelves, at, monkeypatch, case, words
 ):
     screen = {
         "a list open": LIST,
@@ -119,6 +121,13 @@ def test_what_is_read_along_begins_what_the_turn_sends(
         profile.prepare(db)
         thread_id, _ = meeting.begin(db)
         send(ahead, db, thread_id, "Kofi.")
+    elif case == "a chat with room":
+        keep(db, "Redo the CV", "open")
+        monkeypatch.setattr(still_open, "_room", lambda _said: True)
+        before = len(ahead.reads)
+        reading.ready()  # what a chat begins with has the note
+        web.until(lambda: len(ahead.reads) > before, "the reading")
+        settled()
     elif case == "the first message of a chat":
         thread_id = store.create_thread(db_path=db)
     elif case != "a new chat":
@@ -141,6 +150,11 @@ def test_what_is_read_along_begins_what_the_turn_sends(
     sent, new = send(ahead, db, thread_id, words + REST if words else SAID, screen)
 
     same = len(os.path.commonprefix([read, sent]))
+    offered = "They have time now." in sent
+    assert offered == (case == "a chat with room")
+    if offered and not words:  # nothing is offered before there is a word
+        assert read[same:] == "]\n" and sent[same:].startswith(". They have time now.")
+        return
     assert read[same:] == ""  # where it goes another way
     assert read.endswith(words or "]\n")
     # what is left to be read is the rest of the message, and what ends one

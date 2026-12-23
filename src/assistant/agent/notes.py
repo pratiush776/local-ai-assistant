@@ -45,17 +45,21 @@ NAME, NONE = "name", "none"
 # whether there is anything new is one word of the answer, the first heading. Without the
 # bias on that word the model notes things nobody said ("Has a connection to Accra"). The
 # messages worth a note and those without lie far apart, and 4.5 is the middle between
-# them. How readily it takes a line out is a number too: with 2 more on "none of them"
-# ("[],") nothing goes that is still true. The bracket in one piece with what stands
-# before it is ruled out, since the number would not reach it there. The numbers belong to
-# this wording and this model.
+# them. How readily it takes a line out is a number too: 1.75 more on "none of them"
+# ("[],"), the middle between the lines that have to go and those still true. The bracket
+# in one piece with what stands before it is ruled out, since the number would not reach
+# it there. The numbers belong to this wording and this model.
 OPTIONS = {
     "temperature": 0,
     "num_predict": 260,
-    "logit_bias": [[NONE, 4.5], [" [],", 2.0], ["[],", 2.0], ['":[', -10]],
+    "logit_bias": [[NONE, 4.5], [" [],", 1.75], ["[],", 1.75], ['":[', -10]],
 }
 
 _ABOUT = {
+    "open": "what they want to do, decide or talk about some other time and have not "
+    "settled yet, also when they ask Splash to keep it for later. Its line names the "
+    'thing itself: "Sort the photos", "Decide about the car". It goes once it is done, '
+    "decided or dropped.",
     "mind": "what is on their mind these days, what they would like to be different, "
     "or what gets in their way.",
     "day": "what they do and how their days go: work or study, hours, habits, sleep.",

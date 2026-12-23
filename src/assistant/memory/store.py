@@ -205,7 +205,7 @@ def _save(
     """Insert the memory (`target` None), or put it in `target`'s place while the row
     is still that version and older. With `mark`, a correction that took effect leaves,
     in the same transaction, a mark with the replaced words' vector on the chat they
-    came from (`mark_chat`)."""
+    came from (`mark_chat`), and the lines that offered them go (`forget_offers`)."""
     now = datetime.now(UTC).isoformat(timespec="microseconds")
     source_time = observed_at.astimezone(UTC).isoformat(timespec="microseconds")
     entry_date = date or source_time  # default: the date it was observed
@@ -288,6 +288,7 @@ def _save(
         if mark:
             chat = _origin(db, before["source_trace_id"])
             mark_chat(db, chat, before["embedding"])
+            _forget_offers_of(db, before["source_trace_id"])
         return target.id
 
 
@@ -508,13 +509,33 @@ def mark_chat(db: sqlite3.Connection, chat: str | None, embedding: bytes) -> Non
     )
 
 
+def _forget_offers_of(db: sqlite3.Connection, source_trace_id: str) -> None:
+    if source_trace_id.startswith(OWNER):
+        forget_offers(db, source_trace_id.removeprefix(OWNER))
+
+
+def forget_offers(db: sqlite3.Connection, note_id: str) -> None:
+    """Inside the transaction in which the person erases or corrects the note about them
+    `note_id`: the lines that offered it in a chat (`assistant.still_open`) leave the
+    record. They hold its words."""
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_entries'"
+    ).fetchone():
+        db.execute(
+            "DELETE FROM thread_entries WHERE kind = 'note' "
+            "AND json_extract(payload, '$.data.offered') = ?",
+            (note_id,),
+        )
+
+
 def _delete(
     memory_id: int, expected: StoredFact | None, path: Path, *, mark: bool
 ) -> bool:
     """Delete the memory (only while it is the version `expected`, when given), its
     words and vector overwritten in the file, and its links to the spaces it is filed
-    in (`spaces.unlink`). With `mark`, in the same transaction, a mark is left on the
-    chat it came from (`mark_chat`). A write-ahead log the file keeps is the caller's to
+    in (`spaces.unlink`). In the same transaction the lines that offered it go
+    (`forget_offers`), and with `mark` a mark is left on the chat it came from
+    (`mark_chat`). A write-ahead log the file keeps is the caller's to
     empty (`storage.empty_write_ahead_log`)."""
     where, params = "id = ?", [memory_id]
     if expected is not None:
@@ -538,6 +559,7 @@ def _delete(
         chat = _origin(db, row["source_trace_id"])  # a note's goes with the memory
         db.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
         spaces.unlink(db, "memory", [memory_id])
+        _forget_offers_of(db, row["source_trace_id"])
         if mark:
             mark_chat(db, chat, row["embedding"])
     return True

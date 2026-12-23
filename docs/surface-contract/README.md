@@ -271,7 +271,7 @@ Break one of these and the guarantees above stop holding.
 
 | What | Today | Mark |
 |---|---|---|
-| Where memories come from | A conversation idle for six hours is closed out; a background step then distils durable facts from it. In a personal app, what the person says of themselves is noted right after the answer instead (`GET /v0/owner`), and this step leaves it out. | Works |
+| Where memories come from | A conversation idle for six hours is closed out; a background step then distils durable facts from it. In a personal app, what the person says of themselves is noted right after the answer instead (`GET /v0/owner`), also what they leave open for another time, and this step leaves it out. | Works |
 | Reading them | Listed with their text and date, and the chat message each came from when its trace is still there; can be edited and forgotten. | Works |
 | Using them | Found by the same search as files (`search_knowledge`). There is no always-present profile yet. | Works |
 | "Remember that I prefer morning flights" | In a personal app it is noted within seconds, and a fresh thread started after that knows it. Elsewhere there is no explicit save: it becomes a memory hours later, if the distiller keeps it. | Works |

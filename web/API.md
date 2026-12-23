@@ -195,9 +195,10 @@ it. Every answer carries `Cache-Control: no-store`.
   }
   ```
 
-  A `heading` is `name`, `mind`, `day`, `way` or `also`. `missing` are the headings
-  Splash still asks for: not `also`, and not what a saved note answers already. `closing`
-  is true once Splash has brought the talk to its end; the talk may go on, and is noted
+  A `heading` is `name`, `open`, `mind`, `day`, `way` or `also`; `open` is what they want
+  to do, decide or talk about some other time and have not settled yet. `missing` are the
+  headings Splash still asks for: not `open`, not `also`, and not what a saved note answers
+  already. `closing` is true once Splash has brought the talk to its end; the talk may go on, and is noted
   as before. `question` is what Splash asks then: null while there is no line to keep,
   while an answer is on its way, and after one that was stopped or holds a question of its
   own. The person answers that one first, and a yes to "Want me to put that in your
@@ -233,22 +234,28 @@ open first meeting the lines go on its paper instead, and become notes when they
 - **`noted`** of a Turn is what its message changed:
 
   ```json
-  {"lines": ["You go by June", "Wants to move into design"], "out": 0}
+  {"lines": ["You go by June", "Wants to move into design"], "open": ["Redo the CV"],
+   "out": 0, "settled": 1}
   ```
 
-  `lines` are the notes it gave that still stand as they were written, so one that is
-  corrected, erased or replaced later is not there any more. `out` is how many notes it
-  took out that can still be put back: 0 after the app was started again. `null` when
-  there is neither, and always in a private chat.
-- `POST /v0/threads/{id}/turns/{turn_id}/unnote` takes the `lines` out of the notes and puts
-  back what the message had taken out or replaced, as far as that is still known. A note the
-  person has corrected since is theirs and stays.
+  `open` are the notes it gave of the kind `open`, `lines` all others: those that still
+  stand as they were written, so one that is corrected, erased, ticked off or replaced
+  later is not there any more. `settled` is how many `open` notes it took out that can
+  still be put back, `out` how many others: 0 after the app was started again. All four
+  are always there. `null` when there is none of them, and always in a private chat.
+- `POST /v0/threads/{id}/turns/{turn_id}/unnote` takes the `lines` and the `open`
+  ones out of the notes and puts back what the message had taken out or replaced, as far as
+  that is still known. A note the person has corrected since is theirs and stays.
 - `GET /v0/owner` returns `{notes}`, the notes for About me, the name first and then the
   newest first. Each has `id`, `kind` (a `heading` of the first meeting's paper), `text`,
   `source`, `state` (`saved`), `revision`, `spaces`, `observed_at` (when it was told), and,
-  where applicable, `turn_id` and `memory_id`.
+  where applicable, `turn_id` and `memory_id`. The list on Today of what is still open is
+  made of these: the notes of the kind `open`, the newest first.
 - `POST /v0/owner/{note_id}` takes `{action, revision}`. Use `edit` with `text`, `forget`, or
-  `link` with a chosen `space_id` for a note that has a `memory_id`. Success returns `{}`.
+  `link` with a chosen `space_id` for a note that has a `memory_id`. `done` ticks off a note
+  of the kind `open` (422 for any other): it goes, and `undone`, with the `revision` it had,
+  puts it back as it was, until the app ends. 409 when there is nothing to put back.
+  Success returns `{}`.
   Refresh after a 409 conflict. Invalid choices return 422. About me is a local tab. Its
   content is never included in the screen context sent with a message.
 - Deleting a chat keeps the notes that came from it, without where they came from: their

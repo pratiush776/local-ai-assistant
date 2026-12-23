@@ -46,8 +46,8 @@ def test_one_request_in_the_side_place_that_makes_way(model_server):
     )
     assert asked.body["logit_bias"] == [
         ["none", 4.5],
-        [" [],", 2.0],
-        ["[],", 2.0],
+        [" [],", 1.75],
+        ["[],", 1.75],
         ['":[', -10],
     ]
     assert asked.body["temperature"] == 0 and asked.body["max_tokens"] == 260
@@ -223,11 +223,41 @@ def test_the_talks_go_through_the_module_itself(model_server, monkeypatch, capsy
         for m in talk["said"]
     ]
     asked = [seen.json["messages"][1]["content"] for seen in model_server.chats]
-    assert len(asked) == len(said) == 156
+    assert len(asked) == len(said) == 189
     assert all(quoted(text) in read for text, read in zip(said, asked, strict=True))
     assert (
         "last: wanted 10, found 0, nothing 8, false 0, go 5" in capsys.readouterr().out
     )
+
+
+def test_the_heading_for_what_is_still_open_is_the_first(model_server):
+    found = take(model_server, "I should redo my CV.", ("open", "Redo the CV"))
+    assert found.lines == (notes.Line("open", "Redo the CV"),)
+    [asked] = model_server.chats
+    form = asked.body["response_format"]["json_schema"]["schema"]
+    line = form["properties"]["lines"]["items"]["properties"]
+    assert line["heading"]["enum"] == ["none", "open", "mind", "day", "way", "also"]
+    said = asked.json["messages"][0]["content"].split("\n")
+    first = said.index("- none: there is nothing new. The line stays empty.") + 1
+    assert said[first].startswith("- open: what they want to do, decide or talk about")
+
+
+def test_of_a_talk_about_one_heading_nothing_else_counts(model_server, capsys):
+    said = [{"text": "I should redo my CV.", "want": "redo the CV", "answer": ""}]
+    talk = {"who": "Nadia", "notes": [], "earlier": None, "said": said}
+    noted = answer(("mind", "Unhappy with the CV"))
+    model_server.script(noted, noted, answer(("open", "Redo the CV")))
+
+    notes_eval._table("one", [talk, {**talk, "only": "open"}, {**talk, "only": "open"}])
+
+    assert "one: wanted 3, found 2, nothing 0" in capsys.readouterr().out
+
+
+def test_the_talks_about_what_is_still_open():
+    talks = notes_eval.load_talks()["open"]
+    wants = [said["want"] for talk in talks for said in talk["said"]]
+    assert all(talk["only"] == "open" for talk in talks)
+    assert (wants.count(""), wants.count("GO"), len(wants)) == (16, 5, 33)
 
 
 def test_a_name_does_not_pass_for_the_fact_said_beside_it(model_server, capsys):

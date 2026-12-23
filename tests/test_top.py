@@ -9,6 +9,7 @@ with a scratch database per test. No model, no network.
 import re
 import threading
 import time
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,7 +17,7 @@ import pytest
 from fake_model_server import Stalled, final, piece, reply, tool_call
 from kept_note import keep
 
-from assistant import apps, knowledge_view, meeting, volatile
+from assistant import apps, clock, knowledge_view, meeting, volatile
 from assistant.agent import engine, security, top
 from assistant.context import builder
 from assistant.context.builder import VOICE
@@ -455,6 +456,67 @@ def test_the_oldest_are_left_out_first_but_never_how_to_talk_to_them(
     assert last.startswith(top.OLDER) and top.ALL_KNOWN not in last
 
 
+@pytest.fixture
+def on_wednesday(real_days, monkeypatch):
+    """The Mac's clock, on December 23, 2026."""
+    monkeypatch.setenv("ASSISTANT_TODAY", "2026-12-23")
+    monkeypatch.setattr(clock, "slide", timedelta)
+
+
+def test_what_is_still_open_stands_under_its_own_heading(on_wednesday, db, monkeypatch):
+    facts_of(
+        monkeypatch,
+        ("open", "Write to the\npiano teacher", "2026-12-22"),
+        ("day", "Up at six", "2026-12-22"),
+        ("open", "Redo the CV", "2025-12-22"),
+    )
+    assert known(db)[1:] == [
+        "Told on Tuesday, December 22, 2026:",
+        "- Up at six",
+        "",
+        "Still open between you two",
+        "- Write to the piano teacher (said on Tuesday, December 22)",
+        "- Redo the CV (said on Monday, December 22, 2025)",
+        "",
+        f"{top.ALL_KNOWN} {top.FIRST_TALK}",
+    ]
+
+    facts_of(monkeypatch, ("day", "Up at six", "2026-12-22"))
+    assert "" not in known(db) and top.OPEN_HEADING not in known(db)
+
+
+def test_the_day_of_an_open_thing_is_one_by_the_macs_clock(
+    on_wednesday, db, monkeypatch
+):
+    told = {"kind": "open", "text": "x", "observed_at": "2026-12-22T03:00:00+00:00"}
+    monkeypatch.setattr(top.owner, "context", lambda _path: [told])
+    assert "- x (said on Monday, December 21)" in known(db)
+
+
+def test_of_what_is_still_open_the_newest_twelve_stand_there(
+    on_wednesday, db, monkeypatch
+):
+    facts_of(monkeypatch, *[("open", f"Thing {n}", "2026-12-22") for n in range(12)])
+    assert known(db)[-1].startswith(top.ALL_KNOWN)
+    facts_of(monkeypatch, *[("open", f"Thing {n}", "2026-12-22") for n in range(13)])
+    *_, eleven, empty, last = known(db)
+    assert eleven == "- Thing 11 (said on Tuesday, December 22)" and empty == ""
+    assert last.startswith(top.OLDER)
+
+
+def test_what_is_still_open_takes_room_from_the_other_notes(
+    on_wednesday, db, monkeypatch
+):
+    many = [("mind", f"{n} " + "x" * 500, "2026-12-22") for n in range(20)]
+    # 4,800 in all: fifteen lines of 302, and 270 left
+    for still_open, others in ((3, 15), (4, 14)):
+        old = [("open", f"{n} " + "y" * 40, "2026-01-01") for n in range(still_open)]
+        facts_of(monkeypatch, *many, *old)
+        lines = known(db)
+        assert len([line for line in lines if "xxx" in line]) == others
+        assert len([line for line in lines if "yyy" in line]) == still_open
+
+
 # ---------- an open chat keeps what it was told ----------
 
 
@@ -478,6 +540,16 @@ def test_an_open_chat_keeps_what_it_was_told_while_the_model_has_words_of_it(
     assert "- Sold the boat" in known(db, thread=OTHER)  # nothing of it was read
     read.clear()
     assert "- Sold the boat" in known(db)
+
+
+@pytest.mark.parametrize("kind", ["open", "note"])  # "note": as Knowledge knows it
+def test_an_open_thing_that_went_leaves_the_open_chats_text(db, read, kind):
+    keep(db, "Redo the CV", "open")
+    assert "- Redo the CV (said on" in "\n".join(known(db))
+    top.went([{"kind": kind, "text": "Redo"}])
+    assert (db, THREAD) in top._told
+    top.went([{"kind": kind, "text": "Redo the CV"}])
+    assert (db, THREAD) not in top._told
 
 
 @pytest.mark.parametrize(

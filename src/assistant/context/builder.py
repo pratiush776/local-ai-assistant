@@ -116,8 +116,9 @@ STUB_OPENING = "[Short form of an earlier result. "
 # the ``fact_line`` note names its request and holds its fact line (``line``), written
 # by code. Once its result is in short form, that line follows it on a line of its own.
 FACT_LINE = "fact_line"
-# What Splash's notepad says of a talk it leads (`assistant.meeting`): the note of the
-# turn holds it (``text``), and it ends the line in front of the turn's message.
+# What Splash's notepad says of a talk it leads (`assistant.meeting`), or of something
+# still open that it brings up (`assistant.still_open`): the note of the turn holds it
+# (``text``), and it ends the line in front of the turn's message.
 NOTEPAD = "notepad"
 
 # Mail's lines around a list and an open email as the model reads them: sampled

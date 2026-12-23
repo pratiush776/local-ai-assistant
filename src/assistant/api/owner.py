@@ -1,4 +1,5 @@
-"""What Splash knows about the person: read, corrected and forgotten in Knowledge."""
+"""What Splash knows about the person: read, corrected and forgotten in Knowledge,
+and what is still open ticked off."""
 
 from pathlib import Path
 from typing import Literal
@@ -12,7 +13,7 @@ from assistant import owner
 
 class Choice(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["edit", "forget", "link"]
+    action: Literal["edit", "forget", "link", "done", "undone"]
     revision: int
     text: str | None = Field(default=None, max_length=600)
     space_id: str | None = Field(default=None, max_length=160)

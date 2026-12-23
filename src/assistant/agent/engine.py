@@ -101,7 +101,7 @@ from pathlib import Path
 
 import httpx
 
-from assistant import app_view, meeting, volatile
+from assistant import app_view, meeting, still_open, volatile
 from assistant.agent import (
     between_turns,
     honesty,
@@ -1077,6 +1077,11 @@ def run_turn(
         if isinstance(shown, snapshot.NoScreen):
             shown = snapshot.as_screen(thread_id, db_path=db_path)
         notepad = meeting.notepad(thread_id, db_path=db_path)
+        # The person's own words in the app, with nothing beside them.
+        plain = not (first_step or attachments or selection)
+        offered = None
+        if notepad is None and plain and not surface.startswith("job:"):
+            offered = still_open.offer(thread_id, text, db_path=db_path)
         message = record.append_user(
             thread_id,
             turn.turn_id,
@@ -1093,8 +1098,6 @@ def run_turn(
             snapshot.record(thread_id, turn.turn_id, shown, db_path=db_path)
         if notepad is not None:
             turn.note(builder.NOTEPAD, notepad)
-        # The person's own words in the app, with nothing beside them.
-        plain = not (first_step or attachments or selection)
         personal = settings.personal and volatile.current.get() is None
         if personal and plain and surface == "web" and settings.tools is None:
             request = memory_actions.plan(text, shown, turn.entries)
@@ -1110,6 +1113,8 @@ def run_turn(
                     _checked_first_step([request], None),
                     navigation=request["name"] == screen_tool.NAME,
                 )
+        if offered is not None:  # not when code has answered
+            turn.note(builder.NOTEPAD, offered)
         # an edit and a video both need the picture they start from
         if attachments and not first_step:
             action = picture_request.plan(message, scope=settings.tools)
@@ -3546,7 +3551,8 @@ class Spoken:
         self, thread_id: str, chat: Sequence[record.Entry], notepad: dict | None
     ) -> tuple:
         """The turn of this message as `run_turn` records it after the entries `chat`,
-        and its id. `notepad` is what Splash's notepad says (`meeting.notepad`)."""
+        and its id. `notepad` is what Splash's notepad says (`meeting.notepad`,
+        `still_open.offer`)."""
         turn_id = record.new_turn_id()
         said = {"text": self.text, "surface": "web", "voice_input": True}
         begun = [(record.USER, said)]
@@ -3716,6 +3722,8 @@ def _next_message_of(
         if begun:
             return None
         notepad = meeting.notepad(thread_id, db_path=db_path)
+        if notepad is None:
+            notepad = still_open.offer(thread_id, spoken.text, db_path=db_path)
         running, turn = spoken.entries(thread_id or "", entries, notepad)
         entries = [*entries, *turn]
     context = settings.context or context_settings()

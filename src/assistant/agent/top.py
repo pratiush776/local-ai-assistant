@@ -36,7 +36,7 @@ from assistant.jobs import reminder_alerts
 from assistant.models import gateway
 from assistant.today.live import desktop_name
 from assistant.tools import pictures as picture_tools
-from assistant.tools import registry
+from assistant.tools import registry, when
 
 TEXT = """\
 You are Splash, a private companion on this person's Mac. You help them find direction in life and work, and you keep them moving. You talk like a good friend who happens to be a good coach: curious, plain-spoken, short.
@@ -69,7 +69,7 @@ Doing things
 
 PLACES = """\
 Where things are in the app
-- Today is the start page: what comes next, and their plan for the day. The panel on the left holds their chats, each with a menu to pin or delete it, and at its foot Private chat, Apps and Settings.
+- Today is the start page: what comes next, their plan for the day, and what is still open between you two, which they can tick off there. The panel on the left holds their chats, each with a menu to pin or delete it, and at its foot Private chat, Apps and Settings.
 - Apps: Mail, Reminders, Calendar, Clock and Knowledge.
 - Knowledge: Memories, People, Files (PDFs and texts they add), Spaces, and About me, which holds the notes about them. There they can correct or erase a memory or a note about them. What is saved about someone else, you change when they ask.
 - Settings: {settings}. You cannot change a setting yourself.
@@ -99,6 +99,8 @@ KNOWN_HEADING = "What you know about them"
 NAME = "- Their name is {name}."
 NO_NAME = "- You do not know their name yet."
 TOLD_ON = "Told on {day:%A, %B} {day.day}, {day.year}:"
+OPEN_HEADING = "Still open between you two"
+_SAID_ON = " (said on "  # what follows the words of an open thing: the day it was told
 ALL_KNOWN = "That is everything you know about them."
 OLDER = (
     "There are older notes about them. When they ask about something that does not stand "
@@ -122,6 +124,7 @@ PRIVATE_NOTES = (
 
 FACT_CHARS = 300  # the most of one note the model is shown
 FACTS_CHARS = 4_800  # ...and of all of them: the oldest are left out first
+MOST_OPEN = 12  # of the things still open, the newest
 
 # What each chat was told of the person, for as long as the model has words of the chat:
 # in memory alone.
@@ -192,7 +195,9 @@ def went(notes: Iterable[dict], *, said_in: str | None = None) -> None:
     }
     with _telling:
         for chat, told in list(_told.items()):
-            if chat[1] != said_in and lines & set(told.split("\n")):
+            stands = told.split("\n")
+            stands += [line.rpartition(_SAID_ON)[0] for line in stands]
+            if chat[1] != said_in and lines & set(stands):
                 del _told[chat]
 
 
@@ -225,16 +230,26 @@ def _line(text: str) -> str:
     return f"- {' '.join(text.split())[:FACT_CHARS]}"
 
 
+def _open_line(fact: dict) -> str:
+    day = local_time(fact["observed_at"]).date()
+    return f"{_line(fact['text'])}{_SAID_ON}{when.in_words(day)})"
+
+
 def _facts(db_path: Path) -> tuple[list[str], bool]:
-    """The notes about the person under the day they were told, newest day first, and
+    """The notes about the person under the day they were told, newest day first, then
+    what is still open between the two, the newest first and at most `MOST_OPEN`; and
     whether that is all of them. How to talk to them always stands there, first in its
-    day; of the others the oldest are left out, once `FACTS_CHARS` is full."""
+    day, and so does what is open; of the others the oldest are left out, once
+    `FACTS_CHARS` is full."""
     facts = [fact for fact in owner.context(db_path) if fact["kind"] != "name"]
     way = [fact for fact in facts if fact["kind"] == "way"]
+    still_open = [fact for fact in facts if fact["kind"] == "open"][:MOST_OPEN]
+    open_lines = [_open_line(fact) for fact in still_open]
     room = FACTS_CHARS - sum(len(_line(fact["text"])) for fact in way)
+    room -= sum(map(len, open_lines))
     shown = []
     for fact in facts:
-        if fact["kind"] != "way":
+        if fact["kind"] not in ("way", "open"):
             room -= len(_line(fact["text"]))
             if room < 0:
                 break
@@ -245,7 +260,9 @@ def _facts(db_path: Path) -> tuple[list[str], bool]:
     for day, told in groupby(days, key=lambda one: one[0]):
         lines.append(TOLD_ON.format(day=day))
         lines += [_line(fact["text"]) for _, fact in told]
-    return lines, len(days) == len(facts)
+    if open_lines:
+        lines += ["", OPEN_HEADING, *open_lines, ""]
+    return lines, len(days) + len(open_lines) == len(facts)
 
 
 def _talked_before(db, thread_id: str | None) -> bool:
