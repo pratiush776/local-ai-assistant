@@ -112,9 +112,11 @@ class _TimedSpeaker(voice.Speaker):
     def _opening_cut(self) -> int | None:
         # Split a spoken opening only when the whole fragment is prose.
         # A colon inside a link, a code block or a numbered list can split it
-        # before we know it belongs on screen only.
+        # before we know it belongs on screen only. After a change it stays whole: a
+        # sentence that repeats the receipt is left out to its end.
         if self.narration and (
             self.narration.change
+            or self.narration.outcome
             or any(mark in self._raw for mark in ("[", "`", "|", "<", "\n", "://"))
         ):
             return None

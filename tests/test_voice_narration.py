@@ -354,6 +354,18 @@ def test_silence_until_a_verified_receipt_then_no_duplicate():
     assert list(speech.speaker._queue) == ["Reminder added."]
 
 
+def test_a_sentence_that_repeats_the_receipt_is_left_out_to_its_end():
+    text = "Saved — Nora's birthday, March 3rd. Want me to remind you the week before?"
+    items = render(
+        [
+            ("outcome", {"outcome": "done", "spoken": "Added to People."}),
+            *map(delta, text),
+        ],
+        request="My friend Nora's birthday is on March 3rd, remember that.",
+    )
+    assert items == ["Added to People.", "Want me to remind you the week before?"]
+
+
 def test_an_unsupported_claim_doesnt_play_before_a_pending_decision():
     items = render(
         [
