@@ -16,11 +16,11 @@ import pytest
 from fake_model_server import Stalled, final, piece, reply, tool_call
 from kept_note import keep
 
-from assistant import apps, knowledge_view, volatile
+from assistant import apps, knowledge_view, meeting, volatile
 from assistant.agent import engine, security, top
 from assistant.context import builder
 from assistant.context.builder import VOICE
-from assistant.conversations import record, store
+from assistant.conversations import harvest, record, store
 from assistant.models import gateway
 from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
@@ -353,6 +353,12 @@ def test_the_map_names_what_this_setup_has(db, setup):
     sample = places(db)
     assert not [line for line in sample if "Gmail" in line]
     assert "Connections" not in named_after(sample, "- Settings: ")
+
+
+@pytest.mark.parametrize("text", [top.CHAT, meeting.SECTION])
+def test_what_splash_says_of_how_long_a_chat_stays_is_the_rule(text):
+    assert f"after {harvest.LONG_TTL.days} days without a message" in text.lower()
+    assert "until they delete it" not in text
 
 
 def test_a_private_chat_reads_that_nothing_of_it_is_kept(db, setup):
