@@ -527,7 +527,7 @@ def settling(
         _settling.reset(token)
 
 
-def _chat() -> tuple[str, Path] | None:
+def current_chat() -> tuple[str, Path] | None:
     """The chat of the request being run (`request`) or settled (`settling`)."""
     place = _running.get()
     if place is not None:
@@ -539,7 +539,7 @@ def _chat() -> tuple[str, Path] | None:
 def results_of(names: Collection[str]) -> list[str]:
     """What the tools `names` gave back in the chat of the request being run or
     settled, newest first; none outside one."""
-    chat = _chat()
+    chat = current_chat()
     if chat is None:
         return []
     return [
@@ -554,7 +554,7 @@ def results_of(names: Collection[str]) -> list[str]:
 def said_last() -> str | None:
     """The person's newest message in the chat of the request being run or settled; None
     outside one, and when it has no words."""
-    chat = _chat()
+    chat = current_chat()
     if chat is None:
         return None
     said = [
@@ -633,7 +633,7 @@ def numbered_list(kind: str | None = None) -> Snapshot | None:
 
     on_screen = seen()
     found = on_screen if of_kind(on_screen) else None
-    place, chat = _running.get(), _chat()
+    place, chat = _running.get(), current_chat()
     if place is not None:
         entries, _ = _before_reply(*place)
     elif chat is not None:
@@ -704,7 +704,7 @@ def number(n: int, kind: str | None) -> Ref:
     view, a question for the user that names the chat's last list of that kind
     (`_last_of`): one Splash showed (`NOTHING_NAMED`), or one the person had open
     (`NOTHING_OPENED`)."""
-    chat = _chat()
+    chat = current_chat()
     listed = numbered_list(kind)
     ref = resolve(listed, n, kind)
     if ref is not None:

@@ -1881,6 +1881,8 @@ def _advance(
                     return (yield from _finish_step(turn, outcome))
                 if turn.coded is not None and not _failed(turn, reply.requests):
                     return (yield from _coded_answer(turn, turn.coded))
+                if _said_all(reply):
+                    return (yield from _end(turn, None))
                 turn.answer.clear()  # the answer is what comes after the last step
                 retried = False
                 continue
@@ -2078,6 +2080,12 @@ class _Reply:
     failed: str | None = None
     error: str | None = None
     held: bool = False  # held back and dropped (`_Turn.held`): unrecorded, unseen
+
+
+def _said_all(reply: _Reply) -> bool:
+    """Whether the reply spoke to the person and asked for nothing but what the app does
+    by itself (``needless``): one more would only say it again."""
+    return bool(reply.text.strip()) and all(r.get("needless") for r in reply.requests)
 
 
 def _call(turn: _Turn, request: builder.Request) -> Generator[Event, None, _Reply]:
@@ -2519,8 +2527,9 @@ def _resolve(
     The exact same request twice in a turn is not run again: the model is pointed at the
     answer it has (`ANSWERED`), and a repeat after that stops the turn.
 
-    A request is refused, before anybody is asked to approve it, when it means no
-    operation (its ``refused``, `registry.settle`), when the turn does not
+    A request for what the app does by itself (its ``needless``, `registry.settle`) gets
+    that for its result, and no step is shown. A request is refused, before anybody is
+    asked to approve it, when it means no operation (its ``refused``), when the turn does not
     allow its tool, when its arguments do not fit the tool's schema (`registry.check`),
     or when a guard refuses it (`security.check_call`). Its result says why, which the
     model reads and tells or asks the person.
@@ -2552,6 +2561,12 @@ def _resolve(
                 yield from _not_run(turn, requests[index:], NOT_RUN_REPEAT)
                 return "repeat"
             yield from _result(turn, request, ANSWERED, is_error=True)
+            continue
+        # The app does it by itself: nothing failed, and there is no step to show. What
+        # the reply says of it ("I'll keep that") is true.
+        if request.get("needless"):
+            _record_result(turn, request, request["refused"], trusted=True)
+            turn.wrote = True
             continue
         # It means no operation the app could tell (`registry.settle`): the reason is
         # its result. One that quotes others' text is read as a tool's result with it is.
@@ -2635,7 +2650,7 @@ def _web_warning(turn: _Turn, request: dict) -> str | None:
         for e in entries
         if e.kind == "assistant"
         for r in e.payload["requests"]
-        if "refused" in r
+        if "refused" in r and not r.get("needless")
     }
     results = [
         e.payload

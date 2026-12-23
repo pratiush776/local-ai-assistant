@@ -580,9 +580,9 @@ def steps(entries: Sequence[record.Entry]) -> dict[str, list[dict]]:
     """The steps of each turn of a chat whose record is `entries`, by turn id, in the
     order their results were recorded: each request with a result, as its stream's
     ``tool_result`` said it (`step`, `ok` when the result is no error). A request asked
-    about first is the question's (its receipt says what became of it), and a request
-    whose result was written for it after the chat moved on was never shown as a step:
-    neither is one."""
+    about first is the question's (its receipt says what became of it), and one the app
+    does by itself (``needless``) or whose result was written for it after the chat moved
+    on was never shown as a step: none of them is one."""
     asked = {
         request["id"]: request
         for entry in entries
@@ -605,6 +605,8 @@ def steps(entries: Sequence[record.Entry]) -> dict[str, list[dict]]:
         ):
             continue
         request = asked.get(result["request_id"], {})
+        if request.get("needless"):
+            continue
         found.setdefault(entry.turn_id, []).append(
             step(result["tool_name"], request.get("arguments"), not result["is_error"])
         )

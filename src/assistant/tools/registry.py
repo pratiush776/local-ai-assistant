@@ -35,7 +35,14 @@ from assistant.tools import (
     web,
 )
 from assistant.tools import menu as entries
-from assistant.tools.tool import Card, Failure, Tool, ToolResult, generic_card
+from assistant.tools.tool import (
+    Card,
+    Failure,
+    Needless,
+    Tool,
+    ToolResult,
+    generic_card,
+)
 
 log = logging.getLogger(__name__)
 log.addFilter(volatile.public_record)
@@ -278,7 +285,8 @@ def settle(name: str, args: dict, *, waiting: dict | None) -> dict:
     and that one's arguments (``name``, ``arguments``) and, where they are not what the
     model wrote, its own words (``said``: a name and arguments). One that means no
     operation keeps the model's words as its name and arguments, with the reason it is
-    refused for (``refused``), and ``outside_text`` when that quotes others' text."""
+    refused for (``refused``), ``outside_text`` when that quotes others' text, and
+    ``needless`` when the app does it by itself (`Needless`)."""
     asked = entries.BY_NAME.get(name)
     if asked is not None and _shape(name, asked.parameters, args) is not None:
         # an operation may share its name with an entry: it is taken as it is
@@ -294,8 +302,12 @@ def settle(name: str, args: dict, *, waiting: dict | None) -> dict:
             raise Failure(misshapen)
         operation, given = asked.into(args, waiting)
     except Failure as failure:
-        quotes = {"outside_text": True} if failure.outside_text else {}
-        return {"name": name, "arguments": args, "refused": str(failure), **quotes}
+        marks = {}
+        if failure.outside_text:
+            marks["outside_text"] = True
+        if isinstance(failure, Needless):
+            marks["needless"] = True
+        return {"name": name, "arguments": args, "refused": str(failure), **marks}
     except Exception:
         log.exception("the request %s could not be made an operation", name)
         return {"name": name, "arguments": args, "refused": NOT_READ}

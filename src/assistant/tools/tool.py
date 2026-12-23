@@ -218,6 +218,11 @@ class Failure(Exception):
         self.outside_text = outside_text
 
 
+class Needless(Failure):
+    """The app does what was asked for by itself: nothing is to be run, asked or shown.
+    Its message is what the model reads."""
+
+
 class ToolResult(str):
     """What a tool gave back. The string is the text the model reads; `failed` says the
     tool did not do what was asked; `data` is what the code reads beside the text (the

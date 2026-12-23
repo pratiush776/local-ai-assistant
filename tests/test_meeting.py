@@ -25,6 +25,7 @@ from assistant.conversations import record, titles
 from assistant.conversations import store as conversations
 from assistant.models import gateway
 from assistant.owner import store as owner
+from assistant.tools import menu
 from assistant.tools.tool import ToolResult
 
 start, ran, engines = web.start, web.ran, web.engines
@@ -396,6 +397,70 @@ def test_a_file_or_a_picture_of_theirs_counts_as_others_text():
 def in_front_of(model_server):
     """The line in brackets in front of the last message."""
     return read_by_the_model(model_server)[-1]["content"].partition("]\n")[0]
+
+
+def saving(person, says="", **more):
+    """A reply of the model that asks to save somebody."""
+    asked = tool_call("save_person", {"person": person, **more})
+    return (piece(says) if says else b"") + final(tool_calls=[asked])
+
+
+def last_turn(client, thread_id):
+    return read_thread(client, thread_id)["turns"][-1]
+
+
+def steps_of(model_server):
+    return [seen for seen in model_server.chats if seen.purpose == "agent_step"]
+
+
+@pytest.mark.parametrize("named", ["Nora", " nora ", "the user", "me"])
+def test_no_card_would_save_the_person_themselves(client, talk, model_server, named):
+    talk.say("Nora. Nice to meet you.", name="Nora")
+    before = len(steps_of(model_server))
+    said = "Noted, straight it is. I've saved that. What does a Saturday look like?"
+    model_server.script(saving(named, says=said, note="Wants it said straight"))
+
+    talk.say("Tell me straight.", ("way", "Wants it straight"), says=None)
+
+    turn = last_turn(client, talk.id)
+    assert turn["parts"] == [{"type": "text", "text": said}]  # no card, no correction
+    assert turn["steps"] == []
+    assert len(steps_of(model_server)) == before + 1  # nothing is said twice
+    assert ("way", "Wants it straight") in paper(client)
+    talk.say("A long walk.")
+    *_, own, told, _ = read_by_the_model(model_server)
+    assert own["tool_calls"][0]["function"]["name"] == "save_person"
+    assert told["content"] == menu.ON_THE_NOTEPAD
+
+
+def test_with_no_word_said_the_model_is_asked_for_one(client, talk, model_server):
+    talk.say("Nora.", name="Nora")
+    model_server.script(saving("Nora", forget="the pharmacy"), reply("It is off."))
+    talk.say("Forget the pharmacy.", says=None)
+    assert last_turn(client, talk.id)["parts"] == [
+        {"type": "text", "text": "It is off."}
+    ]
+    assert read_by_the_model(model_server)[-1]["content"] == menu.ON_THE_NOTEPAD
+
+
+def test_before_it_has_a_name_whoever_is_named_is_them(client, talk, model_server):
+    model_server.script(saving("Nora", says="Hello, Nora."))
+    talk.say("Nora. Nice to meet you.", says=None)
+    assert [part["type"] for part in last_turn(client, talk.id)["parts"]] == ["text"]
+
+
+def test_somebody_else_is_asked_about_as_in_any_chat(client, talk, model_server):
+    talk.say("Nora.", name="Nora")
+    model_server.script(saving("Ada", relation="daughter"))
+    talk.say("Save my daughter Ada.", says=None)
+    [card] = last_turn(client, talk.id)["parts"]
+    assert card["type"] == "decision"
+
+    other = web.new_thread(client)
+    model_server.script(saving("Nora", note="Wants it straight"))
+    whole_turn(client, other, "Remember that.", "elsewhere")
+    [card] = last_turn(client, other)["parts"]
+    assert card["type"] == "decision"
 
 
 def test_what_is_missing_stands_in_front_of_their_words(client, talk, model_server):

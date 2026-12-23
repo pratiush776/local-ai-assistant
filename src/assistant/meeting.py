@@ -79,6 +79,11 @@ _TO_FIND_OUT = {
     "way": "whether they like things said gently or straight out",
 }
 
+# What Splash may call the person it talks with when it does not use their name.
+_THEM = frozenset(
+    {"i", "me", "myself", "self", "you", "user", "the user", "them", "themselves"}
+)
+
 # The kinds the notes about the person had before they took the paper's headings.
 _KINDS = {
     "project": "mind",
@@ -293,6 +298,23 @@ def _lines(db: sqlite3.Connection, thread_id: str) -> list[sqlite3.Row]:
     return db.execute(
         "SELECT * FROM meeting_lines WHERE thread_id = ? ORDER BY id", (thread_id,)
     ).fetchall()
+
+
+def is_them(name: str, thread_id: str, *, db_path: Path) -> bool:
+    """Whether `name`, in the open meeting's chat, is the person it is with: what Splash
+    calls them, or a word like "the user". As long as it has no name for them, whoever is
+    named is them: that is what it asks first. False in every other chat."""
+    with conversations.connect(db_path) as db:
+        if _state(db) != State(TALKING, thread_id):
+            return False
+        lines = _lines(db, thread_id)
+        names = {row["text"] for row in lines if row["heading"] == notes.NAME}
+        names = {_alike(each) for each in (*names, _known_name(db))} - {""}
+    return not names or _alike(name) in names | _THEM
+
+
+def _alike(name: str) -> str:
+    return " ".join(name.split()).casefold()
 
 
 def _missing(db: sqlite3.Connection, lines: Iterable[sqlite3.Row]) -> list[str]:

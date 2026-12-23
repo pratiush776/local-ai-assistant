@@ -20,7 +20,7 @@ from assistant.agent import snapshot
 from assistant.app_view import Unreachable, plain, short
 from assistant.people import store as people
 from assistant.tools import edits, pictures, screen, spaces, store, when, which
-from assistant.tools.tool import Failure
+from assistant.tools.tool import Failure, Needless
 
 # ---------- what is not there now ----------
 
@@ -398,6 +398,11 @@ def _mark_emails(args: dict, waiting: dict | None) -> tuple[str, dict]:
 
 EVERYTHING = "everything"
 NOBODY = 'Nothing changed: nobody called "{name}" is saved.'
+ON_THE_NOTEPAD = (
+    "Nothing to do here: that is the person you are talking with. What they tell you "
+    "about themselves the app writes on your notepad by itself, and what they want "
+    "forgotten it takes off. Go on with the talk."
+)
 PEOPLE = (
     'Nothing changed: {n} people fit "{name}": {found}. Ask again with the whole name '
     "if their words say which one. Otherwise ask them."
@@ -479,12 +484,24 @@ def _forget(card: dict, said: str) -> dict:
     raise Failure(NOT_SAVED.format(name=name, said=said, found=listed))
 
 
+def _is_them(name: str) -> bool:
+    """Whether the request is about the person themselves, in the talk in which Splash
+    gets to know them. There the app takes the notes, and a card that would save them
+    among the people they know is never right."""
+    from assistant import meeting  # it reads chats with what holds this menu
+
+    chat = snapshot.current_chat()
+    return chat is not None and meeting.is_them(name, chat[0], db_path=chat[1])
+
+
 def _save_person(args: dict, waiting: dict | None) -> tuple[str, dict]:
     _there("update_person")
     name = _text(args, "person")
     if name is None:
         raise Failure("Nothing saved: a person needs a name.")
     card, forget = _person(name), _text(args, "forget")
+    if card is None and _is_them(name):
+        raise Needless(ON_THE_NOTEPAD)
     details = _taken(args, relation="label", note="note")
     if card is None:
         if forget is not None or _text(args, "new_name") is not None:
