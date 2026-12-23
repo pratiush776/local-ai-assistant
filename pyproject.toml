@@ -68,6 +68,10 @@ dev = [
     "ruff>=0.17.2",
 ]
 
+[tool.pytest.ini_options]
+# with no folder named, only these: a checkout may hold links to other folders
+testpaths = ["tests"]
+
 [tool.ruff]
 # experiments/ are prototype/practice scratchpads; lint the production surface
 # (src/ + tests/). Prototypes get cleaned up when promoted into src/.
