@@ -18,6 +18,7 @@ from fake_model_server import Stalled, reply
 from assistant.agent import engine, reading, security, snapshot
 from assistant.api import private_chat
 from assistant.conversations import record, store
+from assistant.models import gateway
 
 web, chat_with, files, settled = (
     whole.web,
@@ -327,6 +328,25 @@ def test_the_route_reads_nothing_while_something_runs(splash, keeping, monkeypat
     assert asked == []
     assert ask(splash, thread_id) == 204
     assert asked == [(thread_id, SAID, None)]
+
+
+def test_their_words_are_read_while_the_chat_gets_its_name(
+    splash, keeping, names, monkeypatch
+):
+    """The naming makes way for them, and is done once they are quiet."""
+    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.05)
+    thread_id, writing = web.new_thread(splash), Stalled()
+    keeping.script(reply("On Tuesday."))
+    names.script(writing, web.named("Boiler service"))
+    web.whole_turn(splash, thread_id, "When is the boiler service?")
+    assert writing.stalled.wait(5)
+
+    assert ask(splash, thread_id) == 204
+
+    web.until(lambda: keeping.holds().endswith(SAID), "their words")
+    assert writing.closed.is_set()
+    web.until(lambda: not web.listed(splash, thread_id)["naming"], "the name")
+    assert web.listed(splash, thread_id)["title"] == "Boiler service"
 
 
 @pytest.mark.parametrize(

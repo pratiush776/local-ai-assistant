@@ -2057,14 +2057,14 @@ def create_app(
         return {"thread_id": conversations.create_thread(db_path=db_path)}
 
     def nothing_runs(thread: conversations.Thread, live: runs.Runs) -> bool:
-        """Whether the model may read the chat ahead: no turn runs there, nothing is
-        done after one, and its answer is no longer being spoken."""
+        """Whether the model may read the chat ahead: no turn runs there, and its
+        answer is no longer being spoken. Its name can still be on its way: that call
+        makes way (`runs`)."""
         thread_id = thread.thread_id
         return (
             not live.running(thread_id)
             and not live.deleting(thread_id)
             and not thread.meeting
-            and not live.naming(thread_id)
             and live.speech_over(thread_id)
         )
 

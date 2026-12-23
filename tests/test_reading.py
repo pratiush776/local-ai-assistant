@@ -897,12 +897,10 @@ def test_an_uploaded_picture_is_read_unless_something_runs_in_the_chat(splash, k
     before = len(read_ahead(keeping))
     web.uploaded(splash, thread_id, web.PNG)
     time.sleep(0.1)
-    assert not running.closed.is_set()
+    assert not running.closed.is_set() and len(read_ahead(keeping)) == before
     running.finish()
     talking.join(5)
     web.idle(splash, thread_id)
-    settled()
-    assert len(read_ahead(keeping)) == before
 
     web.uploaded(splash, thread_id, web.JPEG, "image/jpeg")
 
