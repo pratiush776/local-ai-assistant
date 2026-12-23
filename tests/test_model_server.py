@@ -3,6 +3,7 @@ the engine (`stand_in_engine.py`): how it starts, is shared, ends and fails, and
 gateway's calls to it."""
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -199,6 +200,44 @@ def test_a_model_in_parts_needs_every_part(tmp_path):
     assert one.missing() is None
 
 
+def test_the_part_that_sees_pictures_is_one_of_its_files(make, tmp_path, monkeypatch):
+    sight = tmp_path / "mmproj.gguf"
+    one = make(sight=sight)
+    assert one.model_files() == [one.model, sight]
+    assert one.missing() == "mmproj.gguf"
+    with pytest.raises(server.NotRunning, match="mmproj.gguf"):
+        one.address()
+    sight.write_text("it sees")
+    assert one.missing() is None
+    commands = []
+    real = server._Run
+    monkeypatch.setattr(
+        server,
+        "_Run",
+        lambda command, lock: commands.append(command) or real(command, lock),
+    )
+    one.address()
+    [command] = commands
+    assert command[command.index("--mmproj") + 1] == str(sight)
+    made = one.made_of()
+    sight.write_text("it sees more")
+    assert one.made_of() != made
+    assert "--mmproj" not in make().flags
+
+
+def test_each_start_has_another_mark_for_a_picture(make):
+    one = make()
+    assert one.mark() is None
+    one.address()
+    first = one.mark()
+    assert re.fullmatch("<__media_[0-9a-f]{32}__>", first)
+    assert one.mark() == first
+    one.stop()
+    assert one.mark() is None
+    one.address()
+    assert one.mark() != first
+
+
 def test_stop_ends_a_start_and_its_wait(make):
     one, ended = make("loading"), []
 
@@ -246,8 +285,11 @@ def test_the_engine_gets_nothing_from_the_environment(make, monkeypatch):
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "a secret")
     monkeypatch.setattr(server.subprocess, "Popen", popen)
-    make().address()
-    assert seen == [{"LLAMA_MOE_CACHE_DIRECT_IO": "1"}]
+    one = make()
+    one.address()
+    assert seen == [
+        {"LLAMA_MOE_CACHE_DIRECT_IO": "1", "LLAMA_MEDIA_MARKER": one.mark()}
+    ]
 
 
 # ---------- the folder for what it has read ----------
@@ -305,6 +347,7 @@ sys.modules["assistant"] = package = types.ModuleType("assistant")
 package.__path__ = [sys.argv[1]]  # without its start, which imports the whole app
 from assistant.models import server
 print(server.chat.reading, server.embeddings.reading, *server.chat.flags)
+print(server.chat.model_files()[-1].name, server.TAKES[0])
 """
     package = str(Path(assistant.__file__).parent)
     said = subprocess.run(
@@ -316,6 +359,7 @@ print(server.chat.reading, server.embeddings.reading, *server.chat.flags)
     ).stdout.split()
     assert said[:2] == [str(tmp_path / "data" / "reading"), "None"]
     assert " -ctxcp 3 -cms 16384 " in " ".join(said)
+    assert "--mmproj" in said and said[-2:] == ["mmproj-F16.gguf", "image"]
     assert not (tmp_path / "data").exists()  # made at the first start
 
 

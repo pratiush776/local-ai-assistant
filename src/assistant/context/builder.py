@@ -87,9 +87,9 @@ VOICE = "voice"  # the surface whose messages are all spoken
 
 # A message's pictures (its ``image`` attachments) reach a model that sees them as the
 # message's ``images``: the base64 of each, in order, which `build` is handed a way to
-# read (`Pictures`, by attachment id). A model that does not see them gets none, and
-# the message's text is followed by this one line instead (the second when it carries
-# several): an ``images`` key is never sent to it.
+# read (`Pictures`, by attachment id). They are read before its text. A model that does
+# not see them gets none, and the message's text is followed by this one line instead
+# (the second when it carries several): an ``images`` key is never sent to it.
 CANNOT_SEE = "[The user attached a picture here. You cannot see pictures.]"
 CANNOT_SEE_SEVERAL = (
     "[The user attached {count} pictures here. You cannot see pictures.]"
@@ -165,6 +165,9 @@ RESULT_WITHOUT_REQUEST = "a result that no shown request is waiting for"
 # counted yet (see `Sizes`), and the last one only before its first count.
 MESSAGE_OVERHEAD = 8  # what a chat template spends around one message
 REQUEST_OVERHEAD = 12  # ...and around one tool request
+# A picture: the copy the model gets has at most 1,024 squares, a token each
+# (`conversations.attachments.SQUARES`), and a few tokens stand around it.
+PICTURE_TOKENS = 1_030
 TEMPLATE_OVERHEAD = 200  # ...and once per request: its own preamble and tool-use text
 DENSEST = 3  # a count may tighten the estimate's characters-per-token this many times
 LEAST_BELIEVED = 0.5  # a count below this share of the plain estimate is not believed
@@ -243,16 +246,18 @@ class Sizes:
       has changed anything in it since), its size is known: `measured`. Inside it, the
       split between the parts follows the estimate's proportions.
     * What comes after is new and is estimated: characters / `chars_per_token`, plus a
-      few tokens per message and per tool request. If the server needed more tokens for
-      the counted part than its characters / `chars_per_token` (dense text: another
-      script, long numbers, markup), the rest is estimated at that denser rate. The
-      rate is only ever tightened this way (at most threefold), never relaxed.
+      few tokens per message and per tool request, and `PICTURE_TOKENS` per picture. If
+      the server needed more tokens for the counted part than its characters /
+      `chars_per_token` (dense text: another script, long numbers, markup), the rest is
+      estimated at that denser rate. The rate is only ever tightened this way (at most
+      threefold), never relaxed.
     * `margin` is `Settings.margin` of the estimated tokens, on top.
 
     A count describes the request it was taken from. It is used on the understanding
     that the instructions and the menu are the ones that request had. A count below half
-    the plain estimate of the same text can not be that, and is ignored; a smaller
-    mismatch goes unnoticed until the next call is counted.
+    the plain estimate of the same text (its pictures left out: a small one is far below
+    its estimate) can not be that, and is ignored; a smaller mismatch goes unnoticed
+    until the next call is counted.
     """
 
     instructions: int
@@ -527,6 +532,7 @@ class _Layout:
     entry_ids: list[int | None] = field(default_factory=list)
     chars: list[int] = field(default_factory=list)  # characters of each message
     extras: list[int] = field(default_factory=list)  # ...and its fixed token overhead
+    picture_tokens: list[int] = field(default_factory=list)  # ...of it for its pictures
     head_chars: list[int] = field(default_factory=list)  # instructions, summary
     head_extra: int = TEMPLATE_OVERHEAD  # overhead counted with the instructions
     first_spoken: int = 0  # index of the first message that is not a system message
@@ -560,14 +566,28 @@ def _lay_out(
     times: "Mapping[int, datetime]",
     pictures: Pictures | None,
     result_lines: Mapping[int, str],
+    uploaded: Sequence[str] = (),
 ) -> _Layout:
     out = _Layout()
 
     def add(message: dict, entry_id: int | None, chars: int, extra: int = 0) -> None:
+        in_pictures = PICTURE_TOKENS * len(message.get("images", ()))
         out.messages.append(message)
         out.entry_ids.append(entry_id)
         out.chars.append(chars)
-        out.extras.append(MESSAGE_OVERHEAD + extra)
+        out.extras.append(MESSAGE_OVERHEAD + extra + in_pictures)
+        out.picture_tokens.append(in_pictures)
+
+    def seen(ids: Sequence[str]) -> list[str]:
+        """The pictures `ids`, without those whose file is gone: the chat goes on
+        without them."""
+        found = []
+        for picture_id in ids if pictures is not None else ():
+            try:
+                found.append(pictures(picture_id))
+            except LookupError:
+                continue
+        return found
 
     def read(names: Sequence[str]) -> None:
         out.outside_text.extend(n for n in names if n not in out.outside_text)
@@ -605,6 +625,7 @@ def _lay_out(
         out.entry_ids.append(None)
         out.chars.append(0)
         out.extras.append(0)
+        out.picture_tokens.append(0)
         out.head_extra += MESSAGE_OVERHEAD
         out.first_spoken += 1
 
@@ -646,19 +667,14 @@ def _lay_out(
         turn_id = entry.turn_id
 
         if entry.kind == "user":
-            images: list[str] = []
-            gone = 0
-            for picture in _pictures_of(payload) if pictures is not None else ():
-                try:
-                    images.append(pictures(picture["id"]))
-                except LookupError:  # its file is gone: the chat goes on without it
-                    gone += 1
+            carried = [picture["id"] for picture in _pictures_of(payload)]
+            images = seen(carried)
             at = times.get(entry.id)
             content = _user_content(
                 payload,
                 _written(payload, at, before),
                 sees=pictures is not None,
-                gone=gone,
+                gone=len(carried) - len(images),
             )
             before = at or before
             beside = snapshots.get(entry.id)
@@ -675,8 +691,6 @@ def _lay_out(
                 content = f"{summary}\n\n{content}"
             user: dict = {"role": "user", "content": content}
             if images:
-                # Not counted in the size: the server's own count of the next reply
-                # (`tokens_read`) is the first to include them.
                 user["images"] = images
             add(user, entry.id, chars)
             continue
@@ -769,6 +783,11 @@ def _lay_out(
         for note in wrap_ups:
             wrap_up(note)
 
+    if images := seen(uploaded):
+        # The next message as far as it is known: a summary would stand in its text.
+        out.turn_starts.append(len(out.messages))
+        out.turn_entry_starts.append(count)
+        add({"role": "user", "content": "", "images": images}, None, 0)
     summary_alone()  # it covers everything: nothing else is shown
     out.result_ids.sort()
     out.not_shown.sort()
@@ -836,7 +855,7 @@ def _measure(
 
     until, measured = _counted_prefix(layout) or (first, 0)
     plain = sum(head) + tools_size + sum(sized[first:until])
-    if measured < LEAST_BELIEVED * plain:
+    if measured < LEAST_BELIEVED * (plain - sum(layout.picture_tokens[first:until])):
         # No count yet, or one too small to be a count of this text (the instructions
         # or the menu have grown since it was taken, or the number is wrong).
         # Believing it would understate the request, so all of it is estimated.
@@ -929,6 +948,7 @@ def build(
     times: "Mapping[int, datetime] | None" = None,
     pictures: Pictures | None = None,
     result_lines: Mapping[int, str] | None = None,
+    uploaded: Sequence[str] = (),
 ) -> Request | DoesNotFit:
     """The request for the model's next call, or why there can not be one.
 
@@ -956,6 +976,9 @@ def build(
     the result started that goes on after it (how a picture is doing). The record is
     not changed; a result it does not name is shown as usual.
 
+    `uploaded` are the pictures, by attachment id, of a message still being written: the
+    request then ends with a message that has them and no text, to be read ahead of it.
+
     The instructions, the menu and whether the model sees pictures are arguments, not
     record: if a caller passes different ones on the next call, the request changes from
     that point on and the builder can not know. Keep them fixed for as long as a thread
@@ -973,6 +996,7 @@ def build(
         times or {},
         pictures,
         result_lines or {},
+        uploaded,
     )
     sizes, _ = _measure(layout, tools, settings)
     if sizes.total > sizes.limit:

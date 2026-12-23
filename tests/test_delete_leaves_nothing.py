@@ -52,7 +52,7 @@ from assistant import knowledge_view, storage
 from assistant.agent import engine, top
 from assistant.api import runs
 from assistant.context import builder
-from assistant.conversations import harvest, record
+from assistant.conversations import attachments, harvest, record
 from assistant.conversations import store as conversations
 from assistant.jobs import Job, run_job
 from assistant.knowledge.evidence import Evidence
@@ -278,6 +278,7 @@ def planted(
                 )
             ],
         ),
+        reply("A white square."),  # the picture they sent
         final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
         reply(f"It is four, {tokens['reply']}. " + "y" * 4_000),
         reply("You are welcome."),
@@ -355,7 +356,9 @@ def assert_kept_everywhere(db, data, wanted):
     turns = {k: v for k, v in wanted.items() if k.startswith("turn ")}
     assert found(under(data / "traces" / "model_calls"), turns), "no call record"
     pictures = {k: v for k, v in wanted.items() if k.startswith("picture ")}
-    assert len(pictures) == 3  # two uploaded, one drawn
+    # two uploaded, each with the copy the model gets, and one drawn
+    assert len(pictures) == 5
+    assert sum(name.endswith(attachments.SEEN) for name in pictures) == 2
     assert set(found([data / "attachments"], pictures)) == set(pictures)
 
 

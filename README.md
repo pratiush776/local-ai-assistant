@@ -62,20 +62,23 @@ The decisions behind it:
 - **One turn loop for every surface.** The web app, the CLI, the developer UI and the background jobs all run the same loop, which streams typed events (status, answer text, sources, a decision to make). The browser receives them over server-sent events. A page reload or a restart doesn't lose the conversation or a pending approval.
 - **Text from other people is treated as data.** Mail, web pages and documents are line-quoted and fenced before the model reads them, and reading them marks the run as tainted. A tainted run cannot address anyone outside your contacts, and a destructive action needs approval with a warning. In the web app, others' text renders inert: no raw HTML, no remote images, and links show their real target.
 - **SQLite over Postgres.** FTS5 plus sqlite-vec matched ParadeDB on retrieval quality at half the latency and no idle memory: one file, no server. The backend sits behind a small interface, so ParadeDB remains an option for scale.
-- **A 35B model in 6 GB of memory.** Qwen4-35B-A3B is a mixture of experts: only a few of its parts work on each word. The engine, [llama.cpp](https://github.com/ggml-org/llama.cpp) as released, reads those parts from the disk and keeps 3.5 GB of them on the chip. It runs as a separate process that only Splash can reach, through a socket file instead of a network port. Splash answers without a long thinking phase, which keeps the first word quick.
+- **A 35B model in under 8 GB of memory.** Qwen4-35B-A3B is a mixture of experts: only a few of its parts work on each word. The engine, [llama.cpp](https://github.com/ggml-org/llama.cpp) as released, reads those parts from the disk and keeps 3.5 GB of them on the chip. A part of the model that sees pictures runs there too. The engine runs as a separate process that only Splash can reach, through a socket file instead of a network port. Splash answers without a long thinking phase, which keeps the first word quick.
 - **Voice as its own module.** Speech in and out live in a separate package with one narrow edge: audio for the screen. The turn loop knows only whether a message was spoken, and tells the model so. Both engines share one MLX worker thread, so a new utterance cuts in between spoken sentences. The engines won a bake-off on this Mac: Parakeet for speed and accuracy, and Libra-TTS for natural delivery over Kokoro (flat), Qwen3-TTS (slower) and Dia (70–98 s a line).
 - **Every claim has a number.** The replay suite grades replies deterministically, not with a judge model. Comparisons use paired tests and Wilson intervals, and each figure above comes from the command next to it.
 
 ## Run it
 
-You need a Mac with Apple silicon (tested with 18 GB of memory), 30 GB of free disk space, [uv](https://docs.astral.sh/uv/) and Node.js.
+You need a Mac with Apple silicon (tested with 18 GB of memory), 32 GB of free disk space, [uv](https://docs.astral.sh/uv/) and Node.js.
 
-The model is two files, 29 GB together. Every checkout and the Mac app share them. An interrupted download goes on where it stopped when you run this again:
+The model is three files, 30 GB together: two parts, and the part that sees pictures. Every checkout and the Mac app share them. An interrupted download goes on where it stopped when you run this again:
 
 ```sh
 mkdir -p ~/"Library/Application Support/Splash/Models"
-(cd ~/"Library/Application Support/Splash/Models" && for part in 1 2; do
-  curl -fLO -C - "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-0000$part-of-00002.gguf"
+(cd ~/"Library/Application Support/Splash/Models" && for file in \
+  UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf \
+  UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf \
+  mmproj-F16.gguf; do
+  curl -fLO -C - "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/$file"
 done)
 ```
 
@@ -128,8 +131,8 @@ For changes like replacing a background or combining pictures, install a
 complete Qwen-Image-2.1 editing checkpoint with its visual encoder and
 processor. See [the optional editing settings](docs/machine.example.toml).
 The first attachment is the picture being changed. Up to three others can
-guide the edit. Splash can't see pictures yet: it changes them from your
-words and doesn't answer questions about what one shows.
+guide the edit. Splash sees the pictures you send, so you can also ask what one
+shows.
 For a new installation, use the MFLUX environment to export with
 `QwenImage21Edit(quantize=4).save_model("./qwen-image-2.1-edit-q4")`
 from `mflux.models.qwen21.reference`. The [editing guide](https://github.com/mflux-community/mflux/blob/main/src/mflux/models/qwen21/reference/README.md)

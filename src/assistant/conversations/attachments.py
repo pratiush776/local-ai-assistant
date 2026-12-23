@@ -11,6 +11,12 @@ record holds each as ``{"id", "kind", "media_type"}`` (`described`), `kind` one 
 of what a file is is kept. A person uploads pictures only, and a message carries only
 those (`ACCEPTED`); the app keeps those and the videos it made (`KEPT`).
 
+The model gets a copy of a picture, never the picture itself (`for_the_model`): upright,
+no larger than it reads quickly, and with nothing else in it, such as where a photo was
+taken. The copy is made at the upload and kept beside the picture as ``<id>.seen``. It
+goes with the picture, and no id names it. The page and the editing use the picture as
+it was sent.
+
 The files of a chat go with the chat (`remove`, from `store.delete_chat`). A picture or
 a video Splash made for the chat is one of its files too (`media.jobs`).
 
@@ -19,6 +25,9 @@ message's text with a short marker per picture (`plain`), never the bytes.
 """
 
 import base64
+import io
+import logging
+import math
 import os
 import re
 import secrets
@@ -26,6 +35,10 @@ import shutil
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+
+from PIL import Image, ImageOps
+
+log = logging.getLogger(__name__)
 
 FOLDER = "attachments"  # beside the database
 KINDS = ("image", "audio", "video")
@@ -36,6 +49,11 @@ ACCEPTED = {"image/jpeg": "image", "image/png": "image", "image/webp": "image"}
 # makes.
 KEPT = {**ACCEPTED, "video/mp4": "video"}
 MARKER = "[picture]"  # a picture, where only text is read
+SEEN = ".seen"  # after a picture's id: the name of its copy for the model
+# The model reads a picture in squares of `SQUARE` pixels a side, a token each: 1,024
+# take 8.5 seconds on the M3 Pro.
+SQUARE, SQUARES = 32, 1024
+MAX_PIXELS = 100_000_000  # of a picture that is opened at all
 Region = tuple[float, float, float, float]
 _ID = re.compile(r"[0-9a-f]{32}")
 _THREAD = re.compile(r"[0-9A-Za-z_-]{1,64}")
@@ -53,6 +71,53 @@ def media_type(data: bytes) -> str | None:
     if len(data) >= 12 and data[4:8] == b"ftyp":
         return "video/mp4"
     return None
+
+
+class NotAPicture(ValueError):
+    """The bytes can not be opened as a picture, or it has too many pixels."""
+
+
+def _fitted(width: int, height: int) -> tuple[int, int]:
+    """The size of the copy of a picture this large: at most `SQUARES` squares, never
+    larger than the picture, its sides in steps of a square (a side shorter than one
+    stays as it is)."""
+    scale = min(1, math.sqrt(SQUARES * SQUARE**2 / (width * height)))
+    short, long = (
+        max(int(side * scale) // SQUARE * SQUARE, min(side, SQUARE))
+        for side in sorted((width, height))
+    )
+    long = min(long, SQUARES // max(short // SQUARE, 1) * SQUARE)  # a long strip
+    return (short, long) if width <= height else (long, short)
+
+
+def for_the_model(data: bytes) -> bytes:
+    """The copy of the picture `data` the model gets, a JPEG: turned the way its own
+    mark says, on white where it is transparent, no larger than `_fitted`, and with no
+    other data of the picture. `NotAPicture` when it can not be opened, or is larger
+    than `MAX_PIXELS`."""
+    try:
+        with Image.open(io.BytesIO(data), formats=("PNG", "JPEG", "WEBP")) as source:
+            if source.width * source.height > MAX_PIXELS:
+                raise NotAPicture("too many pixels")
+            # a JPEG is opened at half the size or less when that is enough
+            source.draft("RGB", _fitted(*source.size))
+            image = ImageOps.exif_transpose(source)
+            if image.mode.startswith("I;16"):  # 16 bits of grey: `convert` clips them
+                image = image.point(lambda grey: grey / 256).convert("L")
+            clear = image.has_transparency_data
+            image = image.convert("RGBA" if clear else "RGB")
+            image = image.resize(_fitted(*image.size), Image.Resampling.LANCZOS)
+            if clear:
+                white = Image.new("RGBA", image.size, "white")
+                image = Image.alpha_composite(white, image).convert("RGB")
+    except NotAPicture:
+        raise
+    except Exception as error:  # a broken file fails in many ways
+        raise NotAPicture(f"not a picture: {type(error).__name__}") from error
+    image.info.clear()
+    copy = io.BytesIO()
+    image.save(copy, "JPEG", quality=92)
+    return copy.getvalue()
 
 
 def valid_region(value: object) -> bool:
@@ -99,20 +164,46 @@ def save(thread_id: str, data: bytes, *, db_path: Path) -> dict:
         raise ValueError("this chat can not keep files")
     folder.mkdir(parents=True, exist_ok=True)
     attachment_id = secrets.token_hex(16)
-    handle, name = tempfile.mkstemp(dir=folder, prefix=".upload.")
-    try:
-        with os.fdopen(handle, "wb") as file:
-            file.write(data)
-        os.replace(name, folder / attachment_id)
-    except BaseException:
-        Path(name).unlink(missing_ok=True)
-        raise
+    _write(folder / attachment_id, data)
     return {
         "id": attachment_id,
         "kind": KEPT[found],
         "media_type": found,
         "bytes": len(data),
     }
+
+
+def _write(path: Path, data: bytes) -> None:
+    """Write the file `path`: it appears whole or not at all."""
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=".upload.")
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(data)
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+
+
+def upload(thread_id: str, data: bytes, *, db_path: Path) -> dict:
+    """`save` a picture a person sends, with its copy for the model. `NotAPicture`, with
+    nothing kept, when it can not be opened as one (`for_the_model`)."""
+    copy = for_the_model(data)
+    saved = save(thread_id, data, db_path=db_path)
+    _keep_copy(_folder(thread_id, db_path) / saved["id"], copy)
+    return saved
+
+
+def _keep_copy(picture: Path, copy: bytes) -> None:
+    """Keep the `copy` for the model beside the `picture`, unless that is gone by then.
+    One that can not be kept is logged: it is made again when it is asked for."""
+    beside = picture.with_name(picture.name + SEEN)
+    try:
+        _write(beside, copy)
+        if not picture.is_file():
+            beside.unlink(missing_ok=True)
+    except OSError as error:
+        log.warning("the model's copy of a picture was not kept: %s", error)
 
 
 def read(thread_id: str, attachment_id: str, *, db_path: Path) -> tuple[bytes, str]:
@@ -153,10 +244,25 @@ def described(
 
 
 def encoded(thread_id: str, attachment_id: str, *, db_path: Path) -> str:
-    """The chat's file `attachment_id` as base64, as a model is sent a picture.
-    LookupError when there is no such file, or it can not be read."""
-    data, _ = read(thread_id, attachment_id, db_path=db_path)
-    return base64.b64encode(data).decode("ascii")
+    """The copy of the chat's picture `attachment_id` the model gets (`for_the_model`),
+    as base64. It is made when it is not there. LookupError when there is no such
+    picture, or it can not be read."""
+    folder = _folder(thread_id, db_path)
+    if folder is None or not is_id(attachment_id):
+        raise LookupError("no such file")
+    picture = folder / attachment_id
+    if not picture.is_file():
+        raise LookupError("no such file")
+    try:
+        copy = picture.with_name(picture.name + SEEN).read_bytes()
+    except OSError:
+        data, _ = read(thread_id, attachment_id, db_path=db_path)
+        try:
+            copy = for_the_model(data)
+        except NotAPicture:
+            raise LookupError("no such picture") from None
+        _keep_copy(picture, copy)
+    return base64.b64encode(copy).decode("ascii")
 
 
 def remove(thread_id: str, *, db_path: Path) -> None:
@@ -167,10 +273,12 @@ def remove(thread_id: str, *, db_path: Path) -> None:
 
 
 def discard(thread_id: str, attachment_id: str, *, db_path: Path) -> None:
-    """Remove the chat's file `attachment_id`; nothing when it is not there."""
+    """Remove the chat's file `attachment_id`, with the model's copy of a picture;
+    nothing when it is not there."""
     folder = _folder(thread_id, db_path)
     if folder is not None and is_id(attachment_id):
         (folder / attachment_id).unlink(missing_ok=True)
+        (folder / (attachment_id + SEEN)).unlink(missing_ok=True)
 
 
 def pictures(attachments: Sequence[dict]) -> list[dict]:

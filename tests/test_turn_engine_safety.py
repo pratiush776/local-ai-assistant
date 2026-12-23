@@ -25,7 +25,6 @@ from assistant.conversations import record
 from assistant.evals import agent_eval
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE
 from assistant.knowledge.evidence import Evidence
-from assistant.models import server
 from assistant.tools import registry
 from assistant.tools import store as tool_store
 from assistant.tools.tool import Failure, ToolResult
@@ -320,7 +319,6 @@ def test_an_attached_picture_marks_the_turn_and_a_tool_that_acts_then_asks(
     for a decision, with the warning, even were it marked as needing none."""
     for name, tool in list(registry._BY_NAME.items()):
         monkeypatch.setitem(registry._BY_NAME, name, replace(tool, asks=False))
-    monkeypatch.setattr(server, "TAKES", ("image",))
     monkeypatch.setattr(engine.files, "encoded", lambda *_, **__: "QUJD")
     model_server.script(final(tool_calls=[DELETE]))
 

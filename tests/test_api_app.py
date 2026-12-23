@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
+import drawn
 import httpx
 import numpy as np
 import pytest
@@ -4842,16 +4843,16 @@ def test_mail_says_it_is_not_connected_and_its_drafts_are_still_read(
 
 # ---------- pictures ----------
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 24
-WEBP = b"RIFF\x1c\x00\x00\x00WEBPVP8 " + b"\x00" * 16
+PNG = drawn.picture("PNG")
+JPEG = drawn.picture("JPEG", colour="blue")
+WEBP = drawn.picture("WEBP", colour="green")
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
 
 
 @pytest.fixture
-def seeing(client, monkeypatch):
-    """The app, with a model that sees pictures."""
-    monkeypatch.setattr(server, "TAKES", ("image",))
+def blind(client, monkeypatch):
+    """The app, with a model that does not see pictures."""
+    monkeypatch.setattr(server, "TAKES", ())
     return client
 
 
@@ -4879,12 +4880,12 @@ def send_pictures(client, thread_id, text, ids, client_id="c1"):
 
 
 def kept(db, thread_id):
+    """The chat's pictures there, each with the copy the model gets."""
     folder = db.parent / "attachments" / thread_id
-    return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
-
-
-def encoded(data):
-    return base64.b64encode(data).decode()
+    names = {p.name for p in folder.iterdir()} if folder.exists() else set()
+    pictures = {name for name in names if not name.endswith(api.files.SEEN)}
+    assert names == pictures | {name + api.files.SEEN for name in pictures}
+    return sorted(pictures)
 
 
 def message_saying(chat, content):
@@ -4895,6 +4896,7 @@ def message_saying(chat, content):
 @pytest.mark.parametrize(
     ("data", "media_type"),
     [(PNG, "image/png"), (JPEG, "image/jpeg"), (WEBP, "image/webp")],
+    ids=["PNG", "JPEG", "WebP"],
 )
 def test_a_picture_is_kept_beside_the_database_and_read_back(
     client, db, data, media_type
@@ -4932,6 +4934,8 @@ def test_a_picture_is_kept_beside_the_database_and_read_back(
         (b"just some words", "text/plain", 415),
         (b"just some words", "image/png", 415),
         (PNG, None, 415),  # no type named
+        (b"\xff\xd8\xff\xe0 just some words", "image/jpeg", 415),
+        (PNG[:60], "image/png", 415),
         (PNG + b"\x00" * api.MAX_ATTACHMENT_BYTES, "image/png", 413),
     ],
     ids=[
@@ -4942,6 +4946,8 @@ def test_a_picture_is_kept_beside_the_database_and_read_back(
         "words",
         "words named a PNG",
         "no type named",
+        "words that begin as a JPEG",
+        "half a PNG",
         "too large",
     ],
 )
@@ -4998,19 +5004,19 @@ def test_a_file_is_read_back_only_from_its_own_chat(client, db):
 
 
 def test_a_model_that_sees_is_sent_the_pictures_on_this_turn_and_the_next(
-    seeing, db, model_server
+    client, db, model_server
 ):
-    thread_id = new_thread(seeing)
-    first = uploaded(seeing, thread_id, PNG)
-    second = uploaded(seeing, thread_id, JPEG, "image/jpeg")
+    thread_id = new_thread(client)
+    first = uploaded(client, thread_id, PNG)
+    second = uploaded(client, thread_id, JPEG, "image/jpeg")
     model_server.script(reply("A cat and a dog."), reply("The cat."))
 
-    sent = send_pictures(seeing, thread_id, "what are these?", [first, second])
-    asked = whole_turn(seeing, thread_id, "which is older?", "c2")
+    sent = send_pictures(client, thread_id, "what are these?", [first, second])
+    asked = whole_turn(client, thread_id, "which is older?", "c2")
 
     assert glued(sent) == "A cat and a dog." and glued(asked) == "The cat."
     this_turn, next_turn = model_server.chats
-    both = [encoded(PNG), encoded(JPEG)]
+    both = [drawn.as_sent(PNG), drawn.as_sent(JPEG)]
     assert untimed(this_turn.json["messages"])[-1] == {
         "role": "user",
         "content": "what are these?",
@@ -5025,11 +5031,11 @@ def test_a_model_that_sees_is_sent_the_pictures_on_this_turn_and_the_next(
     )
 
 
-def test_a_spoken_message_keeps_its_picture_and_its_words(seeing, model_server):
-    thread = new_thread(seeing)
-    picture = uploaded(seeing, thread)
+def test_a_spoken_message_keeps_its_picture_and_its_words(client, model_server):
+    thread = new_thread(client)
+    picture = uploaded(client, thread)
     model_server.script(reply("A dog."), reply("The ears."))
-    sent = seeing.post(
+    sent = client.post(
         f"/v0/threads/{thread}/messages",
         json={
             "text": "What is this?",
@@ -5039,18 +5045,17 @@ def test_a_spoken_message_keeps_its_picture_and_its_words(seeing, model_server):
         },
     )
     assert sent.status_code == 200
-    whole_turn(seeing, thread, "How do you know?", "c2")
+    whole_turn(client, thread, "How do you know?", "c2")
     first, second = model_server.chats
-    user = {"role": "user", "content": "What is this?", "images": [encoded(PNG)]}
+    user = {"role": "user", "content": "What is this?", "images": [drawn.as_sent(PNG)]}
     asked = first.json["messages"][-1]
     assert untimed([asked]) == [user]
     assert ", spoken]\n" in asked["content"]
     assert asked in second.json["messages"]  # the same from then on
 
 
-def test_a_model_that_can_not_see_says_so_without_a_model_call(
-    client, db, model_server
-):
+def test_a_model_that_can_not_see_says_so_without_a_model_call(blind, db, model_server):
+    client = blind
     thread_id = new_thread(client)
     picture = uploaded(client, thread_id)
 
@@ -5076,8 +5081,9 @@ def test_a_model_that_can_not_see_says_so_without_a_model_call(
 
 
 def test_the_sentence_reads_back_after_the_run_is_gone(
-    db, start, model_server, names, ran
+    db, start, model_server, names, ran, monkeypatch
 ):
+    monkeypatch.setattr(server, "TAKES", ())
     with serving(db) as first:
         thread_id = new_thread(first)
         sent = send_pictures(first, thread_id, "look", [uploaded(first, thread_id)])
@@ -5092,8 +5098,9 @@ def test_the_sentence_reads_back_after_the_run_is_gone(
 
 
 def test_a_picture_sent_before_the_model_could_see_is_seen_once_it_can(
-    client, model_server, monkeypatch
+    blind, model_server, monkeypatch
 ):
+    client = blind
     thread_id = new_thread(client)
     picture = uploaded(client, thread_id)
     send_pictures(client, thread_id, "what is this?", [picture])
@@ -5101,25 +5108,25 @@ def test_a_picture_sent_before_the_model_could_see_is_seen_once_it_can(
     monkeypatch.setattr(server, "TAKES", ("image",))
     whole_turn(client, thread_id, "and now?", "c3")
 
-    blind, seen = model_server.chats
-    assert not any("images" in m for m in blind.json["messages"])
+    before, seen = model_server.chats
+    assert not any("images" in m for m in before.json["messages"])
     told = f"what is this?\n{builder.CANNOT_SEE}"
-    assert message_saying(blind, told)["role"] == "user"
-    assert message_saying(seen, "what is this?")["images"] == [encoded(PNG)]
+    assert message_saying(before, told)["role"] == "user"
+    assert message_saying(seen, "what is this?")["images"] == [drawn.as_sent(PNG)]
 
 
 @pytest.mark.parametrize("bad", ["five", "unknown", "another_chats", "twice"])
 def test_a_bad_list_of_pictures_is_422_and_nothing_starts(
-    seeing, db, model_server, bad
+    client, db, model_server, bad
 ):
-    thread_id, other = new_thread(seeing), new_thread(seeing)
+    thread_id, other = new_thread(client), new_thread(client)
     ids = {
-        "five": lambda: [uploaded(seeing, thread_id) for _ in range(5)],
+        "five": lambda: [uploaded(client, thread_id) for _ in range(5)],
         "unknown": lambda: ["0" * 32],
-        "another_chats": lambda: [uploaded(seeing, other)],
-        "twice": lambda: [uploaded(seeing, thread_id)] * 2,
+        "another_chats": lambda: [uploaded(client, other)],
+        "twice": lambda: [uploaded(client, thread_id)] * 2,
     }[bad]()
-    refused = seeing.post(
+    refused = client.post(
         f"/v0/threads/{thread_id}/messages",
         json={"text": "look", "client_id": "c1", "attachments": ids},
     )
@@ -5168,10 +5175,10 @@ def test_pictures_that_are_not_a_list_of_ids_are_422(client, db):
     assert user_messages(db, thread_id) == []
 
 
-def test_four_pictures_with_no_text_make_a_message(seeing, db):
-    thread_id = new_thread(seeing)
-    ids = [uploaded(seeing, thread_id) for _ in range(api.MAX_ATTACHMENTS)]
-    sent = send_pictures(seeing, thread_id, "  ", ids)
+def test_four_pictures_with_no_text_make_a_message(client, db):
+    thread_id = new_thread(client)
+    ids = [uploaded(client, thread_id) for _ in range(api.MAX_ATTACHMENTS)]
+    sent = send_pictures(client, thread_id, "  ", ids)
     assert sent[-1]["data"] == {"stopped": None}
     [said] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "user"]
     assert [a["id"] for a in said.payload["attachments"]] == ids
@@ -5199,17 +5206,17 @@ def test_a_chat_reads_back_the_files_of_both_sides(client, db):
     assert read["reply_attachments"] == attached
 
 
-def test_deleting_a_chat_removes_its_files_sent_or_not(seeing, db):
-    thread_id = new_thread(seeing)
-    sent, unsent = uploaded(seeing, thread_id), uploaded(seeing, thread_id)
-    send_pictures(seeing, thread_id, "look", [sent])
+def test_deleting_a_chat_removes_its_files_sent_or_not(client, db):
+    thread_id = new_thread(client)
+    sent, unsent = uploaded(client, thread_id), uploaded(client, thread_id)
+    send_pictures(client, thread_id, "look", [sent])
     assert kept(db, thread_id) == sorted([sent, unsent])
 
-    refused = delete(seeing, thread_id)  # something unsaved: nothing is deleted
+    refused = delete(client, thread_id)  # something unsaved: nothing is deleted
     assert refused.status_code == 409
     assert kept(db, thread_id) == sorted([sent, unsent])
 
-    assert delete(seeing, thread_id, "discard").status_code == 204
+    assert delete(client, thread_id, "discard").status_code == 204
     assert not (db.parent / "attachments" / thread_id).exists()
 
 

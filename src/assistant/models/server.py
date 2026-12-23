@@ -12,7 +12,8 @@ model, started when the model is first needed.
   log when it fails. It prints nothing of a conversation.
 
 The engine and the small embedding model are in `ENGINE`'s folder, where
-`macos/model_engine.py` puts them. The model that answers, 29 GB, is in `MODELS`."""
+`macos/model_engine.py` puts them. The model that answers, 29 GB, is in `MODELS`, with
+its part that sees pictures, 0.9 GB."""
 
 import contextlib
 import json
@@ -20,6 +21,7 @@ import logging
 import os
 import pwd
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -56,7 +58,7 @@ _KEPT_LINES = 40
 
 # Read the model's experts from the disk past the Mac's file cache, which would
 # otherwise push everything else out of memory. All the server gets from the
-# environment.
+# environment, but the run's own mark (`_Run.mark`).
 _ENVIRONMENT = {"LLAMA_MOE_CACHE_DIRECT_IO": "1"}
 _ALWAYS = ("--offline", "--no-webui")
 
@@ -105,7 +107,8 @@ def transport(socket: Path) -> httpx.HTTPTransport:
 
 class Server:
     """One model in a server process of its own: `engine` run with the file `model` and
-    `flags`. With `lock`, a file, only one such server runs on this Mac. With `reading`,
+    `flags`. `sight` is the file of the model's part that sees pictures, when it has
+    one. With `lock`, a file, only one such server runs on this Mac. With `reading`,
     a folder, the server can write what it has read to files there and load it again.
     Any thread may call it."""
 
@@ -114,12 +117,14 @@ class Server:
         model: Path,
         flags: Sequence[str],
         *,
+        sight: Path | None = None,
         lock: Path | None = None,
         reading: Path | None = None,
         engine: Path = ENGINE,
     ) -> None:
         self.model = model
-        self.flags = tuple(flags)
+        self.flags = (*flags, *(("--mmproj", str(sight)) if sight else ()))
+        self.sight = sight
         self.lock = lock
         self.reading = None if reading is None else reading.absolute()
         self.engine = engine
@@ -145,15 +150,17 @@ class Server:
 
     def model_files(self) -> list[Path]:
         """The files its model is in: a big one comes in parts, and `model` names the
-        first, `...-00001-of-00002.gguf`."""
+        first, `...-00001-of-00002.gguf`. The part that sees pictures is the last."""
+        sight = [self.sight] if self.sight else []
         split = re.fullmatch(r"(.+)-00001-of-(\d{5})\.gguf", self.model.name)
         if split is None:
-            return [self.model]
+            return [self.model, *sight]
         name, count = split.groups()
-        return [
+        parts = [
             self.model.with_name(f"{name}-{part:05d}-of-{count}.gguf")
             for part in range(1, int(count) + 1)
         ]
+        return [*parts, *sight]
 
     def missing(self) -> str | None:
         """The name of a file it needs that is not on this Mac, or None."""
@@ -184,6 +191,15 @@ class Server:
             if self._run is None or self._run.over():
                 return None
             return self._run.socket
+
+    def mark(self) -> str | None:
+        """The text that stands for a picture in a text the server is sent to read
+        (`wire.READ`), None when it does not run. Each start has another one, which
+        nobody can guess and type."""
+        with self._changing:
+            if self._run is None or self._run.over():
+                return None
+            return self._run.mark
 
     def running(self) -> bool:
         """Whether the server's process runs, answering or still starting."""
@@ -234,6 +250,7 @@ class _Run:
     def __init__(self, command: Sequence[str], lock: Path | None) -> None:
         folder = Path(tempfile.mkdtemp(prefix="splash-"))  # the guard deletes it
         self.socket = folder / "model.sock"
+        self.mark = f"<__media_{secrets.token_hex(16)}__>"
         self._answers = False
         self._ended = False  # by `end`
         self._said: deque[str] = deque(maxlen=_KEPT_LINES)
@@ -248,7 +265,7 @@ class _Run:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
-                env=_ENVIRONMENT,
+                env={**_ENVIRONMENT, "LLAMA_MEDIA_MARKER": self.mark},
                 start_new_session=True,  # Ctrl-C in a terminal is Splash's to handle
             )
         except OSError as error:
@@ -324,9 +341,9 @@ SAMPLING: Mapping[str, float] = MappingProxyType(
     {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}
 )
 
-# The kinds of attachment it takes besides text. The model has a part that sees
-# pictures, in a file of its own that is not used yet.
-TAKES: tuple[str, ...] = ()
+# The kinds of attachment it takes besides text. A part of the model, in a file of its
+# own, sees pictures.
+TAKES: tuple[str, ...] = ("image",)
 
 # Two places, so that a small job of Splash's own (a title, a summary) does not push the
 # conversation out of the server's memory; the second costs 0.6 GB.
@@ -343,6 +360,9 @@ PLACES = 2
 # added to. So: at most three (`-ctxcp`), and none on the way through a long text
 # (`-cms`, in tokens, is the whole window). `--cache-ram 0`: no other memory of earlier
 # conversations, which would grow with every call.
+#
+# The part that sees pictures runs on the graphics chip, where it reads twice as fast as
+# on the processor, and costs about 1 GB.
 chat = Server(
     MODELS / "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
     (
@@ -351,6 +371,7 @@ chat = Server(
         *("-ub", "2048", "-b", "2048"),
         *("-ctxcp", "3", "-cms", str(WINDOW), "--cache-ram", "0"),
     ),
+    sight=MODELS / "mmproj-F16.gguf",
     lock=MODELS / ".in-use",
     reading=APP_DB_PATH.with_name("reading"),
 )

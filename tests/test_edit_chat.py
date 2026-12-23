@@ -11,6 +11,7 @@ from assistant import machine
 from assistant.agent import engine, picture_request
 from assistant.conversations import attachments, record
 from assistant.media import editing, jobs
+from assistant.models import server
 from assistant.tools import edits, pictures, registry, videos
 
 CHAT = "edit-test"
@@ -191,8 +192,9 @@ def test_model_can_request_an_edit_but_cannot_name_a_source(db, worker, model_se
 
 
 def test_ordinary_picture_questions_and_restricted_scopes_still_need_vision(
-    db, worker, model_server
+    db, worker, model_server, monkeypatch
 ):
+    monkeypatch.setattr(server, "TAKES", ())
     image = upload(db)
     for prompt, scope in [
         ("What's in this picture?", None),

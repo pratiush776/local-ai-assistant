@@ -1,13 +1,14 @@
 """The model server's language: `request` writes a generation call down as the body
 `llama-server` takes, and `read` turns the reply it streams back into `Chunk`s and, at
 its end, the `End` that says how it went. The rest is for reading without a reply:
-`beginning` asks for the text of a request's first messages, `reading` has a place read
-it, `read_to_end` follows that, and `slot` keeps, loads or erases what a place has
-read. Only the gateway and `kept.py` call them; everything else in Splash speaks the
-gateway's plain shapes."""
+`beginning` asks for the text of a request's first messages, `prompt` puts their
+pictures in it, `reading` has a place read it, `read_to_end` follows that, and `slot`
+keeps, loads or erases what a place has read. Only the gateway and `kept.py` call them;
+everything else in Splash speaks the gateway's plain shapes."""
 
 import json
 import logging
+import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Literal
@@ -21,6 +22,10 @@ EMBEDDINGS = "/v1/embeddings"
 HEALTH = "/health"
 TEXT = "/apply-template"  # a request's text as the model reads it
 READ = "/completion"  # that text, read by a place
+
+# What stands for a picture in the text of a request (`TEXT`): another one in each.
+_MARK = re.compile(r"<__media_\w+__>")
+_PICTURE = "data:image/jpeg;base64,"
 
 
 class ModelServerError(httpx.HTTPError):
@@ -94,7 +99,11 @@ def request(
 def _messages(messages: list[dict]) -> list[dict]:
     """The conversation in the server's shape: a tool call's arguments as JSON text, and
     each result tied to its call by an id. A result has no id of its own in Splash: the
-    first after a reply answers the reply's first call, and so on."""
+    first after a reply answers the reply's first call, and so on.
+
+    A message's pictures come before its text, so the server can go on from a picture it
+    has read while the words were still being written. A message of pictures with no
+    text is one whose words are still to come (`unfinished`)."""
     written: list[dict] = []
     open_calls: list[str] = []
     for number, message in enumerate(messages):
@@ -119,18 +128,35 @@ def _messages(messages: list[dict]) -> list[dict]:
             if open_calls:
                 message["tool_call_id"] = open_calls.pop(0)
         if images := message.pop("images", None):
+            words = message["content"]
             message["content"] = [
-                {"type": "text", "text": message["content"]},
                 *(
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/png;base64,{image}"},
-                    }
+                    {"type": "image_url", "image_url": {"url": _PICTURE + image}}
                     for image in images
                 ),
+                *([{"type": "text", "text": words}] if words else []),
             ]
         written.append(message)
     return written
+
+
+def pictures(message: dict) -> list[str]:
+    """The pictures of a `message` of a request's body, in order, as base64."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return []
+    return [
+        part["image_url"]["url"].removeprefix(_PICTURE)
+        for part in content
+        if part["type"] == "image_url"
+    ]
+
+
+def unfinished(message: dict) -> bool:
+    """Whether a `message` of a request's body holds pictures alone: its words are still
+    to come, and it is read up to the end of its last picture."""
+    content = message.get("content")
+    return isinstance(content, list) and all(p["type"] == "image_url" for p in content)
 
 
 def beginning(body: dict, number: int) -> dict:
@@ -144,11 +170,32 @@ def beginning(body: dict, number: int) -> dict:
     }
 
 
-def reading(text: str, place: int) -> dict:
-    """The body that has `place` read `text` and write nothing. Streamed: the server
+def prompt(text: str, messages: list[dict], mark: str | None) -> str | dict:
+    """What a place is sent to read: `text`, the server's text of the `messages` of a
+    body, with their pictures. `mark` is what stands for a picture there
+    (`server.Server.mark`), in place of the text's own marks. When the last message is
+    `unfinished`, the text ends with its last picture.
+
+    Raises `ModelServerError` when the pictures can not be put in their places: the text
+    holds another number of marks (somebody typed one), or `mark` is not known."""
+    found = list(_MARK.finditer(text))
+    sent = [picture for message in messages for picture in pictures(message)]
+    if len(found) != len(sent):
+        raise ModelServerError(f"{len(found)} marks for {len(sent)} pictures")
+    if not sent:
+        return text
+    if mark is None:
+        raise ModelServerError("what stands for a picture is not known")
+    if unfinished(messages[-1]):
+        text = text[: found[-1].end()]
+    return {"prompt_string": _MARK.sub(mark, text), "multimodal_data": sent}
+
+
+def reading(prompt: str | dict, place: int) -> dict:
+    """The body that has `place` read a `prompt` and write nothing. Streamed: the server
     then answers when it begins, and a caller that leaves stops it."""
     return {
-        "prompt": text,
+        "prompt": prompt,
         "n_predict": 0,
         "cache_prompt": True,
         "id_slot": place,

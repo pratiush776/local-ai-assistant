@@ -12,18 +12,19 @@ import threading
 import time
 from types import SimpleNamespace
 
+import drawn
 import httpx
 import pytest
 import test_api_app as web
-from fake_model_server import Stalled, reply
+from fake_model_server import Stalled, reply, text_of
 from fastapi.testclient import TestClient
 
 from assistant import mail_copy, owner, volatile
 from assistant.agent import engine, reading, security
 from assistant.api import private_chat
-from assistant.conversations import record, store
+from assistant.conversations import attachments, record, store
 from assistant.mcp import keychain, signin
-from assistant.models import gateway
+from assistant.models import gateway, server
 from assistant.owner import extract
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
@@ -191,6 +192,132 @@ def test_a_wish_is_dropped_when_a_turn_begins_first(ahead, db):
     turn(db, thread_id, "hello again")
     time.sleep(0.25)
     assert len(read_ahead(ahead)) == before
+
+
+# ---------- a picture, while they write about it ----------
+
+
+def upload(db, thread_id, colour):
+    """A picture uploaded to the chat, as the app says it."""
+    data = drawn.picture("PNG", colour=colour)
+    picture = attachments.upload(thread_id, data, db_path=db)["id"]
+    reading.uploaded(thread_id, picture)
+    reading.ready(thread_id, db_path=db)
+    return picture
+
+
+def ask(db, thread_id, text, pictures):
+    attached = attachments.described(thread_id, pictures, db_path=db)
+    list(
+        engine.run_turn(
+            thread_id, text, surface="web", attachments=attached, db_path=db
+        )
+    )
+
+
+def after_the_pictures(fake):
+    """How much of the last request comes after the last picture of its message."""
+    asked = text_of(fake.chats[-1].body)
+    picture = fake.chats[-1].json["messages"][-1]["images"][-1]
+    return len(asked) - asked.rindex(picture) - len(picture)
+
+
+@pytest.mark.parametrize("new", [False, True])
+def test_a_picture_is_read_while_they_write_and_the_message_goes_on_from_it(
+    ahead, db, new
+):
+    thread_id = store.create_thread(db_path=db) if new else chat_with(db, "hello")
+    red = upload(db, thread_id, "red")
+    settled()
+    assert ahead.holds().endswith(drawn.as_sent(drawn.picture(colour="red")))
+    blue = upload(db, thread_id, "blue")
+    settled()
+    sent = drawn.as_sent(drawn.picture(colour="blue"))
+    assert ahead.holds().endswith(sent)
+    # the second was read alone, with what stands between the two
+    assert ahead.reads[-1].new - len(sent) < 80
+    loaded = len(ahead.files)
+    ahead.script(reply("The red one."))
+
+    ask(db, thread_id, "which is nicer?", [red, blue])
+
+    assert ahead.reads[-1].purpose == "agent_step"
+    assert ahead.reads[-1].new == after_the_pictures(ahead)
+    assert len(ahead.files) == loaded
+
+
+def test_a_picture_uploaded_while_another_is_read_goes_on_from_there(ahead, db):
+    thread_id = chat_with(db, "hello")
+    silent = Stalled()
+    ahead.script_reading(silent)
+    red = upload(db, thread_id, "red")
+    assert silent.stalled.wait(5)
+    half = ahead.reads[-1]
+
+    blue = upload(db, thread_id, "blue")
+
+    settled()
+    assert silent.closed.is_set()
+    first, second = (
+        drawn.as_sent(drawn.picture(colour=colour)) for colour in ("red", "blue")
+    )
+    assert ahead.reads[-1].new < half.new - half.new // 2 + len(second) + 80
+    assert first in ahead.holds() and ahead.holds().endswith(second)
+    ahead.script(reply("Red."))
+    ask(db, thread_id, "which?", [red, blue])
+    assert ahead.reads[-1].new == after_the_pictures(ahead)
+
+
+def test_a_picture_taken_out_before_the_message_is_sent_costs_a_reading(ahead, db):
+    thread_id = chat_with(db, "hello")
+    upload(db, thread_id, "red")
+    settled()
+    blue = upload(db, thread_id, "blue")
+    settled()
+    ahead.script(reply("Blue."), reply("Yes."))
+
+    ask(db, thread_id, "what is it?", [blue])
+
+    seen = ahead.chats[-1].json["messages"][-1]["images"]
+    assert seen == [drawn.as_sent(drawn.picture(colour="blue"))]
+    assert ahead.reads[-1].new > after_the_pictures(ahead)
+    assert ahead.files[-1][0] == "restore"  # from what every chat begins with
+
+    # the picture left out is of no later message
+    green = upload(db, thread_id, "green")
+    settled()
+    ask(db, thread_id, "and this?", [green])
+    assert ahead.reads[-1].new == after_the_pictures(ahead)
+    assert len(ahead.chats[-1].json["messages"][-1]["images"]) == 1
+
+
+def test_an_opened_chat_is_read_with_the_picture_uploaded_to_it(ahead, db):
+    thread_id = chat_with(db, "hello")
+    upload(db, thread_id, "red")
+    settled()
+    read = len(ahead.reads)
+    reading.ready(thread_id, opened=True)
+    settled()
+    assert len(ahead.reads) == read  # the page asks for the chat: nothing to do
+
+
+def test_a_deleted_chats_picture_leaves_the_place(ahead, db):
+    thread_id = chat_with(db, "hello")
+    upload(db, thread_id, "red")
+    settled()
+    assert gateway.has_read(thread_id)
+    reading.gone(thread_id)
+    settled()
+    assert drawn.as_sent(drawn.picture(colour="red")) not in ahead.holds()
+    assert reading._reader._uploaded == {}
+
+
+def test_a_model_that_does_not_see_is_sent_no_picture_ahead(ahead, db, monkeypatch):
+    monkeypatch.setattr(server, "TAKES", ())
+    thread_id = chat_with(db, "hello")
+    upload(db, thread_id, "red")
+    settled()
+    assert "image_url" not in ahead.holds()
 
 
 def test_nothing_is_read_while_the_models_are_put_away(db, keeping, ran, quick):
@@ -518,6 +645,31 @@ def test_an_opened_private_chat_is_read_in_its_own_context(splash, keeping):
     assert "Sam" not in keeping.holds() and "boat" not in keeping.holds()
     assert files(keeping) == before
     assert volatile.current.get() is None
+
+
+def test_an_uploaded_picture_is_read_unless_something_runs_in_the_chat(splash, keeping):
+    thread_id = web.new_thread(splash)
+    running = Stalled(after=reply("Hello."))
+    keeping.script(running)
+    talking = threading.Thread(target=web.whole_turn, args=(splash, thread_id, "hi"))
+    talking.start()
+    assert running.stalled.wait(5)
+    before = len(read_ahead(keeping))
+    web.uploaded(splash, thread_id, web.PNG)
+    time.sleep(0.1)
+    assert not running.closed.is_set()
+    running.finish()
+    talking.join(5)
+    web.idle(splash, thread_id)
+    settled()
+    assert len(read_ahead(keeping)) == before
+
+    web.uploaded(splash, thread_id, web.JPEG, "image/jpeg")
+
+    # both are of the message to come
+    both = [drawn.as_sent(web.PNG), drawn.as_sent(web.JPEG)]
+    web.until(lambda: keeping.holds().endswith(both[1]), "the pictures")
+    assert keeping.chats[-1].json["messages"][-1]["images"] == both
 
 
 def test_a_deleted_chat_leaves_the_place(splash, keeping):

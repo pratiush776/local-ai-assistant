@@ -2044,6 +2044,18 @@ def create_app(
     def new_thread() -> dict:
         return {"thread_id": conversations.create_thread(db_path=db_path)}
 
+    def nothing_runs(thread: conversations.Thread, live: runs.Runs) -> bool:
+        """Whether the model may read the chat ahead: no turn runs there, nothing is
+        done after one, and its answer is no longer being spoken."""
+        thread_id = thread.thread_id
+        return (
+            not live.running(thread_id)
+            and not live.deleting(thread_id)
+            and not thread.meeting
+            and not live.naming(thread_id)
+            and live.speech_over(thread_id)
+        )
+
     @app.get(f"{API}/threads/{{thread_id}}")
     def get_thread(thread_id: str):
         db_path, live = runtime()
@@ -2051,13 +2063,7 @@ def create_app(
         if thread is None:
             return _not_found()
         running = live.running(thread_id)
-        if (
-            not running
-            and not live.deleting(thread_id)
-            and not thread.meeting
-            and not live.naming(thread_id)
-            and live.speech_over(thread_id)
-        ):
+        if nothing_runs(thread, live):
             reading.ready(thread_id, opened=True, db_path=db_path)
         stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
         return {
@@ -2264,14 +2270,17 @@ def create_app(
 
     @app.post(f"{API}/threads/{{thread_id}}/attachments")
     async def upload(thread_id: str, request: Request):
-        """Keep a file for a message of the chat to carry (`attachments.save`): the
+        """Keep a file for a message of the chat to carry (`attachments.upload`): the
         request's body, at most `MAX_ATTACHMENT_BYTES` (read with that cap), a picture
         its `Content-Type` names, one of `attachments.ACCEPTED`, that its own first
         bytes show it is. 201 ``{"id", "kind", "media_type", "bytes"}``; 415 for any
-        other type, or bytes that are not that type; 413 over the cap; 404 when there
-        is no such chat; 409 ``{"error": "busy"}`` while it is being deleted. A chat
-        deleted while its file was saved keeps nothing: it is looked at again once the
-        file is saved (its delete has erased its row before it removes its files)."""
+        other type, or bytes that are not that type or can not be opened as a picture;
+        413 over the cap; 404 when there is no such chat; 409 ``{"error": "busy"}``
+        while it is being deleted. A chat deleted while its file was saved keeps
+        nothing: it is looked at again once the file is saved (its delete has erased its
+        row before it removes its files). The model reads the picture while the message
+        is still being written, unless something runs in the chat
+        (`reading.uploaded`)."""
         db_path, live = runtime()
         if scoped_chat:
             return JSONResponse({"error": scoped_chat}, status_code=409)
@@ -2292,11 +2301,14 @@ def create_app(
             return JSONResponse({"error": "media_type"}, status_code=415)
         try:
             saved = await asyncio.to_thread(
-                files.save, thread_id, bytes(body), db_path=db_path
+                files.upload, thread_id, bytes(body), db_path=db_path
             )
+        except files.NotAPicture:
+            return JSONResponse({"error": "media_type"}, status_code=415)
         except ValueError:  # a chat whose id can not be part of a path
             return _not_found()
-        if await asyncio.to_thread(chat, thread_id) is None:
+        thread = await asyncio.to_thread(chat, thread_id)
+        if thread is None:
             await asyncio.to_thread(files.remove, thread_id, db_path=db_path)
             return _not_found()
         if live.deleting(thread_id):
@@ -2304,6 +2316,9 @@ def create_app(
                 files.discard, thread_id, saved["id"], db_path=db_path
             )
             return JSONResponse({"error": "busy"}, status_code=409)
+        reading.uploaded(thread_id, saved["id"])
+        if nothing_runs(thread, live):
+            reading.ready(thread_id, db_path=db_path)
         return JSONResponse(saved, status_code=201)
 
     @app.get(f"{API}/threads/{{thread_id}}/attachments/{{attachment_id}}")

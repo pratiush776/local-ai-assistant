@@ -60,7 +60,7 @@ keyring.set_keyring(fail.Keyring())
 
 import httpx
 import pytest
-from fake_model_server import FakeModelServer
+from fake_model_server import MARK, FakeModelServer
 
 from assistant import clock, ingest, mcp, storage
 from assistant.ingest import blobs
@@ -93,7 +93,7 @@ gateway.use_transport(_OFFLINE)
 gateway.remove_listener(gateway.log_call)
 
 # And it never starts one: Splash's own servers have no engine here, so a test that puts
-# real HTTP back without a server of its own fails instead of loading 6 GB.
+# real HTTP back without a server of its own fails instead of loading 8 GB.
 _NO_ENGINE = _SCRATCH / "no-engine"
 server.chat = server.Server(_SCRATCH / "no-model", (), engine=_NO_ENGINE)
 server.embeddings = server.Server(_SCRATCH / "no-model", (), engine=_NO_ENGINE)
@@ -316,11 +316,12 @@ def _nothing_reads_on():
 
 
 @pytest.fixture
-def model_server():
+def model_server(monkeypatch):
     """A scripted model server as the gateway's transport (see fake_model_server.py)."""
-    server = FakeModelServer()
-    gateway.use_transport(httpx.MockTransport(server.handle))
-    yield server
+    fake = FakeModelServer()
+    monkeypatch.setattr(server.chat, "mark", lambda: MARK)
+    gateway.use_transport(httpx.MockTransport(fake.handle))
+    yield fake
     gateway.use_transport(_OFFLINE)
 
 
@@ -331,6 +332,7 @@ def keeping(tmp_path, monkeypatch):
     fake = FakeModelServer(tmp_path / "reading")
     fake.folder.mkdir()
     monkeypatch.setattr(server.chat, "reading", fake.folder)
+    monkeypatch.setattr(server.chat, "mark", lambda: MARK)
     gateway.use_transport(httpx.MockTransport(fake.handle))
     yield fake
     gateway.use_transport(_OFFLINE)

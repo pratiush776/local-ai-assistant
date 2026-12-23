@@ -315,6 +315,12 @@ def _folder() -> Path | None:
     return None if os.environ.get(SERVER_URL_ENV) else server.chat.reading
 
 
+def _mark() -> str | None:
+    """What stands for a picture in a text the chat's server is sent to read; None when
+    that is not known, as with a server somebody else runs."""
+    return None if os.environ.get(SERVER_URL_ENV) else server.chat.mark()
+
+
 _PURPOSE = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -718,6 +724,7 @@ class _Line:
     def __init__(self, call: _Call, client: httpx.Client) -> None:
         self._call = call
         self._client = client
+        self.mark = _mark()
 
     @contextlib.contextmanager
     def sent(self, path: str, body: dict) -> Generator[httpx.Response]:
@@ -748,9 +755,9 @@ class _Line:
             response.read()
             return response.json()
 
-    def read(self, text: str, begun: Callable[[], None]) -> wire.End:
+    def read(self, prompt: str | dict, begun: Callable[[], None]) -> wire.End:
         place = PLACES.index(self._call.place)
-        with self.sent(wire.READ, wire.reading(text, place)) as response:
+        with self.sent(wire.READ, wire.reading(prompt, place)) as response:
             begun()
             return wire.read_to_end(response.iter_lines())
 
@@ -1080,10 +1087,11 @@ def read(
     timeout: float = 120.0,
 ) -> ChatStream:
     """Have the chat's place read a request to the end of `messages`, ahead of the
-    message that will go on from there. Nothing is written: the stream has no `Chunk`,
-    and its record says what was read. On the background lane, so a person's call stops
-    it (`Preempted`), and what was read up to there still serves. `kept`, `thread_id`
-    and `timeout` as in `stream_chat`."""
+    message that will go on from there. A last message of pictures with no text is read
+    to the end of its last picture: its words are still to come. Nothing is written: the
+    stream has no `Chunk`, and its record says what was read. On the background lane, so
+    a person's call stops it (`Preempted`), and what was read up to there still serves.
+    `kept`, `thread_id` and `timeout` as in `stream_chat`."""
     return _start(
         messages,
         purpose="read_ahead",

@@ -42,7 +42,7 @@ always groups activity by the device's local date, even during a demo.
 | `DELETE /v0/threads/{id}?unsaved=save\|discard` | Deletes a chat (see "Deleting a chat"). | `204` deleted; `202` `{"memory": "saving"}` it is being saved to memory and is deleted after; `409` `{"error": "not_saved" \| "saving" \| "busy"}`; `404` no such chat; `422` `{"error": "unsaved"}` when `unsaved` is anything else; `500` `{"error": "leftovers"}` deleted, but not everything of it could be erased |
 | `POST /v0/threads/{id}/save` | Saves a chat to memory now; the chat stays (see "Saving a chat to memory now"). | `202` `{"memory": "saving"}`; `204` nothing to do; `409` `{"error": "busy"}`; `404` no such chat |
 | `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments", "screen"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"); `screen` (optional) identifies an open app or Today detail (see "The island's apps"); `"open": true` (optional, a spoken message without attachments) lets it be taken back (see "A message that can be taken back"). | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `409` `{"error": "away"}` while a video is made (see "Making a video"); `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat; `422` `{"error": "screen"}` a `screen` not of its shape (nothing is started); `422` `{"error": "open"}` `open` on a typed message or on one with attachments |
-| `POST /v0/threads/{id}/attachments` | Uploads a picture for a message of this chat (see "Pictures"). Body: the file's bytes; header `Content-Type: image/jpeg \| image/png \| image/webp`. | `201` `{"id", "kind": "image", "media_type", "bytes"}`; `413` over 5 MB; `415` another type, or bytes that are not that type; `404` no such chat; `409` `{"error": "busy"}` while the chat is being deleted |
+| `POST /v0/threads/{id}/attachments` | Uploads a picture for a message of this chat (see "Pictures"). Body: the file's bytes; header `Content-Type: image/jpeg \| image/png \| image/webp`. | `201` `{"id", "kind": "image", "media_type", "bytes"}`; `413` over 5 MB; `415` another type, or bytes that are not a picture of that type; `404` no such chat; `409` `{"error": "busy"}` while the chat is being deleted |
 | `GET /v0/threads/{id}/attachments/{attachment_id}` | A picture or a video of this chat. A `Range: bytes=a-b` (or `a-`, or `-n` for the last n) asks for one piece of it. | The bytes, as their media type, with `Cache-Control: no-store` (the browser keeps no copy) and `Accept-Ranges: bytes`; for a range, `206` with that piece and `Content-Range: bytes a-b/<size>`; `416` with `Content-Range: bytes */<size>` for a range that starts past the end; several ranges, or one that can not be read, get the whole file; `404` for anything that is not there |
 | `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. Add a fresh `client_id` to request a spoken continuation and use it for the speech and played routes. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `409` `{"error": "away"}` while a video is made; `422` `{"error": "answer"}` for any other answer |
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
@@ -520,22 +520,30 @@ A message can carry up to 4 pictures. Each is uploaded to the chat first
 (`POST /v0/threads/{id}/attachments`, the file's bytes as the body), and its `id` is then
 sent in the message's `attachments`. A picture is JPEG, PNG or WebP, at most 5 MB; the
 backend reads what it is from the file's own first bytes, and the `Content-Type` must
-name the same type (anything else, SVG included, is `415`). A picture is read back with
+name the same type (anything else, SVG included, is `415`, and so is a file that can not
+be opened as a picture or has more than 100 million pixels). A picture is read back with
 `GET /v0/threads/{id}/attachments/{attachment_id}` (served `inline`, never sniffed as
 another type, and never stored by the browser, so a deleted chat's pictures are not left
 in its cache). Storage can remove even an upload that was never sent. Deleting or
 expiring a chat removes its files except those explicitly marked Keep.
 
-Splash's built-in model does not see pictures yet. A message with pictures gets no model
-call: the turn ends at once with `stopped: "unsupported"` and one `delta` with
-`"ending": true`, written by the backend: `"I can't see pictures yet."` The message is
-kept. Read back, the turn has `stopped: "unsupported"`, no parts, and the same sentence
-as its `ending`. On later turns the model is told, in words, that a picture was there.
-Once the model sees them, it is sent them with the message, on this turn and on every
-later turn of the chat, so it can be asked about a picture again:
+The model is sent the pictures with the message, on this turn and on every later turn of
+the chat, so it can be asked about a picture again. What it gets is a copy made at the
+upload: upright, on white where the picture is transparent, no larger than about a
+million pixels, and without the data of the photo (place, camera). The copy is deleted
+with the picture. The page shows the picture as it was sent, and editing uses it.
 
+A picture is read as soon as it is uploaded, when nothing runs in the chat, so the answer
+waits only for the words. It is quickest when the message carries the pictures in the
+order their uploads ended, and none was taken out again.
+
+- **With a model that does not see pictures**, a message with pictures gets no model
+  call: the turn ends at once with `stopped: "unsupported"` and one `delta` with
+  `"ending": true`, written by the backend: `"I can't see pictures yet."` The message is
+  kept. Read back, the turn has `stopped: "unsupported"`, no parts, and the same sentence
+  as its `ending`. On later turns the model is told, in words, that a picture was there.
 - **A picture whose file is gone** (removed from the disk by hand) does not stop the
-  chat: it is left out of what a model that sees is sent, and the message it came with
+  chat: it is left out of what the model is sent, and the message it came with
   is followed by the line `[A picture the user attached here is no longer available.]`.
 - In the chat list, a first message of pictures alone is titled `[picture]`.
 

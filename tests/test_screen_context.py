@@ -17,7 +17,6 @@ from assistant import apps
 from assistant.agent import engine, snapshot
 from assistant.app_view import Ref, What
 from assistant.conversations import record
-from assistant.models import server
 from assistant.tools import registry
 from assistant.tools.tool import Card, Row, Tool, ToolResult
 
@@ -303,7 +302,6 @@ def test_mail_rows_rendered_count_as_read_and_reminders_do_not(
 def test_a_picture_sent_to_the_model_counts_as_read(
     model_server, db, shelves, monkeypatch
 ):
-    monkeypatch.setattr(server, "TAKES", ("image",))
     monkeypatch.setattr(engine.files, "encoded", lambda *_, **__: "QUJD")
     model_server.script(reply("A cat."))
 

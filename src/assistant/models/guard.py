@@ -3,7 +3,7 @@ this file as a process of its own, between Splash and the server.
 
 Splash holds the other end of this process's standard input and never writes to it. The
 pipe closes when Splash stops the server, quits, crashes or is killed, and then the
-server is ended at once: left behind, it would keep 6 GB of the Mac's memory. It has
+server is ended at once: left behind, it would keep 8 GB of the Mac's memory. It has
 nothing to save, so it is not asked first.
 
     python guard.py FOLDER LOCK COMMAND...

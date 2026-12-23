@@ -7,20 +7,22 @@ The model is scripted (tests/fake_model_server.py); every test has its own datab
 """
 
 import base64
+import io
 
+import drawn
 import pytest
 from fake_model_server import reply, untimed
+from PIL import Image
 
 from assistant.agent import engine, security
 from assistant.context import builder
 from assistant.conversations import attachments as files
 from assistant.conversations import record
 from assistant.conversations import store as conversations
-from assistant.models import server
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 24
-WEBP = b"RIFF\x1c\x00\x00\x00WEBPVP8 " + b"\x00" * 16
+PNG = drawn.picture("PNG")
+JPEG = drawn.picture("JPEG", colour="blue")
+WEBP = drawn.picture("WEBP", colour="green")
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
 
 
@@ -54,6 +56,7 @@ def picture(thread, db, data=PNG):
         (b"RIFF\x1c\x00\x00\x00WAVEfmt ", None),  # a sound, not a picture
         (b"", None),
     ],
+    ids=["PNG", "JPEG", "WebP", "SVG", "words", "a sound", "nothing"],
 )
 def test_a_file_is_what_its_first_bytes_say(data, media_type):
     assert files.media_type(data) == media_type
@@ -72,9 +75,6 @@ def test_a_file_is_kept_under_a_random_id_and_read_back(thread, db):
     assert path.read_bytes() == JPEG
     assert sorted(p.name for p in path.parent.iterdir()) == [saved["id"]]  # no temp
     assert files.read(thread, saved["id"], db_path=db) == (JPEG, "image/jpeg")
-    assert files.encoded(thread, saved["id"], db_path=db) == (
-        base64.b64encode(JPEG).decode()
-    )
 
 
 def test_what_is_not_a_picture_is_not_kept(thread, db):
@@ -117,6 +117,156 @@ def test_plain_text_marks_each_picture():
     assert files.plain("look", [one]) == "look [picture]"
     assert files.plain("", [one, one]) == "[picture] [picture]"
     assert files.plain("look", []) == "look"
+
+
+# ---------- the copy the model gets ----------
+
+
+def opened(copy):
+    """The copy as a picture, after a look that it is a JPEG."""
+    image = Image.open(io.BytesIO(copy))
+    assert image.format == "JPEG"
+    return image
+
+
+def close(pixel, colour):
+    return all(abs(a - b) < 12 for a, b in zip(pixel, colour, strict=True))
+
+
+RED, BLUE, WHITE = (255, 0, 0), (0, 0, 255), (255, 255, 255)
+
+
+def on_its_side(size, **more):
+    """A photo that is red above blue once it is turned a quarter to the right, as its
+    mark says, with the place it was taken and a remark."""
+    image = Image.new("RGB", size, "blue")
+    image.paste("red", (0, 0, size[0] // 2, size[1]))
+    exif = Image.Exif()
+    exif[0x0112] = 6  # which way up
+    exif[0x010F] = "Camera Maker"
+    exif.get_ifd(0x8825)[1] = "N"  # where
+    file = io.BytesIO()
+    image.save(file, "JPEG", exif=exif, comment=b"a remark", quality=95, **more)
+    return file.getvalue()
+
+
+@pytest.mark.parametrize("size", [(640, 320), (4032, 3024)])  # as it is, and smaller
+def test_a_photo_stored_on_its_side_comes_out_upright(size):
+    image = opened(files.for_the_model(on_its_side(size)))
+    width, height = image.size
+    assert height > width
+    assert close(image.getpixel((width // 2, height // 8)), RED)
+    assert close(image.getpixel((width // 2, height * 7 // 8)), BLUE)
+
+
+def test_nothing_else_of_a_photo_is_in_the_copy():
+    photo = on_its_side((640, 320))
+    assert b"Camera Maker" in photo and b"a remark" in photo
+    copy = files.for_the_model(photo)
+    assert not opened(copy).getexif()
+    assert set(opened(copy).info) <= {
+        *("jfif", "jfif_version", "jfif_unit", "jfif_density")
+    }
+    assert b"Camera Maker" not in copy and b"a remark" not in copy
+
+
+@pytest.mark.parametrize("kind", ["PNG", "WEBP"])
+def test_what_is_transparent_is_white(kind):
+    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    image.paste(RED, (0, 0, 32, 64))
+    file = io.BytesIO()
+    image.save(file, kind)
+    copy = opened(files.for_the_model(file.getvalue()))
+    assert close(copy.getpixel((8, 32)), RED)
+    assert close(copy.getpixel((56, 32)), WHITE)
+
+
+def test_a_scan_in_sixteen_bits_of_grey_keeps_its_greys():
+    copy = opened(files.for_the_model(drawn.picture("PNG", colour=30_000, mode="I;16")))
+    assert close(copy.getpixel((8, 8)), (117, 117, 117))
+
+
+@pytest.mark.parametrize(
+    ("size", "copy"),
+    [
+        ((640, 480), (640, 480)),  # small: as it is
+        ((1024, 1024), (1024, 1024)),  # the largest
+        ((650, 500), (640, 480)),  # to whole squares
+        ((4032, 3024), (1152, 864)),
+        ((20, 500), (20, 480)),  # a side shorter than a square
+        ((3, 50_000), (3, 32_768)),  # a strip
+        ((50_000, 40), (32_768, 32)),
+    ],
+)
+def test_the_size_of_the_copy(size, copy):
+    made = opened(files.for_the_model(drawn.picture("PNG", size))).size
+    assert made == copy
+    squares = [-(-side // files.SQUARE) for side in made]
+    assert squares[0] * squares[1] <= files.SQUARES
+    assert all(new <= old for new, old in zip(made, size, strict=True))
+    assert builder.PICTURE_TOKENS >= files.SQUARES
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\xff\xd8\xff\xe0 a text that begins as a JPEG does",
+        PNG[:60],
+        drawn.picture("PNG", (10_001, 10_000), 0, "1"),  # too many pixels
+    ],
+    ids=["words", "half a file", "too large"],
+)
+def test_what_can_not_be_opened_is_refused_at_the_upload(thread, db, data):
+    with pytest.raises(files.NotAPicture):
+        files.upload(thread, data, db_path=db)
+    assert not (db.parent / files.FOLDER).exists()
+
+
+def test_the_copy_is_made_at_the_upload_and_again_when_it_is_missing(
+    thread, db, monkeypatch
+):
+    photo = on_its_side((640, 320))
+    saved = files.upload(thread, photo, db_path=db)
+    path = db.parent / files.FOLDER / thread / saved["id"]
+    copy = path.with_name(saved["id"] + files.SEEN)
+    assert path.read_bytes() == photo  # the picture stays as it was sent
+    assert files.read(thread, saved["id"], db_path=db) == (photo, "image/jpeg")
+    made = copy.read_bytes()
+    sent = base64.b64encode(made).decode()
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "for_the_model", None)  # nothing is made
+        assert files.encoded(thread, saved["id"], db_path=db) == sent
+
+    copy.unlink()
+
+    assert files.encoded(thread, saved["id"], db_path=db) == sent
+    assert copy.read_bytes() == made
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name, copy.name]
+
+
+def test_the_copy_is_no_file_of_the_chat_and_goes_with_its_picture(thread, db):
+    saved = files.upload(thread, PNG, db_path=db)
+    name = saved["id"] + files.SEEN
+    with pytest.raises(LookupError):
+        files.read(thread, name, db_path=db)
+    assert files.described(thread, [name], db_path=db) is None
+
+    files.discard(thread, saved["id"], db_path=db)
+
+    assert list((db.parent / files.FOLDER / thread).iterdir()) == []
+
+
+def test_a_copy_that_can_not_be_kept_is_sent_all_the_same(
+    thread, db, monkeypatch, caplog
+):
+    saved = files.save(thread, PNG, db_path=db)
+
+    def full(path, data):
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(files, "_write", full)
+    assert files.encoded(thread, saved["id"], db_path=db) == drawn.as_sent(PNG)
+    assert "was not kept" in caplog.text
 
 
 # ---------- the record ----------
@@ -329,13 +479,6 @@ def test_a_spoken_message_with_a_picture_says_how_it_came_and_then_the_picture(
     )
 
 
-def seen(thread, db, entries):
-    """How the engine reads a chat's pictures for one request to a model that sees."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(server, "TAKES", ("image",))
-        return engine._pictures(thread, db, entries)
-
-
 def test_a_picture_whose_file_is_gone_is_left_out_and_said(thread, db, caplog):
     kept, lost, also = (picture(thread, db, data) for data in (PNG, JPEG, WEBP))
     (db.parent / files.FOLDER / thread / lost["id"]).unlink()
@@ -347,13 +490,13 @@ def test_a_picture_whose_file_is_gone_is_left_out_and_said(thread, db, caplog):
             instructions=("Be brief.",),
             tools=None,
             settings=ROOMY,
-            pictures=seen(thread, db, entries),
+            pictures=engine._pictures(thread, db, entries),
         )
 
     assert untimed(built.messages)[-1] == {
         "role": "user",
         "content": f"which is nicer?\n{builder.PICTURE_GONE}",
-        "images": [base64.b64encode(data).decode() for data in (PNG, WEBP)],
+        "images": [drawn.as_sent(data) for data in (PNG, WEBP)],
     }
     assert builder.PICTURE_GONE == (
         "[A picture the user attached here is no longer available.]"
@@ -374,7 +517,7 @@ def test_lost_files_across_a_chat_are_warned_of_once(thread, db, caplog):
             instructions=("Be brief.",),
             tools=None,
             settings=ROOMY,
-            pictures=seen(thread, db, entries),
+            pictures=engine._pictures(thread, db, entries),
         )
 
     said = [m for m in untimed(built.messages) if m["role"] == "user"]
@@ -396,9 +539,8 @@ def test_a_file_that_can_not_be_read_is_not_there(thread, db):
 
 @pytest.fixture
 def sight(model_server, monkeypatch):
-    """A model that sees pictures; nobody is a contact."""
+    """The scripted model; nobody is a contact."""
     monkeypatch.setattr(security, "known_contacts", lambda: frozenset())
-    monkeypatch.setattr(server, "TAKES", ("image",))
     return model_server
 
 
@@ -430,7 +572,7 @@ def test_a_read_ahead_sends_the_pictures_as_the_turn_does(sight, thread, db):
         read.json["messages"][: len(answered.json["messages"])]
         == (answered.json["messages"])
     )
-    assert answered.json["messages"][-1]["images"] == [base64.b64encode(PNG).decode()]
+    assert answered.json["messages"][-1]["images"] == [drawn.as_sent(PNG)]
 
 
 def test_a_chat_whose_picture_file_is_gone_goes_on(sight, thread, db):
@@ -448,7 +590,7 @@ def test_a_chat_whose_picture_file_is_gone_goes_on(sight, thread, db):
     assert earlier == {
         "role": "user",
         "content": f"what are these?\n{builder.PICTURE_GONE}",
-        "images": [base64.b64encode(PNG).decode()],
+        "images": [drawn.as_sent(PNG)],
     }
 
 

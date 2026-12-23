@@ -101,14 +101,54 @@ def test_length_effort_form_and_place():
     assert "response_format" not in plain
 
 
-def test_a_picture_goes_with_its_words():
+def test_a_picture_goes_before_its_words():
     [message] = request([{"role": "user", "content": "This?", "images": ["aGk="]}])[
         "messages"
     ]
     assert message["content"] == [
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,aGk="}},
         {"type": "text", "text": "This?"},
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}},
     ]
+
+
+TWO = [
+    {"role": "user", "content": "These?", "images": ["b25l", "dHdv"]},
+    {"role": "assistant", "content": "Two cats."},
+]
+MINE = "<__media_" + "0" * 32 + "__>"
+
+
+def test_the_pictures_are_put_in_the_text_with_the_servers_own_mark():
+    messages = request(TWO)["messages"]
+    text = "user <__media_aB3__><__media_aB3__> These? assistant Two cats."
+    assert wire.prompt(text, messages, MINE) == {
+        "prompt_string": f"user {MINE}{MINE} These? assistant Two cats.",
+        "multimodal_data": ["b25l", "dHdv"],
+    }
+    plain = request([{"role": "user", "content": "hello"}])["messages"]
+    assert wire.prompt("user hello", plain, None) == "user hello"
+
+
+def test_a_message_whose_words_are_to_come_is_read_to_the_end_of_its_picture():
+    begun = {"role": "user", "content": "", "images": ["b25l"]}
+    [message] = request([begun])["messages"]
+    assert wire.unfinished(message)
+    assert not any(map(wire.unfinished, request(TWO)["messages"]))
+    said = wire.prompt("user <__media_aB3__> end of the message", [message], MINE)
+    assert said["prompt_string"] == f"user {MINE}"
+
+
+@pytest.mark.parametrize(
+    ("text", "mark"),
+    [
+        ("<__media_a__><__media_a__> and <__media_typed__>", MINE),
+        ("<__media_a__> alone", MINE),
+        ("<__media_a__><__media_a__>", None),  # somebody else's server
+    ],
+)
+def test_pictures_that_have_no_sure_place_are_not_sent(text, mark):
+    with pytest.raises(wire.ModelServerError):
+        wire.prompt(text, request(TWO)["messages"], mark)
 
 
 def test_text_as_it_is_written():

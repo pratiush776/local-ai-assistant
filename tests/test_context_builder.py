@@ -1918,6 +1918,79 @@ def test_sizes_use_the_servers_count_where_there_is_one():
     assert second.sizes.room_left == second.sizes.limit - second.sizes.total
 
 
+def with_pictures(entry, count):
+    """The message `entry`, carrying `count` pictures."""
+    attached = [
+        {"id": f"{n}" * 32, "kind": "image", "media_type": "image/jpeg"}
+        for n in range(count)
+    ]
+    return replace(entry, payload={**entry.payload, "attachments": attached})
+
+
+def test_a_picture_has_a_size_until_the_server_has_counted_it():
+    thread = MemoryThread()
+    thread.user("t0", "which is nicer?")
+    plain = make(thread.entries, pictures=str).sizes
+    thread.entries[0] = with_pictures(thread.entries[0], 2)
+    seen = make(thread.entries, pictures=str).sizes
+    blind = make(thread.entries).sizes  # a line of text in their place
+    assert seen.current_turn - plain.current_turn == 2 * builder.PICTURE_TOKENS
+    assert blind.current_turn - plain.current_turn < 30
+
+    thread.reply("t0", "The first.", tokens_read=1_900)
+    thread.user("t1", "why?")
+    counted = make(thread.entries, pictures=str).sizes
+    assert counted.measured == 1_900
+    assert counted.total - counted.margin - 1_900 < 60
+
+
+def test_the_count_of_small_pictures_is_believed():
+    """Far fewer tokens than their estimate: the text's own count is what is judged."""
+    thread = MemoryThread()
+    thread.user("t0", "which is nicer?")
+    text = make(thread.entries, pictures=str).sizes
+    thread.entries[0] = with_pictures(thread.entries[0], 4)
+    small = text.total - text.margin + 4 * 10
+    thread.reply("t0", "The first.", tokens_read=small)
+    assert make(thread.entries, pictures=str).sizes.measured == small
+
+
+def test_pictures_that_do_not_fit_are_not_sent():
+    thread = MemoryThread()
+    thread.user("t0", "look")
+    size = make(thread.entries, pictures=str).sizes
+    window = size.total + 200 + builder.PICTURE_TOKENS
+    tight = Settings(window=window, answer_reserve=100, working_room=1_000)
+    assert make(thread.entries, tight, pictures=str).fits
+    thread.entries[0] = with_pictures(thread.entries[0], 1)
+    assert not make(thread.entries, tight, pictures=str).fits
+
+
+def test_the_pictures_of_a_message_still_to_come_end_the_request():
+    thread = MemoryThread()
+    thread.user("t0", "hello")
+    end = thread.reply("t0", "Hello.")
+    chat = make(thread.entries)
+
+    def there(picture_id):
+        if picture_id == "gone":
+            raise LookupError(picture_id)
+        return f"<{picture_id}>"
+
+    begun = make(thread.entries, pictures=there, uploaded=["one", "gone", "two"])
+    assert begun.messages == [
+        *chat.messages,
+        {"role": "user", "content": "", "images": ["<one>", "<two>"]},
+    ]
+    assert begun.sizes.current_turn > 2 * builder.PICTURE_TOKENS
+    assert make(thread.entries, pictures=there, uploaded=["gone"]) == chat
+
+    # a summary of all that was said stands in the text of the message to come
+    covered = with_summary(thread.entries, end.id, 60)
+    begun = make(covered, pictures=there, uploaded=["one"])
+    assert begun.messages[1:] == [{"role": "user", "content": "", "images": ["<one>"]}]
+
+
 def test_a_count_shows_when_the_text_is_denser_than_assumed():
     def thread_counting(tokens_read):
         thread = MemoryThread()

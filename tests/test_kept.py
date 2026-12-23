@@ -9,15 +9,23 @@ test's folder. No model, no network.
 import json
 import threading
 
+import drawn
 import httpx
 import pytest
-from fake_model_server import Stalled, final, reply, text_of, tool_call
+from fake_model_server import (
+    MARK,
+    Stalled,
+    final,
+    reply,
+    text_of,
+    tool_call,
+)
 
 from assistant import volatile
 from assistant.agent import engine, security, top
 from assistant.context import builder
-from assistant.conversations import record, store
-from assistant.models import gateway, kept, server
+from assistant.conversations import attachments, record, store
+from assistant.models import gateway, kept, server, wire
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 
@@ -50,12 +58,13 @@ def folder(keeping):
     return keeping.folder
 
 
-def turn(db, thread, text, **settings):
+def turn(db, thread, text, attached=(), **settings):
     return list(
         engine.run_turn(
             thread,
             text,
             surface="web",
+            attachments=attachments.described(thread, attached, db_path=db),
             settings=engine.Settings(**settings),
             db_path=db,
         )
@@ -185,6 +194,79 @@ def test_a_request_stopped_while_it_is_read_does_not_count_as_read(keeping, db, 
     run = gateway._run()
     assert gateway._chat_place.held(run) == asked  # it goes on from there
     assert not gateway._chat_place.holds(run, asked)  # and has to be read on
+
+
+# ---------- pictures ----------
+
+
+def uploaded(db, thread, colour):
+    return attachments.upload(thread, drawn.picture("PNG", colour=colour), db_path=db)[
+        "id"
+    ]
+
+
+def test_a_chat_with_pictures_is_read_ahead_like_any_other(keeping, db, chat):
+    keeping.script(*[reply("Fine.")] * 4)
+    turn(db, chat, "which is nicer?", [uploaded(db, chat, c) for c in ("red", "blue")])
+    turn(db, chat, "and this one?", [uploaded(db, chat, "green")])
+    turn(db, store.create_thread(db_path=db), "something else")
+
+    assert engine.read_ahead(chat, db_path=db)
+
+    ahead = keeping.chats[-1]
+    assert ahead.path == wire.READ
+    sent = [drawn.as_sent(drawn.picture(colour=c)) for c in ("red", "blue", "green")]
+    assert ahead.body["prompt"]["multimodal_data"] == sent
+    assert ahead.body["prompt"]["prompt_string"].count(MARK) == 3
+    assert loads(keeping) == ["2", "2"]  # each time from what every chat begins with
+
+    turn(db, chat, "thanks")
+    new, message = last(keeping, 1)
+    assert new == message  # nothing of the pictures is read again
+
+
+def test_a_chat_in_which_somebody_typed_a_mark_is_not_read_ahead(
+    keeping, db, chat, caplog
+):
+    keeping.script(*[reply("Fine.")] * 3)
+    typed = "what is <__media_abcdefgh__> here?"
+    turn(db, chat, typed, [uploaded(db, chat, "red")])
+    turn(db, store.create_thread(db_path=db), "something else")
+    before = len(keeping.chats)
+
+    assert not engine.read_ahead(chat, db_path=db)
+
+    assert len(keeping.chats) == before  # nothing was sent to be read
+    assert answers(turn(db, chat, "well?")) == "Fine."
+
+
+def test_a_reading_goes_on_from_the_pictures_it_begins_with():
+    def of(*messages):
+        return kept.Reading.of(
+            wire.request(
+                [{"role": "system", "content": "Be brief."}, *messages],
+                tools=None,
+                think=False,
+                options={},
+                schema=None,
+                place=0,
+            )
+        )
+
+    def user(text, *images):
+        return {"role": "user", "content": text, "images": list(images)}
+
+    one, both = of(user("", "a")), of(user("", "a", "b"))
+    whole = of(user("these?", "a", "b"))
+    assert one.unfinished and both.unfinished and not whole.unfinished
+    assert both.begins_with(one) and whole.begins_with(one) and whole.begins_with(both)
+    assert whole.begins_with(whole.first(1)) and not whole.first(1).unfinished
+    assert not one.begins_with(both) and not one.begins_with(whole)
+    assert not of(user("this?", "b")).begins_with(one)
+    assert not of(user("this?", "b")).begins_with(both)
+    assert not of({"role": "user", "content": "this?"}).begins_with(one)
+    assert not whole.first(1).begins_with(one)
+    assert not of(user("other", "a", "b")).begins_with(whole)
 
 
 # ---------- the files are written ----------

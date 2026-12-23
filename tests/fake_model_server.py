@@ -7,13 +7,16 @@ rest of Splash speaks (`Seen.json`), which is what nearly every test asks about.
 
 It reads as the engine does: each of its places holds a text, a request goes on from
 there only when it begins with all of it, and otherwise is read from its first
-character (`Read`). Given a folder, it also keeps what a place holds in files there and
-loads them; a test that wants the gateway to ask for that says so (`keeping` in
-conftest.py), and the others see none of it.
+character (`Read`). A picture is a part of that text. In the text of a request it
+answers with (`wire.TEXT`), a mark of its own stands for each, another one every time;
+in what a place is sent to read (`wire.READ`), `MARK` does. Given a folder, it also
+keeps what a place holds in files there and loads them; a test that wants the gateway to
+ask for that says so (`keeping` in conftest.py), and the others see none of it.
 """
 
 import json
 import re
+import secrets
 import threading
 from collections import deque
 from dataclasses import dataclass
@@ -23,6 +26,8 @@ from pathlib import Path
 import httpx
 
 from assistant.models import wire
+
+MARK = f"<__media_{'5' * 32}__>"  # stands for a picture, as `server.Server.mark` says
 
 # What the body of a request says besides the sampling options.
 _NOT_OPTIONS = {
@@ -55,7 +60,7 @@ class Seen:
         if self.path not in (wire.CHAT, wire.READ):
             return self.body
         if self.path == wire.READ:
-            body = _asked(self.body["prompt"])
+            body = _asked(read_text(self.body["prompt"]))
             options = {"num_predict": self.body["n_predict"]}
         else:
             body = self.body
@@ -94,8 +99,34 @@ def text_of(body: dict) -> str:
     return "".join(json.dumps(part) + "\n" for part in (top, *body["messages"]))
 
 
+def _marked(body: dict) -> dict:
+    """The request `body` with a new mark in the place of each picture."""
+    marked = json.loads(json.dumps(body))
+    for message in marked["messages"]:
+        for part in message["content"] if type(message["content"]) is list else ():
+            if part["type"] == "image_url":
+                kind, _, _ = part["image_url"]["url"].partition("base64,")
+                mark = f"<__media_{secrets.token_urlsafe(24).replace('-', 'x')}__>"
+                part["image_url"]["url"] = f"{kind}base64,{mark}"
+    return marked
+
+
+def read_text(prompt: str | dict) -> str:
+    """The text a place is sent to read, with its pictures in their places."""
+    if isinstance(prompt, str):
+        assert "<__media_" not in prompt
+        return prompt
+    text, pictures = prompt["prompt_string"], prompt["multimodal_data"]
+    assert text.count(MARK) == len(pictures) == text.count("<__media_")
+    for picture in pictures:
+        text = text.replace(MARK, picture, 1)
+    return text
+
+
 def _asked(text: str) -> dict:
-    """The request whose text this is."""
+    """The request whose text this is. It may end with a picture."""
+    if not text.endswith("\n"):
+        text += '"}}]}'
     (tools, template), *messages = map(json.loads, text.splitlines())
     asked = {"messages": messages, "chat_template_kwargs": template}
     return asked if tools is None else {**asked, "tools": tools}
@@ -130,11 +161,12 @@ def _plain(sent: list[dict]) -> list[dict]:
         if call_id := message.pop("tool_call_id", None):
             message["tool_name"] = names[call_id]
         if isinstance(message["content"], list):
-            words, *pictures = message["content"]
-            message["content"] = words["text"]
+            parts = message["content"]
+            message["content"] = "".join(p["text"] for p in parts if "text" in p)
             message["images"] = [
-                picture["image_url"]["url"].partition("base64,")[2]
-                for picture in pictures
+                part["image_url"]["url"].partition("base64,")[2]
+                for part in parts
+                if "image_url" in part
             ]
         messages.append(message)
     return messages
@@ -431,13 +463,14 @@ class FakeModelServer:
                 return self._slot(seen, int(seen.path.rpartition("/")[2]))
             if is_reading:
                 half = scripted is not None
-                read = self._read(seen, body["id_slot"], body["prompt"], half=half)
+                text = read_text(body["prompt"])
+                read = self._read(seen, body["id_slot"], text, half=half)
             if is_chat:
                 self._read(seen, body["id_slot"], text_of(body), half=False)
                 self._wrote.add(body["id_slot"])
         if seen.path == wire.TEXT:
             assert body["add_generation_prompt"] is False
-            return httpx.Response(200, json={"prompt": text_of(body)})
+            return httpx.Response(200, json={"prompt": text_of(_marked(body))})
         if seen.path == wire.HEALTH:
             return httpx.Response(200, json={"status": "ok"})
         if seen.path == wire.EMBEDDINGS:

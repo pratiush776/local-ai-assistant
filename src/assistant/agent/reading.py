@@ -7,6 +7,8 @@ when the files no longer hold what a new chat begins with. A surface says what h
 * `ready`: a chat was opened, or the app has started. Its next request is read, so its
   next message waits only for itself. An opened chat waits `OPENED_SECONDS` for another
   one first: clicking through chats reads nothing.
+* `uploaded`: a picture was uploaded to a chat, for the message a person is writing.
+  The chat is read up to the end of that picture while they write (`ready`).
 * `refresh`: something was changed, so what every chat begins with may be another text.
   The files that no longer fit are deleted before it returns: what the person erased must
   not stay in one. If one is missing then, the chat served or opened last is read again,
@@ -30,6 +32,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from assistant import volatile
@@ -83,6 +86,9 @@ class _Reader:
         self._missing: tuple[str, ...] = ()  # the files last asked for (`refresh`)
         self._leaving: dict[str, int] = {}  # chats whose words must go, and tries left
         self._leave_at = 0.0
+        # What was uploaded to a chat, in order: the attachment id, and when, as the
+        # record writes it.
+        self._uploaded: dict[str, list[tuple[str, str]]] = {}
         self._worker = threading.Thread(target=self._work, name="reading", daemon=True)
         self._worker.start()
 
@@ -103,6 +109,11 @@ class _Reader:
                         return  # it is being read, or about to be
                 due += OPENED_SECONDS
             self._ask(chat, due)
+
+    def uploaded(self, thread_id: str, attachment_id: str) -> None:
+        with self._changed:
+            pictures = self._uploaded.setdefault(thread_id, [])
+            pictures.append((attachment_id, datetime.now(UTC).isoformat()))
 
     def _ask(self, chat: _Chat, due: float) -> None:
         self._wish = _Wish(chat, due, engine.parts_started())
@@ -143,6 +154,7 @@ class _Reader:
                 self._wish = None
             if self._reading is not None and self._reading.thread_id == thread_id:
                 self._stop.cancel()
+            self._uploaded.pop(thread_id, None)
             self._leaving[thread_id] = _LEAVE_TRIES
             self._leave_at = 0.0
             self._changed.notify_all()
@@ -218,6 +230,8 @@ class _Reader:
     def _read(self, wish: _Wish, stop: engine.Stop) -> bool:
         """Read it; whether the place has read it to the end. A failure is logged."""
         chat = wish.chat
+        with self._changed:
+            uploaded = tuple(self._uploaded.get(chat.thread_id, ()))
 
         def read() -> bool:
             if chat.thread_id is not None:
@@ -231,6 +245,7 @@ class _Reader:
                 db_path=chat.db_path,
                 since=wish.since,
                 stop=stop,
+                uploaded=uploaded,
             )
 
         def logged() -> bool:
@@ -283,6 +298,13 @@ def ready(
     in a moment. `db_path` is a private chat's own record."""
     if (reader := _reader) is not None:
         reader.ready(thread_id, opened, db_path)
+
+
+def uploaded(thread_id: str, attachment_id: str) -> None:
+    """The picture `attachment_id` was uploaded to the chat `thread_id`: until a message
+    is sent there, it is part of what the chat's next request begins with."""
+    if (reader := _reader) is not None:
+        reader.uploaded(thread_id, attachment_id)
 
 
 def refresh() -> None:

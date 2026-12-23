@@ -3568,6 +3568,7 @@ def read_ahead(
     db_path: Path = APP_DB_PATH,
     since: int | None = None,
     stop: Stop | None = None,
+    uploaded: Sequence[tuple[str, str]] = (),
 ) -> bool:
     """Have the model read a request ahead of time, while nobody waits. The model
     server goes on from the end of what it has read: what is read here is not read
@@ -3575,7 +3576,9 @@ def read_ahead(
 
     With no `thread_id`: the request an empty thread would send (the instructions and
     the tool menu), built exactly as a first turn's request is, minus the user's
-    message. With a `thread_id`: that thread's next request, menu included.
+    message. With a `thread_id`: that thread's next request, menu included, up to the
+    end of the pictures the next message has so far. Those are the ones among `uploaded`
+    (attachment id, and when, as the record writes it) that came after the last message.
 
     If room is due in that thread (a long conversation carried over from the old store
     has never had any made; a turn can have stopped it), it is made first, exactly as
@@ -3609,14 +3612,18 @@ def read_ahead(
             )
             for _ in _make_room(between, slot):
                 pass  # the ``compaction`` events: nobody is listening
-        return _read_ahead(thread_id, settings, db_path, slot)
+        return _read_ahead(thread_id, settings, db_path, slot, uploaded)
 
 
 def _read_ahead(
-    thread_id: str | None, settings: Settings, db_path: Path, slot: _Running
+    thread_id: str | None,
+    settings: Settings,
+    db_path: Path,
+    slot: _Running,
+    uploaded: Sequence[tuple[str, str]] = (),
 ) -> bool:
     """The body of `read_ahead`, under a slot already registered."""
-    built = _next_message_of(thread_id, settings, db_path)
+    built = _next_message_of(thread_id, settings, db_path, uploaded)
     if not built.fits or slot.interruption():
         return False
     if built.waiting_on:  # a result is still to come, and the next request has it
@@ -3646,12 +3653,22 @@ def _read_ahead(
 
 
 def _next_message_of(
-    thread_id: str | None, settings: Settings, db_path: Path
+    thread_id: str | None,
+    settings: Settings,
+    db_path: Path,
+    uploaded: Sequence[tuple[str, str]] = (),
 ) -> builder.Request | builder.DoesNotFit:
     """What a turn starting now with `settings` has the model read before its message,
     built as the turn builds it (`_Turn.build`): its instructions (`top.instructions`),
-    its menu (`_menu`), and the chat up to here (None: of a chat still to begin)."""
+    its menu (`_menu`), and the chat up to here (None: of a chat still to begin), then
+    the pictures `uploaded` for that message since the last one."""
     entries = record.entries(thread_id, db_path=db_path) if thread_id else []
+    said = [e.created_at for e in entries if e.kind == "user"]
+    begun = [
+        picture_id
+        for picture_id, at in uploaded
+        if "image" in gateway.takes() and (not said or at > said[-1])
+    ]
     context = settings.context or context_settings()
     return builder.build(
         entries,
@@ -3660,8 +3677,13 @@ def _next_message_of(
         settings=context,
         snapshots=snapshot.texts(thread_id or "", entries, context, running=None),
         times=local_times(entries),
-        pictures=_pictures(thread_id, db_path, entries) if thread_id else None,
+        pictures=(
+            _reader(thread_id, db_path)
+            if begun
+            else _pictures(thread_id, db_path, entries)
+        ),
         result_lines=picture_tools.result_lines(thread_id, entries, db_path=db_path),
+        uploaded=begun,
     )
 
 

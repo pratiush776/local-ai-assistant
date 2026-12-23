@@ -22,7 +22,11 @@ file for each number of messages. `Place.only` deletes the others: what the pers
 erased must not stay in one.
 
 Nothing here fails a reply. A file the server refuses is deleted; what can not be read
-ahead, loaded or written is logged, and the request is sent without it."""
+ahead, loaded or written is logged, and the request is sent without it.
+
+A message's pictures come before its words, so they can be read while the words are
+still being written: the place then holds a message that is not finished, and the whole
+one goes on from there when it begins with the same pictures."""
 
 import hashlib
 import json
@@ -51,10 +55,13 @@ def _digest(value: object) -> str:
 @dataclass(frozen=True)
 class Reading:
     """What a request has the model read, as digests: `shape`, the menu and the settings
-    its text is written with, and each message."""
+    its text is written with, each message, and the pictures of each. When it is
+    `unfinished`, only the pictures of the last message are read, up to their end."""
 
     shape: str
     messages: tuple[str, ...]
+    pictures: tuple[tuple[str, ...], ...]
+    unfinished: bool = False
 
     @classmethod
     def of(cls, body: dict) -> "Reading":
@@ -62,16 +69,29 @@ class Reading:
         return cls(
             _digest([body.get("tools"), body["chat_template_kwargs"]]),
             tuple(_digest(message) for message in body["messages"]),
+            tuple(
+                tuple(_digest(picture) for picture in wire.pictures(message))
+                for message in body["messages"]
+            ),
+            wire.unfinished(body["messages"][-1]),
         )
 
     def begins_with(self, other: "Reading") -> bool:
+        whole = len(other.messages) - other.unfinished
+        if self.shape != other.shape or self.messages[:whole] != other.messages[:whole]:
+            return False
+        if not other.unfinished:
+            return True
+        begun = other.pictures[whole]
         return (
-            self.shape == other.shape
-            and self.messages[: len(other.messages)] == other.messages
+            len(self.messages) > whole and self.pictures[whole][: len(begun)] == begun
         )
 
     def first(self, number: int) -> "Reading":
-        return Reading(self.shape, self.messages[:number])
+        unfinished = self.unfinished and number >= len(self.messages)
+        return Reading(
+            self.shape, self.messages[:number], self.pictures[:number], unfinished
+        )
 
     def file(self, made_of: str) -> str:
         """The name of the file it is kept in, by a server `made_of` this."""
@@ -80,13 +100,17 @@ class Reading:
 
 
 class Line(Protocol):
-    """The way to the server a call has: its own connection, stopped with the call."""
+    """The way to the server a call has: its own connection, stopped with the call.
+    `mark` stands for a picture in what the server reads (None: not known)."""
+
+    mark: str | None
 
     def ask(self, path: str, body: dict) -> dict:
         """One request and its answer."""
 
-    def read(self, text: str, begun: Callable[[], None]) -> wire.End:
-        """Have the place read `text`; `begun()` once the server is at it."""
+    def read(self, prompt: str | dict, begun: Callable[[], None]) -> wire.End:
+        """Have the place read `prompt` (`wire.prompt`); `begun()` once the server is at
+        it."""
 
 
 @dataclass
@@ -273,10 +297,12 @@ class Place:
     ) -> None:
         """Have the place read the first `number` messages of `body` to their end and
         write nothing. They hold words of the chat `thread_id` (None: of no chat)."""
-        text = line.ask(wire.TEXT, wire.beginning(body, number))["prompt"]
+        asked = wire.beginning(body, number)
+        text = line.ask(wire.TEXT, asked)["prompt"]
+        prompt = wire.prompt(text, asked["messages"], line.mark)
         reading = Reading.of(body).first(number)
         self.sent(run, thread_id)
-        done.add(line.read(text, lambda: self.begun(reading, thread_id)))
+        done.add(line.read(prompt, lambda: self.begun(reading, thread_id)))
         self.read()
 
     def _save(self, line: Line, file: Path) -> None:
