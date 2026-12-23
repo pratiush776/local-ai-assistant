@@ -207,6 +207,28 @@ test('the question waits: for Splash’s own, for the person, and is asked again
   expect(did('POST /keep').map(({ body }) => body)).toEqual([{ lines: [] }])
 })
 
+test('once asked, the question can be answered after something else was said', async ({ page }) => {
+  await voiceOn(page, STREAMING)
+  const mic = await listener(page)
+  const { asked, did, messages } = await spoken(page, mic)
+  await mic.listens()
+  await mic.say('That is all from me')
+  await expect.poll(() => asked('question'), { timeout: 15_000 }).toBe(1)
+  await mic.listens()
+  await page.waitForTimeout(600)
+  // The notes of what is said next are still being written when the yes comes.
+  await page.route('**/v0/meeting', async (route) =>
+    route.fulfill({ json: { ...await (await route.fetch()).json(), writing: true } }))
+  const answers = await button(page, 'Copy answer').count()
+  await mic.say('Tell me nothing more')
+  await expect(button(page, 'Copy answer')).toHaveCount(answers + 1, { timeout: 15_000 })
+  await mic.say('Yes, keep them.')
+  await expect(page).toHaveURL(/\/today$/)
+  expect(did('POST /keep')).toHaveLength(1)
+  expect(messages.at(-1)).toBe('Tell me nothing more')
+  expect(asked('question')).toBe(1)
+})
+
 test('the person who speaks first is not spoken over', async ({ page }) => {
   await voiceOn(page, STREAMING)
   const mic = await listener(page)

@@ -270,11 +270,13 @@ export function Composer({
 
   // The single permitted handoff is from Today to its own new thread.
   const mounted = useRef(false)
-  // The card on the screen: since when, and whether an unsure answer had it asked again.
+  // The newest card on the screen: since when, also when it was gone for a while, and
+  // whether an unsure answer had it asked again.
   const cardId = card?.decision.request_id
-  const cardSeen = useRef({ at: 0, again: false })
+  const cardSeen = useRef<{ id?: string; at: number; again: boolean }>({ at: 0, again: false })
   useLayoutEffect(() => {
-    cardSeen.current = { at: performance.now(), again: false }
+    if (cardId === undefined || cardId === cardSeen.current.id) return
+    cardSeen.current = { id: cardId, at: performance.now(), again: false }
   }, [cardId])
   useLayoutEffect(() => {
     mounted.current = true
