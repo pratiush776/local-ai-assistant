@@ -89,7 +89,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..agent import security
+from ..agent import notes, security
 from ..context import builder
 from ..storage import APP_DB_PATH
 from ..tools import registry
@@ -791,14 +791,16 @@ def messages(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[store.Messa
     memory distiller read. A reply that only asked for a tool has no text and is left out.
     A reply that was stopped counts as far as it reached the user (`interrupted_after`)
     and no further: what the user never saw was not said. A message's pictures are
-    each a marker after its text (`attachments.plain`), never their bytes.
+    each a marker after its text (`attachments.plain`), never their bytes. `own` is the
+    message without the long texts the person pasted into it.
     """
     with store.connect(db_path) as db:
         rows = db.execute(
             "SELECT id, thread_id, kind, created_at, "
             "json_extract(payload, '$.text') AS text, "
             "json_extract(payload, '$.interrupted_after') AS reached, "
-            "json_extract(payload, '$.attachments') AS attached "
+            "json_extract(payload, '$.attachments') AS attached, "
+            "json_extract(payload, '$.pasted') AS pasted "
             "FROM thread_entries "
             "WHERE thread_id = ? AND kind IN ('user', 'assistant') ORDER BY id",
             (thread_id,),
@@ -810,6 +812,8 @@ def messages(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[store.Messa
             text = text[: row["reached"]]
         if row["attached"] is not None:
             text = files.plain(text, json.loads(row["attached"]))
+        pasted = json.loads(row["pasted"] or "[]")
+        own = notes.own_words(text, pasted) if notes.of_others(pasted) else text
         if row["kind"] == USER or text:
             said.append(
                 store.Message(
@@ -818,6 +822,7 @@ def messages(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[store.Messa
                     role=row["kind"],
                     content=text,
                     created_at=row["created_at"],
+                    own=own,
                 )
             )
     return said

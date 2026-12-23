@@ -74,6 +74,9 @@ class Message:
     role: str  # user | assistant
     content: str
     created_at: str
+    # What of a user message is the person's own words: `content` without the long texts
+    # they pasted (`agent.notes.own_words`). For the assistant's, the same as `content`.
+    own: str
 
 
 @contextmanager

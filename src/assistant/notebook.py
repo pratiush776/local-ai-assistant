@@ -139,6 +139,22 @@ def _own_words(payload: dict) -> str:
     return notes.own_words(payload["text"], payload.get("pasted", ()))
 
 
+def taken(thread_id: str, *, db_path: Path) -> frozenset[int]:
+    """The entries of the person's messages in the chat whose notes were taken, empty
+    without a personal profile. What was there before this was first done in every chat
+    counts as read (`prepare`), but nobody took notes of it."""
+    with conversations.connect(db_path) as db:
+        if desktop_name(db) is None:
+            return frozenset()
+        rows = db.execute(
+            """SELECT id FROM thread_entries WHERE thread_id = ? AND kind = 'user'
+                AND id <= (SELECT entry FROM notes_read WHERE thread_id = ?)
+                AND created_at >= (SELECT done_at FROM done_once WHERE name = ?)""",
+            (thread_id, thread_id, _FIRST_START),
+        )
+        return frozenset(row["id"] for row in rows)
+
+
 def next_message(thread_id: str, *, db_path: Path) -> Message | None:
     """The oldest message of the chat whose notes were not taken yet, of the last
     `NOTED_AT_ONCE`; None when there is none."""

@@ -15,6 +15,7 @@ import pytest
 from fake_model_server import reply, untimed
 
 from assistant.agent import engine, security
+from assistant.agent.notes import PASTED
 from assistant.conversations import record, store
 from assistant.tools import registry
 from assistant.tools.tool import Tool
@@ -976,6 +977,7 @@ def test_messages_are_what_the_user_and_the_assistant_said(db):
             role="user",
             content="what does the club page say?",
             created_at=question.created_at,
+            own="what does the club page say?",
         ),
         store.Message(
             id=answer.id,
@@ -983,9 +985,31 @@ def test_messages_are_what_the_user_and_the_assistant_said(db):
             role="assistant",
             content="Practice moved to Thursday.",
             created_at=answer.created_at,
+            own="Practice moved to Thursday.",
         ),
     ]
     assert record.messages("nobody", db_path=db) == []
+
+
+LETTER = "Dear tenant, " + "the water is off on Friday from nine to noon. " * 3
+
+
+@pytest.mark.parametrize(
+    "text, pasted, own",
+    [
+        ("  what is on?\n", [], "  what is on?\n"),
+        ("  write to Sam\n", ["Sam"], "  write to Sam\n"),  # a short one is theirs
+        (f"Is that this week?\n{LETTER}", [LETTER], f"Is that this week?\n{PASTED}"),
+        (LETTER, [LETTER], ""),
+    ],
+)
+def test_a_message_says_what_of_it_is_the_persons_own(db, text, pasted, own):
+    record.append_user(
+        "t-1", record.new_turn_id(), text, surface="gui", pasted=pasted, db_path=db
+    )
+
+    [said] = record.messages("t-1", db_path=db)
+    assert (said.content, said.own) == (text, own)
 
 
 def test_a_reply_with_no_text_is_not_a_message(db):

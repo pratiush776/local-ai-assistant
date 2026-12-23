@@ -32,8 +32,10 @@ def db(monkeypatch):
         yield conn
 
 
-def _msg(role, content):
-    return SimpleNamespace(role=role, content=content)
+def _msg(role, content, own=None):
+    return SimpleNamespace(
+        role=role, content=content, own=content if own is None else own
+    )
 
 
 def _tool(trusted, ran=True):
@@ -112,6 +114,27 @@ def test_a_pasted_or_quoted_message_goes_to_ask(db):
             "From: sam@work.com\nSubject: hi\n\nSam just adopted a dog.",
         )
     ]
+    assert ph.decide_fact("Sam", "adopted a dog", msgs, clean=True) is None
+
+
+def test_a_fact_in_a_long_pasted_text_is_not_the_users_own(db):
+    _seed_sam(db)
+    typed = "What does Sam (sam@work.com) want?"
+    msgs = [_msg("user", f"{typed}\nSam just adopted a dog.", own=typed)]
+    assert ph.decide_fact("Sam", "adopted a dog", msgs, clean=True) is None
+
+
+@pytest.mark.parametrize(
+    "pasted", ["Reach me at sam@work.com", "From: sam@work.com\nSubject: hi"]
+)
+def test_what_was_pasted_beside_a_typed_fact_never_makes_it_silent(db, pasted):
+    # The address only in the paste is not the user vouching for it; a quoted header in
+    # the paste sends the fact to an ask even beside a typed address.
+    _seed_sam(db)
+    typed = "Sam just adopted a dog."
+    if pasted.startswith("From:"):
+        typed += " Tell sam@work.com."
+    msgs = [_msg("user", f"{typed}\n{pasted}", own=typed)]
     assert ph.decide_fact("Sam", "adopted a dog", msgs, clean=True) is None
 
 

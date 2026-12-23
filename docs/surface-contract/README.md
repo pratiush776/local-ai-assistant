@@ -271,10 +271,10 @@ Break one of these and the guarantees above stop holding.
 
 | What | Today | Mark |
 |---|---|---|
-| Where memories come from | A conversation idle for six hours is closed out; a background step then distils durable facts from it. | Works |
+| Where memories come from | A conversation idle for six hours is closed out; a background step then distils durable facts from it. In a personal app, what the person says of themselves is noted right after the answer instead (`GET /v0/owner`), and this step leaves it out. | Works |
 | Reading them | Listed with their text and date, and the chat message each came from when its trace is still there; can be edited and forgotten. | Works |
 | Using them | Found by the same search as files (`search_knowledge`). There is no always-present profile yet. | Works |
-| "Remember that I prefer morning flights" | No explicit save: it is answered conversationally and becomes a memory hours later, if the distiller keeps it. A fresh thread started right away does not know it. | Not yet |
+| "Remember that I prefer morning flights" | In a personal app it is noted within seconds, and a fresh thread started after that knows it. Elsewhere there is no explicit save: it becomes a memory hours later, if the distiller keeps it. | Works |
 | Inbox threads | Never distilled into memory, whatever is said in them. | Works |
 | A fact about a person | Routed to People when it is safely about a curated contact (section 6.6); otherwise kept as ordinary memory like any other fact. | Works |
 | The conversation's recap | Besides the short facts, the filing step writes a plain-language recap of the whole conversation as a searchable document (it supersedes the thread's earlier recap). It can name people, and it is what lets an old conversation be found again later. It is a separate record from a person's People card (section 6.6, removing someone). | Works |

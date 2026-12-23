@@ -111,6 +111,7 @@ def _replay(row: dict, directory: Path) -> tuple[list[dict], list[dict], list[di
                     role=message["role"],
                     content=message["content"],
                     created_at=observed,
+                    own=message["content"],
                 )
                 for index, message in enumerate(messages)
             ]

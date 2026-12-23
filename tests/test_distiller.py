@@ -15,11 +15,17 @@ import numpy as np
 import pytest
 from fake_model_server import Stalled, overflow, piece, reply
 
-from assistant.conversations import distiller
+from assistant import notebook
+from assistant.conversations import distiller, record
+from assistant.conversations import store as conversations
 from assistant.conversations.store import Message, Thread
+from assistant.jobs import inbox
+from assistant.knowledge import rag
 from assistant.memory import store as memory
 from assistant.memory.memory import WriteDecision
 from assistant.models import gateway
+from assistant.people import store as people
+from assistant.tools import store as toolstore
 
 OBSERVED = datetime(2026, 11, 27, tzinfo=UTC)
 NEWER = datetime(2026, 12, 1, tzinfo=UTC)
@@ -98,10 +104,15 @@ def _thread():
     )
 
 
+def _said(id, role, content, own=None):
+    """A message of the thread; `own` is given when a long text was pasted into it."""
+    return Message(id, "th1", role, content, "t", content if own is None else own)
+
+
 def _messages():
     return [
-        Message(1, "th1", "user", "my civic threw a P0420 code", "t"),
-        Message(2, "th1", "assistant", "that points to the catalytic converter", "t"),
+        _said(1, "user", "my civic threw a P0420 code"),
+        _said(2, "assistant", "that points to the catalytic converter"),
     ]
 
 
@@ -211,11 +222,7 @@ def test_distiller_routes_user_facts_to_memory_and_person_facts_to_the_floor(
 
     monkeypatch.setattr(distiller.people_harvest, "harvest_fact", fake_floor)
 
-    messages = [
-        Message(
-            1, "th1", "user", "I prefer tea. Sam got a dog. Jenny loves pottery.", "t"
-        )
-    ]
+    messages = [_said(1, "user", "I prefer tea. Sam got a dog. Jenny loves pottery.")]
     out = distiller.distill_thread(_thread(), messages, path=tmp_path / "a.db")
 
     # only person-facts reach the floor; Sam is asked, Jenny falls back
@@ -256,8 +263,8 @@ def test_distiller_drops_a_takeaway_carrying_injection_scaffolding(monkeypatch):
         lambda essence, **kw: consolidated.append(essence) or "ADD",
     )
     msgs = [
-        Message(1, "th1", "user", "I drink tea in the morning", "t"),
-        Message(2, "th1", "user", poison, "t"),  # the poison IS quoted in the thread
+        _said(1, "user", "I drink tea in the morning"),
+        _said(2, "user", poison),  # the poison IS quoted in the thread
     ]
     out = distiller.distill_thread(_thread(), msgs)
 
@@ -299,7 +306,7 @@ def test_distiller_stamps_takeaways_with_the_conversation_date(monkeypatch):
         "consolidate",
         lambda essence, **kw: seen.update(observed_at=kw["observed_at"]) or "ADD",
     )
-    msgs = [Message(1, "th1", "user", "I use Trader Joe's shampoo", "t")]
+    msgs = [_said(1, "user", "I use Trader Joe's shampoo")]
     distiller.distill_thread(thread, msgs)
     assert seen["observed_at"] == datetime(2023, 5, 23, 14, 30, tzinfo=UTC)
 
@@ -415,7 +422,7 @@ def test_a_memory_decision_stopped_for_a_person_is_harvested_again_without_dupli
         return WriteDecision(action="ADD")
 
     monkeypatch.setattr(memory, "decide_write", decide)
-    messages = [Message(1, "th1", "user", "I prefer tea. I walk at six.", "t")]
+    messages = [_said(1, "user", "I prefer tea. I walk at six.")]
 
     with pytest.raises(gateway.Preempted):
         distiller.distill_thread(_thread(), messages, path=db)
@@ -513,9 +520,9 @@ def test_ordinary_chat_accepts_specific_uncertainty_but_not_filler_or_assistant_
     filler = "Um, I don’t know."
     assistant = "You enjoy swimming."
     messages = [
-        Message(1, "th1", "user", filler, "t"),
-        Message(2, "th1", "assistant", assistant, "t"),
-        Message(3, "th1", "user", user, "t"),
+        _said(1, "user", filler),
+        _said(2, "assistant", assistant),
+        _said(3, "user", user),
     ]
     report = distiller.Distillation.model_validate(
         {
@@ -532,3 +539,182 @@ def test_ordinary_chat_accepts_specific_uncertainty_but_not_filler_or_assistant_
     assert [r.essence for r in memory.list_memories(path=db)] == [
         "The user is weighing a pottery course"
     ]
+
+
+def _personal(path, name):
+    """Make the database at `path` that of a personal app, whose person is `name`. From
+    here on notes are taken in every chat."""
+    with conversations.connect(path) as conn:
+        conn.execute("CREATE TABLE desktop_profile (id INTEGER, name TEXT)")
+        conn.execute("INSERT INTO desktop_profile VALUES (1, ?)", (name,))
+        notebook.prepare(conn)
+
+
+def _say(path, text):
+    """The person says `text` in the chat, and nobody has taken notes of it yet."""
+    record.append_user("th1", record.new_turn_id(), text, surface="web", db_path=path)
+
+
+def _take_notes(path):
+    """Notes are taken of all that was said in the chat up to now."""
+    with conversations.connect(path) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO notes_read SELECT thread_id, MAX(id) "
+            "FROM thread_entries GROUP BY thread_id"
+        )
+
+
+ABOUT = ("user", "The user", "Robin", "robin ", "Sam")
+
+
+def _facts(subjects):
+    return [f"fact number {n} holds" for n, _ in enumerate(subjects)]
+
+
+def _distilled_about(db, monkeypatch, subjects):
+    """Distil the chat, in which the person said a fact about each of `subjects`, with a
+    takeaway of each and a write-up. Returns what the model for meaning was given, the
+    filed write-ups and the summary."""
+    said = _facts(subjects)
+    report = distiller.Distillation.model_validate(
+        {
+            "takeaways": [
+                {"essence": f"{subject}: {fact}", "evidence": fact, "subject": subject}
+                for subject, fact in zip(subjects, said)
+            ],
+            "reference": {"markdown": "# A plan\n## Conclusion\nWalk at six."},
+        }
+    )
+    monkeypatch.setattr(distiller, "structured_output", lambda *a, **k: report)
+    monkeypatch.setattr(
+        memory, "decide_write", lambda *a, **k: WriteDecision(action="ADD")
+    )
+    embedded, filed = [], []
+
+    def embed(texts, prefix, **_):
+        embedded.extend(texts)
+        return np.ones((len(texts), DIM), dtype="float32")
+
+    monkeypatch.setattr(memory, "embed", embed)
+    monkeypatch.setattr(
+        distiller,
+        "ingest_text",
+        lambda text, **_: filed.append(text) or SimpleNamespace(doc_id="doc1"),
+    )
+    messages = record.messages("th1", db_path=db)
+    with toolstore.temporary_database():  # nobody is in People
+        out = distiller.distill_thread(_thread(), messages, path=db)
+    return embedded, filed, out
+
+
+def test_in_a_personal_app_nothing_about_the_person_is_written(db, monkeypatch):
+    _personal(db, "Robin")
+    _say(db, ". ".join(_facts(ABOUT)))
+    _take_notes(db)
+    embedded, filed, out = _distilled_about(db, monkeypatch, ABOUT)
+
+    kept = "Sam: fact number 4 holds"
+    assert [r.essence for r in memory.list_memories(path=db)] == [kept]
+    assert set(embedded) == {kept}  # the others were dropped before that
+    assert len(filed) == 1
+    assert out == {
+        "takeaways": 1,
+        "reference": "doc1",
+        "people_silent": 0,
+        "people_asked": 0,
+    }
+
+
+def test_a_person_splash_has_no_name_for_is_still_the_user(db, monkeypatch):
+    _personal(db, "")
+    _say(db, ". ".join(_facts(range(2))))
+    _take_notes(db)
+    _distilled_about(db, monkeypatch, ("the user", "Robin"))
+
+    assert [r.essence for r in memory.list_memories(path=db)] == [
+        "Robin: fact number 1 holds"
+    ]
+
+
+def test_what_nobody_took_notes_of_is_remembered_here(db, monkeypatch):
+    first, second, third = _facts(range(3))
+    _say(db, first)  # before there were notes in every chat
+    _personal(db, "Robin")
+    _say(db, second)
+    _take_notes(db)
+    _say(db, third)  # and the app was closed before they were taken
+    _distilled_about(db, monkeypatch, ("user", "Robin", "user"))
+
+    assert {r.essence for r in memory.list_memories(path=db)} == {
+        f"user: {first}",
+        f"user: {third}",
+    }
+
+
+def test_without_a_personal_profile_facts_about_the_user_are_written(db, monkeypatch):
+    _say(db, ". ".join(_facts(ABOUT)))
+    _take_notes(db)
+    _, filed, out = _distilled_about(db, monkeypatch, ABOUT)
+
+    assert len(memory.list_memories(path=db)) == out["takeaways"] == len(ABOUT)
+    assert len(filed) == 1
+
+
+LETTER = (
+    "Hello, I'm Anton, I have two dogs and a garden behind the house. "
+    "I would like to rent the flat from May on. Kind regards, Anton"
+)
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_fact_that_stands_only_in_a_pasted_text_is_neither_written_nor_asked(
+    db, monkeypatch, known
+):
+    monkeypatch.setattr(rag, "embed", lambda texts, *a, **k: np.zeros((len(texts), 4)))
+    monkeypatch.setattr(
+        memory, "decide_write", lambda *a, **k: WriteDecision(action="ADD")
+    )
+    record.append_user(
+        "th1",
+        record.new_turn_id(),
+        f"What does he want?\n{LETTER}\nAnton plays the cello.",
+        surface="gui",
+        pasted=[LETTER],
+        db_path=db,
+    )
+    report = distiller.Distillation.model_validate(
+        {
+            "takeaways": [
+                {
+                    "essence": "Anton has two dogs",
+                    "evidence": "I have two dogs",
+                    "subject": "Anton",
+                },
+                {
+                    "essence": "Anton plays the cello",
+                    "evidence": "Anton plays the cello",
+                    "subject": "Anton",
+                },
+            ]
+        }
+    )
+    read = []
+    monkeypatch.setattr(
+        distiller,
+        "structured_output",
+        lambda said, *a, **k: read.append(said) or report,
+    )
+    with toolstore.temporary_database():
+        if known:
+            people.create_person("Anton")
+        out = distiller.distill_thread(
+            _thread(), record.messages("th1", db_path=db), path=db
+        )
+
+    asked = [item.about["note"] for item in inbox.items(db_path=db)]
+    written = [r.essence for r in memory.list_memories(path=db)]
+    # somebody in People is asked about, anybody else is in memory: the typed fact only
+    assert (asked if known else written) == ["Anton plays the cello"]
+    assert (written if known else asked) == []
+    assert out["people_asked"] == (1 if known else 0)
+    assert LETTER in read[0][1]["content"]  # the write-up may say what they looked at

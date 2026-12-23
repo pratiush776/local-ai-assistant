@@ -10,14 +10,18 @@ conversation into durable knowledge:
     (a title + `##` sections) -> ingested as a conversation-origin document, which the
     pipeline chunks/titles/dates and auto-indexes with an L2 pointer.
 
-Chit-chat yields nothing. Every takeaway must be grounded in a verbatim quote from the
-thread, so the distiller can summarise structure but cannot invent facts. The write-up
-covers the WHOLE raw thread, and on re-harvest it supersedes
-the thread's prior document — so growth stays deduplicated.
+Chit-chat yields nothing. Every takeaway must be grounded in a verbatim quote of the
+person's own words, not of a long text they pasted, so the distiller can summarise
+structure but cannot invent facts. The write-up covers the WHOLE raw thread, and on
+re-harvest it supersedes the thread's prior document — so growth stays deduplicated.
 
 A thread the person erased or corrected a memory from (`memory.store.erase_memory`,
 `memory.store.edit_memory`) does not teach the erased or replaced words again: a takeaway
 near them is dropped before it is routed, and the thread gets no write-up from then on.
+
+In a personal app a takeaway about the person themselves is dropped when notes were taken
+of the message it comes from (`assistant.notebook`): a second copy here would stay when
+they take the note back. What nobody took notes of is remembered here.
 """
 
 import json
@@ -27,6 +31,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from .. import notebook
 from ..agent import security
 from ..ingest import ingest_text
 from ..ingest.lifecycle import publication
@@ -34,8 +39,9 @@ from ..memory import store as memory
 from ..models import gateway
 from ..models.local import structured_output
 from ..storage import APP_DB_PATH
+from ..today.live import desktop_name
 from . import harvest, people_harvest, record
-from .store import Message, Thread
+from .store import Message, Thread, connect
 
 log = logging.getLogger(__name__)
 
@@ -160,9 +166,17 @@ def _transcript(messages: list[Message]) -> str:
 
 def _about_user(subject: str) -> bool:
     """Whether a takeaway is about the user themselves (→ memory) rather than a named
-    person (→ the People floor). The owner's own name is not a curated person, so a fact the
-    model labels with it resolves to nobody and falls back to memory anyway."""
+    person (→ the People floor)."""
     return not subject or subject.strip().lower() in {"user", "the user"}
+
+
+def _about_person(subject: str, name: str) -> bool:
+    """Whether a takeaway is about the person of a personal app; `name` is what Splash
+    calls them, "" when it knows none."""
+    called = name.strip().casefold()
+    return _about_user(subject) or (
+        bool(called) and subject.strip().casefold() == called
+    )
 
 
 def _conversation_date(thread: Thread) -> datetime:
@@ -271,14 +285,25 @@ def distill_thread(
         if memory.last_erasure(thread.thread_id, path=path) != erased:
             raise DistillationError("Memory changed while saving this chat.")
 
-    # Filter before embedding candidates, including the People fallback. A role
-    # label, assistant suggestion, or cross-message splice is not user evidence.
+    with connect(path) as db:
+        name = desktop_name(db) or ""
+    said = [m for m in messages if m.role == "user"]
+    taken = notebook.taken(thread.thread_id, db_path=path)
+
+    def is_noted(t: Takeaway) -> bool:
+        return _about_person(t.subject, name) and any(
+            m.id in taken and t.evidence in m.own for m in said
+        )
+
+    # Filter before embedding candidates, including the People fallback. A role label,
+    # assistant suggestion, pasted text or cross-message splice is not user evidence.
     grounded = [
         t
         for t in dist.takeaways
         if memory.meaningful(t.essence)
         and memory.meaningful(t.evidence)
-        and any(t.evidence in message for message in user_messages)
+        and any(t.evidence in m.own for m in said)
+        and not is_noted(t)
     ]
     near = memory.erased_near(
         thread.thread_id, [t.essence for t in grounded], path=path
@@ -305,10 +330,10 @@ def distill_thread(
                 "distill: dropped a takeaway the person erased (%s)", thread.thread_id
             )
             continue
-        # A fact about the user goes to memory, as before. A fact about a PERSON they name
-        # goes to the People floor: written silently only when unmistakably safe, proposed
-        # for the user's approval otherwise, and handed back to memory when it is about
-        # nobody they curate — so a takeaways-only thread never loses it.
+        # A fact about the user goes to memory. A fact about a PERSON they name goes to
+        # the People floor: written silently only when unmistakably safe, proposed for the
+        # user's approval otherwise, and handed back to memory when it is about nobody
+        # they curate — so a takeaways-only thread never loses it.
         if _about_user(t.subject):
             actions.append(to_memory(t))
             continue
