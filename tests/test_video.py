@@ -780,6 +780,7 @@ def test_a_wrong_video_section_is_refused_in_one_sentence(named, change, sentenc
 def test_video_is_usable_only_with_its_python_its_pack_and_ffmpeg(
     engine, tmp_path, monkeypatch
 ):
+    monkeypatch.setattr(jobs.shutil, "which", lambda name: f"/usr/bin/{name}")
     assert jobs.video_usable(engine.video)
     with monkeypatch.context() as patched:
         patched.setattr(jobs.shutil, "which", lambda name: None)

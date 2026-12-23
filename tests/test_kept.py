@@ -451,6 +451,9 @@ def test_a_damaged_file_is_deleted_and_the_reply_comes(keeping, db, chat, caplog
 
 def test_a_server_that_loads_nothing_gives_up_the_files(keeping, db, chat):
     turn(db, chat, "hi")
+    held = [
+        f.open("rb") for f in keeping.folder.iterdir()
+    ]  # so no number is given again
     old = {f.name: f.stat().st_ino for f in keeping.folder.iterdir()}
     keeping.refuses.add("restore")
     restarted(keeping)
@@ -460,6 +463,8 @@ def test_a_server_that_loads_nothing_gives_up_the_files(keeping, db, chat):
 
     assert loads(keeping) == ["2", "1"]
     now = {f.name: f.stat().st_ino for f in keeping.folder.iterdir()}
+    for file in held:
+        file.close()
     assert now.keys() == old.keys()  # both read and written again
     assert set(now.values()).isdisjoint(old.values())
 
