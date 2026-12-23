@@ -50,8 +50,9 @@ NOT_SAVED = (
 
 
 def settings() -> engine.Settings:
-    """The loop's settings for a turn starting now."""
-    return engine.Settings(thinking=thinking)
+    """The loop's settings for a turn starting now. Room in a long chat waits for
+    `agent.reading`, which every surface starts."""
+    return engine.Settings(thinking=thinking, room_waits=True)
 
 
 def _in_background(target: Callable, *args) -> None:

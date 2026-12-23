@@ -20,6 +20,7 @@ import json
 import logging
 import secrets
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from dataclasses import replace
@@ -49,7 +50,7 @@ from test_api_app import (
 from test_pictures import PNG
 
 from assistant import knowledge_view, storage
-from assistant.agent import engine, top
+from assistant.agent import engine, reading, top
 from assistant.api import runs
 from assistant.context import builder
 from assistant.conversations import attachments, harvest, record
@@ -197,27 +198,34 @@ def picture_ids(db: Path, thread_id: str) -> set[str]:
 # ---------- a chat with something of it everywhere ----------
 
 
-def summary_due_after_the_next_turn(monkeypatch):
+read_ahead = engine.read_ahead  # the app's tests put a stand-in in its place
+
+
+def summary_due_after_the_next_turn(monkeypatch, *, quiet):
     """The builder's settings, with room made once the part before the next message
     passes a little more than the instructions and the menu: from now on a summary is
-    written after a turn, while nobody waits."""
+    written while nobody waits, at the end of a turn or, `quiet`, a moment later by
+    the worker that reads ahead."""
     fixed = builder.build(
         [],
         instructions=(top.TEXT,),
         tools=registry.menu(),
         settings=engine.context_settings(),
     ).sizes.before_current_turn
-    real = engine.context_settings
-    monkeypatch.setattr(
-        engine,
-        "context_settings",
-        lambda: replace(
-            real(),
-            make_room_above=fixed + 500,
-            make_room_down_to=fixed + 150,
-            summary_allowance=60,
-        ),
+    real = engine.context_settings()
+    due = replace(
+        real,
+        make_room_above=fixed + 500,
+        make_room_down_to=fixed + 150,
+        summary_allowance=60,
     )
+    if quiet:
+        monkeypatch.setattr(reading, "QUIET_SECONDS", 0.05)
+        monkeypatch.setattr(engine, "read_ahead", read_ahead)
+    else:  # the next turn would not have its working room
+        needed = due.make_room_above + due.working_room + due.answer_reserve
+        due = replace(due, window=needed)
+    monkeypatch.setattr(engine, "context_settings", lambda: due)
 
 
 class Answers:
@@ -484,9 +492,14 @@ def test_a_deleted_chat_leaves_nothing(
     assert memory(db) == kept
 
 
-@pytest.mark.parametrize("kept", ["joinable", "past its keep time"])
+@pytest.mark.parametrize(
+    ("kept", "quiet"),
+    [("joinable", False), ("past its keep time", False), ("joinable", True)],
+    ids=["joinable", "past its keep time", "once it is quiet"],
+)
 def test_a_chat_deleted_as_soon_as_its_turn_is_done_leaves_nothing(
     kept,
+    quiet,
     app,
     db,
     data,
@@ -519,6 +532,8 @@ def test_a_chat_deleted_as_soon_as_its_turn_is_done_leaves_nothing(
         # the last turn's record is on disk already, with the rest of the chat
         seen["wanted"] = needles(db, data, thread_id, tokens)
         assert_kept_everywhere(db, data, seen["wanted"])
+        if quiet:
+            until(lambda: model_server.chats[-1].purpose == "summary", "the summary")
         seen["deleted_at"] = len(caplog.records)
         seen["answer"] = delete(client, thread_id, "discard")
 
@@ -528,7 +543,7 @@ def test_a_chat_deleted_as_soon_as_its_turn_is_done_leaves_nothing(
         model_server,
         names,
         tools,
-        before_last=lambda: summary_due_after_the_next_turn(monkeypatch),
+        before_last=lambda: summary_due_after_the_next_turn(monkeypatch, quiet=quiet),
         after_done=delete_now,
     )
 
@@ -537,6 +552,26 @@ def test_a_chat_deleted_as_soon_as_its_turn_is_done_leaves_nothing(
     until(lambda: not workers(), "the workers to end")
     assert gone(client, db, thread_id)
     assert_nothing_left(data, seen["wanted"], caplog, seen["deleted_at"])
+
+
+def test_a_delete_waits_for_the_work_it_stopped_in_the_chat(app):
+    # What was about to be written when the stop came would land after the erase.
+    client, _ = app
+    thread_id = new_thread(client)
+    began, ended = threading.Event(), threading.Event()
+
+    def make_room():
+        with engine._background_slot(thread_id, engine.parts_started()) as slot:
+            began.set()
+            until(slot.interruption, "the stop")
+            time.sleep(0.2)
+            ended.set()
+
+    threading.Thread(target=make_room, daemon=True).start()
+    assert began.wait(5)
+
+    assert delete(client, thread_id, "discard").status_code == 204
+    assert ended.is_set()
 
 
 # ---------- a database that keeps a write-ahead log ----------

@@ -174,7 +174,7 @@ test.describe('in a wide window', () => {
 
     await ring.click()
     const details = page.getByRole('dialog', { name: 'Chat details' })
-    await expect(details).toContainText(/Context[\d,]+ of 16,384 tokens/)
+    await expect(details).toContainText(/Context[\d,]+ of 20,480 tokens/)
     await expect(details).toContainText('How much of this chat Splash reads for each answer.')
     await expect(details).toContainText('Your messages1')
     await expect(details).toContainText('MemoryNot yet')

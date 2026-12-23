@@ -183,7 +183,7 @@ const CLOCK_MOST = 20
 /** The most rows a message's `screen` carries. */
 const SCREEN_MOST = 20
 const SAVING_MS = 3000
-const WINDOW_TOKENS = 16384
+const WINDOW_TOKENS = 20480
 /** What every chat begins with (the instructions and the tools), in tokens. */
 const START_TOKENS = 2600
 /** Older turns are folded into a summary once a chat has more turns than this. */

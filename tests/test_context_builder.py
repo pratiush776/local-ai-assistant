@@ -86,7 +86,7 @@ TOOLS = [
 # Room for anything: what is SHOWN does not depend on the window, so the properties
 # about the view are checked here and the budget is checked separately.
 ROOMY = Settings(window=4_000_000, working_room=1_000_000)
-WINDOWS = (3_000, 6_000, 16_384, 60_000)
+WINDOWS = (3_000, 6_000, 20_480, 60_000)
 
 
 def written_at(entry_id):
@@ -105,7 +105,7 @@ def typed(entry_id, text, *, day=False, how="typed"):
 
 
 def settings_for(window: int) -> Settings:
-    """The 16k proportions at another window size (same cap on a single result)."""
+    """The proportions of a 16k window at another size (same cap on a single result)."""
     return Settings(
         window=window,
         answer_reserve=window // 16,
@@ -986,7 +986,7 @@ def test_the_size_reported_is_never_below_what_the_server_would_count(cases):
 # ---------- acceptance 8: making room ----------
 
 PLANNING = Settings(
-    window=16_384,
+    window=20_480,
     make_room_above=3_000,
     make_room_down_to=1_800,
     summary_allowance=200,
@@ -1177,6 +1177,23 @@ def test_below_the_threshold_nothing_makes_room():
     assert plan_room_for(thread.entries, replace(ROOM, make_room_above=size)) is None
     assert plan_room_for(thread.entries, replace(ROOM, make_room_above=size - 1))
     assert pages(thread.entries) == [0, 1, 2, 3]  # the end of a turn shortens nothing
+
+
+def test_while_they_talk_room_waits_until_the_next_turn_would_not_fit():
+    thread = reading_thread(6)
+    size = make(thread.entries, ROOM).sizes.before_next_message(running=False)
+    assert size > ROOM.make_room_above
+    fits_the_next = replace(ROOM, window=size + 1_024 + 4_000)
+    assert fits_the_next.must_make_room_above == size
+
+    assert plan_room_for(thread.entries, fits_the_next, quiet=False) is None
+
+    due = plan_room_for(thread.entries, fits_the_next)
+    assert due == Shorten(last_id(thread, "t3"))
+    tight = replace(fits_the_next, window=fits_the_next.window - 1)
+    assert plan_room_for(thread.entries, tight, quiet=False) == due
+    # in a small window the next turn always would not fit: no earlier than usual
+    assert replace(ROOM, working_room=5_500).must_make_room_above == 6_000
 
 
 def test_room_is_made_first_by_shortening_all_but_the_last_two_turns_at_once():
@@ -2119,15 +2136,15 @@ def test_does_not_fit_names_the_window_when_the_fixed_parts_alone_are_too_large(
 
 
 def test_settings_that_can_not_work_are_refused():
-    Settings(window=16_384)  # the defaults are for this window
+    Settings(window=20_480)  # the defaults are for this window
     for wrong in (
         {"window": 4_096},  # the default working room does not fit in it
-        {"window": 16_384, "answer_reserve": 0},
-        {"window": 16_384, "make_room_down_to": 9_000},
-        {"window": 16_384, "whole_turns": 0},
-        {"window": 16_384, "result_cap": 100},
-        {"window": 16_384, "chars_per_token": 0},
-        {"window": 16_384, "margin": -0.1},
+        {"window": 20_480, "answer_reserve": 0},
+        {"window": 20_480, "make_room_down_to": 9_000},
+        {"window": 20_480, "whole_turns": 0},
+        {"window": 20_480, "result_cap": 100},
+        {"window": 20_480, "chars_per_token": 0},
+        {"window": 20_480, "margin": -0.1},
     ):
         with pytest.raises(ValueError):
             Settings(**wrong)

@@ -297,6 +297,10 @@ class Settings:
     continuation is given do not change it. It says what may run, not what the model
     reads (`_Turn.menu`). `lane` is the gateway lane of the turn's answering calls:
     "foreground" when someone waits on the answer, "background" when nobody does.
+
+    `room_waits`: after a turn, room is made only when the next one needs it; the rest is
+    left to `read_ahead`, which the surface asks for once nobody has talked for a while
+    (`agent.reading`).
     """
 
     max_steps: int = 8
@@ -310,12 +314,13 @@ class Settings:
     picture_quality: str = jobs.DEFAULT_QUALITY
     personal: bool = False
     first_run: bool = False
+    room_waits: bool = False
 
     def __post_init__(self) -> None:
         if self.tools is not None:
             object.__setattr__(self, "tools", tuple(self.tools))
-        if self.lane not in gateway.LANES:
-            raise ValueError(f"lane must be one of {gateway.LANES}")
+        if self.lane not in ("foreground", "background"):
+            raise ValueError("lane must be 'foreground' or 'background'")
         if self.thinking not in ("off", "low", "high"):
             raise ValueError("thinking must be 'off', 'low' or 'high'")
         if min(self.max_steps, self.output_cap, self.thinking_budget) <= 0:
@@ -441,7 +446,7 @@ def _stop_background() -> None:
 
 
 def settle_background(thread_id: str, *, timeout: float = 10) -> bool:
-    """Stop this chat's summaries/read-ahead before automatic expiration.
+    """Stop this chat's summaries/read-ahead before it is deleted.
 
     Don't interrupt a foreground turn. A cancellation request by itself is
     insufficient: its final model call record may still be waiting to be written.
@@ -844,14 +849,16 @@ class _Turn:
         return self.picture_lines
 
     def plan_room(
-        self, *, running: bool
+        self, *, running: bool, quiet: bool = True
     ) -> builder.Shorten | builder.SummaryPlan | None:
         """The next thing to do to make room for this turn while it is `running`, else
-        for the next one (`builder.plan_room`)."""
+        for the next one, `quiet` when that one is not expected at any moment
+        (`builder.plan_room`)."""
         entries = self.entries()
         return builder.plan_room(
             entries,
             running=running,
+            quiet=quiet,
             instructions=self.instructions,
             tools=self.menu() or None,
             settings=self.context,
@@ -3509,7 +3516,8 @@ def _piece(evidence, n: int, db_path: Path) -> dict:
 
 def _after_turn(turn: _Turn) -> Iterator[Event]:
     """Make room for the next turn, once the conversation is past its threshold
-    (`_make_room`). Runs after ``done``, outside the turn's hold on its thread and
+    (`_make_room`; with the settings' `room_waits`, past the one the next turn needs).
+    Runs after ``done``, outside the turn's hold on its thread and
     without its deadline, on the background lane: nobody is waiting on it. A new part of
     any turn, or `cancel` on this thread, stops it (H4); what is still due is done after
     the next turn.
@@ -3520,19 +3528,22 @@ def _after_turn(turn: _Turn) -> Iterator[Event]:
     the user's next message. A turn that has begun since stops it, or keeps it from
     starting. No event."""
     with _background_slot(turn.thread_id, turn.part.ended_at) as slot:
-        made = yield from _make_room(turn, slot)
+        quiet = not turn.settings.room_waits
+        made = yield from _make_room(turn, slot, quiet=quiet)
         if made:
             _read_ahead(turn.thread_id, turn.settings, turn.db_path, slot)
 
 
-def _make_room(turn: _Turn, slot: _Running) -> Generator[Event, None, bool]:
+def _make_room(
+    turn: _Turn, slot: _Running, *, quiet: bool
+) -> Generator[Event, None, bool]:
     """Do what `builder.plan_room` says while nobody waits, step by step: a
     ``shortened`` note, or a summary, on the background lane, up to `SUMMARY_PASSES` of
     them, each with its ``compaction`` event. Returns whether anything was done; stops
     at the first step that fails or is stopped."""
     made = False
     passes = 0
-    while (plan := turn.plan_room(running=False)) is not None:
+    while (plan := turn.plan_room(running=False, quiet=quiet)) is not None:
         # The model reads the changed request ahead, or writes a summary: outside the
         # thread hold, and after the audio of the reply. In a turn neither ever waits
         # for audio.
@@ -3610,6 +3621,7 @@ def read_ahead(
     stop: Stop | None = None,
     uploaded: Sequence[tuple[str, str]] = (),
     spoken: Spoken | None = None,
+    quiet: bool = True,
 ) -> bool:
     """Have the model read a request ahead of time, while nobody waits. The model
     server goes on from the end of what it has read: what is read here is not read
@@ -3630,11 +3642,12 @@ def read_ahead(
 
     If room is due in that thread (a long conversation carried over from the old store
     has never had any made; a turn can have stopped it), it is made first, exactly as
-    after a turn: the next message would otherwise wait for it. What that records are
-    notes that belong to no turn; the read-ahead itself records nothing. In a private
-    chat no room is made, as after its turns.
+    after a turn: the next message would otherwise wait for it. When it is not `quiet`,
+    because the person may talk at any moment, only the room the next turn needs. What
+    that records are notes that belong to no turn; the read-ahead itself records
+    nothing. In a private chat no room is made, as after its turns.
 
-    One call on the background lane, gateway purpose ``read_ahead`` (`gateway.read`),
+    One call on the lane ``ahead``, gateway purpose ``read_ahead`` (`gateway.read`),
     with the thinking setting of `settings`. It has to be the one the next turn will
     use: this model's prompt begins with the thinking instruction (before the menu and
     the instructions), so a request read with another setting shares nothing with the
@@ -3659,7 +3672,7 @@ def read_ahead(
                 db_path,
                 _Part(thread_id, settings.turn_seconds),
             )
-            for _ in _make_room(between, slot):
+            for _ in _make_room(between, slot, quiet=quiet):
                 pass  # the ``compaction`` events: nobody is listening
         return _read_ahead(thread_id, settings, db_path, slot, uploaded, spoken)
 

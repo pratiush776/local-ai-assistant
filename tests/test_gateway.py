@@ -223,8 +223,8 @@ def test_one_record_per_call_with_every_field(model_server, model_calls):
         + piece("REPLY-")
         + piece("TEXT")
         + final(
-            prompt_tokens=4096,
-            cached_tokens=4000,
+            prompt_tokens=5120,
+            cached_tokens=5000,
             output_tokens=7,
             read_ms=210,
             write_ms=54,
@@ -250,9 +250,9 @@ def test_one_record_per_call_with_every_field(model_server, model_calls):
     assert (record["model"], record["think"], record["window"]) == (
         server.MODEL,
         "low",
-        16384,
+        20480,
     )
-    assert (record["prompt_tokens"], record["cached_tokens"]) == (4096, 4000)
+    assert (record["prompt_tokens"], record["cached_tokens"]) == (5120, 5000)
     assert record["output_tokens"] == 7 and record["window_fill"] == 0.25
     assert (record["read_ms"], record["write_ms"]) == (210, 54)
     assert record["queue_ms"] >= 0
@@ -435,7 +435,8 @@ def test_foreground_is_served_before_background_when_the_slot_is_busy(
     )
     _until(lambda: gateway.waiting()["background"] == 1)
     foreground, fg = _in_thread(lambda: gateway.chat(MSG, purpose="route"))
-    _until(lambda: gateway.waiting() == {"foreground": 1, "background": 1})
+    _until(lambda: gateway.waiting()["foreground"] == 1)
+    assert gateway.waiting() == {"foreground": 1, "ahead": 0, "background": 1}
     assert len(model_server.chats) == 1  # neither has reached the server
     time.sleep(0.06)
 
@@ -453,7 +454,7 @@ def test_foreground_is_served_before_background_when_the_slot_is_busy(
     waited = {record["purpose"]: record["queue_ms"] for record in model_calls}
     assert waited["agent_step"] < 50  # nobody ahead of it
     assert waited["route"] >= 50 and waited["distill"] >= waited["route"]
-    assert gateway.waiting() == {"foreground": 0, "background": 0}
+    assert not any(gateway.waiting().values())
 
 
 def test_calls_in_the_same_lane_are_served_in_arrival_order(model_server):
@@ -503,7 +504,7 @@ def test_a_call_that_waits_too_long_for_the_gate_fails_as_a_busy_model(
     assert (record["stop_reason"], record["error"]) == ("error", "PoolTimeout")
     assert record["queue_ms"] >= 50
     assert len(model_server.chats) == 1  # it never reached the server
-    assert gateway.waiting() == {"foreground": 0, "background": 0}
+    assert not any(gateway.waiting().values())
 
     body.finish()
     list(first)
@@ -662,7 +663,7 @@ def test_cancel_reaches_a_call_still_waiting_for_the_gate(model_server, model_ca
     assert not reader.is_alive() and box["value"] == []
     assert queued.result.stop_reason == "cancelled"
     assert len(model_server.chats) == 1  # it never reached the server
-    assert gateway.waiting() == {"foreground": 0, "background": 0}
+    assert not any(gateway.waiting().values())
     assert model_calls[-1]["purpose"] == "summary"
 
     body.finish()
@@ -836,7 +837,7 @@ def test_a_person_s_call_takes_the_model_from_a_background_call_mid_reply(
     )
     assert records["agent_step"]["stop_reason"] == "stop"
     assert [seen.purpose for seen in model_server.chats] == ["distill", "agent_step"]
-    assert gateway.waiting() == {"foreground": 0, "background": 0}
+    assert not any(gateway.waiting().values())
 
 
 def test_a_background_call_still_reading_the_prompt_is_stopped_too(
@@ -938,7 +939,8 @@ def test_background_calls_waiting_stay_in_line_behind_every_foreground_call(
     one, first = _in_thread(lambda: gateway.chat(MSG, purpose="agent_step"))
     assert at_close.wait(5)
     two, second = _in_thread(lambda: gateway.chat(MSG, purpose="route"))
-    _until(lambda: gateway.waiting() == {"foreground": 2, "background": 1})
+    _until(lambda: gateway.waiting()["foreground"] == 2)
+    assert gateway.waiting()["background"] == 1
     let_go.set()
     for thread in (reader, one, two, behind):
         thread.join(5)
@@ -1076,12 +1078,75 @@ def test_wait_unwanted_ends_when_it_is_stopped(model_server, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# 5c. A chat read ahead of its next message: after a person's call, before a job's
+# ---------------------------------------------------------------------------
+
+
+def _reading_ahead():
+    return list(gateway.read(MSG, None, think=False, kept=()))
+
+
+def test_the_calls_that_wait_are_served_in_the_order_of_their_lanes(model_server):
+    first, body = _hold_the_slot(model_server)
+    threads = []
+    for lane, call in (
+        ("background", lambda: gateway.chat(MSG, purpose="title", lane="background")),
+        ("ahead", _reading_ahead),
+        ("foreground", lambda: gateway.chat(MSG, purpose="route")),
+    ):
+        threads.append(_in_thread(call)[0])
+        _until(lambda lane=lane: gateway.waiting()[lane] == 1)
+
+    body.finish()
+    list(first)
+    for thread in threads:
+        thread.join(5)
+
+    asked = [seen.purpose for seen in model_server.chats]
+    assert asked == ["agent_step", "route", "read_ahead", "title"]
+
+
+def test_a_reading_ahead_takes_the_model_from_a_background_call(
+    model_server, model_calls
+):
+    body = Stalled(piece("half"))
+    _, reader, box = _background_holding_the_slot(model_server, body)
+
+    assert _reading_ahead() == []
+
+    reader.join(5)
+    assert isinstance(box["error"], gateway.Preempted) and body.closed.is_set()
+    stops = [(record["purpose"], record["stop_reason"]) for record in model_calls]
+    assert stops == [("distill", "preempted"), ("read_ahead", "stop")]
+
+
+def test_a_person_s_call_takes_the_model_from_a_reading_ahead(model_server):
+    silent = Stalled()
+    model_server.script_reading(silent)
+    first, stopped = _in_thread(_reading_ahead)
+    assert silent.stalled.wait(5)
+    assert gateway.wanted() is True  # a job of Splash's own starts nothing now
+    second, waited = _in_thread(_reading_ahead)
+    _until(lambda: gateway.waiting()["ahead"] == 1)
+    assert not silent.closed.is_set()  # another reading does not stop it
+
+    assert gateway.chat(MSG, purpose="agent_step", timeout=2).content == "ok"
+
+    for thread in (first, second):
+        thread.join(5)
+    assert isinstance(stopped["error"], gateway.Preempted) and silent.closed.is_set()
+    assert waited["value"] == []
+    asked = [seen.purpose for seen in model_server.chats]
+    assert asked == ["read_ahead", "agent_step", "read_ahead"]
+
+
+# ---------------------------------------------------------------------------
 # 6. Overflow is an error; a reply that hits the window's end is flagged
 # ---------------------------------------------------------------------------
 
 
 def test_overflow_is_an_error_carrying_the_real_sizes(model_server, model_calls):
-    model_server.script(overflow(17250, 16384), overflow(17250, 16384))
+    model_server.script(overflow(21050, 20480), overflow(21050, 20480))
 
     with pytest.raises(gateway.ContextOverflow) as caught:
         gateway.chat(MSG, purpose="summary")
@@ -1089,13 +1154,13 @@ def test_overflow_is_an_error_carrying_the_real_sizes(model_server, model_calls)
         list(gateway.stream_chat(MSG, purpose="agent_step"))
 
     error = caught.value
-    assert (error.prompt_tokens, error.window) == (17250, 16384)
-    assert "17250" in str(error) and "16384" in str(error)
+    assert (error.prompt_tokens, error.window) == (21050, 20480)
+    assert "21050" in str(error) and "20480" in str(error)
     # deliberately NOT a busy-model error, and not a "malformed output, retry" error
     assert not isinstance(error, (httpx.HTTPError, ValueError))
     for record in model_calls:
         assert (record["stop_reason"], record["error"]) == ("error", "ContextOverflow")
-        assert record["prompt_tokens"] == 17250 and record["window_fill"] > 1
+        assert record["prompt_tokens"] == 21050 and record["window_fill"] > 1
 
 
 def test_overflow_is_recognised_without_the_token_counts(model_server):
@@ -1103,7 +1168,7 @@ def test_overflow_is_recognised_without_the_token_counts(model_server):
     model_server.script(httpx.Response(500, json={"error": said}))
     with pytest.raises(gateway.ContextOverflow) as caught:
         gateway.chat(MSG, purpose="eval")
-    assert caught.value.prompt_tokens is None and caught.value.window == 16384
+    assert caught.value.prompt_tokens is None and caught.value.window == 20480
 
 
 def test_other_refusals_are_not_mistaken_for_overflow(model_server):
@@ -1121,14 +1186,14 @@ def test_a_reply_that_reaches_the_end_of_the_window_is_flagged(
         reply(
             "an answer that stops mid",
             done_reason="length",
-            prompt_tokens=16000,
+            prompt_tokens=20096,
             output_tokens=384,
         )
     )
     result = gateway.chat(MSG, purpose="agent_step")
     assert result.stop_reason == "length" and result.cut_off is True
     assert model_calls[-1]["cut_off"] is True
-    assert model_calls[-1]["window_fill"] == round(16000 / 16384, 4)
+    assert model_calls[-1]["window_fill"] == round(20096 / 20480, 4)
 
 
 # ---------------------------------------------------------------------------

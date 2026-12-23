@@ -757,7 +757,7 @@ def test_one_citations_event_without_duplicates_across_two_searches(
 def test_a_request_that_does_not_fit_ends_the_turn_with_the_plain_sentence(
     model_server, db, ran
 ):
-    model_server.script(overflow(17250, 16384))
+    model_server.script(overflow(21050, 20480))
 
     events = turn(db, "a very long conversation")
 
@@ -774,7 +774,7 @@ def test_a_request_that_does_not_fit_ends_the_turn_with_the_plain_sentence(
     # the refused call is in the trace, with how far over it was
     [call] = calls_of(events)
     assert (call["stop_reason"], call["error"]) == ("error", "ContextOverflow")
-    assert call["prompt_tokens"] == 17250 and call["window_fill"] > 1
+    assert call["prompt_tokens"] == 21050 and call["window_fill"] > 1
     assert len(model_server.chats) == 1  # no second attempt
 
 
@@ -784,7 +784,7 @@ def test_a_request_that_stops_fitting_mid_turn_keeps_what_was_done(
     ran.results["web_fetch"] = "page"
     model_server.script(
         final(tool_calls=[tool_call("web_fetch", {"url": "https://example.com"})]),
-        overflow(16900, 16384),
+        overflow(20900, 20480),
     )
 
     events = turn(db, "read that page")

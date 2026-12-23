@@ -15,6 +15,7 @@ import drawn
 import httpx
 import pytest
 import test_api_app as web
+import test_turn_engine as turns
 from fake_model_server import Stalled, reply, text_of, written
 from fastapi.testclient import TestClient
 
@@ -78,11 +79,14 @@ def ahead(db, keeping, ran, quick):
 
 
 def settled():
-    """Until nothing is read and nothing is about to be."""
+    """Until nothing is read and nothing is about to be. Room in a long chat, which
+    waits until nobody talks, is not."""
 
     def quiet():
         reader = reading._reader
-        return reader._wish is None and reader._reading is None and not reader._leaving
+        return (
+            reader._soon() is None and reader._reading is None and not reader._leaving
+        )
 
     web.until(quiet, "the reading to end")
 
@@ -191,6 +195,154 @@ def test_a_wish_is_dropped_when_a_turn_begins_first(ahead, db):
     turn(db, thread_id, "hello again")
     time.sleep(0.25)
     assert len(read_ahead(ahead)) == before
+
+
+# ---------- room in a long chat ----------
+
+
+def purposes(fake):
+    return [seen.purpose for seen in fake.chats]
+
+
+@pytest.fixture
+def lively(db, keeping, ran, quick, monkeypatch):
+    """The model reads ahead for somebody whose chat has grown long: room is due in it,
+    though the next turn still fits. The chat, and what sends a message in it."""
+    room = turns.summary_settings(db)
+
+    def settings():
+        return engine.Settings(context=room, room_waits=True)
+
+    thread_id = store.create_thread(db_path=db)
+    turns.seed(
+        db, [(f"question {n}", turns.LONG_ANSWER) for n in range(6)], thread=thread_id
+    )
+    reading.start(settings=settings, db_path=db)
+    reading.ready()
+    web.until(lambda: len(files(keeping)) == 2, "the first reading")
+    settled()
+
+    def ask(text):
+        said = {"surface": "web", "settings": settings(), "db_path": db}
+        list(engine.run_turn(thread_id, text, **said))
+        reading.turn_ended(thread_id, db_path=db)
+
+    return thread_id, ask
+
+
+def answers(seen):
+    return reply(turns.DIGEST if seen.purpose == "summary" else "Fine.")
+
+
+def summaries(db, thread_id):
+    return [
+        e
+        for e in record.entries(thread_id, db_path=db)
+        if e.kind == "note" and e.payload["what"] == "summary"
+    ]
+
+
+def test_room_is_made_once_nobody_has_talked_for_a_while(
+    lively, db, keeping, monkeypatch
+):
+    thread_id, ask = lively
+    keeping.script(*[answers] * 20)
+    ask("and now?")
+    ask("and then?")
+    time.sleep(0.1)
+    assert purposes(keeping)[-2:] == ["agent_step"] * 2  # they may go on
+
+    monkeypatch.setattr(reading, "QUIET_SECONDS", 0.05)
+    ask("that is all")
+
+    web.until(lambda: purposes(keeping)[-1] == "read_ahead", "the room")
+    settled()
+    since = purposes(keeping)[purposes(keeping).index("summary") :]
+    assert set(since[:-1]) == {"summary"} and summaries(db, thread_id)
+    asked = len(keeping.requests)
+    time.sleep(0.15)
+    assert len(keeping.requests) == asked  # once
+
+
+def test_a_message_within_that_time_puts_it_off(lively, db, keeping, monkeypatch):
+    thread_id, ask = lively
+    silent = Stalled(after=reply("Fine."))
+    keeping.script(answers, silent)
+    monkeypatch.setattr(reading, "QUIET_SECONDS", 0.1)
+    ask("and now?")
+    said = {"surface": "web", "db_path": db}
+    talking = threading.Thread(
+        target=lambda: list(engine.run_turn(thread_id, "wait", **said))
+    )
+    talking.start()
+    assert silent.stalled.wait(5)
+    time.sleep(0.15)  # now it would have been due
+
+    silent.finish()
+    talking.join(5)
+    settled()
+    time.sleep(0.05)
+
+    assert "summary" not in purposes(keeping) and reading._reader._wish is None
+
+
+def test_they_begin_to_speak_while_room_is_made(lively, db, keeping, monkeypatch):
+    thread_id, ask = lively
+    silent = Stalled()
+    keeping.script(answers, silent)
+    monkeypatch.setattr(reading, "QUIET_SECONDS", 0.05)
+    ask("and now?")
+    assert silent.stalled.wait(5)
+    assert purposes(keeping)[-1] == "summary"
+
+    reading.along(thread_id, "one more", None, db_path=db)
+
+    web.until(lambda: keeping.holds().endswith("one more"), "their words")
+    assert silent.closed.is_set() and not summaries(db, thread_id)
+
+
+def test_a_long_chat_that_is_opened_is_read_first_and_gets_room_later(
+    lively, db, keeping, monkeypatch
+):
+    thread_id, _ = lively
+    keeping.script(*[answers] * 20)
+    reading.ready(thread_id, opened=True)
+    web.until(lambda: "question 5" in keeping.holds(), "the chat")
+    settled()
+    assert "summary" not in purposes(keeping)
+    assert reading._reader._wish.quiet  # it waits
+
+    monkeypatch.setattr(reading, "QUIET_SECONDS", 0.05)
+    reading.ready(thread_id, opened=True)
+
+    web.until(lambda: "summary" in purposes(keeping), "the room")
+
+
+def test_while_it_waits_what_changed_for_every_chat_is_read(
+    lively, keeping, monkeypatch
+):
+    _, ask = lively
+    keeping.script(answers)
+    ask("and now?")
+    monkeypatch.setattr(engine.top, "KNOWN_HEADING", "What you know of them now")
+
+    reading.refresh()
+
+    web.until(lambda: len(files(keeping)) == 2, "the file")
+    assert "What you know of them now" in keeping.holds()
+
+
+def test_while_it_waits_a_deleted_chats_words_go(ahead, db):
+    stays, deleted = chat_with(db, "one"), chat_with(db, "two")
+    ahead.script(reply("Fine."))
+    turn(db, deleted, "a secret")
+    reading.turn_ended(stays, db_path=db)
+
+    reading.gone(deleted)
+
+    web.until(lambda: "a secret" not in ahead.holds(), "the words to go")
+    settled()
+    assert reading._reader._wish.chat.thread_id == stays  # and it still waits
 
 
 # ---------- a picture, while they write about it ----------
@@ -648,6 +800,24 @@ def test_an_opened_private_chat_is_read_in_its_own_context(splash, keeping):
     assert "Sam" not in keeping.holds() and "boat" not in keeping.holds()
     assert files(keeping) == before
     assert volatile.current.get() is None
+
+
+def test_a_lively_long_chat_is_answered_without_a_summary_in_between(
+    splash, db, keeping, monkeypatch
+):
+    thread_id = web.new_thread(splash)
+    turns.seed(db, [("and?", "So it went. " * 270)] * 10, thread=thread_id)
+    keeping.script(*[answers] * 20)
+    begun = len(keeping.chats)
+    for text in ("and now?", "and then?"):
+        web.whole_turn(splash, thread_id, text)
+        web.idle(splash, thread_id)
+    assert "summary" not in purposes(keeping)[begun:]
+
+    monkeypatch.setattr(reading, "QUIET_SECONDS", 0.05)
+    web.whole_turn(splash, thread_id, "that is all")
+
+    web.until(lambda: "summary" in purposes(keeping)[begun:], "the room")
 
 
 def test_an_uploaded_picture_is_read_unless_something_runs_in_the_chat(splash, keeping):

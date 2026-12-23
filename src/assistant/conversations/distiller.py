@@ -207,8 +207,8 @@ def distill_thread(
     # Calibration (Step 5) caught a silent write-side drop on the longest sessions (~7k
     # tokens): at an 8k context with a 1.2k output cap the model spent its whole budget
     # thinking and the report never emitted. The pass needs room — the transcript plus a 4k
-    # output budget — which the gateway's one window (16k, the same for every caller)
-    # gives it. The engine holds the model to the report's shape, but a report can still be
+    # output budget — which the gateway's one window (the same for every caller) gives
+    # it. The engine holds the model to the report's shape, but a report can still be
     # cut off or break a rule the shape can not say, so an automatic save retries on later
     # sweeps. A manual save retries in place.
     try:

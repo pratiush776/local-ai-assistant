@@ -10,13 +10,16 @@ when the files no longer hold what a new chat begins with. A surface says what h
 * `uploaded`: a picture was uploaded to a chat, for the message a person is writing.
   The chat is read up to the end of that picture while they write (`ready`).
 * `along`: the person is saying their next message. The chat is read up to its last
-  certain word, at once: it stops the reading of another chat, and not one of this
-  chat, which reads the beginning of the same request.
+  certain word, at once: it stops the reading of another chat and the making of room
+  in this one, but no reading of this one, which begins the same request.
 * `refresh`: something was changed, so what every chat begins with may be another text.
   The files that no longer fit are deleted before it returns: what the person erased must
   not stay in one. If one is missing then, the chat served or opened last is read again,
   or what a new chat begins with.
-* `turn_ended`: the same after a turn. The chat was served.
+* `turn_ended`: the same after a turn. The chat was served. Once nobody has talked for
+  `QUIET_SECONDS`, room is made in it when it has grown long (`engine.read_ahead`), as
+  in a chat that was opened: the model writes a summary and reads most of the chat
+  again, up to a minute, and somebody who goes on talking would wait for that.
 * `gone`: a chat was deleted, or a private one has ended, and its words leave the
   server's memory. If the chat's place holds some, it reads what a new chat begins with;
   the side place, where its name or a summary was written, is emptied.
@@ -34,7 +37,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -47,6 +50,7 @@ log = logging.getLogger(__name__)
 log.addFilter(volatile.public_record)
 
 OPENED_SECONDS = 1.0  # how long an opened chat waits for another one to be opened
+QUIET_SECONDS = 60.0  # how long nobody has talked when room is made in a long chat
 _LOOK_SECONDS = 0.1  # how often a wish that waits for a turn to end looks again
 # How often, and how many seconds apart, it is tried to get a deleted chat's words out.
 _LEAVE_TRIES, _LEAVE_SECONDS = 5, 1.0
@@ -67,6 +71,11 @@ class _Wish:
     due: float  # by the monotonic clock
     since: int  # the count of parts of turns started when it was made
     spoken: engine.Spoken | None = None  # what is said of the next message (`along`)
+    quiet: bool = False  # it waits until nobody talks, and room is made as well
+
+    def once_quiet(self) -> "_Wish":
+        """The same chat, once nobody has talked for a while."""
+        return replace(self, due=time.monotonic() + QUIET_SECONDS, quiet=True)
 
 
 class _Reader:
@@ -84,7 +93,7 @@ class _Reader:
         # All under `_changed`.
         self._closed = False
         self._wish: _Wish | None = None
-        self._reading: _Chat | None = None  # what the worker reads now
+        self._reading: _Wish | None = None  # what the worker reads now
         self._stop: engine.Stop | None = None
         self._last: _Chat | None = None  # the chat served or opened last
         self._missing: tuple[str, ...] = ()  # the files last asked for (`refresh`)
@@ -108,8 +117,8 @@ class _Reader:
                 self._last = chat
             due = time.monotonic()
             if opened:
-                for same in (self._reading, self._wish and self._wish.chat):
-                    if same is not None and same.thread_id == thread_id:
+                for same in (self._reading, self._soon()):
+                    if same is not None and same.chat.thread_id == thread_id:
                         return  # it is being read, or about to be
                 due += OPENED_SECONDS
             self._ask(chat, due)
@@ -129,9 +138,14 @@ class _Reader:
         with self._changed:
             now = time.monotonic()
             self._wish = _Wish(chat, now, engine.parts_started(), spoken)
-            if self._reading is not None and self._reading.thread_id != thread_id:
+            reads = self._reading
+            if reads is not None and (reads.quiet or reads.chat.thread_id != thread_id):
                 self._stop.cancel()
             self._changed.notify_all()
+
+    def _soon(self) -> _Wish | None:
+        """The wish, unless it waits until nobody talks."""
+        return None if self._wish is None or self._wish.quiet else self._wish
 
     def _ask(self, chat: _Chat, due: float) -> None:
         self._wish = _Wish(chat, due, engine.parts_started())
@@ -153,7 +167,7 @@ class _Reader:
                 return False
         if missing and read:
             with self._changed:
-                under_way = self._wish is not None or self._reading is not None
+                under_way = self._soon() is not None or self._reading is not None
                 if missing != self._missing or not under_way:
                     self._missing = missing
                     self._ask(self._last or self.new, time.monotonic())
@@ -163,6 +177,10 @@ class _Reader:
         context = contextvars.copy_context()
         with self._changed:
             self._last = _Chat(thread_id, db_path or self.new.db_path, context)
+            if self._soon() is None:
+                served = _Wish(self._last, 0.0, engine.parts_started())
+                self._wish = served.once_quiet()
+                self._changed.notify_all()
 
     def gone(self, thread_id: str) -> None:
         with self._changed:
@@ -170,7 +188,7 @@ class _Reader:
                 self._last = None
             if self._wish is not None and self._wish.chat.thread_id == thread_id:
                 self._wish = None
-            if self._reading is not None and self._reading.thread_id == thread_id:
+            if self._reading is not None and self._reading.chat.thread_id == thread_id:
                 self._stop.cancel()
             self._uploaded.pop(thread_id, None)
             self._leaving[thread_id] = _LEAVE_TRIES
@@ -195,7 +213,12 @@ class _Reader:
             read = self._read(wish, stop)
             with self._changed:
                 self._reading = self._stop = None
-                if read or stop.cancelled:
+                if stop.cancelled:
+                    continue
+                if read:
+                    chat_alone = wish.chat.thread_id and wish.spoken is None
+                    if self._wish is None and chat_alone and not wish.quiet:
+                        self._wish = wish.once_quiet()
                     continue
                 if leaving:
                     self._leaving = {
@@ -213,8 +236,8 @@ class _Reader:
         with self._changed:
             while not self._closed:
                 wish, leaving = self._wish, False
-                if wish is None:
-                    wish, leaving = self._leave(), True
+                if self._soon() is None and (words := self._leave()) is not None:
+                    wish, leaving = words, True
                 if wish is None:
                     self._changed.wait()
                     continue
@@ -222,14 +245,16 @@ class _Reader:
                 if left > 0:
                     self._changed.wait(left)
                 elif self.away() or wish.since != engine.parts_started():
-                    self._wish = None
                     if leaving:
                         self._changed.wait(_LOOK_SECONDS)
+                    else:
+                        self._wish = None
                 elif engine.busy() or gateway.wanted():
                     self._changed.wait(_LOOK_SECONDS)
                 else:
-                    self._wish = None
-                    self._reading, self._stop = wish.chat, engine.Stop()
+                    if not leaving:
+                        self._wish = None
+                    self._reading, self._stop = wish, engine.Stop()
                     return wish, self._stop, leaving
         return None
 
@@ -265,6 +290,7 @@ class _Reader:
                 stop=stop,
                 uploaded=uploaded,
                 spoken=wish.spoken,
+                quiet=wish.quiet,
             )
 
         def logged() -> bool:

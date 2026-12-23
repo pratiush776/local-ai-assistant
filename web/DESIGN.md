@@ -434,7 +434,7 @@ opens a small `paper` panel with a hairline:
 
 | Line | Example |
 |---|---|
-| Context | "5,240 of 16,384 tokens", a thin bar, and in `meta`: "How much of this chat Splash reads for each answer. When it fills up, older messages are folded into a summary." |
+| Context | "5,240 of 20,480 tokens", a thin bar, and in `meta`: "How much of this chat Splash reads for each answer. When it fills up, older messages are folded into a summary." |
 | Summarised | "2 times" (only when it has happened) |
 | Your messages | "12" |
 | Memory | "Saved" · "Not yet" · "Saving…" |

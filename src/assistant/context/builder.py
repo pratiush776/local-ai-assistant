@@ -183,15 +183,16 @@ class Settings:
 
     `window` is what the model server allocates for a conversation (`gateway.WINDOW`);
     it has no default so that it is never guessed. The other defaults are the ones
-    chosen for a 16,384-token window.
+    chosen for a 20,480-token window.
     """
 
     window: int
     answer_reserve: int = 1_024  # kept free for the reply
     working_room: int = 6_000  # kept free for the current turn's requests and results
     result_cap: int = 1_500  # the most of one tool result the model is shown
-    # room is made when the part before the next message is above the first; a summary
-    # brings it down to the second
+    # room is made when the part before the next message is above the first and nobody
+    # talks (`must_make_room_above` says when it can not wait); a summary brings it down
+    # to the second
     make_room_above: int = 9_000
     make_room_down_to: int = 6_500
     whole_turns: int = 2  # the last turns, kept whole while the next has working room
@@ -228,6 +229,11 @@ class Settings:
     def limit(self) -> int:
         """The most a request may take: the window minus the answer reserve."""
         return self.window - self.answer_reserve
+
+    @property
+    def must_make_room_above(self) -> int:
+        """Above this the next turn would not have its working room."""
+        return max(self.limit - self.working_room, self.make_room_above)
 
     @property
     def result_cap_chars(self) -> int:
@@ -1031,6 +1037,7 @@ def plan_room(
     entries: Sequence["Entry"],
     *,
     running: bool,
+    quiet: bool = True,
     instructions: Sequence[str],
     tools: list[dict] | None,
     settings: Settings,
@@ -1053,7 +1060,10 @@ def plan_room(
     3. shorten through the last turn but one, then through the last.
 
     Between turns (not `running`) nothing is done up to `make_room_above`, and step 3
-    only while the next turn would not have its working room. With a turn `running` (the
+    only while the next turn would not have its working room. Any step has the model read
+    most of the chat again, and a summary takes half a minute: while the person may go on
+    at any moment (not `quiet`) nothing is done up to `must_make_room_above`. With a turn
+    `running` (the
     last one, which is never shortened or covered) something is done only when its
     request does not fit; then a summary is a model call somebody waits for, so step 3
     comes before step 2, and the last resort is a summary of every turn before it.
@@ -1080,7 +1090,7 @@ def plan_room(
     if running:
         if sizes.total <= sizes.limit:
             return None
-    elif size <= settings.make_room_above:
+    elif size <= (settings.make_room_above if quiet else settings.must_make_room_above):
         return None
 
     starts = layout.turn_entry_starts

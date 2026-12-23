@@ -54,7 +54,7 @@ def seed(db, thread_id, pairs):
 def test_the_settings_carry_the_thinking_value_of_now(monkeypatch):
     assert surface.thinking == "off"  # the owner's rule: on only if it stays fast
     monkeypatch.setattr(surface, "thinking", "high")
-    assert surface.settings() == engine.Settings(thinking="high")
+    assert surface.settings() == engine.Settings(thinking="high", room_waits=True)
 
 
 # ---------- starting ----------
@@ -76,7 +76,7 @@ def test_start_says_where_and_reads_the_chat_ahead(model_server, db, caplog):
     assert f"conversations in {db}" in said
     assert record.entries(thread_id, db_path=db) == before  # starting adds nothing
     [ahead] = model_server.chats
-    assert (ahead.purpose, ahead.lane) == ("read_ahead", "background")
+    assert (ahead.purpose, ahead.lane) == ("read_ahead", "ahead")
     assert ahead.json["think"] is False  # the thinking of now
     assert [m["role"] for m in ahead.json["messages"]] == [
         *["system"] * 2,

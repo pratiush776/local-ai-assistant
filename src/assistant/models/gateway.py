@@ -22,11 +22,14 @@ Why one door:
   wrote, when the first token arrived, how full the window was, how it stopped. Records
   never hold prompt or reply text.
 * A small in-process gate lets one generation run at a time (both places share one chip)
-  and serves waiting foreground calls before background ones. A running stream can be
-  cancelled from another thread, including while the model is still silently reading the
-  prompt. A foreground call that finds a background call holding the gate stops it and
-  takes the slot once it is torn down: the background call's caller gets `Preempted` and
-  does its work later.
+  and serves the calls that wait in the order of their lanes (`LANES`). A running stream
+  can be cancelled from another thread, including while the model is still silently
+  reading the prompt. A call that finds one of a later lane holding the gate stops it
+  and takes the slot once it is torn down: the caller of the one stopped gets
+  `Preempted` and does its work later. So Splash's own work makes way as soon as a
+  person begins to speak and their chat is read ahead (`read`), not only when they are
+  done. The server finishes the `server.BATCH` tokens it is reading before it turns to
+  the next request.
 
 Transport failures are raised as the `httpx` errors the rest of the app already catches;
 `ContextOverflow` is deliberately NOT one, so it can never be mistaken for a busy model.
@@ -64,10 +67,12 @@ from .wire import Chunk, ModelServerError
 log = logging.getLogger(__name__)
 log.addFilter(volatile.public_record)
 
-Lane = Literal["foreground", "background"]
-# foreground: someone is waiting on this call. background: nobody is. Also the order in
-# which the gate serves waiting calls.
-LANES: tuple[Lane, ...] = ("foreground", "background")
+Lane = Literal["foreground", "ahead", "background"]
+# foreground: someone is waiting on this call. ahead: a person's chat is read before
+# their next message comes (`read`). background: nobody is waiting, a job of Splash's
+# own. The gate serves the calls that wait in this order, and a call stops one of a
+# later lane that holds it.
+LANES: tuple[Lane, ...] = ("foreground", "ahead", "background")
 
 
 # ============================ settings: the one place ============================
@@ -162,7 +167,7 @@ class Away(httpx.HTTPError):
 
 
 class Preempted(Exception):
-    """A background call gave the model to a person: a foreground call came while it
+    """A call gave the model to a person: one of an earlier lane (`LANES`) came while it
     held the gate, and it was stopped (its record says `stop_reason` "preempted"). It
     has no result: what it wrote before it was stopped is never handed on.
 
@@ -389,13 +394,13 @@ def _now() -> str:
 
 
 class _Gate:
-    """This process's queue for the model: one generation at a time, waiting foreground
-    calls before waiting background ones, first come first served within a lane. A
-    foreground call that finds a background call holding it stops that call
-    (`_Call.preempt`) and holds it as soon as the call is torn down, without waiting for
-    its reply; a foreground call is never stopped for another one, and the background
-    calls waiting stay in line. It is identified by the call that holds it, not by a
-    thread, so a stream may be finished or abandoned on any thread."""
+    """This process's queue for the model: one generation at a time, those waiting in
+    the order of their lanes (`LANES`), first come first served within a lane. A call
+    that finds one of a later lane holding it stops that call (`_Call.preempt`) and
+    holds it as soon as the call is torn down, without waiting for its reply; a call is
+    never stopped for another one of its own lane, and those waiting stay in line. It is
+    identified by the call that holds it, not by a thread, so a stream may be finished
+    or abandoned on any thread."""
 
     def __init__(self) -> None:
         self._changed = threading.Condition()
@@ -412,9 +417,9 @@ class _Gate:
         """Wait for `call`'s turn. True once it holds the gate; False if it was
         cancelled while waiting; `Away` at once while the models are put away, also
         when they are put away while it waits; `httpx.PoolTimeout` after `timeout`
-        seconds. A foreground `call` stops a background call that holds the gate
-        (`_Call.preempt`: once, however many foreground calls come), and then waits
-        for its tear-down, not for its reply."""
+        seconds. `call` stops one of a later lane that holds the gate
+        (`_Call.preempt`: once, however many calls come), and then waits for its
+        tear-down, not for its reply."""
         give_up = time.monotonic() + timeout
         line = self._waiting[call.lane]
         with self._changed:
@@ -428,10 +433,8 @@ class _Gate:
                     if call.cancelled:
                         return False
                     holder = self._running
-                    if (
-                        call.lane == "foreground"
-                        and holder is not None
-                        and holder.lane == "background"
+                    if holder is not None and LANES.index(call.lane) < LANES.index(
+                        holder.lane
                     ):
                         holder.preempt()  # nothing after its first stop
                     left = give_up - time.monotonic()
@@ -469,18 +472,19 @@ class _Gate:
             return self._running is not None
 
     def wanted(self) -> bool:
-        """Whether a foreground call holds the gate or waits for it."""
+        """Whether a call that is not of the background holds the gate or waits for
+        it."""
         with self._changed:
             return self._wanted()
 
     def _wanted(self) -> bool:
         holder = self._running
-        return bool(self._waiting["foreground"]) or (
-            holder is not None and holder.lane == "foreground"
+        return (holder is not None and holder.lane != "background") or any(
+            line for lane, line in self._waiting.items() if lane != "background"
         )
 
     def wait_unwanted(self, until: float, stop: threading.Event) -> bool:
-        """Wait until no foreground call holds the gate or waits for it: True then;
+        """Wait until only background calls hold the gate or wait for it: True then;
         False once `stop` is set or the monotonic clock reaches `until`. Woken by every
         change of the gate, and at least every `_STOP_CHECK_SECONDS` to look at
         `stop`."""
@@ -502,9 +506,10 @@ def waiting() -> dict[str, int]:
 
 
 def wanted() -> bool:
-    """Whether a person's call has the model: a foreground generation holds the gate or
-    waits for it. A background job asks this before it starts its next piece of work, so
-    it does not start one only to be stopped by that call (`Preempted`)."""
+    """Whether the model is a person's now: a foreground generation, or a reading of
+    their chat ahead of their message, holds the gate or waits for it. A background job
+    asks this before it starts its next piece of work, so it does not start one only to
+    be stopped by that call (`Preempted`)."""
     return _gate.wanted()
 
 
@@ -1093,14 +1098,15 @@ def read(
     message that will go on from there. A last message of pictures with no text, or one
     marked ``"unfinished": True``, is read to the end of its last picture or word: the
     rest is still to come. Nothing is written: the stream has no `Chunk`, and its record
-    says what was read. On the background lane, so a person's call stops it
-    (`Preempted`), and what was read up to there still serves.
+    says what was read. On a lane of its own (``ahead``): a job of Splash's own makes way
+    for it, and a person's call stops it (`Preempted`); what was read up to there still
+    serves.
     `kept`, `thread_id` and `timeout` as in `stream_chat`."""
     return _start(
         messages,
         purpose="read_ahead",
         place="chat",
-        lane="background",
+        lane="ahead",
         turn_id=None,
         tools=tools,
         think=think,

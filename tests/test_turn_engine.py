@@ -2159,7 +2159,7 @@ def test_a_cancel_from_another_thread_records_what_reached_the_user(
 def test_overflow_and_a_failing_model_end_the_turn_as_today(model_server, db, ran):
     from fake_model_server import overflow
 
-    model_server.script(overflow(17_000, 16_384))
+    model_server.script(overflow(25_000, 24_576))
     events = turn(db, "hi")
     ending = done(events)
     assert (ending.data["stopped"], ending.data["error"]) == (
@@ -2201,7 +2201,7 @@ def test_the_trace_of_a_turn_holds_every_model_call(model_server, db, ran, model
     assert rec["tokens"]["input_tokens"] == 2700 and rec["tokens"]["steps"] == 2
 
     # a turn the model could not read: its trace says how it stopped, and holds the call
-    model_server.script(overflow(17_000, 16_384))
+    model_server.script(overflow(25_000, 24_576))
     rec = recorder.record_turn("and more", turn(db, "and more"))
     assert rec["answer"] == shared_events.CONTEXT_OVERFLOW_MESSAGE
     assert rec["tokens"]["stopped"] == "context_overflow"
@@ -2472,7 +2472,7 @@ class Dispatch:
 def summary_settings(db, extra_above=500, extra_down_to=150):
     fixed = fixed_part(db)
     return builder.Settings(
-        window=16_384,
+        window=gateway.WINDOW,
         chars_per_token=engine.CHARS_PER_TOKEN,
         make_room_above=fixed + extra_above,
         make_room_down_to=fixed + extra_down_to,
@@ -3603,7 +3603,7 @@ ENDING_SCRIPTS = {
     "time": lambda: [Stalled()],
     "cut_off": lambda: [reply("Four, and then", done_reason="length")],
     "empty": lambda: [reply(""), reply("")],
-    "context_overflow": lambda: [overflow(17_000, 16_384)],
+    "context_overflow": lambda: [overflow(25_000, 24_576)],
     "model_error": lambda: [httpx.ReadTimeout("slow")],
     "model_in_use": lambda: [gateway.NotRunning("in_use", "another Splash")],
     "model_missing": lambda: [gateway.NotRunning("missing", "no file")],
@@ -4152,9 +4152,9 @@ def read_aheads(model_server):
 
 
 def assert_is_a_read_ahead(sent, think=False):
-    """The call: background lane, nothing written, an answering call's thinking setting
+    """The call: a lane of its own, nothing written, an answering call's thinking setting
     (`think`: what the settings in use send), and no turn."""
-    assert (sent.purpose, sent.lane, sent.turn) == ("read_ahead", "background", None)
+    assert (sent.purpose, sent.lane, sent.turn) == ("read_ahead", "ahead", None)
     assert sent.json["think"] == think and type(sent.json["think"]) is type(think)
     assert sent.path == wire.READ and sent.json["options"] == {"num_predict": 0}
 
@@ -4239,7 +4239,7 @@ def test_e5_reading_ahead_for_a_thread_leads_its_next_turn(model_server, db, ran
     [
         httpx.Response(500, json={"error": "out of memory"}),
         httpx.ReadTimeout("slow"),
-        overflow(17_000, 16_384),
+        overflow(25_000, 24_576),
     ],
     ids=["server_error", "timeout", "overflow"],
 )
@@ -4407,6 +4407,40 @@ def test_e5_one_read_ahead_follows_a_summary_and_carries_it(model_server, db, ra
     assert first.startswith(builder.SUMMARY_HEADING) and latest in first
     turn(db, "second", context=context)
     assert_read_ahead_leads(ahead, model_server.chats[-1])
+
+
+def test_room_waits_for_a_reading_ahead_while_the_next_turn_fits(model_server, db, ran):
+    context = summary_due(db)
+    lively = engine.Settings(context=context, room_waits=True)
+    model_server.script(
+        *[by_purpose([reply("First."), reply("Second.")], [reply(DIGEST)] * 8)] * 16
+    )
+
+    def purposes():
+        return [s.purpose for s in model_server.chats]
+
+    turn(db, "first", context=context, room_waits=True)
+    assert purposes() == ["agent_step"]
+    assert engine.read_ahead(THREAD, settings=lively, db_path=db, quiet=False)
+    assert purposes() == ["agent_step"]  # the model holds the chat as it is
+
+    assert engine.read_ahead(THREAD, settings=lively, db_path=db)
+
+    assert purposes()[-1] == "read_ahead" and set(purposes()[1:-1]) == {"summary"}
+    assert summary_notes(db)
+
+
+def test_room_does_not_wait_when_the_next_turn_would_not_fit(model_server, db, ran):
+    due = summary_due(db)
+    # its working room begins where room is made
+    window = due.make_room_above + due.working_room + due.answer_reserve
+    context = dataclasses.replace(due, window=window)
+    assert context.must_make_room_above == context.make_room_above
+    model_server.script(*[by_purpose([reply("First.")], [reply(DIGEST)] * 8)] * 16)
+
+    events = turn(db, "first", context=context, room_waits=True)
+
+    assert "compaction" in kinds(events) and len(read_aheads(model_server)) == 1
 
 
 def test_e5_no_read_ahead_follows_a_summary_that_failed(model_server, db, ran):
@@ -4686,7 +4720,8 @@ def test_e5_reading_ahead_for_a_long_thread_writes_its_summary_first(
     sent = model_server.chats
     assert [s.purpose for s in sent][-1] == "read_ahead"
     assert {s.purpose for s in sent[:-1]} == {"summary"} and len(sent) > 1
-    assert {s.lane for s in sent} == {"background"}
+    assert {s.lane for s in sent[:-1]} == {"background"}
+    assert_is_a_read_ahead(sent[-1])
     written = entries(db)[len(before) :]
     assert written and all(
         e.kind == "note" and e.payload["what"] == "summary" and e.turn_id is None

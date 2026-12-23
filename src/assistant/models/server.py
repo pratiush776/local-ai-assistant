@@ -346,8 +346,9 @@ SAMPLING: Mapping[str, float] = MappingProxyType(
 TAKES: tuple[str, ...] = ("image",)
 
 # Two places, so that a small job of Splash's own (a title, a summary) does not push the
-# conversation out of the server's memory; the second costs 0.6 GB.
-WINDOW = 16384  # tokens, each place's own
+# conversation out of the server's memory. A place costs 25 MB for every thousand tokens
+# of its window, and its bookmarks.
+WINDOW = 20480  # tokens, each place's own
 PLACES = 2
 BATCH = 2048  # tokens of a long text the server reads at a time
 # How many places inside what it has read the server can go back to, for each of

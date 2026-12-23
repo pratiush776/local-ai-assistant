@@ -358,7 +358,7 @@ print(server.chat.model_files()[-1].name, server.TAKES[0])
         check=True,
     ).stdout.split()
     assert said[:2] == [str(tmp_path / "data" / "reading"), "None"]
-    assert " -ctxcp 6 -cms 16384 " in " ".join(said)
+    assert " -ctxcp 6 -cms 20480 " in " ".join(said)
     assert "--mmproj" in said and said[-2:] == ["mmproj-F16.gguf", "image"]
     assert not (tmp_path / "data").exists()  # made at the first start
 

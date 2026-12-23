@@ -455,11 +455,13 @@ class Runs:
 
     def settle(self, thread_id: str) -> bool:
         """For a chat held for its delete, before it is erased: stop the work the
-        engine still does in it after an answer (the summaries, a read-ahead:
-        `engine.cancel`), and wait for the chat's run to read its generator to the end,
-        at most `SHUTDOWN_SECONDS`, so nothing that work writes (a summary's model-call
-        record) lands after the erase. False when it did not end in time."""
-        engine.cancel(thread_id)
+        engine still does in it while nobody waits (the summaries, a read-ahead), and
+        wait for its end (`engine.settle_background`), then for the chat's run to read
+        its generator to the end, each at most `SHUTDOWN_SECONDS`, so nothing that work
+        writes (a summary, its model-call record) lands after the erase. False when it
+        did not end in time."""
+        if not engine.settle_background(thread_id, timeout=SHUTDOWN_SECONDS):
+            return False
         run = self.get(thread_id)
         return run is None or run.drained.wait(SHUTDOWN_SECONDS)
 
