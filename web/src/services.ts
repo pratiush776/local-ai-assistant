@@ -778,10 +778,10 @@ const LIVES: Partial<Record<Ref['kind'], { app: AppId; tab?: string }>> = {
 /**
  * The assistant changed `refs` in the chat `threadId`: a change the person said yes to in
  * a turn they spoke opens by itself where it lives, on the list that holds it, its row lit
- * once (`Look.lit`); a draft is opened. Only for the chat in view, live, and over no other
- * app (`Looks.mayOpen`). The lists are read as they are after the change: an item in none
- * of them (deleted, or on a day no tab shows), or lists that can not be read, open nothing.
- * True when it was opened.
+ * once (`Look.lit`); a draft is opened. Only for the chat in view, live, and over no app that
+ * the person or a `show` opened (`Looks.mayOpen`). The lists are read as they are after the
+ * change: an item in none of them (deleted, or on a day no tab shows), or lists that can not
+ * be read, open nothing. True when it was opened.
  */
 export async function savedLive(
   queryClient: QueryClient,

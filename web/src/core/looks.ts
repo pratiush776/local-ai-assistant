@@ -181,10 +181,13 @@ export class Looks {
     this.choosing = open
   }
 
-  /** Whether `app` may open by itself at `place`: over no other app, and not while one is being chosen. */
+  /**
+   * Whether `app` may open by itself at `place`: over no other app, unless that one opened
+   * by itself too and is untouched, and not while one is being chosen.
+   */
   mayOpen(place: string, app: AppId): boolean {
     const look = this.get(place)
-    return !this.choosing && (look === null || look.app === app)
+    return !this.choosing && (look === null || look.app === app || this.own.get(place) === look)
   }
 
   /**

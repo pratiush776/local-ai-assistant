@@ -87,6 +87,16 @@ describe('what a spoken yes saved', () => {
     expect(looks.get('t')?.list).toEqual({ tab: 'tomorrow' })
   })
 
+  it('opens in place of an app that opened by itself, until that one is touched', async () => {
+    const { looks, changed } = await answered()
+    await changed(REMINDER)
+    expect(await changed({ kind: 'event', id: 'e3' })).toBe(true)
+    expect(looks.get('t')?.app).toBe('calendar')
+    looks.keep('t')
+    expect(await changed(REMINDER)).toBe(false)
+    expect(looks.get('t')?.app).toBe('calendar')
+  })
+
   it('opens over no app opened while its list was read, and not while one is chosen', async () => {
     const { looks, changed, hold } = await answered()
     const read = hold()

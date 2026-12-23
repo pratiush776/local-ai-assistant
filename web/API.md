@@ -1847,8 +1847,9 @@ the person's own presses do, and says so with a `show` too:
   spoke (`voice_input`), the page opens the island where the first of the `refs` lives, on
   the first tab whose list holds it: an event in Calendar, a reminder in Reminders, a
   person or a memory in Knowledge, its row in sight and lit once; a draft in Mail, open.
-  Only live, for the chat on the screen, as a `show`, and only when the island is closed or
-  on that app already: it never takes another app's place. Nothing opens after a typed
+  Only live, for the chat on the screen, as a `show`, and only when the island is closed,
+  on that app already, or on an app that opened by itself the same way and is untouched: it
+  never takes the place of one the person or a `show` opened. Nothing opens after a typed
   turn, for an item no tab lists (one just deleted, an event before today) or for any
   other kind. The focus stays where it is, and the next message's `screen`
   says what is open, as for any app. The app closes again when the microphone goes off,
