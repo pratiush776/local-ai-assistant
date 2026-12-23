@@ -13,8 +13,17 @@ brief; the harvest floor and its consent ledger live in `conversations.people_ha
 from datetime import timedelta
 
 from assistant import clock
+from assistant.app_view import Ref
 from assistant.people import store as people
-from assistant.tools.tool import Card, Failure, Row, Tool, listing, not_shown
+from assistant.tools.tool import (
+    Card,
+    Failure,
+    Row,
+    Tool,
+    ToolResult,
+    listing,
+    not_shown,
+)
 
 # How far back the morning brief looks for notes the harvest added on its own. A touch over
 # a day so the daily brief overlaps rather than skips; People remains the full record.
@@ -160,6 +169,12 @@ def _find_people(query: str | None = None) -> str:
 # ---------- add ----------
 
 
+def _said(text: str, pid: int) -> ToolResult:
+    """What a change made says, naming the person it was made to (`changed`) as Knowledge
+    lists them."""
+    return ToolResult(text, data={"changed": [Ref("person", f"person-{pid}")]})
+
+
 def _check_add(
     name: str,
     label: str = "",
@@ -184,7 +199,7 @@ def _add_person(
     note: str = "",
     is_business: bool = False,
     address: str = "",
-) -> str:
+) -> ToolResult:
     _check_add(name, label, note, is_business, address)
     labels = (label,) if str(label).strip() else ()
     pid = people.create_person(name, is_business=bool(is_business), labels=labels)
@@ -193,7 +208,7 @@ def _add_person(
     if str(note).strip():
         people.add_note(pid, note)
     tail = f" ({label.strip()})" if str(label).strip() else ""
-    return f"Added #{pid} {name.strip()}{tail} to People."
+    return _said(f"Added #{pid} {name.strip()}{tail} to People.", pid)
 
 
 def _card_add(args: dict) -> Card:
@@ -299,7 +314,7 @@ def _update_person(
     relation: str | None = None,
     related_to=None,
     remove_relation_id=None,
-) -> str:
+) -> ToolResult:
     pid, changes = _planned_update(
         person_id,
         handle,
@@ -329,7 +344,7 @@ def _update_person(
         people.add_relation(pid, int(related_to), str(relation).strip())
     if remove_relation_id is not None:
         people.remove_relation(int(remove_relation_id), pid)
-    return f"Updated #{pid}: {', '.join(changes)}."
+    return _said(f"Updated #{pid}: {', '.join(changes)}.", pid)
 
 
 _HANDLE_LABELS = {"email": "Email", "phone": "Phone"}
@@ -453,12 +468,15 @@ def _check_delete(person_id) -> None:
     _person_id(person_id)
 
 
-def _delete_person(person_id) -> str:
+def _delete_person(person_id) -> ToolResult:
     pid = _person_id(person_id)
     card = people.get(pid)
     name = card["display_name"] if card else f"#{pid}"
     people.delete_person(pid)
-    return f"Removed {name} (#{pid}) from People — their notes, handles and links too."
+    return _said(
+        f"Removed {name} (#{pid}) from People — their notes, handles and links too.",
+        pid,
+    )
 
 
 def _card_delete(args: dict) -> Card:

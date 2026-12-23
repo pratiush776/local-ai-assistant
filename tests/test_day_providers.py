@@ -262,6 +262,15 @@ def test_each_calendar_tab_lists_its_events_with_their_fields(conn):
     assert week.items[2].fields["when"] == "Saturday, May 18, 8:00 AM–12:00 PM"
 
 
+def test_later_lists_every_event_after_this_week(conn):
+    last = event(conn, "1", "Brunch", "2024-05-21T11:00", "2024-05-21T12:00")
+    first = event(conn, "2", "Dentist", "2024-05-22T09:00", "2024-05-22T09:30")
+    far = event(conn, "3", "Trip", "2026-02-01T08:00", "2026-02-01T09:00")
+    assert ids(CALENDAR.list("week", None, None)) == [last]
+    later = CALENDAR.list("later", None, None)
+    assert (ids(later), later.what, later.next) == ([first, far], "later", None)
+
+
 def test_a_calendar_cursor_neither_skips_nor_repeats_when_the_list_changes(conn):
     made = [
         event(
@@ -286,7 +295,7 @@ def test_a_calendar_cursor_neither_skips_nor_repeats_when_the_list_changes(conn)
     with pytest.raises(BadRequest, match="cursor"):
         CALENDAR.list("today", None, "[]")
     with pytest.raises(BadRequest, match="tab"):
-        CALENDAR.list("later", None, None)
+        CALENDAR.list("month", None, None)
 
 
 def test_an_invitations_row_says_who_invited_and_an_own_events_says_none(conn):

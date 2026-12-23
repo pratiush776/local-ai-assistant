@@ -1,8 +1,8 @@
 """Calendar as an app the island holds (`assistant.app_view`): the user's events, read by
 reference.
 
-Its tabs: Today, Tomorrow and This week (the next 7 days, today first). A calendar
-holds the user's own events and invitations other people wrote: an invitation, and an
+Its tabs: Today, Tomorrow, This week (the next 7 days, today first) and Later (all after
+them). A calendar holds the user's own events and invitations other people wrote: an invitation, and an
 event Splash wrote after reading someone else's text, is others' text
 (`written_by_others`, the one place that decides), its row fenced and counted as a
 stranger's, as an email's is, and its line naming who invited; the user's own events
@@ -35,11 +35,21 @@ KIND = "event"
 BATCH = 25  # rows a list gives at once
 
 # The tabs along the top of the list, in order: each one's id and its label.
-TABS = {"today": "Today", "tomorrow": "Tomorrow", "week": "This week"}
+TABS = {
+    "today": "Today",
+    "tomorrow": "Tomorrow",
+    "week": "This week",
+    "later": "Later",
+}
 # Each tab's list as the page and a message's screen name it (`What.label`).
 LABELS = {tab: label.lower() for tab, label in TABS.items()}
 # What each tab's list is, in plain words for the model, when a tool lists it.
-WHAT = {"today": "today", "tomorrow": "tomorrow", "week": "this week"}
+WHAT = {
+    "today": "today",
+    "tomorrow": "tomorrow",
+    "week": "this week",
+    "later": "after this week",
+}
 
 # The lines around the rows for the model (`agent.snapshot.render`). Provisional: to be
 # sampled on the model.
@@ -133,6 +143,7 @@ def _tab_asked(tab: str) -> _Asked:
         "today": _Asked(today, today),
         "tomorrow": _Asked(today + timedelta(days=1), today + timedelta(days=1)),
         "week": _Asked(today, today + timedelta(days=6)),
+        "later": _Asked(today + timedelta(days=7), Day.max),
     }[tab]
 
 

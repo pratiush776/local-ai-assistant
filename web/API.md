@@ -916,7 +916,7 @@ holds four kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `actio
     {"app": "calendar", "title": "Calendar", "kind": "event", "kinds": ["event"],
      "search": false, "open": false, "actions": ["edit", "delete"],
      "tabs": [{"id": "today", "label": "Today"}, {"id": "tomorrow", "label": "Tomorrow"},
-              {"id": "week", "label": "This week"}]},
+              {"id": "week", "label": "This week"}, {"id": "later", "label": "Later"}]},
     {"app": "clock", "title": "Clock", "kind": "reminder", "kinds": ["reminder"],
      "search": false, "open": false, "actions": [], "tabs": []},
     {"app": "knowledge", "title": "Knowledge", "kind": "memory",
@@ -1848,8 +1848,8 @@ the person's own presses do, and says so with a `show` too:
   person or a memory in Knowledge, its row in sight and lit once; a draft in Mail, open.
   Only live, for the chat on the screen, as a `show`, and only when the island is closed or
   on that app already: it never takes another app's place. Nothing opens after a typed
-  turn, for an item no tab lists (one just deleted, an event further off than Calendar's
-  week) or for any other kind. The focus stays where it is, and the next message's `screen`
+  turn, for an item no tab lists (one just deleted, an event before today) or for any
+  other kind. The focus stays where it is, and the next message's `screen`
   says what is open, as for any app. The app closes again when the microphone goes off,
   unless the person touched it or a `show` drew something there since.
 

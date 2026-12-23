@@ -817,11 +817,12 @@ function byTime(list) {
   return list.sort((a, b) => a.day - b.day || minutesOf(a.start) - minutesOf(b.start))
 }
 
-/** The Calendar tabs, in order: Today, Tomorrow and This week (the next 7 days). */
+/** The Calendar tabs, in order: Today, Tomorrow, This week (the next 7 days) and Later. */
 const CALENDAR_TABS = [
   { id: 'today', label: 'Today', words: 'today', keep: (e) => e.day === 0 },
   { id: 'tomorrow', label: 'Tomorrow', words: 'tomorrow', keep: (e) => e.day === 1 },
   { id: 'week', label: 'This week', words: 'this week', keep: (e) => e.day >= 0 && e.day <= 6 },
+  { id: 'later', label: 'Later', words: 'later', keep: (e) => e.day > 6 },
 ]
 
 /** The list the assistant shows for "this month", which is no tab: the next 30 days. */

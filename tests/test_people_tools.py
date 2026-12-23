@@ -10,6 +10,7 @@ the other tool suites do.
 import pytest
 
 from assistant.agent import security
+from assistant.app_view import Ref
 from assistant.people import store as people
 from assistant.tools import registry, store
 from assistant.tools.tool import Card, Row
@@ -25,6 +26,16 @@ def db():
 def run(tool, **args):
     out = registry.run(tool, args)
     return str(out), out.failed
+
+
+def test_every_change_names_the_person_it_was_made_to_as_knowledge_lists_them(db):
+    for tool, args in (
+        ("add_person", {"name": "Mark Davies"}),
+        ("update_person", {"person_id": 1, "note": "Likes hiking."}),
+        ("delete_person", {"person_id": 1}),
+    ):
+        result = registry.run(tool, args)
+        assert result.data == {"changed": [Ref("person", "person-1")]}, tool
 
 
 # ---------- resolution ----------
