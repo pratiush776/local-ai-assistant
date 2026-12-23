@@ -8,6 +8,7 @@ import './index.css'
 import { router } from './router'
 import { DesktopWelcome } from './components/DesktopWelcome'
 import { answerBegun, answerOver } from './components/useMeeting'
+import { refreshOwner } from './components/useNotes'
 import { createApi } from './core/api'
 import { SaveWatch } from './core/chats'
 import { LiveTurns } from './core/live'
@@ -60,7 +61,11 @@ const live = new LiveTurns(api, {
     void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
     void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
     answerOver(queryClient, threadId)
-    await queryClient.fetchQuery({ ...threadQuery(api, threadId), staleTime: 0 })
+    const { queryKey } = threadQuery(api, threadId)
+    // A read under way (`useNotesFollower`) may have been made before the turn was over.
+    await queryClient.cancelQueries({ queryKey })
+    const thread = await queryClient.fetchQuery({ ...threadQuery(api, threadId), staleTime: 0 })
+    if (!thread.noting && thread.turns.at(-1)?.noted) void refreshOwner(queryClient)
   },
   // Asking for the chats again is how the page finds out, and says, that the backend is
   // not there (Shell).

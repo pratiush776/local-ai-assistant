@@ -14,6 +14,8 @@ export interface OwnerNote {
   revision: number
   turn_id?: string | null
   memory_id?: string | null
+  /** When it was told, ISO 8601. */
+  observed_at: string | null
   spaces?: string[]
 }
 

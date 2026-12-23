@@ -30,6 +30,7 @@ import { PrivateGate } from './PrivateChat'
 import { useDesktopProfile } from './useDesktopProfile'
 import { useDock } from './useDock'
 import { useMeetingPaper } from './useMeeting'
+import { useNotesFollower } from './useNotes'
 
 const SAVE_FAILED_MS = 6000
 /** The key of the place the page was opened on, before anything was followed from it. */
@@ -64,6 +65,7 @@ function ShellLayout() {
   const { data: apps } = useQuery(appsQuery(api))
   useVoiceFollowsFeatures()
   useAwayFollower()
+  useNotesFollower(threadId)
   useEffect(() => closesWithTalk(looks, handsFree), [looks])
   const { open: choosing } = useDrawer()
   useEffect(() => looks.choose(choosing), [looks, choosing])

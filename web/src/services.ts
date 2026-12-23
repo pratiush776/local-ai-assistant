@@ -528,6 +528,7 @@ export function putEmptyChat(api: Api, queryClient: QueryClient, id: string, mad
     turns: [],
     running: false,
     naming: false,
+    noting: false,
     memory: 'none',
     deleting: false,
     created_at: new Date().toISOString(),

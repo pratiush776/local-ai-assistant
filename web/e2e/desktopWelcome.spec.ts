@@ -83,7 +83,7 @@ test('a new Mac opens on Today with nothing locked, and the first message starts
 
 test('About me shows the saved notes, with corrections, linking and forgetting', async ({ page }) => {
   const { notes, actions } = await personalMac(page, 'Jo')
-  const saved = { source: '', revision: 1, state: 'saved' as const, spaces: [] }
+  const saved = { source: '', revision: 1, state: 'saved' as const, spaces: [], observed_at: null }
   notes.push(
     { ...saved, id: 'owner-name', kind: 'name', text: 'Jo' },
     { ...saved, id: 'films', kind: 'also', text: 'I make short films', memory_id: 'memory-42' },

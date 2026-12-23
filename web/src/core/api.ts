@@ -792,6 +792,13 @@ export function createApi(base: string, session?: PrivateSession) {
 
     stop: (id: string) => json<{ stopped: boolean }>(`${thread(id)}/stop`, { method: 'POST' }),
 
+    /** Takes back what the message of the turn `turnId` changed in the notes about the person. */
+    unnote: async (id: string, turnId: string): Promise<void> => {
+      const path = `${thread(id)}/turns/${encodeURIComponent(turnId)}/unnote`
+      const res = await fetch(url(path), { method: 'POST' })
+      if (!res.ok) throw new ApiError(res.status, `POST ${path} answered ${res.status}`)
+    },
+
     /** The message `clientId`, sent `open`, is to be forgotten: `taken` when it was, with all of its answer. */
     takeBack: (id: string, clientId: string) =>
       json<{ taken: boolean }>(`${thread(id)}/take-back`, {

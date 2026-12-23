@@ -1,4 +1,4 @@
-import { Fragment } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { copyText, mediaStarted } from '../core/decisions'
 import type { Ending } from '../core/endings'
 import { jobMeta, jobPlaces, lineState, ownAttachments, settledParts } from '../core/jobs'
@@ -58,6 +58,8 @@ interface Props {
   pressedSource?: number | null
   /** Opens a source's panel (a marker or a tag). */
   onSource?: OpenSource
+  /** The row of what the message changed in the notes about the person (`NotedRow`). */
+  noted?: ReactNode
 }
 
 /** The last list or item a turn showed: the one its line opens again. */
@@ -75,7 +77,8 @@ export function HandLine({ line }: { line: string }) {
  * name), its questions as cards or receipts, the quiet line of a change made by hand, and
  * each picture or video set to be made (its line, what it made under it, then what Splash
  * said once it ended) in the place of the card it was started from, in the order they came;
- * once finished, the tags of what its turn read, the ones its text cites numbered.
+ * once finished, the tags of what its turn read, the ones its text cites numbered, and what
+ * was noted about the person.
  */
 export function Answer({
   threadId,
@@ -97,6 +100,7 @@ export function Answer({
   onShow,
   pressedSource = null,
   onSource,
+  noted,
 }: Props) {
   const doing = parts.some((part) => part.type === 'decision' && part.outcome === 'doing')
   const caret = live && working === undefined && !ending && !finished
@@ -199,6 +203,7 @@ export function Answer({
       {working !== undefined && !doing && <WorkingLine sentence={working} />}
       {finished && <SourceTags sources={sources} pressed={pressedSource} onSource={onSource} />}
       {ending && <EndingLine ending={ending} onRetry={onRetry} />}
+      {noted}
       {finished && copy !== '' && <CopyAnswer text={copy} />}
     </div>
   )

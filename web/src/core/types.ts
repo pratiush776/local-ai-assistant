@@ -425,6 +425,16 @@ export interface Turn extends PictureIntent {
   stopped: StopCode | null
   /** The sentence the turn ended with, when the backend keeps one (an `unsupported` turn's). */
   ending: string | null
+  /** What its message changed in the notes about the person; `null` for nothing. */
+  noted: Noted | null
+}
+
+/** What a message changed in the notes about the person (web/API.md). */
+export interface Noted {
+  /** The notes it gave that still stand as they were written. */
+  lines: string[]
+  /** How many older notes it took out that can be put back. */
+  out: number
 }
 
 /**
@@ -781,6 +791,8 @@ export interface Thread {
   turns: Turn[]
   running: boolean
   naming: boolean
+  /** What was said in it is being noted: the chat is read again until it is done. */
+  noting: boolean
   memory: Memory
   memory_paused?: true
   deleting: boolean

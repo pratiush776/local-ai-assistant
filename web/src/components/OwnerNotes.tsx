@@ -4,6 +4,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import type { VoiceAbility } from '../core/api'
 import { mayListen } from '../core/capture'
 import { DANGER, FILLED, QUIET } from '../core/hand'
+import { shortDate } from '../core/knowledge'
 import { HEADINGS, OWNER, type OwnerNote } from '../core/meeting'
 import { SPACES_TAB } from '../core/spaces'
 import type { KnowledgeRow } from '../core/types'
@@ -53,7 +54,12 @@ function NoteRow({ note }: { note: OwnerNote }) {
   }
   return (
     <article aria-label={label} className="flex flex-col gap-2 border-t border-rule py-3.5">
-      <h4 className="text-meta font-semibold text-ink-muted">{label}</h4>
+      <div className="flex items-baseline justify-between gap-4 text-meta text-ink-muted">
+        <h4 className="font-semibold">{label}</h4>
+        {note.observed_at && (
+          <time dateTime={note.observed_at} className="shrink-0 tabular-nums">{shortDate(note.observed_at, new Date())}</time>
+        )}
+      </div>
       {mode === 'edit' ? (
         <form className="flex flex-col gap-2" onSubmit={e => {
           e.preventDefault()

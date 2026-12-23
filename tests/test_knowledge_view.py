@@ -191,6 +191,14 @@ def test_each_tab_holds_its_kind_newest_first(db, knowledge):
         assert (one.first, one.next) == (1, None)
 
 
+def test_the_notes_about_the_person_are_searched_and_not_listed(db, knowledge):
+    note = f"memory-{memory(db, 'Moves into design', 1, source='owner:one')}"
+    fact = f"memory-{memory(db, 'The design fair is in May', source='thread:a')}"
+    for tab in (None, "all", "memories"):
+        assert ids(listed(knowledge, tab=tab)) == [fact]
+    assert ids(listed(knowledge, q="design")) == [note, fact]
+
+
 def test_a_tab_has_its_own_batches_and_cursor(db, knowledge, monkeypatch):
     monkeypatch.setattr(knowledge_view, "BATCH", 2)
     for n in range(3):

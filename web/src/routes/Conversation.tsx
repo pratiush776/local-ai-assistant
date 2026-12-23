@@ -16,7 +16,9 @@ import {
   type WaitingCard,
 } from '../components/Composer'
 import { Markdown } from '../components/Markdown'
+import { NotedRow } from '../components/NotedRow'
 import { useKeepQuestion } from '../components/useKeepQuestion'
+import { useNewlyNoted } from '../components/useNewlyNoted'
 import { Island } from '../components/Island'
 import { TRANSCRIPT } from '../components/islandDismiss'
 import { type OpenedSource, SourcePanel } from '../components/SourcePanel'
@@ -85,6 +87,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
   const queryClient = useQueryClient()
   const { data: thread, error, refetch, isFetching } = useQuery(threadQuery(api, threadId))
   const missing = error instanceof ApiError && error.status === 404
+  const newlyNoted = useNewlyNoted(thread?.turns)
   const { latest } = useLatestThread(threadId)
   const entry = useLiveTurn(threadId)
   const scroller = useRef<HTMLDivElement>(null)
@@ -189,18 +192,35 @@ export function ConversationView({ threadId }: { threadId: string }) {
     )
   }, [thread, threadId, live])
 
-  // New text scrolls into view unless the reader has scrolled up.
+  // New text scrolls into view unless the reader has scrolled up: then what they read stays
+  // where it is when something above it grows (a row of what was noted, a picture). Most
+  // browsers see to that themselves; the Mac app's does not.
   useEffect(() => {
     const box = scroller.current
     const content = column.current
     if (!box || !content) return
+    const anchored = CSS.supports('overflow-anchor', 'auto')
+    /** The first turn in sight, and how far it is from the top of the box. */
+    let held: { turn: Element; at: number } | undefined
+    const from = (turn: Element) => turn.getBoundingClientRect().top - box.getBoundingClientRect().top
+    const hold = () => {
+      const top = box.getBoundingClientRect().top
+      const turn = [...content.children].find((each) => each.getBoundingClientRect().bottom > top)
+      held = turn && { turn, at: from(turn) }
+    }
     const follow = () => {
       if (following.current) box.scrollTop = box.scrollHeight
+      else if (held?.turn.isConnected) box.scrollTop += from(held.turn) - held.at
+      if (!anchored) hold()
     }
     const observer = new ResizeObserver(follow)
     observer.observe(content)
+    if (!anchored) box.addEventListener('scroll', hold, { passive: true })
     follow()
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      box.removeEventListener('scroll', hold)
+    }
   }, [loaded])
 
   if (missing) return null
@@ -355,6 +375,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
     <>
       <Splash ref={splash} away={phase !== 'closed'} working={running} fieldId={MESSAGE_FIELD_ID} privateChat={!!privateSession} />
       {readError}
+      <p aria-live="polite" className="sr-only">{newlyNoted.said}</p>
       <div
         ref={scroller}
         onScroll={(event) => {
@@ -414,6 +435,14 @@ export function ConversationView({ threadId }: { threadId: string }) {
                   onShow={privateSession ? undefined : showList}
                   pressedSource={pressedAt(index)}
                   onSource={sourceOf(index, turn.sources)}
+                  noted={turn.noted && (
+                    <NotedRow
+                      threadId={threadId}
+                      turnId={turn.turn_id}
+                      noted={turn.noted}
+                      arriving={newlyNoted.arrived.has(turn.turn_id)}
+                    />
+                  )}
                 />
               </TurnView>
             )

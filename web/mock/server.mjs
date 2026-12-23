@@ -160,6 +160,10 @@
 // Its notes are read by no model: about a second after each answer, what the person said is
 // one line under the first heading still missing ("nothing" in it: none). The message sent
 // once none is missing closes the talk. Its lines are read aloud as silence.
+// In every other chat, what the person says about themselves is noted about a second after
+// the answer (`told`): "I want to …", "I'm …", "I got …" each give a note, "call me …" the
+// name, and "forget that" (or "forget both") takes the newest note (or two) out. The turn
+// says so (`noted`) and `…/unnote` takes it back; `GET /v0/owner` lists the notes.
 // `POST /__reset` (the browser tests', before each test; not in web/API.md) puts all of it
 // back as it starts.
 
@@ -1478,7 +1482,7 @@ const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state ==
 /**
  * @typedef {{
  *   thread_id: string, title: string, last_message_at: string, created_at: string,
- *   turns: Turn[], run: Run | null, naming: boolean,
+ *   turns: Turn[], run: Run | null, naming: boolean, noting: boolean,
  *   memory: 'none' | 'pending' | 'saving' | 'saved', deleting: boolean,
  *   snapshots: Snapshot[], files: Map<string, Attachment & { bytes: Buffer }>, hello?: string
  * }} Thread
@@ -1732,6 +1736,7 @@ function publicTurn(thread, { jobIds, ...turn }) {
   return {
     ...turn,
     parts: turn.parts.map((part) => publicPart(thread, part)),
+    noted: meeting.thread_id === thread.thread_id ? null : noted(turn.turn_id),
     jobs: jobIds.map((id) => publicJob(jobs.get(id))),
   }
 }
@@ -1874,15 +1879,24 @@ const VOICE_READY_MS = 300
 const VOICE_LATE_MS = 2500
 const VOICE_PIECE_MS = 600
 
-/** The first meeting: what it is to find out, in order, and how long its notes take. */
+/** How long the notes of a message take. */
+const NOTES_MS = 1000
+/** The first meeting: what it is to find out, in order. */
 const MEETING_WANTS = ['name', 'mind', 'day', 'way']
-const MEETING_NOTES_MS = 1000
 const MEETING_AT_START = {
   state: 'new', thread_id: null, first: false, lines: [], closing: false, writing: false,
   /** The turns sent with nothing missing, and those whose notes were taken, by id. */
   closers: [], noted: [],
 }
 let profileName = ''
+/**
+ * The notes about the person, the oldest first, and what each message changed besides
+ * giving some, by its turn's id: the name it gave and the one before it, the notes it took out.
+ * @type {{ id: string, kind: string, text: string, thread_id: string | null, turn_id: string | null, observed_at: string }[]}
+ */
+let notes = []
+/** @type {Map<string, { name: string | null, was: string, out: object[] }>} */
+const changes = new Map()
 let meeting = structuredClone(MEETING_AT_START)
 /** The last line's id: one is never given again. */
 let lastLine = 0
@@ -2696,7 +2710,10 @@ class Run {
       this.thread.last_message_at = new Date().toISOString()
       for (const timer of this.timers) clearTimeout(timer)
       if (meeting.thread_id === this.thread.thread_id) takeNotes(this)
-      else if (data.stopped === null && this.thread.turns.length === 1) name(this.thread)
+      else {
+        note(this.thread, this.turn)
+        if (data.stopped === null && this.thread.turns.length === 1) name(this.thread)
+      }
     }
     for (const reader of [...this.readers]) {
       reader.send(message)
@@ -2732,6 +2749,7 @@ class Run {
     thread.turns = thread.turns.filter((other) => other !== turn)
     if (this.answers) this.answers.outcome = 'waiting'
     meeting.lines = meeting.lines.filter((line) => line.turnId !== turn.turn_id)
+    unnote(turn.turn_id)
     thread.run = null
     return true
   }
@@ -2788,6 +2806,57 @@ function save(thread, deleteAfter) {
   }, SAVING_MS)
 }
 
+/** What the person says about themselves in `text`: the notes it gives, a name, and how many older ones go. */
+function told(text) {
+  const found = { lines: [], name: null, out: 0 }
+  for (const piece of text.split(/[.,;!?]+|\b(?:and|but)\b/).map((words) => words.trim())) {
+    const [, verb, rest] = /^i(?: (want|got)|['’]m) (.+)/i.exec(piece) ?? []
+    if (rest) found.lines.push(verb ? `${{ want: 'Wants', got: 'Got' }[verb]} ${rest}` : rest[0].toUpperCase() + rest.slice(1))
+    found.name = /^call me (.+)/i.exec(piece)?.[1] ?? found.name
+    if (/^forget (that|both)\b/i.test(piece)) found.out = /both/i.test(piece) ? 2 : 1
+  }
+  return found
+}
+
+function addNote(thread, turnId, kind, text) {
+  notes.push({
+    id: `note-${randomUUID()}`, kind, text,
+    thread_id: thread.thread_id, turn_id: turnId, observed_at: new Date().toISOString(),
+  })
+}
+
+/** After an answer in any other chat: what its message said about the person, a little later. */
+function note(thread, turn) {
+  const { lines, name, out } = told(turn.user)
+  if (turn.stopped === 'taken_back' || (lines.length === 0 && name === null && out === 0)) return
+  thread.noting = true
+  setTimeout(() => {
+    thread.noting = false
+    if (threads.get(thread.thread_id) !== thread || !thread.turns.includes(turn)) return
+    changes.set(turn.turn_id, { name, was: profileName, out: out > 0 ? notes.splice(-out) : [] })
+    if (name !== null) profileName = name
+    for (const line of lines) addNote(thread, turn.turn_id, 'also', line)
+  }, NOTES_MS)
+}
+
+/** What the message of a turn changed in the notes, as its turn says it. */
+function noted(turnId) {
+  const { name = null, out = [] } = changes.get(turnId) ?? {}
+  const lines = notes.filter((each) => each.turn_id === turnId).map((each) => each.text)
+  if (name !== null && name === profileName) lines.unshift(`You go by ${name}`)
+  return lines.length > 0 || out.length > 0 ? { lines, out: out.length } : null
+}
+
+/** Takes back what the message of a turn changed in the notes. */
+function unnote(turnId) {
+  notes = notes.filter((each) => each.turn_id !== turnId)
+  const change = changes.get(turnId)
+  if (!change) return
+  changes.delete(turnId)
+  notes.push(...change.out)
+  if (change.name !== null && change.name === profileName) profileName = change.was
+}
+
 /** The headings with nothing under them yet. */
 function missingHeadings() {
   const known = new Set(meeting.lines.map((line) => line.heading))
@@ -2823,20 +2892,20 @@ function setMeeting(state) {
  * After an answer in the open meeting: a line of what the person said, a little later.
  * "Not true any more" takes the last one off, and "nothing" is no line.
  */
-function takeNotes({ turn }) {
+function takeNotes({ thread, turn }) {
   const open = meeting
   if (turn.stopped === 'taken_back') return
   if (open.closers.includes(turn.turn_id) && turn.stopped !== 'needs_decision') open.closing = true
-  open.writing = true
+  open.writing = thread.noting = true
   setTimeout(() => {
-    open.writing = false
+    open.writing = thread.noting = false
     if (meeting === open && /not true any more/i.test(turn.user)) open.lines.pop()
     const [heading] = missingHeadings()
     if (meeting !== open || open.noted.includes(turn.turn_id) || !heading || /\bnothing\b|not true any more/i.test(turn.user)) return
     if (!threads.get(open.thread_id)?.turns.includes(turn)) return
     open.noted.push(turn.turn_id)
     open.lines.push({ id: ++lastLine, heading, text: turn.user.slice(0, 140), turnId: turn.turn_id })
-  }, MEETING_NOTES_MS)
+  }, NOTES_MS)
 }
 
 async function handleMeeting(req, res, method, [what, id, ...rest]) {
@@ -2874,7 +2943,13 @@ async function handleMeeting(req, res, method, [what, id, ...rest]) {
     if (!Array.isArray(lines) || !lines.every(Number.isInteger)) return json(res, 422, { error: 'lines' })
     const there = new Map(meeting.lines.map((line) => [line.id, line]))
     if (meeting.state !== 'talking' || !lines.every((line) => there.has(line))) return json(res, 409, { error: 'changed' })
-    for (const line of lines) if (there.get(line).heading === 'name') profileName = there.get(line).text
+    for (const { heading, text, turnId } of lines.map((line) => there.get(line))) {
+      if (heading !== 'name') addNote(threads.get(meeting.thread_id), turnId, heading, text)
+      else {
+        changes.set(turnId, { name: text, was: profileName, out: [] })
+        profileName = text
+      }
+    }
     setMeeting('done')
     return answer()
   }
@@ -2913,6 +2988,7 @@ function newThread(title = '', lastMessageAt = new Date(), memory = 'none', crea
     turns: [],
     run: null,
     naming: false,
+    noting: false,
     memory,
     deleting: false,
     snapshots: [],
@@ -4045,14 +4121,21 @@ async function handle(req, res) {
     const { state, thread_id } = meeting
     return json(res, 200, { name: profileName, meeting: { state, thread_id } })
   }
+  if (v0 === 'v0' && collection === 'owner' && !id && method === 'GET') {
+    const name = { id: 'owner-name', kind: 'name', text: profileName, observed_at: null }
+    const listed = [...(profileName ? [name] : []), ...notes.toReversed()]
+    return json(res, 200, { notes: listed.map((each) => ({ source: '', state: 'saved', revision: 1, spaces: [], ...each })) })
+  }
   const askAgain = collection === 'threads' && action === 'decisions' && rest.join('/') === 'speech'
-  if (v0 !== 'v0' || (rest.length > 0 && !askAgain)) return json(res, 404, { error: 'not_found' })
-  // Only an answer and an attachment name something under a chat's action:
-  // decisions/{request_id} (and its speech), attachments/{attachment_id}; a spoken answer,
+  const takesNotesBack = collection === 'threads' && action === 'turns' && rest.join('/') === 'unnote'
+  if (v0 !== 'v0' || (rest.length > 0 && !askAgain && !takesNotesBack)) return json(res, 404, { error: 'not_found' })
+  // Only an answer, an attachment and a turn name something under a chat's action:
+  // decisions/{request_id} (and its speech), attachments/{attachment_id},
+  // turns/{turn_id}/unnote; a spoken answer,
   // its played; and a sign-in under way, its again and cancel.
   const signInStep = collection === 'connections' && action === 'signin' && ['again', 'cancel'].includes(requestId)
   const speechPlayed = collection === 'threads' && action === 'speech' && requestId === 'played'
-  if (requestId !== undefined && action !== 'decisions' && action !== 'attachments' && !signInStep && !speechPlayed) {
+  if (requestId !== undefined && action !== 'decisions' && action !== 'attachments' && !takesNotesBack && !signInStep && !speechPlayed) {
     return json(res, 404, { error: 'not_found' })
   }
 
@@ -4062,7 +4145,7 @@ async function handle(req, res) {
       date, today: date, now: '08:48', revision: 1, seed: null, review: null,
       proposal: null, accepted: null, proposal_stale: false, accepted_stale: false,
       morning: {
-        practical: true, name: 'Mira', at: date + 'T08:48:00', revision: 1, phase: 'brief',
+        practical: true, name: profileName || 'Mira', at: date + 'T08:48:00', revision: 1, phase: 'brief',
         ideas: [], exercise: null, nudge: null, next_time: null, can_start: false, minutes_free: 72,
         mail_available: true, night_status: 'ready',
         items: [{
@@ -4206,6 +4289,7 @@ async function handle(req, res) {
       turns: thread.turns.map((turn) => publicTurn(thread, turn)),
       running: running(thread),
       naming: thread.naming,
+      noting: thread.noting,
       memory: thread.memory,
       deleting: thread.deleting,
       created_at: thread.created_at,
@@ -4231,6 +4315,7 @@ async function handle(req, res) {
       }
     }
     threads.delete(thread.thread_id)
+    for (const each of notes) if (each.thread_id === thread.thread_id) Object.assign(each, { thread_id: null, turn_id: null })
     if (meeting.thread_id === thread.thread_id) setMeeting(meeting.first && thread.turns.length === 0 ? 'new' : 'skipped')
     res.writeHead(204)
     return res.end()
@@ -4375,6 +4460,12 @@ async function handle(req, res) {
     return json(res, 200, { taken: run !== null && run.clientId === clientId && run.takeBack() })
   }
 
+  if (takesNotesBack && method === 'POST') {
+    unnote(requestId)
+    res.writeHead(204)
+    return res.end()
+  }
+
   if (action === 'stop' && method === 'POST') {
     return json(res, 200, { stopped: thread.run ? thread.run.stop() : false })
   }
@@ -4434,6 +4525,8 @@ function reset() {
   wakingUntil = 0
   answers.clear()
   profileName = ''
+  notes = []
+  changes.clear()
   setMeeting('new')
   clearTimeout(signingIn)
   reminders.splice(0, reminders.length, ...REMINDERS_AT_START.map((reminder) => ({ ...reminder })))

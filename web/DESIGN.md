@@ -356,6 +356,7 @@ and `opacity` move, and colours on hover.
 | A chat's written name arriving | The old title fades out and the new one in, `base`. |
 | A question card, when asked | Appears as your message does: opacity 0 to 1 and a rise of 0.5rem, `base`. A card read back with the chat does not animate. |
 | A receipt taking a card's place | The card fades out and the receipt in, `fast`. |
+| What was noted, arriving | Opacity 0 to 1, `base`. What is being read stays where it is. A row read back with the chat does not animate. |
 | The first meeting's hello, leaving | Fades out and draws in to `scale(0.96)`, over the page already under it. |
 | Its paper, docked | Slides in as the chats panel does, over `base`; the panel that takes its place fades in, `base`. |
 | A line of the paper | Written in: a clip opens from left to right (680ms). Gone: it fades and moves 1rem to the left (400ms). |
@@ -491,6 +492,15 @@ theme. A link is underlined ink; an email address stays plain text.
 button says "Copied". Where the device can hover, it shows on hover or focus of that turn,
 and always under the last answer; where it can not, always. Never while the answer is
 still being written.
+
+**What was noted.** Under the answer, above Copy: one row in `meta`, `ink-muted`, then
+**Undo** (weight 500, `ink`, its own 2.75rem control). "Noted: Wants to move into design ·
+Scared of starting over"; with " · an older note taken out" or " · 2 older notes taken out"
+after them, never the words that went; "Taken out of your notes" when nothing was added. A
+long row wraps, Undo in the middle beside it. It comes about as long after the answer as
+the notes take, for each message that changed one, and stays with its turn. A screen reader
+is told it once, politely; it is never spoken. Undo takes the row away at once; not undone,
+it comes back with "Couldn’t undo that. Try again." under it.
 
 ### Sources
 Everything the turn read for an answer: what the answer cites is numbered 1, 2, … in the order its text first cites it; what it read and
@@ -785,6 +795,10 @@ Four rules:
 - Choosing happens on its own screen (Add knowledge, Spaces, New space, Edit, Text): the
   screen takes the page's place, its name ends the trail, Escape or Cancel goes back one
   step, and nothing changes until its main button.
+
+**About me** lists the notes about the person, the newest first: the kind (`meta`, semibold)
+with the day it was told at its end, as a row of Knowledge writes a day ("Today",
+"Yesterday", "Dec 9"), then the note and its actions.
 
 In Knowledge the island may grow to 80% of the window (`min(80dvh, 100dvh - 9rem)`); the
 trail and the foot stay, the rest scrolls.
