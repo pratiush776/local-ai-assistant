@@ -695,26 +695,26 @@ def test_a_request_its_own_tool_refuses_is_answered_before_any_approval(
     """A tool that asks, with a check of its own: a request the check refuses gets the
     check's sentence as its result, and no decision is asked for."""
 
-    def a_real_day(text, date):
-        if date == "soon":
-            raise Failure("'soon' is not a date. Give it as YYYY-MM-DD.")
+    def a_real_task(text, date):
+        if text == "that":
+            raise Failure("'that' is nothing to be reminded of.")
 
     monkeypatch.setattr(tool_store, "ensure_ready", lambda: None)
-    tool = replace(registry.get("add_reminder"), check=a_real_day)
+    tool = replace(registry.get("add_reminder"), check=a_real_task)
     monkeypatch.setitem(registry._BY_NAME, "add_reminder", tool)
-    asked = tool_call("add_reminder", {"text": "x", "date": "soon"})
-    model_server.script(final(tool_calls=[asked]), reply("Which day?"))
+    asked = tool_call("add_reminder", {"text": "that", "date": "2024-05-16"})
+    model_server.script(final(tool_calls=[asked]), reply("Of what?"))
 
-    events = turn(db, "remind me soon")
+    events = turn(db, "remind me on the 16th")
 
     assert "approval_request" not in kinds(events)
     [result] = [e.data for e in events if e.kind == "tool_result"]
-    assert result["result"] == "'soon' is not a date. Give it as YYYY-MM-DD."
+    assert result["result"] == "'that' is nothing to be reminded of."
     assert (result["ok"], result["ms"]) == (False, None)
     assert ran.calls == []
 
     model_server.script(final(tool_calls=[REMINDER]))
-    assert turn(db, "on the 16th then")[-1].kind == "approval_request"
+    assert turn(db, "of the milk")[-1].kind == "approval_request"
 
 
 # ---------- sources ----------

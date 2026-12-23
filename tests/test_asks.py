@@ -234,10 +234,41 @@ def refused(name, args, screen=None, waiting=None):
             "shift_date",
             {"start": "2026-12-25", "days": -10},
         ),
+        (  # which weekday is it?
+            "work_out",
+            {"start": "2026-12-31"},
+            "shift_date",
+            {"start": "2026-12-31", "days": 0},
+        ),
     ],
 )
 def test_a_request_becomes_the_operation_it_means(name, args, operation, given):
     assert became(name, args) == (operation, given)
+
+
+def test_a_day_is_given_with_its_weekday_and_the_two_belong_together():
+    event("4", "Lunch with Maya")
+    reminder(7, "Call the bank")
+    right, wrong = "2026-12-26 (Saturday)", "2026-12-27 (Saturday)"
+    asked = [
+        ("day", {}, "until"),
+        ("add_event", {"title": "Run"}, "date"),
+        ("change_event", {"event": "lunch"}, "date"),
+        ("add_reminder", {"text": "Run"}, "date"),
+        ("change_reminder", {"reminder": "bank"}, "date"),
+        ("work_out", {}, "end"),
+    ]
+    for name, args, key in asked:
+        _, given = became(name, {**args, key: right})
+        assert given[key] == "2026-12-26", name
+        assert refused(name, {**args, key: wrong}) == (
+            "2026-12-27 is a Sunday, not a Saturday. The Saturday before it is "
+            "2026-12-26, the one after it 2027-01-02."
+        )
+    assert became("work_out", {"start": right, "days": 7}) == (
+        "shift_date",
+        {"start": "2026-12-26", "days": 7},
+    )
 
 
 def test_an_event_a_reminder_and_a_draft_are_named_by_their_words():

@@ -9,7 +9,7 @@
     "properties": {
      "date": {
       "type": "string",
-      "description": "The day, 'YYYY-MM-DD'. Today when left out."
+      "description": "The day, 'YYYY-MM-DD (Weekday)'. Today when left out."
      },
      "until": {
       "type": "string",
@@ -109,7 +109,7 @@
      },
      "date": {
       "type": "string",
-      "description": "'YYYY-MM-DD'"
+      "description": "'YYYY-MM-DD (Weekday)'"
      },
      "time": {
       "type": "string",
@@ -149,7 +149,7 @@
      },
      "date": {
       "type": "string",
-      "description": "New day, 'YYYY-MM-DD'."
+      "description": "New day, 'YYYY-MM-DD (Weekday)'."
      },
      "time": {
       "type": "string",
@@ -184,7 +184,7 @@
      },
      "date": {
       "type": "string",
-      "description": "'YYYY-MM-DD'"
+      "description": "'YYYY-MM-DD (Weekday)'"
      },
      "time": {
       "type": "string",
@@ -223,7 +223,7 @@
      },
      "date": {
       "type": "string",
-      "description": "New day, 'YYYY-MM-DD'."
+      "description": "New day, 'YYYY-MM-DD (Weekday)'."
      },
      "time": {
       "type": "string",
@@ -420,7 +420,7 @@
      },
      "start": {
       "type": "string",
-      "description": "A day to count from, 'YYYY-MM-DD'."
+      "description": "A day to count from, 'YYYY-MM-DD (Weekday)'."
      },
      "end": {
       "type": "string",

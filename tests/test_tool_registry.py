@@ -542,8 +542,8 @@ def world(tmp_path, monkeypatch):
             "add_reminder",
             {"text": "x", "date": "next thursday"},
             (
-                "'next thursday' is not a date. Give it as YYYY-MM-DD, "
-                "for example 2024-05-15."
+                "'next thursday' is not a date. Give it as YYYY-MM-DD (Weekday), "
+                "for example 2024-05-15 (Wednesday)."
             ),
         ),
         (
@@ -555,7 +555,10 @@ def world(tmp_path, monkeypatch):
         (
             "add_event",
             {"title": "x", "date": "soon"},
-            "'soon' is not a date. Give it as YYYY-MM-DD, for example 2024-05-15.",
+            (
+                "'soon' is not a date. Give it as YYYY-MM-DD (Weekday), for example "
+                "2024-05-15 (Wednesday)."
+            ),
         ),
         (
             "create_calendar_event",

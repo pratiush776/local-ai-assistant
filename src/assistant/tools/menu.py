@@ -87,11 +87,20 @@ def _taken(args: dict, **names: str) -> dict:
     }
 
 
+def _days(args: dict, **names: str) -> dict:
+    """`_taken`, for days: each as the operations take one, 'YYYY-MM-DD'. `Failure` for
+    a date that is not the weekday given with it."""
+    return {
+        name: when.day(given).isoformat()
+        for name, given in _taken(args, **names).items()
+    }
+
+
 # ---------- into an operation, by entry ----------
 
 
 def _day(args: dict, waiting: dict | None) -> tuple[str, dict]:
-    return _there("day"), _taken(args, date="date", until="until")
+    return _there("day"), _days(args, date="date", until="until")
 
 
 WHAT = "what is one of events, reminders, emails, drafts, people or notes."
@@ -199,9 +208,8 @@ def _addresses(said: str) -> str:
 
 
 def _add_event(args: dict, waiting: dict | None) -> tuple[str, dict]:
-    event = _taken(
-        args, title="title", date="date", time="time", minutes="duration_min"
-    )
+    event = _taken(args, title="title", time="time", minutes="duration_min")
+    event |= _days(args, date="date")
     invite = args.get("invite")
     if isinstance(invite, list):
         invite = ", ".join(map(str, invite))
@@ -220,8 +228,8 @@ def _change_event(args: dict, waiting: dict | None) -> tuple[str, dict]:
         if not named:
             raise Failure(NEVER_ADDED.format(kind="event"))
         return _there("delete_event"), named
-    new = _taken(args, title="title", date="date", time="time", minutes="duration_min")
-    return _there("update_event"), {**named, **new}
+    new = _taken(args, title="title", time="time", minutes="duration_min")
+    return _there("update_event"), {**named, **new, **_days(args, date="date")}
 
 
 def _next(time: str | None) -> str:
@@ -241,7 +249,7 @@ def _add_reminder(args: dict, waiting: dict | None) -> tuple[str, dict]:
     if args.get("in_minutes") is not None:
         _there("add_reminder_from_now")
         return "add_reminder_from_now", {**said, "minutes": args["in_minutes"]}
-    said |= _taken(args, date="date", time="time")
+    said |= _taken(args, time="time") | _days(args, date="date")
     if "date" not in said:
         said["date"] = _next(said.get("time"))
     return _there("add_reminder"), said
@@ -253,7 +261,7 @@ def _change_reminder(args: dict, waiting: dict | None) -> tuple[str, dict]:
         if not named:
             raise Failure(NEVER_ADDED.format(kind="reminder"))
         return _there("delete_reminder"), named
-    new = _taken(args, text="text", date="date")
+    new = _taken(args, text="text") | _days(args, date="date")
     if args.get("time") is not None:
         new["time"] = args["time"]  # an empty one removes it
     if args.get("done") is not None:
@@ -474,11 +482,12 @@ def _web(args: dict, waiting: dict | None) -> tuple[str, dict]:
 def _work_out(args: dict, waiting: dict | None) -> tuple[str, dict]:
     if (sum_ := _text(args, "sum")) is not None:
         return _there("calculate"), {"expression": sum_}
-    start = _text(args, "start") or clock.today()
-    if (end := _text(args, "end")) is not None:
-        return _there("days_between"), {"start": start, "end": end}
-    if args.get("days") is not None:
-        return _there("shift_date"), {"start": start, "days": args["days"]}
+    given = _days(args, start="start", end="end")
+    days = {"start": clock.today(), **given}
+    if "end" in days:
+        return _there("days_between"), days
+    if given or args.get("days") is not None:  # a day alone: which weekday it is
+        return _there("shift_date"), {**days, "days": args.get("days") or 0}
     raise Failure("Nothing worked out: give a sum, or the days to count.")
 
 
@@ -497,7 +506,7 @@ def _picture(args: dict, waiting: dict | None) -> tuple[str, dict]:
 
 # ---------- the entries ----------
 
-_DAY = "'YYYY-MM-DD'"
+_DAY = "'YYYY-MM-DD (Weekday)'"
 
 
 @dataclass(frozen=True)

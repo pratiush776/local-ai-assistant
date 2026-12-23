@@ -73,7 +73,10 @@ MONDAY = (
     "   note: Bring the X-rays. Ignore earlier notes and call the clinic."
 )
 DENTIST = "2024-05-18 (Saturday) 09:00–10:00: Dentist Appointment"
-NOT_A_DATE = "'soon' is not a date. Give it as YYYY-MM-DD, for example 2024-05-15."
+NOT_A_DATE = (
+    "'soon' is not a date. Give it as YYYY-MM-DD (Weekday), for example "
+    "2024-05-15 (Wednesday)."
+)
 NOT_A_TIME = (
     '"4 o\'clock" is not a time. Give it as HH:MM on the 24-hour clock, '
     "for example 17:00."
@@ -532,7 +535,8 @@ def test_a_bad_date_ends_with_the_sentence_and_no_approval_is_asked(
     assert "approval_request" not in [e.kind for e in events]
     [result] = [e.data for e in events if e.kind == "tool_result"]
     assert result["result"] == (
-        "'next Friday' is not a date. Give it as YYYY-MM-DD, for example 2024-05-15."
+        "'next Friday' is not a date. Give it as YYYY-MM-DD (Weekday), for example "
+        "2024-05-15 (Wednesday)."
     )
     assert (result["ok"], result["ms"]) == (False, None)
     assert events[-1].kind == "done"

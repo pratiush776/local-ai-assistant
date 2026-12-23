@@ -15,6 +15,9 @@ from assistant.tools.tool import Failure
         ("2024-05-16", date(2024, 5, 16)),
         (" 2024-05-16 ", date(2024, 5, 16)),
         ("2024-02-29", date(2024, 2, 29)),  # a leap day
+        ("2024-05-16 (Thursday)", date(2024, 5, 16)),  # as results write it
+        ("2024-05-16 Thursday", date(2024, 5, 16)),
+        ("2024-05-16, thu.", date(2024, 5, 16)),
     ],
 )
 def test_a_day_is_read(given, read):
@@ -32,6 +35,9 @@ def test_a_day_is_read(given, read):
         "2024-02-30",  # the right form, no such day
         "2023-02-29",
         "2024-05-16T17:00",
+        "2024-05-16 (Donnerstag)",
+        "2024-02-30 (Friday)",
+        "Thursday",
         "",
         None,
         20240516,
@@ -42,8 +48,27 @@ def test_anything_else_is_a_failure_that_says_the_form(given):
         when.day(given)
     # the suite pins today to 2024-05-15: the example is today
     assert str(failed.value) == (
-        f"{str(given).strip()!r} is not a date. Give it as YYYY-MM-DD, "
-        "for example 2024-05-15."
+        f"{str(given).strip()!r} is not a date. Give it as YYYY-MM-DD (Weekday), "
+        "for example 2024-05-15 (Wednesday)."
+    )
+
+
+@pytest.mark.parametrize(
+    ("given", "is_a", "named", "before", "after"),
+    [
+        ("2024-05-17 (Saturday)", "Friday", "Saturday", "2024-05-11", "2024-05-18"),
+        ("2024-05-19 (Sat)", "Sunday", "Saturday", "2024-05-18", "2024-05-25"),
+        ("2024-12-30 (Sunday)", "Monday", "Sunday", "2024-12-29", "2025-01-05"),
+    ],
+)
+def test_a_date_that_is_another_weekday_is_a_failure_with_the_days_it_may_mean(
+    given, is_a, named, before, after
+):
+    with pytest.raises(Failure) as failed:
+        when.day(given)
+    assert str(failed.value) == (
+        f"{given[:10]} is a {is_a}, not a {named}. The {named} before it is "
+        f"{before}, the one after it {after}."
     )
 
 

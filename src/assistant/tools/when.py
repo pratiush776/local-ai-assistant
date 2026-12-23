@@ -3,33 +3,55 @@
 One reading and one wording for every tool that takes a date or a time, so the model meets
 the same form everywhere: a day is 'YYYY-MM-DD'; a time of day is 'HH:MM' on the 24-hour
 clock, in the computer's local time. The model reads and types times in that form
-(`label`, `span`: '2024-05-16 (Thursday) at 17:00'). The user reads them the way the
+(`label`, `span`: '2024-05-16 (Thursday) at 17:00'). It gives the weekday with a day
+too: it knows the one the user said and counts the date wrong now and then, and `day`
+refuses the two when they do not belong together. The user reads them the way the
 Mac's clock writes them (`clock.style`; `in_words`, `span_in_words`: 'Thursday,
 December 10 at 4:00 PM').
 """
 
 import re
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 from assistant import clock
 from assistant.tools.tool import Failure
 
-_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_DAY = re.compile(
+    rf"(\d{{4}}-\d{{2}}-\d{{2}})(?:,? \(?({'|'.join(_WEEKDAYS)})[a-z]*\.?\)?)?",
+    re.IGNORECASE,
+)
 _TIME = re.compile(r"(\d{1,2}):(\d{2})")
 _TWELVE_HOUR = re.compile(r"(\d{1,2})(?::(\d{2}))? ?([ap])\.? ?m\.?", re.IGNORECASE)
 
 
 def day(value: object) -> date:
-    """The day `value` names. Anything but a real day written 'YYYY-MM-DD' is a
-    `Failure` that says so, with today as the example."""
+    """The day `value` names, 'YYYY-MM-DD', alone or with its weekday: '2024-05-16
+    (Thursday)'. Anything but a real day written so is a `Failure` that says so, with
+    today as the example. So is a weekday that is not that day's: the `Failure` gives
+    the days with that weekday before and after it."""
     text = str(value).strip()
-    if _DAY.fullmatch(text):
-        try:
-            return date.fromisoformat(text)
-        except ValueError:
-            pass  # the right form, no such day: 2024-02-30
+    read = _DAY.fullmatch(text)
+    try:
+        found = date.fromisoformat(read[1]) if read else None
+    except ValueError:
+        found = None  # the right form, no such day: 2024-02-30
+    if found is None:
+        today = date.fromisoformat(clock.today())
+        raise Failure(
+            f"{text!r} is not a date. Give it as YYYY-MM-DD (Weekday), for example "
+            f"{label(today)}."
+        )
+    if read[2] is None:
+        return found
+    named = _WEEKDAYS.index(read[2].lower())
+    after = found + timedelta(days=(named - found.weekday()) % 7)
+    if after == found:
+        return found
+    # %A is English: nothing in the app sets a locale
     raise Failure(
-        f"{text!r} is not a date. Give it as YYYY-MM-DD, for example {clock.today()}."
+        f"{found} is a {found:%A}, not a {after:%A}. The {after:%A} before it is "
+        f"{after - timedelta(days=7)}, the one after it {after}."
     )
 
 

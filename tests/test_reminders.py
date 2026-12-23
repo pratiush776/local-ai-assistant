@@ -19,7 +19,8 @@ from assistant.tools import registry, store
 from assistant.tools.tool import Card, Failure, Row
 
 NOT_A_DATE = (
-    "'next thursday' is not a date. Give it as YYYY-MM-DD, for example 2024-05-15."
+    "'next thursday' is not a date. Give it as YYYY-MM-DD (Weekday), for example "
+    "2024-05-15 (Wednesday)."
 )
 NOT_A_TIME = (
     '"4 o\'clock" is not a time. Give it as HH:MM on the 24-hour clock, '
