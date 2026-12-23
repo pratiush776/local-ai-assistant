@@ -26,11 +26,6 @@ class Aloud(BaseModel):
     line: Literal["hello", "question"]
 
 
-def _question(paper: meeting.Paper) -> str | None:
-    """What Splash asks once the talk is over, when there is something to keep."""
-    return meeting.QUESTION if paper.closing and paper.lines else None
-
-
 def install(
     app: FastAPI,
     prefix: str,
@@ -50,7 +45,7 @@ def install(
                 "lines": paper.lines if paper else [],
                 "missing": paper.missing if paper else [],
                 "closing": bool(paper and paper.closing),
-                "question": paper and _question(paper),
+                "question": paper and paper.question,
                 "writing": bool(paper) and live.writing(paper.thread_id),
             },
             headers={"Cache-Control": "no-store"},
@@ -104,4 +99,4 @@ def install(
         paper = meeting.paper(path)
         if paper is None:
             return say(None)
-        return say(paper.hello if body.line == "hello" else _question(paper))
+        return say(paper.hello if body.line == "hello" else paper.question)

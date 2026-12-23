@@ -256,13 +256,15 @@ def _opening(db: sqlite3.Connection, thread_id: str | None) -> Opening | None:
 @dataclass(frozen=True)
 class Paper:
     """What the page shows beside the open meeting. `missing` are the headings Splash
-    still asks for; `closing`, that Splash has brought the talk to its end."""
+    still asks for; `closing`, that Splash has brought the talk to its end; `question`,
+    what it asks them then, None while there is nothing to ask (`_asks_nothing`)."""
 
     thread_id: str
     hello: str
     lines: list[dict] = field(repr=False)
     missing: list[str]
     closing: bool
+    question: str | None
 
 
 def paper(path: Path) -> Paper | None:
@@ -273,6 +275,8 @@ def paper(path: Path) -> Paper | None:
         if thread_id is None:
             return None
         rows = _lines(db, thread_id)
+        closing = _closing(db, thread_id, answered=True)
+        asks = closing and rows and _asks_nothing(db, thread_id)
         return Paper(
             thread_id=thread_id,
             hello=_opening(db, thread_id).hello,
@@ -280,7 +284,8 @@ def paper(path: Path) -> Paper | None:
                 {key: row[key] for key in ("id", "heading", "text")} for row in rows
             ],
             missing=_missing(db, rows),
-            closing=_closing(db, thread_id, answered=True),
+            closing=closing,
+            question=QUESTION if asks else None,
         )
 
 
@@ -311,6 +316,33 @@ def _closing(db: sqlite3.Connection, thread_id: str, *, answered: bool) -> bool:
         query = f"SELECT EXISTS ({told} AND turn_id IN ({turn_ids}'cleared'))"
         asked.append(thread_id)
     return bool(db.execute(query, asked).fetchone()[0])
+
+
+def _asks_nothing(db: sqlite3.Connection, thread_id: str) -> bool:
+    """Whether Splash's last answer is out, whole, and holds no question. What they say
+    after "Want me to put that in your calendar?" belongs to that: a yes to it must not
+    keep the notes."""
+    entries = record.entries_in(db, thread_id, after=0)
+    last = next(e.turn_id for e in reversed(entries) if e.kind == record.USER)
+    ended = [
+        entry.payload["data"]
+        for entry in entries
+        if entry.turn_id == last
+        and entry.kind == record.NOTE
+        and entry.payload["what"] == "cleared"
+    ]
+    whole = bool(ended) and "stopped" not in ended[-1]
+    return whole and "?" not in _answer(entries, last)
+
+
+def _answer(entries: list[record.Entry], turn_id: str) -> str:
+    """What Splash said in a turn, as far as it reached them."""
+    return "\n\n".join(
+        text
+        for entry in entries
+        if entry.kind == record.ASSISTANT and entry.turn_id == turn_id
+        if (text := entry.payload["text"][: entry.payload["interrupted_after"]])
+    )
 
 
 def notepad(thread_id: str | None, *, db_path: Path) -> dict | None:
@@ -451,13 +483,7 @@ def _before(
     if not earlier:
         return (notes.Said(notes.SPLASH, hello),)
     turn_ids = {entry.turn_id for entry in earlier}
-    answer = "\n\n".join(
-        text
-        for e in entries
-        if e.kind == record.ASSISTANT and e.turn_id == earlier[-1].turn_id
-        # what reached them of a reply that was stopped
-        if (text := e.payload["text"][: e.payload["interrupted_after"]])
-    )
+    answer = _answer(entries, earlier[-1].turn_id)
     if any(_of_others(e) for e in entries if e.turn_id in turn_ids):
         answer = None
     before = (notes.Said(notes.PERSON, earlier[-1].payload["text"]),)

@@ -432,12 +432,47 @@ def test_with_every_heading_filled_the_talk_comes_to_its_end(
     now = stands(client)
     assert now["closing"] and now["question"] == "Should I keep these?"
 
-    talk.say("One thing more.", ("also", "Plays chess"))  # it may go on
-    assert ("also", "Plays chess") in paper(client) and stands(client)["closing"]
+    talk.say("One thing more.", ("also", "Plays chess"), says="Nice.")  # it may go on
+    assert ("also", "Plays chess") in paper(client)
+    assert stands(client)["question"] == "Should I keep these?"
     for line in stands(client)["lines"]:
         client.delete(f"/v0/meeting/lines/{line['id']}").raise_for_status()
     now = stands(client)
     assert now["closing"] and now["question"] is None and now["lines"] == []
+
+
+def test_a_question_of_splashs_own_comes_before_the_one_about_the_notes(
+    client, talk, model_server
+):
+    talk.say("Kofi. All of it.", *ALL_WANTED, name="Kofi")
+    talk.say("I run.", says="Want me to put a run in your calendar? Talk any time.")
+    now = stands(client)
+    assert now["closing"] and now["question"] is None
+
+    model_server.script(final(tool_calls=[tool_call("add_reminder", web.REMINDER)]))
+    talk.say("Yes, please.", says=None)
+    now = stands(client)
+    assert now["closing"] and now["question"] is None  # a card waits
+    [*_, card] = read_thread(client, talk.id)["turns"][-1]["parts"]
+    model_server.script(reply("Added it."))
+    web.answered(client, talk.id, card["decision"]["request_id"], "yes")
+    until(lambda: stands(client)["question"] == meeting.QUESTION, "the question")
+
+
+def test_it_does_not_ask_after_an_answer_that_was_stopped(client, talk, model_server):
+    talk.say("Kofi. All of it.", *ALL_WANTED, name="Kofi")
+    held = Stalled(before=piece("It was good to meet you."))
+    model_server.script(held)
+    ends = threading.Thread(target=whole_turn, args=(client, talk.id, "Bye.", "end"))
+    ends.start()
+    assert held.stalled.wait(5)
+    assert client.post(f"/v0/threads/{talk.id}/stop").json() == {"stopped": True}
+    ends.join(5)
+    noted(client)
+    now = stands(client)
+    assert now["closing"] and now["question"] is None
+    talk.say("Sorry, go on.", says="It was good to meet you.")
+    assert stands(client)["question"] == meeting.QUESTION
 
 
 def test_after_twelve_messages_it_comes_to_its_end(client, talk, model_server):

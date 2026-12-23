@@ -194,9 +194,11 @@ it. Every answer carries `Cache-Control: no-store`.
   A `heading` is `name`, `mind`, `day`, `way` or `also`. `missing` are the headings
   Splash still asks for: not `also`, and not what a saved note answers already. `closing`
   is true once Splash has brought the talk to its end; the talk may go on, and is noted
-  as before. `question` is what Splash asks then, when there is a line to keep. `writing`
-  is true from an answer's `done` until its notes are through: read again until it is
-  false. While no meeting is open, `hello` and `question` are null, the lists empty and
+  as before. `question` is what Splash asks then: null while there is no line to keep,
+  while an answer is on its way, and after one that was stopped or holds a question of its
+  own. The person answers that one first, and a yes to "Want me to put that in your
+  calendar?" keeps no notes. `writing` is true from an answer's `done` until its notes are
+  through: read again until it is false. While no meeting is open, `hello` and `question` are null, the lists empty and
   the rest false.
 - `POST /v0/meeting` begins it, also after `done` and `skipped`, or gives the open one:
   the same shape. The chat has a fixed title and no message. Its

@@ -2790,6 +2790,12 @@ function missingHeadings() {
   return MEETING_WANTS.filter((heading) => !known.has(heading))
 }
 
+/** Whether the talk's last answer is out, whole, and holds no question of its own. */
+function asksNothing(thread) {
+  const { stopped, parts } = thread.turns.at(-1)
+  return !running(thread) && stopped === null && !parts.some((part) => part.text?.includes('?'))
+}
+
 function meetingState() {
   const { state, thread_id, lines, closing, writing } = meeting
   return {
@@ -2799,7 +2805,7 @@ function meetingState() {
     lines: lines.map(({ id, heading, text }) => ({ id, heading, text })),
     missing: state === 'talking' ? missingHeadings() : [],
     closing,
-    question: closing && lines.length > 0 ? 'Should I keep these?' : null,
+    question: closing && lines.length > 0 && asksNothing(threads.get(thread_id)) ? 'Should I keep these?' : null,
     writing,
   }
 }
