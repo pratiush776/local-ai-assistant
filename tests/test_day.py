@@ -122,18 +122,19 @@ def test_an_empty_day_is_free():
     )
 
 
-def test_several_days_have_a_line_for_each_item_and_one_for_the_empty_days():
+def test_several_days_come_in_their_order_and_an_empty_one_says_so_in_its_place():
     event("1", "Dentist", "16:30", "17:00")
     reminder("Call the bank", "13:00", day="2026-12-24")
-    assert str(told(date=TODAY, until="2026-12-25")) == (
+    assert str(told(date=TODAY, until="2026-12-27")) == (
         "Tuesday, December 22:\n"
         "4:30 to 5:00 PM  Dentist\n\n"
+        "Wednesday, December 23: nothing.\n\n"
         "Thursday, December 24:\n"
         "1:00 PM  Call the bank (reminder)\n\n"
-        "Nothing on Wednesday, December 23; Friday, December 25."
+        "Friday, December 25 to Sunday, December 27: nothing."
     )
-    assert "nothing on any of these days" in str(
-        told(date="2026-12-27", until="2026-12-28")
+    assert str(told(date="2026-12-27", until="2026-12-28")) == (
+        "Sunday, December 27 to Monday, December 28: nothing."
     )
 
 

@@ -11,6 +11,7 @@ from Today: a result with either is marked (`ToolResult.outside_text`).
 """
 
 import datetime as dt
+import itertools
 import logging
 import sqlite3
 from dataclasses import dataclass
@@ -220,26 +221,31 @@ def _one_day(day: Day) -> tuple[str, bool]:
 
 
 def _several(first: Day, last: Day) -> tuple[str, bool]:
-    """The lines of several days, at most `SHOWN` items, the empty days in one line."""
+    """The lines of several days in their order, at most `SHOWN` items. Empty days say
+    so in their place, those in a row in one line: listed at the end, the model took
+    whole stretches with something in them to be free."""
     entries = [*_events(first, last), *_reminders(first, last)]
     entries.sort(key=lambda entry: entry.at)
     shown = entries[:SHOWN]
     days: dict[Day, list[str]] = {}
     for entry in shown:
         days.setdefault(entry.at.date(), []).append(entry.text)
-    parts = [
-        "\n".join([f"{when.in_words(day)}:", *lines]) for day, lines in days.items()
-    ]
-    if len(entries) > SHOWN:
-        parts.append(not_shown(len(entries) - SHOWN, "ask about fewer days"))
     full = {entry.at.date() for entry in entries}
     every = (first + dt.timedelta(days=n) for n in range((last - first).days + 1))
-    empty = [when.in_words(day) for day in every if day not in full]
-    if not full:
-        span = f"{when.in_words(first)} to {when.in_words(last)}"
-        parts.append(f"{span}: nothing on any of these days.")
-    elif empty:
-        parts.append(f"Nothing on {'; '.join(empty)}.")
+    parts = []
+    for has_some, together in itertools.groupby(every, key=full.__contains__):
+        run = list(together)
+        if has_some:
+            parts += [
+                "\n".join([f"{when.in_words(day)}:", *days[day]])
+                for day in run
+                if day in days
+            ]
+        else:
+            ends = dict.fromkeys(when.in_words(day) for day in (run[0], run[-1]))
+            parts.append(f"{' to '.join(ends)}: nothing.")
+    if len(entries) > SHOWN:
+        parts.append(not_shown(len(entries) - SHOWN, "ask about fewer days"))
     return "\n\n".join(parts), any(entry.others for entry in shown)
 
 
