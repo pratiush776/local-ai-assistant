@@ -28,7 +28,7 @@ from dataclasses import replace
 
 from assistant import calendar_view
 from assistant.agent import snapshot
-from assistant.app_view import Ref
+from assistant.app_view import Ref, one_line
 from assistant.calendar_view import written_by_others
 from assistant.tools import store, when, which
 from assistant.tools.tool import (
@@ -73,8 +73,8 @@ def _whole(value: object) -> int | None:
 
 
 def _title(value: object) -> str:
-    """An event's title, with the spaces at its ends cut. An empty one is a `Failure`."""
-    title = str(value).strip()
+    """An event's title, on one line. An empty one is a `Failure`."""
+    title = one_line(str(value))
     if not title:
         raise Failure("An event needs a title.")
     return title
@@ -201,11 +201,12 @@ def _lines(row, *, whole: bool) -> str:
     """An event's lines in a listing: an invitation's also say who invited; who is
     invited and the note follow (`calendar_view.under`, `whole`)."""
     start, end = _span_of(row)
-    text = f"#{row['id']} · {start:%H:%M}–{end:%H:%M} · {row['title']}"
+    text = f"#{row['id']} · {start:%H:%M}–{end:%H:%M} · {one_line(row['title'])}"
     if row["location"]:
-        text += f" @ {row['location']}"
+        text += f" @ {one_line(row['location'])}"
     if row["organizer"]:
-        text += f"\n   {calendar_view.INVITED_BY.format(organizer=row['organizer'])}"
+        invited = calendar_view.INVITED_BY.format(organizer=one_line(row["organizer"]))
+        text += f"\n   {invited}"
     return text + calendar_view.under(row, whole=whole)
 
 

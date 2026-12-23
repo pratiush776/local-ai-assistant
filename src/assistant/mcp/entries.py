@@ -11,6 +11,7 @@ import functools
 import json
 from typing import TYPE_CHECKING, Any
 
+from assistant import app_view
 from assistant.mcp import shapers
 from assistant.mcp.settings import Entry, Server, Withheld
 from assistant.tools.tool import Tool, ToolResult
@@ -98,8 +99,9 @@ def render(
 ) -> ToolResult:
     """A server's result as the model reads it, one rule for every server: its
     structured content as compact JSON when it has some, without the fields `omit`
-    names (`leave_out`), else its blocks one to a line. A block the model can not read
-    becomes one line saying so. A server's error is a failed result. Text over
+    names (`leave_out`), else its blocks one to a line, quoted (`app_view.quoted`). A
+    block the model can not read becomes one line saying so. A server's error is a
+    failed result, on one line and not quoted: the person may read it too. Text over
     `CEILING` is cut there, with a note of the full length.
 
     When the structured content has the top-level field `withheld` names (the server
@@ -121,7 +123,11 @@ def render(
         else:
             text = json.dumps(content, separators=(",", ":"), ensure_ascii=False)
     else:
-        text = "\n".join(_block(block) for block in result.content)
+        blocks = [_block(block) for block in result.content]
+        if result.is_error:
+            text = app_view.one_line(" ".join(blocks))
+        else:
+            text = "\n".join(map(app_view.quoted, blocks))
     if len(text) > CEILING:
         text = f"{text[:CEILING]}\n[cut: the result was {len(text)} characters]"
     if said is not None:

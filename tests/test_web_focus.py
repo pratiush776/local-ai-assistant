@@ -68,7 +68,8 @@ def test_web_fetch_focuses_end_to_end(monkeypatch):
     out = str(web.web_fetch.run("https://example.com", "capital of France"))
 
     assert "Paris" in out  # relevant content kept
-    assert len(out) <= web._FOCUS_CHARS + 50  # bounded to the focus budget...
+    # bounded to the focus budget, and the marks that quote its lines...
+    assert len(out) <= web._FOCUS_CHARS + 50 + 2 * len(out.splitlines())
     assert len(out) < 6000  # ...far smaller than the raw dump would have been
 
 
@@ -76,7 +77,7 @@ def test_web_fetch_no_query_reads_head(monkeypatch):
     monkeypatch.setattr(web, "_safe_url", lambda u: (True, ""))
     monkeypatch.setattr(web, "_provider_fetch", lambda u: "x" * 20000)
     out = web.web_fetch.run("https://example.com")  # no query -> head read
-    assert len(str(out)) == web._MAX_TEXT_CHARS
+    assert str(out) == "> " + "x" * web._MAX_TEXT_CHARS
 
 
 def test_web_fetch_focus_falls_back_on_embedder_failure(monkeypatch):
@@ -88,4 +89,6 @@ def test_web_fetch_focus_falls_back_on_embedder_failure(monkeypatch):
 
     monkeypatch.setattr(rag, "embed", boom)
     out = str(web.web_fetch.run("https://example.com", "query"))
-    assert out.startswith("para one.")  # best-effort: degrade to the head, never crash
+    assert out.startswith(
+        "> para one."
+    )  # best-effort: degrade to the head, never crash

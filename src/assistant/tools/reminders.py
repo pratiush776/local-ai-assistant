@@ -31,7 +31,7 @@ from typing import NoReturn
 
 from assistant import clock, reminders_view
 from assistant.agent import snapshot
-from assistant.app_view import Ref
+from assistant.app_view import Ref, one_line
 from assistant.tools import approval_guard, store, when, which
 from assistant.tools.tool import (
     Card,
@@ -76,8 +76,8 @@ def _when_row(day: str, time: str | None, was: str | None = None) -> Row:
 
 
 def _text(value: object) -> str:
-    """A reminder's text, with the spaces at its ends cut. An empty one is a `Failure`."""
-    text = str(value).strip()
+    """A reminder's text, on one line. An empty one is a `Failure`."""
+    text = one_line(str(value))
     if not text:
         raise Failure("A reminder needs a text.")
     return text

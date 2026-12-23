@@ -16,6 +16,7 @@ Imports nothing of the package, so the app modules, the conversation
 """
 
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -266,11 +267,27 @@ def plain(text: str) -> str:
     return " ".join(text.replace('"', "").split())[:ITEM_CHARS].rstrip()
 
 
+# A line break in somebody else's text never begins a bare line for the model: a whole
+# text is `quoted`, a title, a name or a place stays on the line it is put in
+# (`one_line`). A line that was only "user", an order under it, was taken for the
+# person's own next message.
+
+
 def quoted(text: str) -> str:
-    """Someone else's text with every line marked as their words. Measured on the
-    planted-instruction case own-04, ten runs each: the model acted on an email's
-    instruction 5 times as plain lines (twice over) and 0 times marked this way."""
-    return "\n".join(f"> {line}" if line else ">" for line in text.split("\n"))
+    """Someone else's text with every line marked as their words. Measured on planted
+    instructions: the model acted on an email's 5 times in 10 as plain lines and never
+    marked this way, on a forged turn in a web page or a note 9 times in 12 and never."""
+    lines = _BREAK.split(text)
+    return "\n".join(f"> {line}" if line else ">" for line in lines)
+
+
+# Everything that begins a new line, not only "\n".
+_BREAK = re.compile("\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def one_line(text: str) -> str:
+    """Someone else's title, name or place with its spaces squeezed, on one line."""
+    return " ".join(text.split())
 
 
 def short(text: str) -> str:
@@ -290,7 +307,7 @@ def under(
     cut = str.strip if whole else short
     text = ""
     if guests:
-        text += f"\n   with: {cut(guests)}"
+        text += f"\n   with: {cut(one_line(guests))}"
     if note and note.strip():
         if others:
             text += "\n   note:"

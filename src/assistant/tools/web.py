@@ -47,6 +47,7 @@ import httpx
 
 from assistant import volatile
 from assistant.agent import security
+from assistant.app_view import quoted
 from assistant.knowledge.evidence import Evidence
 from assistant.tools.tool import Failure, Tool, ToolResult, numbering, tag, turn
 
@@ -468,10 +469,11 @@ def _search(query: str, k: int, allowed: Callable[[], bool]) -> ToolResult:
         url = h.get("url") or ""
         snippet = h.get("snippet") or ""
         if not _has_address(url):
-            head = "" if numbered else f"[{i + 1}] "
-            lines.append(f"{head}{title}\n{NO_ADDRESS}\n{snippet}")
+            head = "" if numbered else f"[{i + 1}]\n"
+            lines.append(f"{head}{quoted(title)}\n{NO_ADDRESS}\n{quoted(snippet)}")
             continue
-        lines.append(f"{tag(url) or f'[{i + 1}]'} {title}\n{url}\n{snippet}")
+        head = tag(url) or f"[{i + 1}]"
+        lines.append(f"{head}\n{quoted(title)}\n{url}\n{quoted(snippet)}")
         ev.append(
             Evidence(
                 id=url,
@@ -523,8 +525,9 @@ def _fetch(url: str, query: str) -> ToolResult:
     text = _relevant(text, q) if q else text[:_MAX_TEXT_CHARS]
     ev = [Evidence(id=u, text=text, score=1.0, source="web")]
     tagged = tag(u)
+    said = quoted(text)
     return ToolResult(
-        text if tagged is None else f"{tagged} {text}", data={"evidence": ev}
+        said if tagged is None else f"{tagged}\n{said}", data={"evidence": ev}
     )
 
 

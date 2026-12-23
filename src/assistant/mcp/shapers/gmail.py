@@ -1773,7 +1773,7 @@ def _attachments(message: dict) -> str | None:
         f"{a.get('filename') or '(no name)'} ({_kind(str(a.get('mimeType', '')))})"
         for a in files
     ]
-    return f"Attachments: {', '.join(named)}"
+    return app_view.one_line(f"Attachments: {', '.join(named)}")
 
 
 # ---------- cleaning a message's text ----------
@@ -1878,7 +1878,8 @@ def _message(message: dict, in_conversation: bool) -> _Message:
     body = clean(
         str(message.get("plaintextBody") or ""), in_conversation=in_conversation
     )
-    return _Message(" | ".join(parts), body, _attachments(message))
+    head = app_view.one_line(" | ".join(parts))
+    return _Message(head, body, _attachments(message))
 
 
 def _written(title: str, messages: list[_Message], bodies: list[str]) -> str:

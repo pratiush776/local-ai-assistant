@@ -123,7 +123,7 @@ def test_render_leaves_the_named_fields_out_of_structured_content_only():
     }
     # a result with no structured content is not touched
     assert entries.render(result(text('{"viewUrl": 1}')), ("viewUrl",)) == (
-        '{"viewUrl": 1}'
+        '> {"viewUrl": 1}'
     )
 
 
@@ -162,7 +162,7 @@ def test_a_withheld_field_with_nothing_else_left_is_the_sentence_alone():
 
 
 def test_text_blocks_are_joined_by_a_newline():
-    assert entries.render(result(text("one"), text("two"))) == "one\ntwo"
+    assert entries.render(result(text("one"), text("two"))) == "> one\n> two"
 
 
 def test_a_block_the_model_can_not_read_is_one_line():
@@ -176,16 +176,18 @@ def test_a_block_the_model_can_not_read_is_one_line():
         )
     )
     assert rendered.split("\n") == [
-        "[image not shown]",
-        "[audio not shown]",
-        "[file not shown]",
-        "inline",
-        "https://example.org/f",
+        "> [image not shown]",
+        "> [audio not shown]",
+        "> [file not shown]",
+        "> inline",
+        "> https://example.org/f",
     ]
 
 
 def test_an_error_result_is_failed_with_the_servers_text():
-    rendered = entries.render(result(text("the mailbox is locked"), is_error=True))
+    rendered = entries.render(
+        result(text("the mailbox"), text("is\nlocked"), is_error=True)
+    )
     assert rendered == "the mailbox is locked"
     assert rendered.failed is True
 
@@ -193,8 +195,8 @@ def test_an_error_result_is_failed_with_the_servers_text():
 def test_a_result_over_the_ceiling_is_cut_with_a_note(monkeypatch):
     monkeypatch.setattr(entries, "CEILING", 10)
     rendered = entries.render(result(text("x" * 25)))
-    assert rendered == "x" * 10 + "\n[cut: the result was 25 characters]"
-    assert entries.render(result(text("x" * 10))) == "x" * 10
+    assert rendered == "> " + "x" * 8 + "\n[cut: the result was 27 characters]"
+    assert entries.render(result(text("x" * 8))) == "> " + "x" * 8
 
 
 def test_the_tools_carry_the_entries_words_labels_and_source():

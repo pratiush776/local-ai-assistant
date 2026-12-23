@@ -857,11 +857,11 @@ def test_a_question_asked_from_the_sessions_own_task_reaches_the_person(
     hand = hub.HandCall("gmail", SEND.name, "draft 1")
     hand.answer.set_result(True)
     with hub.by_hand(hand):
-        assert h.call("gmail", SEND, {}) == "accept"
+        assert h.call("gmail", SEND, {}) == "> accept"
     assert hand.asked and hand.question.result() == "Send it?"
     assert not hand.unanswerable
     # the same question during a call the model causes is declined
-    assert h.call("gmail", SEND, {}) == "decline"
+    assert h.call("gmail", SEND, {}) == "> decline"
 
 
 def test_a_question_from_the_connections_task_with_another_call_running_is_declined(
@@ -885,11 +885,11 @@ def test_a_question_from_the_connections_task_with_another_call_running_is_decli
     first.start()
     assert until(lambda: hand.question.done())
     by_model()
-    assert said == {"model": "decline"}
+    assert said == {"model": "> decline"}
     assert not hand.unanswerable
     hand.answer.set_result(True)
     first.join(5)
-    assert said == {"hand": "accept", "model": "decline"}
+    assert said == {"hand": "> accept", "model": "> decline"}
 
     # both ask while both run: neither is put to the person
     _SessionAsking.started.clear()
@@ -904,7 +904,7 @@ def test_a_question_from_the_connections_task_with_another_call_running_is_decli
     _SessionAsking.go_on.set()
     for each in both:
         each.join(5)
-    assert said == {"hand": "decline", "model": "decline"}
+    assert said == {"hand": "> decline", "model": "> decline"}
     assert not hand.asked and not hand.unanswerable
 
 
@@ -913,12 +913,12 @@ def test_a_declined_question_is_logged_by_its_shape_alone(
 ):
     caplog.set_level(logging.DEBUG, logger="assistant.mcp.hub")
     h = started(session_asking)
-    assert h.call("gmail", ECHO, {"text": "x"}) == "decline"
+    assert h.call("gmail", ECHO, {"text": "x"}) == "> decline"
     note = {"type": "object", "properties": {"note": {"type": "string"}}}
     hand = hub.HandCall("gmail", SEND.name, "draft 1")
     hand.answer.set_result(True)
     with hub.by_hand(hand):
-        assert h.call("gmail", SEND, {"schema": note}) == "decline"
+        assert h.call("gmail", SEND, {"schema": note}) == "> decline"
     assert hand.unanswerable and not hand.asked
     said = [
         (r.levelno, r.getMessage())
@@ -953,10 +953,10 @@ def test_a_question_declined_beside_a_hand_call_is_logged_at_info(
     first = threading.Thread(target=by_hand)
     first.start()
     assert until(lambda: hand.question.done())
-    assert h.call("gmail", ECHO, {"text": "x"}) == "decline"
+    assert h.call("gmail", ECHO, {"text": "x"}) == "> decline"
     hand.answer.set_result(True)
     first.join(5)
-    assert said == {"hand": "accept"}
+    assert said == {"hand": "> accept"}
     unfound = (
         "gmail: a question was declined: no call made on the person's press was "
         "found for it on its connection (calls running there: 2; form, 0 properties)"

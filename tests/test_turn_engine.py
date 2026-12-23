@@ -5510,12 +5510,12 @@ def test_the_model_reads_each_passage_after_the_number_it_is_kept_with(
     # its first; inside the fence, as before
     [first_read] = tool_messages(model_server.chats[1])
     second_read = tool_messages(model_server.chats[3])[-1]
-    assert "[S1] fact 4\n\n[S2] fact 5" in first_read["content"]
-    assert "[S2] fact 5\n\n[S3] fact 6" in second_read["content"]
+    assert "[S1]\n> fact 4\n\n[S2]\n> fact 5" in first_read["content"]
+    assert "[S2]\n> fact 5\n\n[S3]\n> fact 6" in second_read["content"]
     assert first_read["content"].startswith("<untrusted_content source=")
     assert "memory:" not in first_read["content"] + second_read["content"]
     # recorded as the model read it (the fence is put around it as each request is built)
-    assert results(db)[-1]["result"] == "[S2] fact 5\n\n[S3] fact 6"
+    assert results(db)[-1]["result"] == "[S2]\n> fact 5\n\n[S3]\n> fact 6"
     # the numbers it read are the numbers kept, and the ones the answer cites
     assert [pieces for _, pieces in kept_sources(db)] == [
         [(1, "memory:4"), (2, "memory:5")],

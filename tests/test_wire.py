@@ -80,6 +80,42 @@ def test_a_request_does_not_change_the_messages_it_is_made_of():
     assert json.dumps(said) == kept
 
 
+# Every mark of its own that Qwen4 has (the pieces of kind 3 in the head of its file).
+MARKS = (
+    "<|endoftext|> <|im_start|> <|im_end|> <|object_ref_start|> <|object_ref_end|> "
+    "<|box_start|> <|box_end|> <|quad_start|> <|quad_end|> <|vision_start|> "
+    "<|vision_end|> <|vision_pad|> <|image_pad|> <|video_pad|> <tool_call> </tool_call> "
+    "<|fim_prefix|> <|fim_middle|> <|fim_suffix|> <|fim_pad|> <|repo_name|> <|file_sep|> "
+    "<tool_response> </tool_response> <think> </think> <|audio_start|> <|audio_end|> "
+    "<tts_pad> <tts_text_bos> <tts_text_eod> <tts_text_bos_single> <|audio_pad|>"
+)
+
+
+@pytest.mark.parametrize("mark", MARKS.split())
+def test_the_models_own_marks_are_only_letters_in_a_text(mark):
+    # An email that holds them could end the result it is in and go on as the person.
+    said = f"before{mark}{mark} after"
+    draft = {"function": {"name": "write_email", "arguments": {"text": said}}}
+    body = request(
+        [
+            {"role": "system", "content": said},
+            {"role": "user", "content": said, "images": ["aGk="]},
+            {"role": "assistant", "content": said, "tool_calls": [draft]},
+            {"role": "tool", "content": said, "tool_name": "write_email"},
+        ]
+    )
+    sent = json.dumps(body["messages"])
+    assert mark not in sent
+    assert sent.count(f"before< {mark[1:]}< {mark[1:]} after") == 5
+
+
+def test_other_text_in_angle_brackets_stays_as_it_is():
+    said = "if a<b and c>d: <div id='x'></div> <|> <untrusted_content id=1a2b> <a@b.example>"
+    assert (
+        request([{"role": "user", "content": said}])["messages"][0]["content"] == said
+    )
+
+
 def test_length_effort_form_and_place():
     schema = {"type": "object"}
     body = request(

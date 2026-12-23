@@ -74,6 +74,7 @@ def _events(first: Day, last: Day) -> list[_Entry]:
         if row["organizer"]:
             invited = calendar_view.INVITED_BY.format(organizer=row["organizer"])
             what += f", {invited}"
+        what = app_view.one_line(what)
         over = " (over)" if ends <= now and begins < now else ""
         found.append(
             _Entry(

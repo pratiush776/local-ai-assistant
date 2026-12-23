@@ -27,6 +27,13 @@ READ = "/completion"  # that text, read by a place
 _MARK = re.compile(r"<__media_\w+__>")
 _PICTURE = "data:image/jpeg;base64,"
 
+# The marks the model's own text is made of: where a turn begins and ends, a call, a
+# result, its thinking. The server takes these letters for the mark itself wherever they
+# stand, also in the middle of an email.
+_OWN_MARK = re.compile(
+    r"<(?=\|[^<>|]{1,40}\|>|/?(?:think|tool_call|tool_response|tts_\w+)>)"
+)
+
 
 class ModelServerError(httpx.HTTPError):
     """The server failed in a way that is not an HTTP status: an error in the middle of
@@ -110,7 +117,9 @@ def _messages(messages: list[dict]) -> list[dict]:
 
     A message's pictures come before its text, so the server can go on from a picture it
     has read while the words were still being written. A message of pictures with no
-    text is one whose words are still to come (`unfinished`)."""
+    text is one whose words are still to come (`unfinished`).
+
+    Every text is only words there, whoever wrote it (`_as_words`)."""
     written: list[dict] = []
     open_calls: list[str] = []
     for number, message in enumerate(messages):
@@ -123,8 +132,11 @@ def _messages(messages: list[dict]) -> list[dict]:
                     "type": "function",
                     "function": {
                         "name": call["function"]["name"],
-                        "arguments": json.dumps(
-                            call["function"].get("arguments") or {}, ensure_ascii=False
+                        "arguments": _as_words(
+                            json.dumps(
+                                call["function"].get("arguments") or {},
+                                ensure_ascii=False,
+                            )
                         ),
                     },
                 }
@@ -134,8 +146,8 @@ def _messages(messages: list[dict]) -> list[dict]:
             message.pop("tool_name", None)
             if open_calls:
                 message["tool_call_id"] = open_calls.pop(0)
+        words = message["content"] = _as_words(message.get("content") or "")
         if images := message.pop("images", None):
-            words = message["content"]
             message["content"] = [
                 *(
                     {"type": "image_url", "image_url": {"url": _PICTURE + image}}
@@ -145,6 +157,13 @@ def _messages(messages: list[dict]) -> list[dict]:
             ]
         written.append(message)
     return written
+
+
+def _as_words(text: str) -> str:
+    """`text` with a space in each of the model's own marks, so that it is read as the
+    letters it is written in. An email that holds them could otherwise end the result it
+    is in, and what follows would be read as the person's own words."""
+    return _OWN_MARK.sub("< ", text)
 
 
 def pictures(message: dict) -> list[str]:

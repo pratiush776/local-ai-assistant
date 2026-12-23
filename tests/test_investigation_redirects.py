@@ -6,6 +6,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
+from assistant.app_view import quoted
 from assistant.today import public_study
 from assistant.tools import web
 
@@ -122,5 +123,5 @@ def test_study_grant_is_scoped_and_does_not_affect_normal_web_fetch(
     offline["routes"] = {"/start": "https://second.test/article"}
     assert public_study.collect("frames", lambda: True, lambda s: None) == []
     assert offline["requests"] == [("first.test", "/start")]
-    assert str(web.web_fetch.run(URL)) == ARTICLE
+    assert str(web.web_fetch.run(URL)) == quoted(ARTICLE)
     assert offline["requests"][-1] == ("second.test", "/article")

@@ -23,7 +23,7 @@ from datetime import date as Day
 
 from assistant import clock
 from assistant.agent import security, snapshot
-from assistant.app_view import Ref
+from assistant.app_view import Ref, one_line
 from assistant.tools import store, when
 from assistant.tools.tool import Failure
 
@@ -412,7 +412,7 @@ def to_open(said: str, kind: str | None) -> tuple[str, str] | None:
 
 def listed(things: Sequence[Thing]) -> str:
     """The things a refusal names, numbered."""
-    return " ".join(f"{n}. {thing.shown}." for n, thing in enumerate(things, 1))
+    return one_line(" ".join(f"{n}. {t.shown}." for n, t in enumerate(things, 1)))
 
 
 def _one(said: str, kind: str, things: Sequence[Thing]) -> Thing:

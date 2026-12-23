@@ -237,7 +237,7 @@ def _item(row: sqlite3.Row, one_day: bool, *, whole: bool = False) -> Item:
             "invited_by": invited_by,
             **({"origin": row["origin"]} if row["origin"] in ("demo", "local") else {}),
         },
-        " | ".join(parts),
+        app_view.one_line(" | ".join(parts)),
         outside_text=written_by_others(row),
         more=under(row, whole=whole),
     )

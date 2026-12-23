@@ -1,14 +1,16 @@
 """The user's files and remembered facts: `search_knowledge`, `deep_search`."""
 
+from assistant.app_view import quoted
 from assistant.knowledge import evidence
 from assistant.knowledge.evidence import Evidence
 from assistant.tools.tool import Tool, ToolResult, tag
 
 
 def _passages(found: list[Evidence]) -> str:
-    """The passages `found` as the model reads them, each after its source tag (`tag`),
-    which the answer cites it by; outside a turn, after its id."""
-    return "\n\n".join(f"{tag(e.id) or f'[{e.id}]'} {e.text}" for e in found)
+    """The passages `found` as the model reads them, each under its source tag (`tag`),
+    which the answer cites it by (outside a turn, its id), its lines marked as somebody
+    else's words (`quoted`)."""
+    return "\n\n".join(f"{tag(e.id) or f'[{e.id}]'}\n{quoted(e.text)}" for e in found)
 
 
 def _miss() -> ToolResult | None:
