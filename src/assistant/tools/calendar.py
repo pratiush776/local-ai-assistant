@@ -259,31 +259,35 @@ def _list_events(date: str, until: str | None = None) -> str | ToolResult:
 
 
 def _find_event(title: str) -> str | ToolResult:
-    """Events whose title holds `title`, on any date, with the same lines as
-    `list_events` (who is invited and the note, cut short), so a question about a named
-    event is answered here; holding text written by others when one of them is (`_listing`).
-    An address query also finds the meetings that person is a participant of (which a
-    title search never sees), so once People resolves someone to an address, searching
-    for it finds their events."""
-    with store.connect() as conn:
-        rows = conn.execute(
-            f"SELECT {_COLUMNS} FROM events WHERE title LIKE ? {_ORDER}",
-            (f"%{title}%",),
-        ).fetchall()
-    rows = list(rows)
+    """The events, on any date, whose title, place or people hold the words of `title`,
+    in any order (`which.most_about`), with the same lines as `list_events` (who is
+    invited and the note, cut short), so a question about a named event is answered
+    here; holding text written by others when one of them is (`_listing`). When none
+    holds them all, those that hold the most are the closest, and the answer says so. An
+    address finds the meetings that person is a participant of."""
     if "@" in title:
-        seen = {r["id"] for r in rows}
-        rows += [r for r in events_with_participant(title) if r["id"] not in seen]
-        rows.sort(
-            key=lambda r: (
-                r["start"],
-                int(r["id"]) if str(r["id"]).isdigit() else 0,
-                str(r["id"]),
-            )
+        rows, whole = events_with_participant(title), True
+    else:
+        with store.connect() as conn:
+            every = conn.execute(f"SELECT {_COLUMNS} FROM events {_ORDER}").fetchall()
+        found, whole = which.most_about(
+            title,
+            [
+                f"{r['title']} {r['location'] or ''} {r['participants'] or ''} "
+                f"{r['organizer'] or ''}"
+                for r in every
+            ],
+            which.EVENT,
         )
+        rows = [every[n] for n in found]
     if not rows:
         return f"No event matching '{title}'."
     listed = _listing(rows, "use a more exact word", whole=False)
+    if not whole:
+        return ToolResult(
+            f"No event holds every word of '{title}'. The closest:\n{listed}",
+            outside_text=listed.outside_text,
+        )
     if len(rows) == 1:
         return listed
     return ToolResult(
@@ -295,8 +299,8 @@ def _find_event(title: str) -> str | ToolResult:
 
 def events_with_participant(address: str) -> list:
     """Events `address` is a participant of, in calendar order. People resolves a saved
-    person to this address, then this finds their meetings; `find_event` reads only the
-    title, so a participant search needs its own path."""
+    person to this address, then this finds their meetings: the whole address, where
+    `find_event` compares words."""
     key = address.strip().lower()
     with store.connect() as conn:
         rows = conn.execute(f"SELECT {_COLUMNS} FROM events {_ORDER}").fetchall()
@@ -640,15 +644,15 @@ list_events = Tool(
 
 find_event = Tool(
     name="find_event",
-    description="Find calendar events by a word from their title, or by a participant's "
-    "email address, whatever their date. Use when the user names an event without its "
-    "date, or asks what is coming up with a person (by their address).",
+    description="Find calendar events by words of their title, place or people, or by a "
+    "participant's email address, whatever their date. Use when the user names an event "
+    "without its date, or asks what is coming up with a person.",
     parameters={
         "type": "object",
         "properties": {
             "title": {
                 "type": "string",
-                "description": "A word from the title, or a participant's email address.",
+                "description": "Words of it, or a participant's email address.",
             }
         },
         "required": ["title"],

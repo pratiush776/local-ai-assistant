@@ -20,7 +20,7 @@ from assistant.context import builder
 from assistant.conversations import record
 from assistant.conversations import store as conversations
 from assistant.people import store as people
-from assistant.tools import edits, menu, pictures, registry, store, which
+from assistant.tools import edits, menu, pictures, registry, screen, store, which
 from assistant.tools import spaces as space_tools
 
 TODAY = "2026-12-22"  # a Tuesday
@@ -213,6 +213,14 @@ def refused(name, args, screen=None, waiting=None):
             "draft_email",
             {"to": ADDRESS, "subject": "Friday", "body": "Noon?"},
         ),
+        # the model's own words for what to look through
+        (
+            "find",
+            {"what": "files", "words": "rent"},
+            "search_knowledge",
+            {"query": "rent"},
+        ),
+        ("find", {"what": "Calendar", "words": "gym"}, "find_event", {"title": "gym"}),
         # the web, sums and dates
         ("web", {"search": "tides today"}, "web_search", {"query": "tides today"}),
         (
@@ -394,6 +402,25 @@ def test_a_number_opens_an_email_or_an_item_a_tab_is_the_open_apps(
     said = refused("open", {"what": "Garden"})
     assert said.startswith('Nothing opened: there is no app, tab or Space called "Gard')
     assert "Calendar" in said and "like 'email 2'" in said
+
+
+def test_an_event_or_a_reminder_opens_by_its_words():
+    event("4", "Dentist", day="2026-12-23")
+    reminder(7, "Call the bank")
+    opened = {"action": "open", "kind": "event", "id": "4"}
+    for said in ("dentist", "the dentist appointment", "event Dentist"):
+        assert became("open", {"what": said}) == ("screen", opened), said
+    assert became("open", {"what": "reminder about the bank"}) == (
+        "screen",
+        {"action": "open", "kind": "reminder", "id": "7"},
+    )
+    # an app comes first
+    event("5", "Mail the parcel")
+    assert became("open", {"what": "mail"}) == (
+        "screen",
+        {"action": "open", "app": "mail"},
+    )
+    assert "no event or reminder ahead" in refused("open", {"what": "event Regatta"})
 
 
 def test_emails_are_found_and_marked_by_what_the_person_said(demo_mail):
@@ -725,6 +752,51 @@ def test_several_are_told_apart_by_a_title_and_a_day_when_asked_again(say, chat,
     assert events[-1].data["args"] == {"event_id": "2"}
     answer(chat, db, events)
     assert count("events") == 1
+
+
+def test_an_event_that_was_searched_for_is_opened_on_its_tab_and_read_whole(
+    say, model_server
+):
+    note = "Ask about the lease. " * 20 + "The blue folder."
+    event("1", "Standup")
+    event("13", "Dinner with Blue Sparrow", day="2027-01-24", description=note)
+    event("14", "Gym", day="2027-01-25")
+
+    events = say(
+        "open the Blue Sparrow dinner",
+        ("find", {"what": "events", "words": "Blue Sparrow dinner"}),
+        ("open", {"what": "event 13"}),
+        "It is on your screen.",
+    )
+
+    searched, opened = [e.data for e in events if e.kind == "tool_result"]
+    assert "#13 " in searched["result"] and "blue folder" not in searched["result"]
+    assert "blue folder" in opened["result"] and opened["ok"] is True
+    [show] = [e.data for e in events if e.kind == "show"]
+    assert (show["app"], show["what"]["tab"], show["open"]) == (
+        "calendar",
+        "later",
+        None,
+    )
+    assert [row["ref"]["id"] for row in show["rows"]] == ["13", "14"]
+
+
+def test_an_event_that_is_over_is_read_and_the_screen_stays(say):
+    event(
+        "2", "Standup", day="2026-12-01", organizer="ann@x.org", description="Bring it."
+    )
+
+    events = say(
+        "open the standup of the first",
+        ("find", {"what": "events", "words": "standup"}),
+        ("open", {"what": "event 2"}),
+        "They wanted you to bring it.",
+    )
+
+    opened = [e.data for e in events if e.kind == "tool_result"][-1]
+    assert "Bring it." in opened["result"] and opened["untrusted"] is True
+    assert screen.NOT_LISTED.format(title="Calendar") in opened["result"]
+    assert not [e for e in events if e.kind == "show"]
 
 
 def test_a_refusal_that_quotes_an_invitation_is_others_text(

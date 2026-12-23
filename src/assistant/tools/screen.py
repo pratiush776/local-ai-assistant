@@ -70,7 +70,11 @@ PARAMETERS = {
         "kind": {
             "type": "string",
             "enum": sorted(KINDS),
-            "description": "With number: the kind of item, which says whose list.",
+            "description": "With number or id: the kind of item.",
+        },
+        "id": {
+            "type": "string",
+            "description": "For open, with kind: an event or a reminder on any list.",
         },
     },
     "required": ["action"],
@@ -92,6 +96,11 @@ OPENED_ITEM = ("{Noun} {n} is open on the screen.", "Opened {noun} {n}.")
 GONE = "{Noun} {n} is no longer there: it could not be opened."
 # What a number names in an app that opens no item: the row with its whole note.
 WHOLE_ITEM = "{Noun} {n}:\n{line}{more}"
+# One opened by its words or by the number a search gave it, not by its row (`_by_id`).
+NAMED_ITEM = "{Noun}: {line}{more}"
+NOT_LISTED = "No list of {title} holds it, so the screen stays as it is."
+NAMED_GONE = "That {noun} is no longer there: it could not be opened."
+NOT_BY_ID = "Only an event or a reminder opens by its id: say its kind."
 NOT_A_NUMBER = "number is a whole number from 1, such as 2."
 NOTHING_OPEN = "No {noun} is open. The list is already showing."
 NOTHING_ON_SCREEN = "Nothing is open on the screen."
@@ -301,6 +310,36 @@ def _whole(provider: Provider, ref: Ref, words: App, n: int) -> ToolResult:
     return ToolResult(told, outside_text=item.outside_text)
 
 
+def _by_id(id: str, kind: object) -> ToolResult:
+    """The item `id` of `kind`, of an app that opens none: its app on the first tab that
+    lists it, and the item with its whole note for the model. With no such tab (an event
+    that is over) the screen stays as it is, and the model is told."""
+    for name, provider in apps.PROVIDERS.items():
+        if kind in provider.kinds and not provider.opens:
+            break
+    else:
+        raise Failure(NOT_BY_ID)
+    words = apps.APPS[name]
+    item = provider.whole(id)
+    if item is None:
+        return ToolResult(NAMED_GONE.format(noun=words.noun), failed=True)
+    told = NAMED_ITEM.format(
+        Noun=words.noun.capitalize(), line=item.line, more=item.more
+    )
+    for tab in provider.tabs:
+        if any(row.ref == item.ref for row in provider.list(tab, None, None).items):
+            shown = show_list(name, tab, OPENED.format(title=words.title))
+            text = f"{told}\n{shown}"
+            break
+    else:
+        shown, text = None, f"{told}\n{NOT_LISTED.format(title=words.title)}"
+    return ToolResult(
+        text,
+        data=shown.data if shown is not None else None,
+        outside_text=item.outside_text,
+    )
+
+
 def _numbered(n: int, kind: str | None) -> ToolResult:
     """The item at position `n` of the list in view (`snapshot.numbered_list`, of items
     of `kind` when it is given) opened, beside that list, as the person's click on its
@@ -342,14 +381,18 @@ def move(
     app: object = None,
     number: object = None,
     kind: object = None,
+    id: object = None,
 ) -> ToolResult:
     """`screen`: back, close or tab on the app open on the screen the reply was
     written from (`snapshot.seen`), whichever it is; open, the app `app` names, open
     or not, or, with `number`, the item that number names in the list in view (of items
-    of `kind`, when it is given). Nothing is changed but what is shown."""
+    of `kind`, when it is given), or the item `id` of `kind` (`_by_id`). Nothing is
+    changed but what is shown."""
     chosen = action.strip().lower() if isinstance(action, str) else None
     if chosen not in ACTIONS:
         raise Failure(f"action is one of {', '.join(ACTIONS)}.")
+    if chosen == "open" and id is not None:
+        return _by_id(str(id), kind)
     if chosen == "open" and number is not None:
         return _numbered(_number(number), kind if isinstance(kind, str) else None)
     if chosen == "open" and app == "knowledge" and tab in ("memories", "spaces"):

@@ -122,12 +122,22 @@ def _day(args: dict, waiting: dict | None) -> tuple[str, dict]:
 
 
 WHAT = "what is one of events, reminders, emails, drafts, people or notes."
+# Other words for the same, which the model may use.
+_SAME = {
+    **dict.fromkeys(("event", "calendar", "appointments"), "events"),
+    **dict.fromkeys(("reminder", "tasks"), "reminders"),
+    **dict.fromkeys(("email", "mail"), "emails"),
+    "draft": "drafts",
+    **dict.fromkeys(("person", "contacts"), "people"),
+    **dict.fromkeys(("note", "files", "file", "documents", "memories"), "notes"),
+}
 ONLY_MAIL = ("unread", "starred", "promotions")
 NO_WORDS = "Nothing looked for: give one or two words to look for in their notes."
 
 
 def _find(args: dict, waiting: dict | None) -> tuple[str, dict]:
     what, words = str(args.get("what")).strip().lower(), _text(args, "words")
+    what = _SAME.get(what, what)
     if what == "events":
         words = words or _text(args, "who")
         if words is not None:
@@ -157,8 +167,10 @@ def _find(args: dict, waiting: dict | None) -> tuple[str, dict]:
 
 
 NOTHING_CALLED = (
-    'Nothing opened: there is no app, tab or Space called "{said}" here. The apps: '
-    "{apps}. An item of a list opens by its kind and number, like 'email 2'."
+    'Nothing opened: there is no app, tab or Space called "{said}" here, and no event or '
+    "reminder ahead. The apps: {apps}. An item of a list opens by its kind and number, "
+    "like 'email 2', an event or a reminder also by its kind and words, like 'event "
+    "dentist'."
 )
 # What an item is called before its number, by its kind: "email 2".
 _ITEMS = {
@@ -180,8 +192,9 @@ def _item(said: str) -> tuple[int | None, str | None]:
 
 def _open(args: dict, waiting: dict | None) -> tuple[str, dict]:
     """An item by its number, of the list the model has in view
-    (`snapshot.numbered_list`); an app before a tab of the app that is open, and that
-    before a Space."""
+    (`snapshot.numbered_list`), else an event or a reminder by the number a search gave
+    it (`which.shown_id`); an app before a tab of the app that is open, that before a
+    Space, and that before an event or a reminder by its words (`which.to_open`)."""
     _there("screen")
     said = " ".join(str(args.get("what")).split())
     move = said.lower()
@@ -190,6 +203,9 @@ def _open(args: dict, waiting: dict | None) -> tuple[str, dict]:
     n, kind = _item(move)
     if n is not None:
         listed = snapshot.numbered_list(kind)
+        row = snapshot.resolve(listed, n, kind)
+        if row is None and kind in which.DATED and which.shown_id(n, kind):
+            return "screen", {"action": "open", "kind": kind, "id": str(n)}
         words = apps.APPS[listed.app].of(listed.what) if listed is not None else None
         if kind == mail_view.KIND or (words and words.open_tool == mail_view.OPEN_TOOL):
             return _there("read_email"), {"number": n, **_taken(args, words="find")}
@@ -206,6 +222,8 @@ def _open(args: dict, waiting: dict | None) -> tuple[str, dict]:
             return _there("open_space"), {"name": said}
     except Unreachable:
         raise Failure(spaces.NOT_READ) from None
+    if (meant := which.to_open(said, kind)) is not None:
+        return "screen", {"action": "open", "kind": meant[0], "id": meant[1]}
     raise Failure(NOTHING_CALLED.format(said=plain(said), apps=screen.app_titles()))
 
 

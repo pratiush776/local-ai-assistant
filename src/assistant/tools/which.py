@@ -18,7 +18,7 @@ It reads the tables themselves: the calendar, reminder and mail tools import it.
 import datetime as dt
 import re
 from collections.abc import Callable, Collection, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date as Day
 
 from assistant import clock
@@ -28,12 +28,17 @@ from assistant.tools import store, when
 from assistant.tools.tool import Failure
 
 EVENT, REMINDER, DRAFT = "event", "reminder", "draft"  # the kinds of a ref
+DATED = (EVENT, REMINDER)  # those with a day, opened by their words (`to_open`)
 MOST = 5  # how many that fit a refusal lists
 NEXT = 3  # how many of what is ahead it lists when nothing fits
 
 SEVERAL = (
     "Nothing changed: {fit}. {found} If their words already say which one, ask again "
     "with its whole title and its day. Otherwise ask them."
+)
+TO_OPEN = (
+    "Nothing opened: {n} fit. {found} If their words already say which one, ask again "
+    "with event or reminder before its whole title, and its day. Otherwise ask them."
 )
 FIT = "{n} fit"
 FIT_CUT = "{n} fit, these are the first {most}"
@@ -258,6 +263,18 @@ def about(said: str, text: str) -> bool:
     return _holds(words, set(_tokens(text))) == len(words)
 
 
+def most_about(said: str, texts: Sequence[str], kind: str) -> tuple[list[int], bool]:
+    """Which of `texts` hold the most telling words of `said`, by their place, and
+    whether that is all of them. A word that only says what `kind` of thing it is ("the
+    dentist appointment") counts when it stands alone."""
+    words = set(_telling(said)) or set(_tokens(said))
+    words = words - _KINDS[kind].words or words
+    held = [_holds(words, set(_tokens(text))) for text in texts]
+    most = max(held, default=0)
+    found = [n for n, count in enumerate(held) if count and count == most]
+    return found, most == len(words)
+
+
 def _score(said: _Said, thing: Thing) -> tuple[int, bool, int]:
     """How well `thing` fits: the words it holds, whether they are its exact title, and
     the kind's own words its title holds ("the team meeting" is no "Team lunch")."""
@@ -362,6 +379,37 @@ def ahead(kind: str) -> list[Thing]:
     return {EVENT: _events, REMINDER: _reminders, DRAFT: _drafts}[kind]()
 
 
+def to_open(said: str, kind: str | None) -> tuple[str, str] | None:
+    """The kind and the id of the event or reminder ahead that `said` names to be
+    opened. When they say what kind it is (`kind`, or a word of it: "the dentist
+    appointment"), it holds all their words; else it is called just that, for "open
+    photos" does not mean "Print the photos". None when there is none; several are a
+    `Failure`, a whole title coming before a longer one."""
+    named = [
+        each
+        for each in DATED
+        if each == kind or (kind is None and set(_tokens(said)) & _KINDS[each].words)
+    ]
+    fits = []
+    for each in named or (DATED if kind is None else ()):
+        words = _KINDS[each].words
+        read = _read(said, words, dated=True)
+        for thing in fitting(said, ahead(each), words)[0]:
+            held, called, _ = _score(read, thing)
+            title = _telling(thing.title) == _telling(said)
+            holds = called or (named and read.words and held == len(read.words))
+            if title or (holds and read.then(thing)):
+                fits.append((title or called, each, thing))
+    fits = [fit for fit in fits if fit[0]] or fits
+    if len(fits) > 1:
+        several = [replace(t, shown=f"{t.shown} ({each})") for _, each, t in fits]
+        raise Failure(
+            TO_OPEN.format(n=len(fits), found=listed(several[:MOST])),
+            outside_text=any(thing.others for thing in several[:MOST]),
+        )
+    return (fits[0][1], fits[0][2].id) if fits else None
+
+
 def listed(things: Sequence[Thing]) -> str:
     """The things a refusal names, numbered."""
     return " ".join(f"{n}. {thing.shown}." for n, thing in enumerate(things, 1))
@@ -420,7 +468,7 @@ def _row(n: int, kind: str) -> Ref | None:
     return snapshot.resolve(snapshot.numbered_list(kind), n, kind)
 
 
-def _shown_id(n: int, kind: str) -> bool:
+def shown_id(n: int, kind: str) -> bool:
     """Whether a result of the chat showed the id `n` of a thing of `kind`."""
     mark = re.compile(rf"#{n}\b")
     return any(mark.search(told) for told in snapshot.results_of(_KINDS[kind].shows))
@@ -531,7 +579,7 @@ def named(said: object, kind: str, waiting: dict | None) -> dict:
         raise Failure(f"Nothing changed: say which {kind}, by words of it.")
     n = numbered(said, kind)
     if n is not None:
-        if _row(n, kind) is None and _shown_id(n, kind):
+        if _row(n, kind) is None and shown_id(n, kind):
             return {change.id: n}
         if change.numbers:
             return {"number": n}  # its own check refuses one that names nothing

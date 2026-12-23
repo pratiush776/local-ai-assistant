@@ -59,6 +59,76 @@ def why_not(said, kind=which.EVENT):
     return failed.value
 
 
+# ---------- a search, and what is opened by its words ----------
+
+
+@pytest.mark.parametrize(
+    ("said", "found", "whole"),
+    [
+        ("Blue Sparrow dinner", [0], True),  # in any order
+        ("the dentist appointment", [1], True),  # what kind of thing it is says nothing
+        ("king street", [1], True),
+        ("priya", [0, 2], True),
+        ("lunch with Priya on Friday", [2], False),  # the most words, not all
+        ("the meeting", [3], True),  # unless it stands alone
+        ("regatta", [], False),
+        ("", [], True),
+    ],
+)
+def test_a_search_finds_what_holds_the_most_words(said, found, whole):
+    texts = [
+        "Dinner with Blue Sparrow Tech, priya@x.org",
+        "Dentist 12 King Street",
+        "Lunch, Priya Shah",
+        "Meeting room booked",
+    ]
+    assert which.most_about(said, texts, which.EVENT) == (found, whole)
+
+
+def test_an_event_or_a_reminder_ahead_is_opened_by_all_its_words():
+    event("4", "Dentist", day="2026-12-23", at="16:30")
+    event("5", "Portfolio review", participants="priya@x.org")
+    call = str(reminder("Call the bank", time="13:00"))
+    dentist, review = ("event", "4"), ("event", "5")
+    assert which.to_open("the dentist appointment", None) == dentist
+    assert which.to_open("dentist on Wednesday", None) == dentist
+    assert which.to_open("event with Priya", "event") == review
+    assert which.to_open("the meeting with Priya", None) == review
+    assert which.to_open("the reminder about the bank", "reminder") == (
+        "reminder",
+        call,
+    )
+    # a word it does not hold, another day, only a day or only a kind: nothing is meant
+    for said in ("dentist bill", "dentist on Friday", "Wednesday", "my event"):
+        assert which.to_open(said, None) is None, said
+    assert which.to_open("bank", "event") is None
+    assert which.to_open("dentist", "mail") is None
+
+
+def test_with_no_word_of_what_kind_it_is_only_what_is_called_that_opens():
+    event("5", "Portfolio review", participants="priya@x.org")
+    reminder("Print the photos")
+    assert which.to_open("the portfolio review", None) == ("event", "5")
+    for said in ("portfolio", "review with Priya", "photos"):
+        assert which.to_open(said, None) is None, said
+
+
+def test_several_that_could_be_opened_are_named_with_their_kind():
+    event("4", "Dentist", day="2026-12-23", at="16:30")
+    reminder("Call the dentist", time="13:00")
+    assert which.to_open("dentist", None) == ("event", "4")  # its whole title
+    event("6", "Dentist call", day="2026-12-29", organizer="ann@x.org")
+    with pytest.raises(Failure) as failed:
+        which.to_open("call the dentist's", None)
+    assert str(failed.value) == (
+        "Nothing opened: 2 fit. 1. Dentist call, Tuesday, December 29 at 12:00 PM "
+        "(event). 2. Call the dentist, Tuesday, December 22 at 1:00 PM (reminder). If "
+        "their words already say which one, ask again with event or reminder before its "
+        "whole title, and its day. Otherwise ask them."
+    )
+    assert failed.value.outside_text
+
+
 # ---------- by a number ----------
 
 

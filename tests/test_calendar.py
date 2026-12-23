@@ -233,6 +233,32 @@ def test_no_match(calendar):
     assert run("find_event", title="zzz") == ("No event matching 'zzz'.", False)
 
 
+def test_an_event_is_found_by_its_words_in_any_order_its_place_and_its_people(calendar):
+    [sync] = [
+        line for line in run("find_event", title="sync")[0].split("\n") if "#5" in line
+    ]
+    for said in (
+        "sync of the team",
+        "the Team Sync meeting",
+        "sam@team.example",
+        "Sam",
+    ):
+        found, failed = run("find_event", title=said)
+        assert sync in found and not failed, said
+    assert "#10" in run("find_event", title="Downtown Dental Clinic")[0]
+
+
+def test_when_no_event_holds_every_word_the_closest_are_named_as_that(calendar):
+    text, failed = run("find_event", title="dentist follow-up on Friday")
+    assert not failed
+    first, day, line, *_ = text.split("\n")
+    assert first == (
+        "No event holds every word of 'dentist follow-up on Friday'. The closest:"
+    )
+    assert day == "2024-05-20 (Monday)" and "Dentist follow-up" in line
+    assert "Dentist Appointment" not in text  # it holds fewer of them
+
+
 def test_more_than_twenty_matches_are_cut_then_counted(calendar):
     add_slots(calendar, 21)
 
