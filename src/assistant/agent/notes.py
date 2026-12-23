@@ -38,13 +38,20 @@ NAME, NONE = "name", "none"
 # whether there is anything new is one word of the answer, the first heading. Without the
 # bias on that word the model notes things nobody said ("Has a connection to Accra"). The
 # messages worth a note and those without lie far apart, and 4.5 is the middle between
-# them. It belongs to this wording and this model.
-OPTIONS = {"temperature": 0, "num_predict": 260, "logit_bias": [[NONE, 4.5]]}
+# them. How readily it takes a line out is a number too: with 2 more on "none of them"
+# ("[],") nothing goes that is still true. The bracket in one piece with what stands
+# before it is ruled out, since the number would not reach it there. The numbers belong to
+# this wording and this model.
+OPTIONS = {
+    "temperature": 0,
+    "num_predict": 260,
+    "logit_bias": [[NONE, 4.5], [" [],", 2.0], ["[],", 2.0], ['":[', -10]],
+}
 
 _ABOUT = {
     "mind": "what is on their mind these days, what they would like to be different, "
     "or what gets in their way.",
-    "day": "how their days go: work, hours, habits, sleep.",
+    "day": "what they do and how their days go: work or study, hours, habits, sleep.",
     "way": "how they like to be spoken to or reminded.",
     "also": "the people in their life, what they love, anything else about them.",
 }
@@ -58,7 +65,7 @@ Read what the person says now, and give:
 "lines": what is new about them, under one of these headings:
 - none: there is nothing new. The line stays empty.
 {headings}
-A line is at most ten plain words, the way you would jot it down: "Works nights as a nurse", "Misses drawing", "Wants it said straight". It stands under their own name, so it needs no "he", "she" or "they" for them. A month gets its year: "a wedding in May 2027". Write only what the person said themselves, as they said it. Never write a guess, or what Splash said, or what you make of it. Leave out what they ask Splash to do, appointments and reminders (they are in the calendar), what is only about today, questions they asked, harsh words they say about themselves in a low moment, and what is in the notes already.
+A line is at most ten plain words, the way you would jot it down: "Works nights as a nurse", "Misses drawing", "Wants it said straight". It stands under their own name, so it needs no "he", "she" or "they" for them. A month gets its year: "a wedding in May 2027". Write only what the person said themselves, as they said it. Never write a guess, or what Splash said, or what you make of it. Leave out what they ask Splash to do, what they ask or want to know about Splash or anything else, appointments and reminders (they are in the calendar), what is only about today, harsh words they say about themselves in a low moment, and what is in the notes already.
 Most of the time there is nothing new and nothing wrong. At most three lines.""".format(
     headings="\n".join(f"- {heading}: {what}" for heading, what in _ABOUT.items())
 )

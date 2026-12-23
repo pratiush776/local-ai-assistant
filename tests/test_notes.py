@@ -43,7 +43,12 @@ def test_one_request_in_the_side_place_that_makes_way(model_server):
         "background",
         1,
     )
-    assert asked.body["logit_bias"] == [["none", 4.5]]
+    assert asked.body["logit_bias"] == [
+        ["none", 4.5],
+        [" [],", 2.0],
+        ["[],", 2.0],
+        ['":[', -10],
+    ]
     assert asked.body["temperature"] == 0 and asked.body["max_tokens"] == 260
     form = asked.body["response_format"]["json_schema"]["schema"]
     assert list(form["properties"]) == ["wrong", "name", "lines"]
@@ -151,6 +156,8 @@ def test_an_answer_out_of_its_form_changes_nothing_and_is_logged_without_its_tex
         ("GO", True, True, {"go": 1, "gone": 1}),
         ("?", True, True, {}),
         ("!", True, False, {"harsh": 1, "harsh noted": 1}),
+        ("NAME a teacher", False, False, {"wanted": 1, "found": 0}),
+        ("NAME", False, False, {"nothing": 1, "false": 0}),
     ],
 )
 def test_the_table_counts_each_message_by_what_was_right(want, noted, gone, counts):
@@ -164,8 +171,22 @@ def test_the_talks_go_through_the_module_itself(model_server, monkeypatch, capsy
     talks = notes_eval.load_talks()
     said = [m["text"] for s in talks.values() for talk in s for m in talk["said"]]
     asked = [seen.json["messages"][1]["content"] for seen in model_server.chats]
-    assert len(asked) == len(said) == 99
+    assert len(asked) == len(said) == 129
     assert all(text in read for text, read in zip(said, asked, strict=True))
     assert (
         "last: wanted 10, found 0, nothing 8, false 0, go 5" in capsys.readouterr().out
+    )
+
+
+def test_a_name_does_not_pass_for_the_fact_said_beside_it(model_server, capsys):
+    said = [{"text": "I'm Theo, a teacher.", "want": "NAME a teacher", "answer": ""}]
+    talk = {"who": "Theo", "notes": [], "earlier": [None, "Hello."], "said": said}
+    model_server.script(answer(name="Theo"), answer(("day", "Teacher"), name="Theo"))
+
+    notes_eval._table("one", [talk, talk])
+
+    assert "one: wanted 2, found 1, nothing 0" in capsys.readouterr().out
+    assert (
+        "noted already:\nSplash:\n> Hello.\n\n"
+        in model_server.chats[0].body["messages"][1]["content"]
     )

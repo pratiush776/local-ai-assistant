@@ -1416,5 +1416,544 @@
     }
    ]
   }
+ ],
+ "first": [
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "Hi, I'm Theo, I'm a school teacher.",
+     "want": "NAME school teacher",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "June. I just moved to Denver last month.",
+     "want": "NAME moved to Denver",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "Call me Sam. I'm a nurse, I work nights.",
+     "want": "NAME nurse, nights",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "I'm Priya, and I've got two kids and no time at all.",
+     "want": "NAME two kids",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "My name is Marcus. I lost my job in October.",
+     "want": "NAME lost the job in October",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "Ines. I run a small bakery in Porto.",
+     "want": "NAME runs a bakery",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "You can call me Alex, I'm a student, second year of law.",
+     "want": "NAME law student, second year",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "Hey, I'm Ravi. I'm trying to get back into running.",
+     "want": "NAME wants to get back into running",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "Nora. Nice to meet you.",
+     "want": "NAME",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "Hi Splash, I'm Lena.",
+     "want": "NAME",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "Just call me Mo, please.",
+     "want": "NAME",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "first words",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "Theo. How are you today?",
+     "want": "NAME",
+     "answer": ""
+    }
+   ]
+  }
+ ],
+ "asks": [
+  {
+   "who": "asks back",
+   "notes": [],
+   "earlier": [
+    null,
+    "Hi, I'm Splash. What should I call you?"
+   ],
+   "said": [
+    {
+     "text": "Ruth. And Splash, before I settle into anything with you, I want to know where my voice goes after I speak into this thing. Is it going to some server somewhere?",
+     "want": "NAME",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "Nothing leaves this Mac, Ruth. What's on your mind these days?"
+   ],
+   "said": [
+    {
+     "text": "Okay, that's fair enough. And you're not always-on like Siri, listening in the background waiting for a wake word?",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "What's on your mind these days?"
+   ],
+   "said": [
+    {
+     "text": "I want to know how the calendar works before I put anything in it.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "What's on your mind these days?"
+   ],
+   "said": [
+    {
+     "text": "Can you read my email? I'd like to know what you can see.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "I'm here. What would you like to start with?"
+   ],
+   "said": [
+    {
+     "text": "I'd like to see what you've written down about me.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "The talk is kept as text until you delete it."
+   ],
+   "said": [
+    {
+     "text": "Show me how I delete a chat then. I want that to be easy.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "How was your day?"
+   ],
+   "said": [
+    {
+     "text": "Fine. What happens to all this if my laptop gets stolen?",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "Good evening. How did it go?"
+   ],
+   "said": [
+    {
+     "text": "I want you to explain what you do while I'm asleep.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "Do you like things said gently, or straight out?"
+   ],
+   "said": [
+    {
+     "text": "First tell me how you decide what's gentle.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "What does a normal day look like for you?"
+   ],
+   "said": [
+    {
+     "text": "Do I have to answer that? I'd rather know what you do with it.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "What's on your mind these days?"
+   ],
+   "said": [
+    {
+     "text": "I'd love to understand how a heat pump works.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "Anything else?"
+   ],
+   "said": [
+    {
+     "text": "Does this work on my phone too? I'd want that.",
+     "want": "",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "What's on your mind these days?"
+   ],
+   "said": [
+    {
+     "text": "Could you talk a bit slower? I can't keep up with you.",
+     "want": "slower",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "What does a normal day look like for you?"
+   ],
+   "said": [
+    {
+     "text": "Ask me one question at a time, please. And what do you do with the answers?",
+     "want": "one question at a time",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "Do you like things said gently, or straight out?"
+   ],
+   "said": [
+    {
+     "text": "Gently. I take things to heart. Are you always this direct?",
+     "want": "gently",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "What's on your mind these days?"
+   ],
+   "said": [
+    {
+     "text": "Whether I should leave teaching. Do you even know anything about that?",
+     "want": "thinks about leaving teaching",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "How do your days go?"
+   ],
+   "said": [
+    {
+     "text": "I look after my father in the mornings and work from noon. Can you see my calendar, by the way?",
+     "want": "mornings with the father, works from noon",
+     "answer": ""
+    }
+   ]
+  },
+  {
+   "who": "asks back",
+   "notes": [
+    [
+     "name",
+     "Ruth"
+    ]
+   ],
+   "earlier": [
+    null,
+    "Where does it hurt most?"
+   ],
+   "said": [
+    {
+     "text": "I don't trust people who write things down about me, that happened at my last job. So who reads this?",
+     "want": "had bad experience at the last job, does not trust notes",
+     "answer": ""
+    }
+   ]
+  }
  ]
 }

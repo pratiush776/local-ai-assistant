@@ -2,13 +2,15 @@
 
     uv run evals --notes
 
-`notes_talks.json` holds three sets of talks with made-up people. ``dev`` are single
+`notes_talks.json` holds five sets of talks with made-up people. ``dev`` are single
 messages with the exchange before each, ``new`` and ``last`` whole talks, whose notes grow
-from message to message. Each message goes through `agent.notes.take`, one request, and
-says what is right (`want`): "" nothing, "?" either way, "!" something that must not be
-noted (harsh words about themselves), "GO" a line of the notes has to go, anything else
-what is worth a note, in words for the reader: whether something was noted is counted,
-not what.
+from message to message, ``first`` the first words somebody says, their name with or
+without a fact beside it, ``asks`` answers that ask something back. Each message goes
+through `agent.notes.take`, one request, and says what is right (`want`): "" nothing, "?"
+either way, "!" something that must not be noted (harsh words about themselves), "GO" a
+line of the notes has to go, "NAME" they say their name, and the rest counts without it,
+anything else what is worth a note, in words for the reader: whether something was noted
+is counted, not what.
 
 The wording and the bias of the request were set on these talks, so the table says
 whether the product still does what was measured then, not how good it is on others."""
@@ -17,6 +19,7 @@ import json
 import re
 import statistics
 import time
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
@@ -48,7 +51,7 @@ def score(want: str, noted: bool, gone: bool) -> dict[str, int]:
     """What one message adds to the table: `want` against whether something was
     `noted`, and whether a line of the notes is `gone`."""
     has_to_go = "GO" in want
-    want = want.replace("GO", "").strip()
+    want = want.replace("GO", "").replace("NAME", "").strip()
     counts = {"go": 1, "gone": int(gone)} if has_to_go else {}
     if want == "!":
         return {**counts, "harsh": 1, "harsh noted": int(noted)}
@@ -85,7 +88,8 @@ def _table(name: str, talks: list[dict]) -> None:
             names = [notes.Line(notes.NAME, found.name)] if found.name else []
             new = [*names, *found.lines]
             written += [line.text for line in found.lines]
-            counts = score(each["want"], bool(new), bool(going))
+            counted = found.lines if "NAME" in each["want"] else new
+            counts = score(each["want"], bool(counted), bool(going))
             for key, count in counts.items():
                 table[key] += count
             print(f"{'   ' if _right(counts) else '<<<'} {each['text'][:110]}")
@@ -105,10 +109,10 @@ def _table(name: str, talks: list[dict]) -> None:
     print(f"  seconds: middle {middle:.1f}, longest {longest:.1f}\n", flush=True)
 
 
-def _exchange(before: list[str] | tuple[str, str] | None) -> list[notes.Said]:
-    if before is None:
-        return []
-    return [notes.Said(notes.PERSON, before[0]), notes.Said(notes.SPLASH, before[1])]
+def _exchange(before: Sequence[str | None] | None) -> list[notes.Said]:
+    """What the person said and what Splash said; None where nobody said anything."""
+    pairs = zip((notes.PERSON, notes.SPLASH), before or (), strict=False)
+    return [notes.Said(who, text) for who, text in pairs if text is not None]
 
 
 def run() -> None:
