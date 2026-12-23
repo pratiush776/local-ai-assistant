@@ -126,7 +126,8 @@ ROWS_HEAD = (
     "({count}, newest first):"
 )
 ROWS_TAIL = (
-    "The user can see this list: do not read it out. You have only "
+    "The user can see this list: if they asked you to read it out, say all of it from "
+    "here; else do not. You have only "
     "these lines, not the emails' text: to read an email, open it by its number."
 )
 OPEN_EMAIL_HEAD = (

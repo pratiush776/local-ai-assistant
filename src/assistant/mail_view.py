@@ -88,7 +88,8 @@ DRAFTS_HEAD = (
     "recently changed first):"
 )
 DRAFTS_TAIL = (
-    "The user can see this list: do not read it out. A draft can be opened, changed or "
+    "The user can see this list: if they asked you to read it out, say all of it from "
+    "here; else do not. A draft can be opened, changed or "
     "thrown away by its number."
 )
 DRAFTS_EMPTY = "Mail is open on the screen. Its list ({what}) is empty."

@@ -303,7 +303,8 @@ def test_the_drafts_tab_on_the_screen_reads_as_the_users_own_list():
         "most recently changed first):\n"
         f"1. person0@example.org | Subject 0 | changed {one}\n"
         f"2. person1@example.org | Subject 1 | changed {two}\n"
-        "The user can see this list: do not read it out. A draft can be opened, "
+        "The user can see this list: if they asked you to read it out, say all of it "
+        "from here; else do not. A draft can be opened, "
         "changed or thrown away by its number."
     )
     assert rendered.outside_text == ()  # the person's own text: no fence
@@ -348,7 +349,8 @@ def test_the_screen_tool_goes_to_the_drafts_tab_and_back_to_it():
     assert not switched.failed
     assert str(switched) == (
         "Mail is now open on the screen, showing 2 drafts (drafts). The user can see "
-        "them. Do not read them out."
+        "them. If they asked you to read them out, say all of them from here; else do "
+        "not."
     )
     assert switched.data["answer"] == "Switched to Drafts."
     assert switched.data["shown"]["what"] == DRAFTS

@@ -181,7 +181,10 @@ NOTHING_FILED = "Nothing is filed here yet."
 ROWS_HEAD = (
     "Knowledge is open on the screen. The user is looking at this list ({count}):"
 )
-ROWS_TAIL = "The user can see this list: do not read it out."
+ROWS_TAIL = (
+    "The user can see this list: if they asked you to read it out, say all of it from "
+    "here; else do not."
+)
 EMPTY = "Knowledge is open on the screen. Its list ({what}) is empty."
 OPEN_TAIL = "The user can see this item. Answer questions about it from this text."
 # The Spaces tab's own head (`SPACES_WORDS`): what a space is.

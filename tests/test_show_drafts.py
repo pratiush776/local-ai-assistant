@@ -80,7 +80,8 @@ def test_list_drafts_in_a_turn_shows_the_drafts_tab_and_tells_how_many(
     ]
     assert results(db)[-1]["result"] == (
         "Mail is now open on the screen, showing 2 drafts (drafts). The user can see "
-        "them. Do not read them out."
+        "them. If they asked you to read them out, say all of them from here; else do "
+        "not."
     )
     assert said(events) == "Two are waiting."
     assert "Body 0" not in str(model_server.chats[0].json["messages"])
@@ -99,7 +100,8 @@ def test_list_drafts_says_one_a_cut_list_and_none():
     total = mail_view.BATCH + 1
     assert str(cut) == (
         f"Mail is now open on the screen, showing the first {mail_view.BATCH} of "
-        f"{total} drafts (drafts). The user can see them. Do not read them out."
+        f"{total} drafts (drafts). The user can see them. If they asked you to read "
+        f"them out, say all of them from here; else do not."
     )
     assert cut.data["answer"] == (
         f"You have {total} drafts. Showing the first {mail_view.BATCH}."
@@ -300,7 +302,8 @@ def test_screen_opens_knowledge_its_tabs_and_an_item(db, knowledge):
     opened = screen_tool.move("open", app="my knowledge")
     assert str(opened) == (
         "Knowledge is now open on the screen, showing 2 items (all). The user can see "
-        "them. Do not read them out."
+        "them. If they asked you to read them out, say all of them from here; else do "
+        "not."
     )
     assert opened.data["answer"] == "Opened Knowledge."
 
@@ -312,7 +315,8 @@ def test_screen_opens_knowledge_its_tabs_and_an_item(db, knowledge):
     assert switched.data["shown"]["rows"] == [(Ref("person", f"person-{pid}"), 1)]
     assert str(switched) == (
         "Knowledge is now open on the screen, showing 1 item (people). The user can "
-        "see them. Do not read them out."
+        "see them. If they asked you to read them out, say all of them from here; else "
+        "do not."
     )
 
     on_all = snapshot.from_tool("r1", opened.data["shown"])

@@ -30,7 +30,7 @@ OUTSIDE_KINDS = frozenset({"mail", "file"})
 # What a list tool tells the model when it showed a list: how many rows, never the rows.
 SHOWN = (
     "{title} is now open on the screen, showing {count} ({what}). The user can see "
-    "them. Do not read them out."
+    "them. If they asked you to read them out, say all of them from here; else do not."
 )
 NOTE_CHARS = 120  # of who is invited, and of a note, under a row the model reads
 ITEM_CHARS = 80  # an item's text or subject, at most, in a line code writes about it

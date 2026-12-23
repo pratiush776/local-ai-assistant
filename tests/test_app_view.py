@@ -36,7 +36,8 @@ REMINDERS = [
 ]
 SHOWN_TODAY = (
     "Reminders is now open on the screen, showing 3 reminders (due today or "
-    "overdue). The user can see them. Do not read them out."
+    "overdue). The user can see them. If they asked you to read them out, say all of "
+    "them from here; else do not."
 )
 TODAY_ROWS = (
     "1. Call the bank | Wednesday, December 2 | overdue\n"
@@ -45,8 +46,9 @@ TODAY_ROWS = (
 )
 TODAY_SHOWN = (
     "Reminders is open on the screen. The user is looking at this list (3 "
-    f"reminders):\n{TODAY_ROWS}\nThe user can see this list: do not read it "
-    "out. A reminder can be changed, or opened for its whole note, by its number."
+    f"reminders):\n{TODAY_ROWS}\nThe user can see this list: if they asked you to read "
+    "it out, say all of it from here; else do not. A reminder can be changed, or opened "
+    "for its whole note, by its number."
 )
 # What the model reads of the list once the turn that showed it has ended.
 TODAY_LINE = (
@@ -237,7 +239,8 @@ def test_one_reminder_today_is_said_in_the_singular(model_server, thread, db):
     [result] = results(events)
     assert result.data["result"] == (
         "Reminders is now open on the screen, showing 1 reminder (due today or "
-        "overdue). The user can see them. Do not read them out."
+        "overdue). The user can see them. If they asked you to read them out, say all "
+        "of them from here; else do not."
     )
 
 
@@ -255,7 +258,8 @@ def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
     [result] = results(events)
     assert result.data["result"] == (
         "Reminders is now open on the screen, showing the first 25 of 28 reminders "
-        f"({what}). The user can see them. Do not read them out."
+        f"({what}). The user can see them. If they asked you to read them out, say all "
+        f"of them from here; else do not."
     )
     [show] = shows(events)
     assert [r["pos"] for r in show["rows"]] == list(range(1, 26))
@@ -368,7 +372,8 @@ def test_a_list_the_user_switched_to_is_read_beside_the_message(
         "1. Pay rent | Friday, December 4 at 9:00 AM\n"
         "2. Pick up the parcel | Friday, December 4 at 5:00 PM\n"
         "3. Dentist | Tuesday, December 8\n"
-        "The user can see this list: do not read it out. A "
+        "The user can see this list: if they asked you to read it out, say all of it "
+        "from here; else do not. A "
         "reminder can be changed, or opened for its whole note, by its number.\n\nand the dentist?"
     )
 

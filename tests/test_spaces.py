@@ -1149,7 +1149,8 @@ def test_the_spaces_tab_and_a_space_read_to_the_model_as_the_page_shows_them(
         "belongs to one area of the user's life. The user is looking at this list "
         "(1 space):\n"
         "1. space | Health | 1 thing · Doctor visits and running\n"
-        "The user can see this list: do not read it out."
+        "The user can see this list: if they asked you to read it out, say all of it "
+        "from here; else do not."
     )
     assert listed.outside_text == ()
     assert opened.text.endswith(
@@ -1183,7 +1184,8 @@ def test_screen_moves_to_the_spaces_tab_and_opens_a_space_by_its_number(
 
     assert moved == (
         "Knowledge is now open on the screen, showing 1 space (spaces). The user can "
-        "see them. Do not read them out."
+        "see them. If they asked you to read them out, say all of them from here; else "
+        "do not."
     )
     assert moved.data["answer"] == "You have one Space."
     shown = moved.data["shown"]
@@ -1249,7 +1251,8 @@ def test_open_space_with_no_name_shows_the_list_of_the_spaces(client, db, knowle
         listed = space_tool.open_named(name)
         assert listed == (
             "Knowledge is now open on the screen, showing 1 space (spaces). The user "
-            "can see them. Do not read them out."
+            "can see them. If they asked you to read them out, say all of them from "
+            "here; else do not."
         )
         assert listed.data["shown"]["rows"] == [(Ref("space", health), 1)]
         assert listed.data["shown"]["open"] is None

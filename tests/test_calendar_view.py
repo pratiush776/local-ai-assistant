@@ -38,13 +38,15 @@ EVENTS = [
 ]
 SHOWN_TOMORROW = (
     "Calendar is now open on the screen, showing 2 events (tomorrow). The user can "
-    "see them. Do not read them out."
+    "see them. If they asked you to read them out, say all of them from here; else do "
+    "not."
 )
 TOMORROW_SHOWN = (
     "Calendar is open on the screen. The user is looking at this list (2 events):\n"
     "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
     "2. Team sync | 2:00–2:30 PM\n"
-    "The user can see this list: do not read it out. An event can be changed, or opened "
+    "The user can see this list: if they asked you to read it out, say all of it from "
+    "here; else do not. An event can be changed, or opened "
     "for its whole note, by its number."
 )
 NOT_NAMED = (
@@ -248,7 +250,8 @@ def test_one_event_is_said_in_the_singular(seeded, model_server, thread, db):
     [result] = results(events)
     assert result.data["result"] == (
         "Calendar is now open on the screen, showing 1 event (on Tuesday, December 8). "
-        "The user can see them. Do not read them out."
+        "The user can see them. If they asked you to read them out, say all of them "
+        "from here; else do not."
     )
 
 
@@ -268,7 +271,8 @@ def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
     [result] = results(events)
     assert result.data["result"] == (
         "Calendar is now open on the screen, showing the first 25 of 28 events (this "
-        "week). The user can see them. Do not read them out."
+        "week). The user can see them. If they asked you to read them out, say all of "
+        "them from here; else do not."
     )
     [show] = shows(events)
     assert [r["pos"] for r in show["rows"]] == list(range(1, 26))
@@ -837,7 +841,8 @@ def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
         "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
         "2. Team sync | 2:00–2:30 PM\n"
         f"{PRESENTATION}\n"
-        "The user can see this list: do not read it out. An event can be changed, or opened "
+        "The user can see this list: if they asked you to read it out, say all of it "
+        "from here; else do not. An event can be changed, or opened "
         "for its whole note, by its number.\n\nthanks"
     )
 
@@ -1010,7 +1015,8 @@ def test_a_change_after_an_invitation_on_the_screen_carries_the_warning(
         "</untrusted_content id="
     ) in rest
     assert rest.endswith(
-        "The user can see this list: do not read it out. An event can be changed, or "
+        "The user can see this list: if they asked you to read it out, say all of it "
+        "from here; else do not. An event can be changed, or "
         "opened for its whole note, by its number.\n\ncancel the first"
     )
 

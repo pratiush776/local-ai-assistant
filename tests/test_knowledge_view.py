@@ -1247,7 +1247,8 @@ def test_a_screen_naming_knowledge_reads_to_the_model_in_full(
     assert with_knowledge[-1]["content"] == (
         "Knowledge is open on the screen. The user is looking at this list (1 item):\n"
         "1. memory | The user dislikes olives | From a chat that was deleted\n"
-        "The user can see this list: do not read it out.\n\n"
+        "The user can see this list: if they asked you to read it out, say all of it "
+        "from here; else do not.\n\n"
         "This item is open on the screen. The user is reading it. Its full text:\n"
         "memory | The user dislikes olives\n"
         "Saved Tuesday, December 1, 2026\n"
