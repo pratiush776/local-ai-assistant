@@ -342,12 +342,4 @@ describe('a hands-free message the person goes on with', () => {
     expect(page.read).toHaveBeenCalledOnce()
     expect(page.drawn()).toBeUndefined()
   })
-
-  it('of an introduction stands as soon as its turn has ended', async () => {
-    const page = rig()
-    void page.live.send('t', FIRST, 0, { voiceInput: true, lane: new VoiceLane(), open: page.session.sent, introduction: true })
-    page.sent[0].push('done', { stopped: null })
-    await soon()
-    expect(page.read).toHaveBeenCalledOnce()
-  })
 })

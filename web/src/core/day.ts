@@ -82,7 +82,6 @@ export interface FindingSource {
   text: string
 }
 export interface Finding {
-  pickup?: { revision: number; detail: string }
   schedule_change?: { title: string; previous_start: string; start: string; end: string; received: string | null } | null
   record?: 'answer' | 'question' | null
   correction?: { text: string; at: string } | null
@@ -125,7 +124,7 @@ export interface Finding {
   summary: string
   sources: FindingSource[]
   expires_at: string
-  kind: 'study' | 'discovery' | 'update' | 'comparison' | 'logistics' | 'personal' | 'investigation' | 'reminder' | 'pickup'
+  kind: 'study' | 'discovery' | 'update' | 'comparison' | 'logistics' | 'personal' | 'investigation' | 'reminder'
   idea_id: string | null
 }
 

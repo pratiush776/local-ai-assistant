@@ -89,18 +89,13 @@ function Brief({ morning, remaining, insights, open }: {
   // A prepared activity already has a home and its own evidence in details.
   const findings = (morning.findings ?? []).filter(item => item.kind !== 'personal' && item.expires_at > at)
   const quiet = morning.brief_quiet || morning.phase === 'quiet'
-  const priority = (item: Finding) => item.kind === 'pickup' || item.kind === 'update' || item.kind === 'reminder' || (!quiet && item.record !== 'answer' &&
+  const priority = (item: Finding) => item.kind === 'update' || item.kind === 'reminder' || (!quiet && item.record !== 'answer' &&
     (item.initiative ? item.initiative.surface === 'brief' : !item.carried))
   const first = findings.filter(priority).sort((a, b) => Number(b.kind === 'update') - Number(a.kind === 'update'))
   const context = findings.filter(item => !priority(item))
   const progress = context.every(item => item.record)
   type Row = { entry: Entry; line: ReactNode; icon: string }
   function findingRow(item: Finding): Row {
-    if (item.pickup) {
-      const [action, ...timing] = item.summary.split(' · ')
-      return { entry: item, icon: 'clock', line: <>{action}
-        {!!timing.length && <span className="text-row text-ink-muted"> · {timing.join(' · ')}</span>}</> }
-    }
     if (item.kind === 'reminder') return { entry: item, icon: 'reminders', line: <>Due today · {item.summary}</> }
     const change = item.schedule_change
     if (change) {

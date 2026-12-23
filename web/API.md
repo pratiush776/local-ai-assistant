@@ -53,7 +53,7 @@ always groups activity by the device's local date, even during a demo.
 | `POST /v0/jobs/{job_id}/cancel` | Cancels an active picture or video job. See "Making and animating a picture together" for linked jobs. No body. | the Job as it is afterwards; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/speech` | What Splash says of a job that ended (its `said`), read aloud, once (see "Making a picture"). It first waits, at most 60 s, for the voice put away while the job was made to be loaded again. No body. | A speech stream (below). `404` when there is no such job, it has nothing said, or this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded; `409` `{"error": "busy"}` while a turn runs in its chat or that chat's answer is still being spoken; `409` `{"error": "spoken"}` once it was read aloud |
 | `POST /v0/prepare` | Today is open. What every new chat begins with is kept in a file the model loads in a moment, so the first word comes sooner. If it has changed, the model reads it again while nobody waits: not while a turn runs. The same happens after every request that may change something. | `204` |
-| `POST /v0/ahead` | The person is saying their next message, hands-free. Body `{"thread_id": string \| null, "text", "screen"}`, all three: the chat (`null`: a new one), the words that are certain so far (`""` when none is yet) and the `screen` the message will carry, or `null`. The model reads up to there while they speak, so the message itself waits for less. Nothing is kept or shown of the words. Send it twice for a message at most: when speech begins, and at its first four certain words. Nothing is read, with the same answer, of a chat that is not there, in which something runs or that is the first conversation; nor with an item of Today or a screen that can not be read, or when files were uploaded for the message. Not for a private chat. | `204` at once; `422` for a body of another shape |
+| `POST /v0/ahead` | The person is saying their next message, hands-free. Body `{"thread_id": string \| null, "text", "screen"}`, all three: the chat (`null`: a new one), the words that are certain so far (`""` when none is yet) and the `screen` the message will carry, or `null`. The model reads up to there while they speak, so the message itself waits for less. Nothing is kept or shown of the words. Send it twice for a message at most: when speech begins, and at its first four certain words. Nothing is read, with the same answer, of a chat that is not there, or in which something runs; nor with an item of Today or a screen that can not be read, or when files were uploaded for the message. Not for a private chat. | `204` at once; `422` for a body of another shape |
 | `GET /v0/apps` | The apps the island holds, their tabs (see "The island's apps"). | `{"apps": [AppInfo]}` |
 | `GET /v0/apps/{app}/items?tab=&q=&cursor=` | One batch of an app's list. | `{"rows": [Row], "next", "what"}`; refusals below |
 | `GET /v0/apps/{app}/items/{id}` | One item, open (Mail's email or draft, a Knowledge item). | an open item; refusals below |
@@ -143,8 +143,7 @@ go on. Sent `open`, it can be taken back until its answer has reached them.
 - A message is settled by the first step of its turn that changes something, asks the
   person a question or sends something out of the Mac (a web search, a page). Such a step
   waits until the message is 1.5 s old. Reading Splash's own lists or the connected mail
-  settles nothing and waits for nothing. Deleting or saving the chat settles it too, and so
-  does the end of a turn of an introduction, whose notes are taken then.
+  settles nothing and waits for nothing. Deleting or saving the chat settles it too.
 - `{"taken": false}`: nothing changed. The message stands, and what the person said since
   is a message of its own.
 - The stream of a turn taken back ends with `done`, `"stopped": "taken_back"`. Draw nothing
@@ -164,94 +163,30 @@ The personal Mac server marks its HTML with `data-splash-personal`. WebKit
 also sets `window.splashDesktop` before loading. Either signal requires
 reading `GET /v0/profile` before rendering a workspace.
 
-- During setup the response is `{"name":"","onboarded":false,"setup":"<thread_id>"}`.
-  The server owns this one thread. Its ID persists across restarts. Read its
-  current question from `GET /v0/meeting/{thread_id}` in `guide.prompt`.
-  Refresh after the reply completes. A draft can advance during generation.
-- Only this thread, the profile, voice and needed read-only capabilities
-  are available. Opening another chat, uploading files or accessing apps or
-  settings changes returns 409 with `{"error":"setup_required"}`.
-  Explicitly identify typed and spoken messages with `voice_input`.
-- Ask for each missing detail. A reply can answer several questions or
-  pass on one. Only finish an active guide when `next` is null. A person
-  who explicitly declined notes can confirm that choice with revision 0,
-  no selections and mode `skip`. Neither path enables background preparation.
-- A successful finish clears `setup` and returns the profile to
-  `{"name":"…","onboarded":true}` on the next read. Completion is independent
-  of the name, the chat lifetime and later optional introductory chats.
-  Legacy profiles with saved details or completed introductions are migrated
-  once. A stalled first chat with no answers stays in history.
-- Later changes use `PUT /v0/profile` with only `{"name":"…"}`. An empty name
+- `GET /v0/profile` returns `{"name":"…","onboarded":true}`. The profile is made
+  with an empty name when the app starts and has none, so `onboarded` is always
+  true there.
+- `PUT /v0/profile` takes `{"name":"…"}` and returns the same shape. An empty name
   clears the greeting. Names are trimmed and accept up to 40 printable
   characters excluding angle brackets. A validation failure returns 422.
-  The legacy browser flow can still return `resume` or `welcome` when
-  running a desktop server without the personal launcher.
 
-### Introductory chats and personal notes
+### Meeting chats and personal notes
 
-- `POST /v0/meeting` with `{"guided":true}` returns `{"thread_id":"…"}`.
-  Omitting the body preserves the previous per-turn review protocol. Send
-  messages, attachments and voice through the ordinary thread routes.
-  The thread and its summary have `meeting: true`. Keep these chats out of
-  general memory extraction, including Save and save-before-delete actions.
-  Starting a new one preserves an existing profile and its Today choices.
-- `GET /v0/meeting/{thread_id}` returns `{meeting, busy, notes}`. Read it
-  after each turn and again while `busy` is true. The thread’s proposed and
-  saved notes belong under their originating reply. A date-specific
-  suggestion has `kind: "tomorrow"`, `day` (local ISO date), `source`
-  and optional `detail`. It is independent of general day preparation.
-- Guided responses also include `guide` and `reflection`. Active drafts
-  have a revision, the next unanswered field, a waiting flag and notes
-  pointing to the original user turn. Finished or declined guides have
-  only a state. A draft is never used as the profile.
-- `POST /v0/meeting/{thread_id}/finish` takes the draft revision, selected
-  field names (`name`, `project`, `routine`, `preference`) in `selected`
-  and a `mode` of `now`, `overnight` or `skip`. An active turn or stale
-  revision returns 409. The server validates each choice against the chat.
-- `POST /v0/meeting/{thread_id}/review` takes `{mode}` to reschedule,
-  cancel or retry the review of the same original conversation range.
-  Both calls return `{mode,state,count,deferred}`. Poll the meeting
-  while running or queued for immediate processing.
+- A chat that is a talk about the person has `meeting: true` in the thread and
+  in its summary. It stays out of general memory extraction: its `memory` is
+  always `none`, saving it saves nothing, and deleting it needs no `unsaved`
+  choice. In every other way it is an ordinary chat.
 - `GET /v0/owner` returns `{notes}` with saved owner notes for About me.
-  Optional `suggestions` from a completed background review survive
-  restart as references to their chat until a decision or chat deletion.
-  Each note has `id`, `kind`, `text`, `source`, `state` (`pending` or
-  `saved`), `revision`, and, where applicable, `turn_id`, `memory_id`,
-  `spaces` and `undoable`. Legacy per-turn drafts live only for the app process.
-- `POST /v0/owner/{note_id}` takes `{action, revision}` for both kinds of
-  note. Use `save` (optionally with corrected `text`) or `dismiss` on a
-  proposal, `edit` with `text` or `forget` on a saved note, `undo` when
-  available, or `link` with a chosen `space_id` for a saved memory.
+  Each note has `id`, `kind`, `text`, `source`, `state` (`saved`), `revision`,
+  `spaces`, `undoable`, and, where applicable, `turn_id` and `memory_id`.
+- `POST /v0/owner/{note_id}` takes `{action, revision}`. Use `edit` with
+  `text`, `forget`, `undo` when available, or `link` with a chosen `space_id`
+  for a note that has a `memory_id`.
   Success returns `{}`. Refresh after a 409 conflict. Invalid choices
   return 422. About me is a local tab. Its content is never included
   in the screen context sent with a message.
-
-
-### Reviewing a profile before saving
-
-- When the active guide includes `synthesis: true`, **Review and finish**
-  requests `POST /v0/meeting/{thread_id}/portrait` with `{revision}`. Without
-  this capability use the original field selection flow.
-- When `GET /v0/owner` includes `rebuild: true`, **Rebuild my understanding**
-  in About me requests `POST /v0/owner/rebuild` with `{}`. The preview uses
-  approved details and eligible parts of the latest completed introduction.
-  Opening About me alone never starts a rebuild.
-- Both previews return `{token, ideas, spaces, limited}`. Each idea has
-  `{id, kind, text, evidence, previous?}`. `previous` is the existing wording
-  for a proposed change. Evidence contains supporting passages. Saved owner
-  notes can include `evidence` while their original chat remains available.
-  A limited review can be retried. An empty rebuild offers no save action.
-- A Space has `{id, name, description, ideas, existing}`, where `ideas`
-  contains proposed idea IDs. Require separate approval for each Space
-  and show only selected details as links. New names allow 60 characters.
-  Existing Spaces keep their names. Details allow 240 characters and
-  preferred names allow 40.
-- Send only approved choices as `{token, ideas: [{id, text}], spaces: [{id, name}]}`.
-  For setup, send this object as `portrait` alongside `revision`, `mode` and
-  `selected: []` to the finish route. For a rebuild, post the choices directly
-  to `/v0/owner/rebuild/apply`. Refresh the profile, notes, Knowledge and
-  Today after success. A stale review returns 409 and needs a fresh preview.
-  Invalid edits return 422. Cancel drops the local draft without applying it.
+- Deleting a chat keeps the notes that came from it, without the words quoted
+  from it (`source` is empty then).
 
 ## Daily preparation
 
@@ -1956,7 +1891,7 @@ sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 Each feature has three layers. **Installed**: this Mac's machine file has it (read at
 the start). **On**: the person's switch, kept with the settings; an installed feature
 starts off except on a fresh personal desktop with both voice engines installed.
-There, voice loads for onboarding. Recording still requires a microphone gesture. **Loaded**, for voice: its speech engines are in
+There, voice is on in a new profile. Recording still requires a microphone gesture. **Loaded**, for voice: its speech engines are in
 memory, about 3 GB, so they are loaded only while voice is on.
 
 - **Voice on** answers at once with `state` `"loading"`; the engines load in the

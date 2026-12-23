@@ -14,7 +14,7 @@ export function placeOf(item: MorningItem) {
 // A summary alone is readable in place. Neither a duplicate source nor the
 // generic Ask button is a reason to open an Island.
 export function hasDetail(finding: Finding): boolean {
-  return !!(finding.pickup || finding.schedule_change || finding.correction || finding.logistics || finding.comparison ||
+  return !!(finding.schedule_change || finding.correction || finding.logistics || finding.comparison ||
     finding.research || finding.web || finding.initiative?.question ||
     finding.sources.some(s => s.text.trim() && (s.text.trim() !== finding.summary.trim() || s.published || s.url)))
 }

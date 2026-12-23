@@ -80,8 +80,6 @@ export interface WaitingCard {
 }
 
 interface Props {
-  /** The first conversation accepts only text and speech. */
-  setup?: boolean
   transferMicTo?: RefObject<string | null>
   card?: WaitingCard
   beforePrivate?: Ref<() => boolean>
@@ -123,7 +121,6 @@ type Hold = 'idle' | 'opening' | 'listening' | 'working'
  */
 export function Composer({
   running,
-  setup = false,
   card,
   transferMicTo,
   saving = false,
@@ -138,7 +135,7 @@ export function Composer({
 }: Props) {
   const { api, voice, pictures: local, privateSession } = useServices()
   const { data: ability } = useQuery(voiceQuery(api))
-  const { data: features } = useQuery({ ...featuresQuery(api), enabled: !setup })
+  const { data: features } = useQuery(featuresQuery(api))
   const { data: settings } = useQuery(settingsQuery(api))
   const { speaking, audible, last, partial } = useVoice()
   const [review, setReview] = useState<VoiceFinal | null>(null)
@@ -202,7 +199,7 @@ export function Composer({
   useImperativeHandle(ref, () => ({
     showBusy: () => setNotice(BUSY),
     choosePicture(attachment, action) {
-      if (setup || saving) return
+      if (saving) return
       handsFree.stop()
       void chat().then(async threadId => {
         const url = api.attachmentUrl(threadId, attachment.id)
@@ -211,7 +208,7 @@ export function Composer({
         field.current?.focus()
       }).catch(() => setNotice('Couldn’t load this picture. Try again.'))
     },
-  }), [api, chat, saving, tray, privateSession, setup])
+  }), [api, chat, saving, tray, privateSession])
 
   useLayoutEffect(() => {
     runningNow.current = running
@@ -486,7 +483,7 @@ export function Composer({
 
   /** Attaches the pictures among `files`; the field keeps the focus where it had it. */
   function attach(files: File[]) {
-    if (setup || saving || files.length === 0) return
+    if (saving || files.length === 0) return
     if (free !== 'off') returnToTyping()
     setNotice(null)
     tray.add(files)
@@ -599,7 +596,7 @@ export function Composer({
 
   return (
     <div className="flex flex-col">
-      {!setup && privateSession && privateShortcuts && !review && !active && !text && !pictures.length && !stopping && !sending && (
+      {privateSession && privateShortcuts && !review && !active && !text && !pictures.length && !stopping && !sending && (
         <div className="order-first mb-2 flex flex-wrap gap-2 [@media(max-height:30rem)]:hidden">
           <button type="button" className="flex min-h-10 cursor-pointer items-center gap-1.5 rounded-full border border-rule bg-paper px-3 text-meta hover:bg-tint"
             onClick={() => suggest('Search the web for ')}><SourceIcon kind="web" />Search the web</button>
@@ -618,12 +615,12 @@ export function Composer({
         onDragEnter={(event) => {
           if (!holdsFiles(event)) return
           event.preventDefault()
-          if (!setup) setDragDepth((depth) => depth + 1)
+          setDragDepth((depth) => depth + 1)
         }}
         onDragOver={(event) => {
           if (!holdsFiles(event)) return
           event.preventDefault()
-          event.dataTransfer.dropEffect = setup || saving ? 'none' : 'copy'
+          event.dataTransfer.dropEffect = saving ? 'none' : 'copy'
         }}
         onDragLeave={(event) => {
           if (holdsFiles(event)) setDragDepth((depth) => Math.max(depth - 1, 0))
@@ -648,9 +645,8 @@ export function Composer({
             onSend={sendReview} />
         ) : inHandsFree ? (
           <HandsFreeDock state={voiceState} fieldId={MESSAGE_FIELD_ID}
-            // The words a message goes on with are drawn in it, in the chat. The first
-            // conversation draws no messages: they are drawn here.
-            partial={audible ? '' : session.goesOn !== null ? (setup ? session.goesOn : '')
+            // The words a message goes on with are drawn in it, in the chat.
+            partial={audible || session.goesOn !== null ? ''
               : [queued?.text, session.partial].filter(Boolean).join(' ')}
             close={returnToTyping} interrupt={() => handsFree.interrupt()}
             stop={stopping ? stop : undefined} finish={() => handsFree.finish()}
@@ -659,7 +655,7 @@ export function Composer({
           <ListeningStrip status={status} active={recording} partial={partial}
             cancel={recording || hold === 'working' ? discard : undefined} />
         )}
-        {!setup && !inHandsFree && pictures.length > 0 && (
+        {!inHandsFree && pictures.length > 0 && (
           <PictureTray
             pictures={pictures}
             onRemove={(key) => tray.remove(key)}
@@ -676,32 +672,28 @@ export function Composer({
           />
         )}
         <div className={review || inHandsFree ? 'hidden' : 'flex items-end gap-1 wide:gap-1.5'}>
-          {!setup && (
-            <>
-              <input
-                ref={picker}
-                type="file"
-                accept={PICTURE_TYPES.join(',')}
-                hidden
-                multiple
-                onChange={event => {
-                  attach(Array.from(event.currentTarget.files ?? []))
-                  event.currentTarget.value = ''
-                  field.current?.focus()
-                }}
-              />
-              <button
-                type="button"
-                aria-label="Attach pictures"
-                title="Attach pictures"
-                disabled={saving || animating}
-                onClick={() => picker.current?.click()}
-                className="-ms-3 grid size-send shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
-              >
-                <PlusIcon />
-              </button>
-            </>
-          )}
+          <input
+            ref={picker}
+            type="file"
+            accept={PICTURE_TYPES.join(',')}
+            hidden
+            multiple
+            onChange={event => {
+              attach(Array.from(event.currentTarget.files ?? []))
+              event.currentTarget.value = ''
+              field.current?.focus()
+            }}
+          />
+          <button
+            type="button"
+            aria-label="Attach pictures"
+            title="Attach pictures"
+            disabled={saving || animating}
+            onClick={() => picker.current?.click()}
+            className="-ms-3 grid size-send shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
+          >
+            <PlusIcon />
+          </button>
           <label htmlFor={MESSAGE_FIELD_ID} className="sr-only">
             Message Splash
           </label>
@@ -777,7 +769,7 @@ export function Composer({
           <p className="pt-2">{notice}</p>
         ) : null}
       </div>
-      {!setup && TIMINGS_SHOWN && !privateSession && last && <p className="px-5.5 pt-1 text-chip text-ink-muted">{timingsLine(last)}</p>}
+      {TIMINGS_SHOWN && !privateSession && last && <p className="px-5.5 pt-1 text-chip text-ink-muted">{timingsLine(last)}</p>}
     </div>
   )
 }

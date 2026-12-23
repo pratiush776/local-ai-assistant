@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Navigate, Outlet, useLocation, useMatch } from 'react-router'
+import { Outlet, useMatch } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
 import { handsFree } from '../core/handsfree'
 import { NEW_CHAT, openLook } from '../core/looks'
@@ -23,8 +23,6 @@ import { currentPanel, subscribePanel } from '../theme/panel'
 import { DrawerContext, useAppDrawer, useDrawer } from './useDrawer'
 import { ChatsPanel } from './ChatsPanel'
 import { SettingsDoor } from './Settings'
-import { FirstRun } from './FirstRun'
-import { useDesktopProfile } from './useDesktopProfile'
 import { TopBar } from './TopBar'
 import { PrivateGate } from './PrivateChat'
 
@@ -39,20 +37,11 @@ const SAVE_FAILED_MS = 6000
  * over the top bar too.
  */
 export function Shell() {
-  const setup = useDesktopProfile()?.setup
-  if (setup) return <FirstRun key={setup} threadId={setup} />
   return <PrivateGate><RegularShell /></PrivateGate>
 }
 
 function RegularShell() {
   const drawer = useAppDrawer()
-  const profile = useDesktopProfile()
-  const location = useLocation()
-  // Resume only at launch. Today and Finish later must still open the dashboard.
-  const [initial] = useState(() => ({ key: location.key, thread: profile?.resume }))
-  if (initial.thread && initial.key === location.key && ['/', '/today'].includes(location.pathname)) {
-    return <Navigate replace to={`/c/${encodeURIComponent(initial.thread)}`} />
-  }
   return <DrawerContext value={drawer}><ShellLayout /></DrawerContext>
 }
 
@@ -63,10 +52,7 @@ function ShellLayout() {
   const threadId = useMatch('/c/:threadId')?.params.threadId
   const { thread, latest } = useLatestThread(threadId)
   const pending = usePendingMessage(threadId)
-  const profile = useDesktopProfile()
-  const [revealed, reveal] = useState(false)
-  const hideDock = !!profile && !profile.onboarded && !profile.resume && !threadId && !revealed
-  const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open' && !hideDock
+  const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
   const { data: apps } = useQuery(appsQuery(api))
   useVoiceFollowsFeatures()
   useAwayFollower()
@@ -187,7 +173,7 @@ function ShellLayout() {
       {/* `relative isolate`: the conversation's island and Splash are placed against the
           screen, and their layers stay inside it, under the sheets and menus of the page. */}
       <div ref={side} className="chats-side relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
-        <TopBar title={title} details={details} revealPanel={hideDock ? () => reveal(true) : undefined} />
+        <TopBar title={title} details={details} />
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {unreachable && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">

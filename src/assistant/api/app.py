@@ -125,6 +125,7 @@ from assistant import (
     knowledge_view,
     mail_copy,
     mcp,
+    owner,
     volatile,
 )
 from assistant import voice as speech_engines
@@ -133,11 +134,12 @@ from assistant.api import (
     aloud,
     labels,
     listen,
-    meeting,
     private_chat,
+    profile,
     runs,
     storage_management,
 )
+from assistant.api import owner as owner_routes
 from assistant.api import preparation as day_preparation
 from assistant.api.speech import Speech
 from assistant.conversations import attachments as files
@@ -1323,7 +1325,6 @@ def create_app(
     morning_demo: bool = False,
     product_demo: bool = False,
     desktop: bool = False,
-    require_onboarding: bool = False,
     decision_answer: Callable[[str], str] | None = None,
     initiative_answer: Callable[[str, str], str] | None = None,
 ) -> FastAPI:
@@ -1341,10 +1342,10 @@ def create_app(
     picture (`tools.pictures`) while pictures are switched on; else pictures are off.
     With its video engine, when the engine's Python is a file this process may run,
     its model folder is there and ffmpeg is found, the same worker makes videos; else
-    video is off. The personal desktop app enables first-run setup for its own
-    database. Only the fictional morning may route text to a scoped
-    handler. Neither trial saves chats to memory or warms a second model
-    with their contents."""
+    video is off. `desktop` is the personal Mac app: its database has a profile
+    (`profile.prepare`), and its page a mark that says so. Only the fictional morning may
+    route text to a scoped handler. Neither trial saves chats to memory or warms a second
+    model with their contents."""
     if decision_answer is not None and initiative_answer is not None:
         raise ValueError("Choose one scoped chat handler.")
     scoped_chat = None
@@ -1358,15 +1359,12 @@ def create_app(
     elif initiative_answer is not None:
         scoped_chat = "initiative_chat"
     desktop = desktop and not morning_demo
-    onboarding = None
-    if desktop and require_onboarding:
-        from assistant.api.first_run import DuringSetup, FirstRun
-
-        onboarding = FirstRun(db_path)
     if scoped_chat and not morning_demo:
         raise ValueError("A scoped handler requires the fictional morning demo.")
     if product_demo and (not morning_demo or scoped_chat):
         raise ValueError("The product demo needs Today and normal assistant turns.")
+    if desktop:
+        profile.prepare(db_path)
     with_today = product_demo or not morning_demo  # an item open there reaches the chat
     dist = web_dist if web_dist is not None else _default_dist()
     voice = machine.voice
@@ -1381,7 +1379,7 @@ def create_app(
     voice_defaults = _voice_defaults(voice)
     # what Settings holds, as saved
     chosen = _saved_settings(db_path, offered, voice_defaults)
-    # Offer voice during personal onboarding. The Mac launcher uses local
+    # A personal profile starts with voice on. The Mac launcher uses local
     # weights only. Loading them never opens a microphone.
     if (
         desktop
@@ -1425,11 +1423,9 @@ def create_app(
         return replace(
             runs.settings(),
             personal=desktop,
-            first_run=bool(onboarding and onboarding.thread_id),
             picture_quality=chosen.get("picture_quality", media_jobs.DEFAULT_QUALITY),
         )
 
-    introductions = meeting.Meeting(db_path) if desktop else None
     live = runs.Runs(
         db_path,
         speaking=lambda: not scoped_chat and speak_ready(),
@@ -1437,7 +1433,6 @@ def create_app(
         turn_settings=turn_settings,
         on_change=lambda: _behind(lambda: _sync_mail(keeper)),
         scoped_answer=scoped_answer,
-        introduction=introductions,
     )
     connections = Connections(live, desktop=desktop)
     if distill is None:
@@ -1546,13 +1541,6 @@ def create_app(
 
     worker = daily.Worker(db_path, idle_for_review)
 
-    if introductions is not None:
-        from assistant.owner.reflection import Worker as IntroReview
-
-        intro_review = IntroReview(db_path, allowed=idle_for_review)
-    else:
-        intro_review = None
-
     def runtime():
         session = private_chat.current()
         return (session.path, session.live) if session else (db_path, live)
@@ -1623,18 +1611,6 @@ def create_app(
                 max_instances=1,
                 misfire_grace_time=None,
             )
-            if intro_review:
-                intro_review.recover()
-                app.state.sweeps.add_job(
-                    intro_review.run,
-                    "interval",
-                    minutes=1,
-                    id="intro-review",
-                    next_run_time=datetime.now(UTC),
-                    coalesce=True,
-                    max_instances=1,
-                    misfire_grace_time=None,
-                )
             sessions.start()
             app.state.sweeps.start()
             yield
@@ -1645,10 +1621,8 @@ def create_app(
         finally:
             await asyncio.to_thread(reading.stop)
             listeners.clear()
-            if intro_review:
-                intro_review.close()
-            if introductions is not None:
-                introductions.close()
+            if desktop:
+                owner.close(db_path)
             await asyncio.to_thread(sessions.shutdown)
             if installed_memory:
                 if previous_memory:
@@ -1673,8 +1647,6 @@ def create_app(
         app.state.daily_worker = worker
         day_preparation.install(app, API, worker)
         app.state.private_sessions = sessions
-    if onboarding:
-        app.add_middleware(DuringSetup, setup=onboarding, prefix=API)
     app.add_middleware(LocalOnly)
     if morning_demo:
         # Only the explicitly launched fictional profile has a demo clock.
@@ -1684,11 +1656,8 @@ def create_app(
     else:
         day_routes.install(app, API, db_path)
         if desktop:
-            from assistant.api import profile
-
-            profile.install(app, API, db_path, onboarding)
-            if introductions is not None:
-                meeting.install(app, API, introductions, intro_review, live, onboarding)
+            profile.install(app, API, db_path)
+            owner_routes.install(app, API, db_path)
 
     def chat(thread_id: str) -> conversations.Thread | None:
         """The thread, when it exists and is not deleted."""
@@ -2073,7 +2042,6 @@ def create_app(
         return (
             not live.running(thread_id)
             and not live.deleting(thread_id)
-            and not thread.meeting
             and live.speech_over(thread_id)
         )
 
@@ -2139,8 +2107,6 @@ def create_app(
                 if thread is None
                 else conversations.memory_states([thread], db_path=db_path)[thread_id]
             )
-            if thread and thread.meeting and unsaved == "save":
-                return JSONResponse({"error": "review_notes"}, status_code=409)
             if unsaved == "save" and stored == "pending":
                 in_background(save_then_delete, thread_id)
                 handed_over = True  # the worker ends the hold
@@ -2175,8 +2141,6 @@ def create_app(
         thread = chat(thread_id)
         if thread is None or thread.job_id is not None:
             return _not_found()
-        if thread.meeting:
-            return JSONResponse({"error": "review_notes"}, status_code=409)
         held = live.hold(thread_id, "saving")
         if held in ("busy", "deleting"):
             return JSONResponse({"error": "busy"}, status_code=409)
@@ -2220,14 +2184,12 @@ def create_app(
         """The person is saying their next message: the model reads what is certain of
         it, while they speak (`reading.along`). Nothing waits for that, and nothing is
         kept of the words. Nothing is read of a chat that is not there, in which
-        something runs, or that is private, of a scope or the first conversation; nor
-        with an item of Today open, a screen that can not be read, or pictures uploaded
-        for the message (`engine.read_ahead`)."""
+        something runs, or that is private or of a scope; nor with an item of Today
+        open, a screen that can not be read, or pictures uploaded for the message
+        (`engine.read_ahead`)."""
         db_path, live = runtime()
         thread_id = message.thread_id
         if scoped_chat or private_chat.current() is not None:
-            return
-        if onboarding and onboarding.thread_id:
             return
         if thread_id is not None:
             thread = chat(thread_id)
@@ -2273,8 +2235,6 @@ def create_app(
             return JSONResponse({"error": "region"}, status_code=422)
         if message.open and (message.voice_input is not True or ids):
             return JSONResponse({"error": "open"}, status_code=422)
-        if onboarding and onboarding.thread_id and (ids or message.screen):
-            return JSONResponse({"error": "setup_required"}, status_code=409)
         if scoped_chat and ids:
             return JSONResponse({"error": "attachments"}, status_code=422)
         if len(ids) > MAX_ATTACHMENTS or len(set(ids)) != len(ids):
@@ -2958,7 +2918,7 @@ def create_app(
         if exc.status_code == 404 and request.method == "GET" and outside:
             page = _page(dist, path)
             if page is not None:
-                if onboarding and page == dist.resolve() / "index.html":
+                if desktop and page == dist.resolve() / "index.html":
                     return Response(
                         page.read_bytes().replace(
                             b"<html ", b"<html data-splash-personal ", 1

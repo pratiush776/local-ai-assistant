@@ -195,14 +195,13 @@ def create_thread(
     *,
     title: str = "",
     meeting: bool = False,
-    guided: bool = False,
-    initial: bool = False,
     job_id: str | None = None,
     now: str | None = None,
     db_path: Path = APP_DB_PATH,
 ) -> str:
     """Open a new thread and return its stable id. `job_id` names the background job
-    that starts it; None for a chat."""
+    that starts it; None for a chat. `meeting` marks a talk about the person: it stays out
+    of memory for its whole life (`meeting_threads`)."""
     thread_id = uuid.uuid4().hex[:12]
     stamp = now or _now()
     with connect(db_path) as db:
@@ -214,20 +213,6 @@ def create_thread(
         )
         if meeting:
             db.execute("INSERT INTO meeting_threads VALUES (?)", (thread_id,))
-            # Make the first send and first-visit marker atomic. Never overwrite
-            # an existing profile or opt anyone into background preparation.
-            db.execute("""CREATE TABLE IF NOT EXISTS desktop_profile(
-                id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL)""")
-            db.execute("INSERT OR IGNORE INTO desktop_profile VALUES (1,'')")
-            if guided:
-                from assistant.agent import getting_started
-
-                if initial:
-                    db.execute(
-                        "INSERT OR REPLACE INTO desktop_onboarding VALUES(1,?,0)",
-                        (thread_id,),
-                    )
-                getting_started.create(db, thread_id)
     return thread_id
 
 
@@ -421,15 +406,9 @@ def _drop_meeting(db_path: Path, thread_id: str) -> None:
         ).fetchone():
             return
     from assistant import owner
-    from assistant.today import together
 
     owner.dropped(db_path, thread_id)
-    together.dropped(db_path, thread_id)
     with connect(db_path) as db:
-        if db.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='intro_guide'"
-        ).fetchone():
-            db.execute("DELETE FROM intro_guide WHERE thread_id=?", (thread_id,))
         db.execute("DELETE FROM meeting_threads WHERE thread_id=?", (thread_id,))
 
 
@@ -454,7 +433,7 @@ def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool
     fails: that is logged as an error, and False is returned."""
     steps = (
         ("the texts of the screens", lambda: _forget_texts(thread_id)),
-        ("the introductory notes", lambda: _drop_meeting(db_path, thread_id)),
+        ("the passages its notes quoted", lambda: _drop_meeting(db_path, thread_id)),
         ("the picture jobs", lambda: jobs.forget(thread_id, db_path=db_path)),
         ("the files", lambda: attachments.remove(thread_id, db_path=db_path)),
         ("the turn records", lambda: recorder.erase_chat(thread_id, turn_ids)),
@@ -857,7 +836,7 @@ def release_claim(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
 
 
 def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
-    """Expiry requires a harvested chat or an introduction with independent
+    """Expiry requires a harvested chat or a meeting chat with independent
     approved notes. Both respect pins and the ordinary inactivity limit."""
     with connect(db_path) as db:
         rows = db.execute(

@@ -115,13 +115,7 @@ class ScheduleChange(Record):
     received: str | None
 
 
-class Pickup(Record):
-    revision: int
-    detail: str
-
-
 class Finding(Record):
-    pickup: Pickup | None = Field(default=None, exclude_if=lambda v: v is None)
     schedule_change: ScheduleChange | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
@@ -134,7 +128,6 @@ class Finding(Record):
     web: WebNote | None = None
     id: str
     kind: Literal[
-        "pickup",
         "reminder",
         "study",
         "discovery",

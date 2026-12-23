@@ -312,10 +312,7 @@ class Worker:
             self._work(force)
 
     def _work(self, force, epoch=None):
-        from . import together
-
         try:
-            together.purge(self.path)
             with connect(self.path) as db:
                 row = read(db)
                 if not row or epoch is not None and row["epoch"] != epoch:

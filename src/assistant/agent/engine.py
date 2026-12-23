@@ -101,10 +101,9 @@ from pathlib import Path
 
 import httpx
 
-from assistant import app_view, clock, owner, volatile
+from assistant import app_view, volatile
 from assistant.agent import (
     between_turns,
-    getting_started,
     honesty,
     picture_request,
     security,
@@ -123,7 +122,7 @@ from assistant.media import jobs
 from assistant.models import gateway
 from assistant.models.local import sampling
 from assistant.storage import APP_DB_PATH
-from assistant.today import chat_context, together
+from assistant.today import chat_context
 from assistant.tools import approval_guard, edits, memory_actions, registry, which
 from assistant.tools import pictures as picture_tools
 from assistant.tools import screen as screen_tool
@@ -184,11 +183,6 @@ ENDINGS = {
 UNSUPPORTED = "unsupported"
 CANT_SEE = "I can't see pictures yet."
 
-# The wish not to be noted, said in the first conversation (`_meeting_answer`).
-NOTHING_NOTED = (
-    "I’ll drop the unsaved notes and stop suggesting more here. You can change anything "
-    "already saved in Knowledge → About me."
-)
 # The item open in Today (`_selected_today`): the lines the model reads above it, and
 # what the person is told when it changed since they opened it.
 TODAY_ITEM_HEAD = (
@@ -313,7 +307,6 @@ class Settings:
     lane: gateway.Lane = "foreground"
     picture_quality: str = jobs.DEFAULT_QUALITY
     personal: bool = False
-    first_run: bool = False
     room_waits: bool = False
 
     def __post_init__(self) -> None:
@@ -1054,10 +1047,9 @@ def run_turn(
     `settings.tools` limits what the model may call in this turn (see `Settings`); it
     is recorded as a ``scope`` note after the user's message.
 
-    Before the model, code answers three things only: the person's first conversation
-    (`Settings.first_run`, `_meeting_answer`), a request about the memory open on the
-    screen (`memory_actions.plan`), and a message with a picture to edit or to turn into
-    a video (`picture_request.plan`). Every other message is the model's.
+    Before the model, code answers two things only: a request about the memory open on
+    the screen (`memory_actions.plan`), and a message with a picture to edit or to turn
+    into a video (`picture_request.plan`). Every other message is the model's.
 
     `requests` is the turn's first step, made by the caller in place of a model call:
     each ``{"name": tool, "arguments": {...}}``. It is recorded right after the user's
@@ -1101,25 +1093,11 @@ def run_turn(
             **({"animate": True} if animate else {}),
             db_path=db_path,
         )
-        if settings.first_run:
-            turn.note("scope", {"tools": []})
-            if not turn.may_act():  # what they say is noted as it is answered
-                return turn, _end(turn, "cancelled")
-            return turn, _coded_answer(
-                turn,
-                getting_started.first_answer(
-                    db_path, thread_id, turn.turn_id, text, message
-                ),
-            )
         if shown is not None:
             snapshot.record(thread_id, turn.turn_id, shown, db_path=db_path)
         # The person's own words in the app, with nothing beside them.
         plain = not (first_step or attachments or selection)
         personal = settings.personal and volatile.current.get() is None
-        if personal and plain:
-            answer = _meeting_answer(turn, message)
-            if answer:
-                return turn, _coded_answer(turn, answer)
         if personal and plain and surface == "web" and settings.tools is None:
             request = memory_actions.plan(text, shown, turn.entries)
             if isinstance(request, str):
@@ -1161,45 +1139,6 @@ def run_turn(
         return turn, body
 
     return _hold_thread(thread_id, settings, begin)
-
-
-def _meeting_answer(turn: _Turn, message: record.Entry) -> str | None:
-    """What the person's first conversation answers itself: a wish that nothing is noted,
-    something to come back to on another day (kept as a draft of its own), and the next
-    question of its guide. None in every other chat, once the guide is over, and for a
-    message the guide leaves to the model."""
-    chat = conversations.get_thread(turn.thread_id, db_path=turn.db_path)
-    if chat is None or not chat.meeting:
-        return None
-    guide = getting_started.snapshot(turn.db_path, turn.thread_id)
-    if guide is None or guide["state"] != "active":
-        return None
-    text = message.payload["text"]
-    if owner.declines(text):
-        return NOTHING_NOTED
-    if not turn.may_act():  # from here on what they say is noted
-        return None
-    previous_user, previous = getting_started.previous_exchange(
-        turn.db_path, turn.thread_id, message.id
-    )
-    at = clock.local_now()
-    pickup = together.response(text, previous, at, previous_user=previous_user)
-    if pickup and not owner.declined(turn.db_path, turn.thread_id):
-        # A dated suggestion stays apart from the review of the profile and needs an
-        # approval of its own.
-        together.collect(
-            turn.db_path,
-            turn.thread_id,
-            turn.turn_id,
-            text,
-            previous,
-            at,
-            previous_user=previous_user,
-        )
-        return pickup
-    return getting_started.respond(
-        turn.db_path, turn.thread_id, turn.turn_id, text, message.id
-    )
 
 
 def _selected_today(selection: chat_context.Selection, db_path: Path) -> str | None:

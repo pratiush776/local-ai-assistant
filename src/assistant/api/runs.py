@@ -67,7 +67,6 @@ from pathlib import Path
 from assistant import surface, volatile
 from assistant.agent import engine, reading, security, snapshot
 from assistant.api import labels, narration
-from assistant.api.meeting import Meeting
 from assistant.api.speech import Speech
 from assistant.conversations import record, take_back, titles
 from assistant.conversations import store as conversations
@@ -322,7 +321,6 @@ class Runs:
         turn_settings: Callable[[], engine.Settings] = settings,
         on_change: Callable[[], None] = lambda: None,
         scoped_answer: Callable[[str, str], str] | None = None,
-        introduction: Meeting | None = None,
     ) -> None:
         self.db_path = db_path
         self.speaking = speaking
@@ -330,7 +328,6 @@ class Runs:
         self.turn_settings = turn_settings
         self.on_change = on_change
         self.scoped_answer = scoped_answer
-        self.introduction = introduction
         self._runs: dict[str, Run] = {}
         self._naming: set[str] = set()  # chats whose written name is on its way
         # chats whose naming gave the model to a person: named after their next turn
@@ -532,7 +529,6 @@ class Runs:
             )
         elif (
             speech is not None
-            and not options.first_run
             and not attachments
             and not edit
             and not animate
@@ -748,17 +744,7 @@ class Runs:
         # The trial keeps its transcript without copying it into diagnostics
         # or sending old answers to a title model.
         regular_chat = self.scoped_answer is None and volatile.current.get() is None
-        thread = (
-            conversations.get_thread(run.thread_id, db_path=self.db_path)
-            if regular_chat and self.introduction is not None
-            else None
-        )
-        meeting = bool(thread and thread.meeting)
-        answered = (
-            regular_chat
-            and not meeting
-            and self._replied(run.thread_id, otherwise=True)
-        )
+        answered = regular_chat and self._replied(run.thread_id, otherwise=True)
         naming = changed = False
         try:
             for event in stream:
@@ -770,24 +756,7 @@ class Runs:
                     # thread did not reach it
                     engine.cancel(run.thread_id)
                 for message in _messages(event, asked, run.answer):
-                    if message[0] == "done" and meeting:
-                        if (
-                            run.answer is None
-                            and not message[1].get("stopped")
-                            and not run.stop_asked
-                            # what they said is noted from here on
-                            and (not run.open or self._may_act(run))
-                        ):
-                            try:
-                                self.introduction.answered(
-                                    run.thread_id,
-                                    run.speech.yield_to_synthesis
-                                    if run.speech
-                                    else None,
-                                )
-                            except Exception:  # noqa: BLE001 - no private data in logs
-                                log.warning("Could not start introductory note review")
-                    elif message[0] == "done" and regular_chat:
+                    if message[0] == "done" and regular_chat:
                         # before done is published: from done on, the chat may be
                         # deleted, and its trace must not land after that
                         self._trace(run, events)

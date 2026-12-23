@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import type { Page, Request } from '@playwright/test'
+import { sse } from '../tests/helpers'
 import { expect, test } from './fixtures'
 
 // Knowledge in the island: everything Splash keeps about the person (people, memories,
@@ -752,4 +753,46 @@ test('Knowledge fits every width in both themes, the list, a person, a memory an
       }
     }
   }
+})
+
+test('forgetting a memory shows its current text for approval only', async ({ page }) => {
+  const ref = { kind: 'memory', id: 'memory-3' }
+  const decision = {
+    request_id: 'forget', kind: 'memory', title: 'Forget this memory?', action: 'Forget memory',
+    rows: [{ label: 'Memory', value: 'Selected in Knowledge', was: null }],
+    note: 'The original chat stays. This can’t be undone.', warning: null, needs_press: true,
+    refs: [ref], replaces: null,
+    done: 'Memory forgotten', not_done: 'Memory kept', failed: 'Memory wasn’t removed',
+  }
+  const part = { type: 'decision', decision, outcome: 'waiting' }
+  const request = '**/v0/threads/forget'
+  await page.route(request, route => route.fulfill({ json: {
+    thread_id: 'forget', title: 'Forget', running: false, naming: false, memory: 'pending', deleting: false,
+    created_at: new Date().toISOString(), stats: { context_tokens: 100, window_tokens: 16384, turns: 1, summaries: 0 },
+    turns: [{ turn_id: 'one', user: 'Forget this', user_attachments: [], parts: [part],
+      reply_attachments: [], jobs: [], steps: [], stopped: null }],
+  } }))
+  const words = 'Practices piano after work.'
+  let reads = 0
+  await page.route('**/v0/apps/knowledge/items/memory-3', route => {
+    reads++
+    if (reads === 1) return route.fulfill({ status: 404, json: {} })
+    return route.fulfill({ json: { ref, title: words, kind: 'memory', subtitle: null, sections: [], actions: [] } })
+  })
+  await page.route(request + '/decisions/forget', route => {
+    expect(route.request().postDataJSON().answer).toEqual('yes')
+    part.outcome = 'done'
+    return route.fulfill({ contentType: 'text/event-stream', body:
+      sse(1, 'outcome', { request_id: 'forget', outcome: 'done' }) + sse(2, 'done', { stopped: null }) })
+  })
+  await page.goto('/c/forget')
+  await expect(page.getByRole('button', { name: 'Forget memory', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'Try again', exact: true }).click()
+  await expect(page.getByText(words)).toBeVisible()
+  await page.getByRole('button', { name: 'Forget memory', exact: true }).click()
+  await expect(page.getByText('Memory forgotten')).toBeVisible()
+  await expect(page.getByText(words)).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByText('Memory forgotten')).toBeVisible()
+  expect(reads).toBe(2)
 })

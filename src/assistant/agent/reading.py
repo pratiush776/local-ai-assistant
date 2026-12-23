@@ -287,8 +287,7 @@ class _Reader:
         def read() -> bool:
             if chat.thread_id is not None:
                 thread = conversations.get_thread(chat.thread_id, db_path=chat.db_path)
-                # The first conversation is added to by its own turns alone.
-                if thread is None or thread.status == "deleted" or thread.meeting:
+                if thread is None or thread.status == "deleted":
                     return True
             return engine.read_ahead(
                 chat.thread_id,

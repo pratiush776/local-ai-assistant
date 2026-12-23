@@ -40,12 +40,9 @@ import { PrivateSession } from './private'
 import type { Preparation, PreparationChoices } from './preparation'
 import { storageApi } from './storage'
 
-import type { IntroField, Meeting, NoteChange, OwnerNote, Portrait, PortraitChoice, Reflection, ReviewTime } from './meeting'
+import type { NoteChange, OwnerNote } from './meeting'
 
 export interface DesktopProfile {
-  setup?: string
-  resume?: string
-  welcome?: boolean
   name: string
   onboarded: boolean
 }
@@ -409,31 +406,7 @@ export function createApi(base: string, session?: PrivateSession) {
       return { ...status, away: readAway(status.away) }
     },
 
-    createMeeting: async () =>
-      (await json<{ thread_id: string }>('/v0/meeting', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ guided: true }),
-      })).thread_id,
-    meeting: (id: string) =>
-      json<Meeting>(`/v0/meeting/${encodeURIComponent(id)}`, { cache: 'no-store' }),
-    finishMeeting: (id: string, choice: { revision: number; selected: IntroField[]; mode: ReviewTime; portrait?: PortraitChoice }) =>
-      json<Reflection>(`/v0/meeting/${encodeURIComponent(id)}/finish`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(choice),
-      }),
-    reviewMeeting: (id: string, mode: ReviewTime) =>
-      json<Reflection>(`/v0/meeting/${encodeURIComponent(id)}/review`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }),
-      }),
-    previewPortrait: (intro: { threadId: string; revision: number } | undefined, signal: AbortSignal) =>
-      json<Portrait>(intro ? `/v0/meeting/${encodeURIComponent(intro.threadId)}/portrait` : '/v0/owner/rebuild', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, signal,
-        body: JSON.stringify(intro ? { revision: intro.revision } : {}),
-      }),
-    applyPortrait: (portrait: PortraitChoice) =>
-      json<unknown>('/v0/owner/rebuild/apply', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(portrait),
-      }),
-    owner: () => json<{ notes: OwnerNote[]; suggestions?: OwnerNote[]; rebuild?: boolean }>('/v0/owner', { cache: 'no-store' }),
+    owner: () => json<{ notes: OwnerNote[] }>('/v0/owner', { cache: 'no-store' }),
     changeNote: (id: string, change: NoteChange) =>
       json<unknown>(`/v0/owner/${encodeURIComponent(id)}`, {
         method: 'POST',
@@ -442,7 +415,7 @@ export function createApi(base: string, session?: PrivateSession) {
       }),
 
     profile: () => json<DesktopProfile>('/v0/profile', { cache: 'no-store' }),
-    saveProfile: (change: { name: string; prepare?: boolean }) =>
+    saveProfile: (change: { name: string }) =>
       json<DesktopProfile>('/v0/profile', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },

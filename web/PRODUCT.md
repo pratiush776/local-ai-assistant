@@ -65,27 +65,13 @@ happen. Nothing changes without a yes.
 
 ## First launch on Mac
 
-On a new Mac profile the message field is ready as soon as Splash says
-hello. Start with an idea, ask a question or choose **Explore on my own**.
-Either choice opens the regular app without a recurring setup step. Use
-**Back to Today** to leave the introduction. Return to it from your chats,
-or choose **Knowledge → About me → Get to know me** for a fresh conversation.
-You can also send “Get to know me” as its own message in a regular chat.
-
-**Review notes** below a reply opens the Island. Edit the wording, save
-what matters and dismiss the rest. If you ask Splash to remember something
-directly, the receipt lets you undo it. Unsaved notes disappear when you
-quit. The conversation itself stays in history under the usual controls.
-Splash skips general memory extraction for these chats. Private chats have
-no introductory notes.
+A new Mac profile opens on Today, with the message field ready.
 
 Find saved notes under **Knowledge → About me**. Edit them, forget them or
 link one to an existing Space. Change or clear the name Splash uses here
 or in **Settings → General**. Both places change the same greeting.
 
-A suggestion for tomorrow has its own **Tomorrow · Review** link. Check
-the wording and date before saving. It appears in Today on the agreed day
-without creating an event or reminder. Preparing a day from recent ordinary
+Preparing a day from recent ordinary
 chats, Knowledge access and public searches each have their own controls
 under **Settings → Today** and start off.
 

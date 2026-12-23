@@ -319,11 +319,6 @@ export function DayAgenda({ morning, disabled, change, onDrag, openDetail, initi
         })}
       </ol>
     </section>}
-    {openDetail && morning.findings?.filter(f => f.pickup && f.expires_at > morning.at).map(f => {
-      const [action, ...timing] = f.summary.split(' · ')
-      return <Row key={f.id} title={action} open={() => openDetail(f)}
-        line={['No time set', ...timing].join(' · ')}>{null}</Row>
-    })}
     {free.length > 0 && (openDetail
       ? <ActivityDeck ideas={free} locked={choosing || disabled}>{proposal}</ActivityDeck>
       : <section aria-labelledby="suggestions">

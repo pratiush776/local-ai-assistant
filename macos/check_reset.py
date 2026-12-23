@@ -1,6 +1,6 @@
-"""Run the personal app's WebKit host against an isolated temporary profile.
+"""Reset a personal workspace in the app's own WebKit host, in a temporary profile.
 
-Use `python3 macos/check_onboarding.py /path/to/Splash.app`. The check
+Use `python3 macos/check_reset.py /path/to/Splash.app`. The check
 never launches the user's app or opens a visible window. It requires the
 installed Swift toolchain, a macOS GUI session and the local models.
 """
@@ -29,11 +29,11 @@ def check(bundle: Path) -> None:
             [
                 "swiftc",
                 "-D",
-                "SPLASH_ONBOARDING_CHECK",
+                "SPLASH_RESET_CHECK",
                 "-module-cache-path",
                 root / "swift-cache",
                 here / "main.swift",
-                here / "check_onboarding.swift",
+                here / "check_reset.swift",
                 "-o",
                 binary,
             ],

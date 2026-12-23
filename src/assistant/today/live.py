@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta
 
-from . import brief, personal_day, placement, together
+from . import brief, personal_day, placement
 from .contract import Day, Problem
 from .findings import Finding, Source, fingerprint
 from .morning import ChangeMorning, Morning, MorningDay, _Item
@@ -113,7 +113,7 @@ def date_reminders(db: sqlite3.Connection, at: datetime) -> list[Finding]:
 
 
 def desktop_name(db: sqlite3.Connection) -> str | None:
-    """An empty string means the user finished setup without a name."""
+    """The name of a personal profile, empty when none was given; None elsewhere."""
     if not db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_profile'"
     ).fetchone():
@@ -127,7 +127,7 @@ def overview_for(db: sqlite3.Connection, day: Day) -> MorningDay:
     items = _entries(db, at)
     items.extend(planned_entries(day, [(i.start, i.end) for i in items]))
     items.sort(key=lambda item: item.start)
-    findings = together.due(db, at) + date_reminders(db, at)
+    findings = date_reminders(db, at)
     stops = [
         datetime.fromisoformat(item.start)
         for item in items

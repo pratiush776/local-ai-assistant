@@ -2,10 +2,12 @@
 
 import json
 import selectors
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
@@ -47,65 +49,40 @@ def check(resources, folder=None, *, restart=False):
 
         headers = {}
 
-        def get(endpoint, body=None, *, method=None):
-            request = Request(base + "/v0/" + endpoint, headers=headers, method=method)
+        def get(endpoint, body=None):
+            request = Request(base + "/v0/" + endpoint, headers=headers)
             if body is not None:
-                request.method = method or "PUT"
+                request.method = "PUT"
                 request.add_header("Content-Type", "application/json")
                 request.data = json.dumps(body).encode()
             with opener.open(request, timeout=30) as resp:
-                if resp.headers.get_content_type() == "text/event-stream":
-                    assert b"event: done" in resp.read().splitlines()
-                    return None
-                return None if resp.status == 204 else json.load(resp)
+                return json.load(resp)
 
-        def forbidden(endpoint, code, *, method="GET"):
+        def forbidden(endpoint, code):
             try:
-                get(endpoint, method=method)
+                get(endpoint)
             except HTTPError as exc:
                 assert exc.code == code
             else:
-                raise RuntimeError(f"Unexpected access to {method} {endpoint}")
+                raise RuntimeError(f"Unexpected access to {endpoint}")
 
         if folder:
             forbidden("profile", 403)
             headers["Cookie"] = "splash_window=" + msg.split()[2]
             assert "demo_at" not in get("status")
             if not restart:
-                first = get("profile")
-                intro = first["setup"]
-                assert intro and not first["name"] and not first["onboarded"]
-                forbidden("threads", 409)
-                forbidden("threads", 409, method="POST")
-                forbidden("apps/knowledge/items", 409)
-                thread = get("threads/" + intro)
-                assert thread["meeting"] and thread["memory"] == "none"
-                assert get("meeting/" + intro)["guide"]["next"] == "name"
-                get(
-                    f"threads/{intro}/messages",
-                    {
-                        "client_id": "startup-check",
-                        "text": "Call me Jo. I study art. I usually work in the evenings. Keep replies short.",
-                        "voice_input": False,
-                    },
-                    method="POST",
-                )
-                guide = get("meeting/" + intro)["guide"]
-                assert guide["next"] is None
-                assert get("profile") == first
-                result = get(
-                    f"meeting/{intro}/finish",
-                    {
-                        "revision": guide["revision"],
-                        "selected": ["name"],
-                        "mode": "skip",
-                    },
-                    method="POST",
-                )
-                assert result["state"] == "skipped"
-                assert get("profile") == {"name": "Jo", "onboarded": True}
-                get("threads/" + intro, method="DELETE")
-            # The setup marker and approved name must survive deletion and restart.
+                assert get("profile") == {"name": "", "onboarded": True}
+                with closing(
+                    sqlite3.connect(
+                        f"file:{folder / 'data/assistant.db'}?mode=ro", uri=True
+                    )
+                ) as db:
+                    assert db.execute(
+                        "SELECT name FROM desktop_profile"
+                    ).fetchall() == [("",)]
+                assert not get("owner")["notes"]
+                get("profile", {"name": "Jo"})
+            # The saved name must survive a restart.
             assert get("profile") == {"name": "Jo", "onboarded": True}
             assert not get("connections")["connections"]
             assert not get("threads")["threads"]

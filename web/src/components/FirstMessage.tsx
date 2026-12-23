@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { Composer, type MessageOptions } from './Composer'
 import { WorkingLine } from './WorkingLine'
 import { useDesktopProfile } from './useDesktopProfile'
-import { aboutMe, asksForMeeting, PROFILE } from '../core/meeting'
+import { aboutMe } from '../core/meeting'
 import { pictureIntent } from '../core/pictures'
 import type { Finding } from '../core/day'
 import { NEW_CHAT, screenOf } from '../core/looks'
@@ -53,7 +53,7 @@ function todayQuestions(topics: Finding[], selected?: Finding) {
  * The first message uses the same composer and delivery path as a running conversation.
  * Keep this outside the keyed day panels so a refresh never discards a draft or upload.
  */
-export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean; focus?: TodayScreen | null; screen: RefObject<(() => Screen | null) | null> }) {
+export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; screen: RefObject<(() => Screen | null) | null> }) {
   const { api, live, looks, voice, waiting } = useServices()
   const profile = useDesktopProfile()
   const privacy = useContext(PrivateDoor)
@@ -107,7 +107,7 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
    * one for the rest and for the message. One that could not be made is asked for again.
    */
   function chatForPictures(): Promise<string> {
-    const made = (pictureChat.current ??= createChat(api, queryClient, hello))
+    const made = (pictureChat.current ??= createChat(api, queryClient))
     made.catch(() => {
       if (pictureChat.current === made) pictureChat.current = null
     })
@@ -130,24 +130,14 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
     try {
       // Capture at Send, before making the chat. A later fold, refresh or
       // queued delivery must never substitute a different item.
-      const requested = !!profile && !pictureChat.current && asksForMeeting(text)
-      if (requested && profile?.resume) {
-        const target = `/c/${encodeURIComponent(profile.resume)}`
-        transferMicTo.current = target
-        navigate(target)
-        return true
-      }
-      const meeting = hello || requested
-      const onScreen = requested ? null : onScreenNow()
-      const id = await (pictureChat.current ?? createChat(api, queryClient, meeting))
+      const onScreen = onScreenNow()
+      const id = await (pictureChat.current ?? createChat(api, queryClient))
       // An app open on Today comes along with the first message.
-      if (requested) looks.set(NEW_CHAT, null)
-      else looks.move(NEW_CHAT, id)
+      looks.move(NEW_CHAT, id)
       pictureChat.current = null
       const destination = `/c/${encodeURIComponent(id)}`
       transferMicTo.current = destination
-      navigate(destination, { replace: hello })
-      if (meeting) void queryClient.invalidateQueries({ queryKey: PROFILE })
+      navigate(destination)
       // Splash is away rendering media, or messages wait already: this one waits after them,
       // above the new chat's message box.
       if (messagesWait.waits) {
@@ -164,7 +154,6 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
           ...pictureIntent(options),
           screen: onScreen,
           open: options?.open,
-          introduction: meeting,
         })
         .then((result) => {
           if (result !== 'away') return
@@ -223,7 +212,7 @@ export function FirstMessage({ screen, focus, hello = false }: { hello?: boolean
           placeholder={messagesWait.placeholder ?? placeholder}
           chat={chatForPictures}
           onSend={start}
-          onSaying={hello ? undefined : words => api.ahead(null, words, onScreenNow())}
+          onSaying={words => api.ahead(null, words, onScreenNow())}
         />
       </div>
     </div>

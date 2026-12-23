@@ -115,7 +115,7 @@ def delete_expired(
     remove: Callable[[str, str], bool] | None = None,
 ) -> list[str]:
     """Delete eligible threads idle past `long_ttl` (pinned exempt). Ordinary
-    chats must have been harvested. Introductions are never harvested and only
+    chats must have been harvested. Meeting chats are never harvested and only
     their approved knowledge survives. Returns the ids deleted.
     The web host supplies a guarded remove that holds and drains each run first."""
     cutoff = (now - long_ttl).isoformat()

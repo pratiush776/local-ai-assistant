@@ -7,8 +7,6 @@ import '@fontsource-variable/bricolage-grotesque/opsz.css'
 import './index.css'
 import { router } from './router'
 import { DesktopWelcome } from './components/DesktopWelcome'
-import { MEETING } from './core/meeting'
-import { refreshOwner } from './components/useNotes'
 import { createApi } from './core/api'
 import { SaveWatch } from './core/chats'
 import { LiveTurns } from './core/live'
@@ -57,11 +55,7 @@ const live = new LiveTurns(api, {
   turnEnded: async (threadId) => {
     void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
     void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
-    const thread = await queryClient.fetchQuery({ ...threadQuery(api, threadId), staleTime: 0 })
-    if (thread.meeting) {
-      void queryClient.invalidateQueries({ queryKey: [...MEETING, threadId] })
-      void refreshOwner(queryClient)
-    }
+    await queryClient.fetchQuery({ ...threadQuery(api, threadId), staleTime: 0 })
   },
   // Asking for the chats again is how the page finds out, and says, that the backend is
   // not there (Shell).

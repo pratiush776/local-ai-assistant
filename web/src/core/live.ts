@@ -66,8 +66,6 @@ export interface SendOptions extends PictureIntent {
    * reaches the person (web/API.md). Given the message as it is sent.
    */
   open?: (message: OpenMessage) => void
-  /** The chat is an introduction, whose message stands once its turn has ended. */
-  introduction?: boolean
 }
 
 /** A message sent hands-free, for as long as it can be taken back. */
@@ -95,19 +93,17 @@ interface Opened {
   open: boolean
   /** Nothing of the answer will sound: its first words drawn are the answer. */
   silent: boolean
-  introduction: boolean
   /** Resolves once the message can not be taken back any more, or was. */
   readonly over: Promise<void>
   close(): void
 }
 
-function openedMessage(silent: boolean, introduction: boolean): Opened {
+function openedMessage(silent: boolean): Opened {
   let resolve = () => {}
   const over = new Promise<void>((done) => (resolve = done))
   const opened: Opened = {
     open: true,
     silent,
-    introduction,
     over,
     close() {
       opened.open = false
@@ -212,7 +208,7 @@ export class LiveTurns {
       this.api.send(threadId, text, clientId, speak, ids, screen, { ...intent, voiceInput, open: canBeTaken })
     const { onEvent, lane } = options
     const told = onEvent && ((event: TurnEvent) => onEvent(event, clientId))
-    if (canBeTaken) this.watch(threadId, key, lane, options.introduction === true)
+    if (canBeTaken) this.watch(threadId, key, lane)
     const sent = new Promise<SendResult>((resolve) => {
       void this.drive(threadId, key, open, resolve, told, lane)
     })
@@ -221,8 +217,8 @@ export class LiveTurns {
   }
 
   /** Follows what of the answer to the open message `key` reaches the person. */
-  private watch(threadId: string, key: number, lane: VoiceLane | undefined, introduction: boolean): void {
-    const opened = openedMessage(!lane, introduction)
+  private watch(threadId: string, key: number, lane: VoiceLane | undefined): void {
+    const opened = openedMessage(!lane)
     this.opened.set(key, opened)
     lane?.subscribe((cue) => {
       if (cue.kind !== 'heard' || !opened.open) return
@@ -241,8 +237,7 @@ export class LiveTurns {
     if (
       drawn('decision') ||
       drawn('shown') ||
-      (opened.silent && (drawn('text') || turn.ended)) ||
-      (opened.introduction && turn.ended)
+      (opened.silent && (drawn('text') || turn.ended))
     ) {
       opened.close()
     }

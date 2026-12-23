@@ -3931,13 +3931,12 @@ def saved_switches(db):
     return {key: saved.get(key) for key in SWITCHED_OFF}
 
 
-def test_personal_desktop_offers_voice_for_onboarding_and_respects_switch_off(
+def test_a_new_personal_profile_has_voice_on_until_it_is_switched_off(
     db, start, model_server, names, ran, engines, door_of_its_own, monkeypatch, tmp_path
 ):
     monkeypatch.setattr(connection_settings, "CONNECTIONS_PATH", tmp_path / "none.json")
     with serving(db, desktop=True, machine=VOICED) as client:
         assert features_of(client)["voice"]["on"] is True
-        assert not client.get("/v0/profile").json()["onboarded"]
         assert not switch(client, "voice", False).json()["voice"]["on"]
     with serving(db, desktop=True, machine=VOICED) as client:
         assert not features_of(client)["voice"]["on"]
@@ -5395,25 +5394,6 @@ def test_a_turn_approved_after_a_restart_still_says_how_it_was_asked(
         )
         assert list(parse(response))[-1]["event"] == "done"
         assert len(ran.calls) == 1
-
-
-def test_vocal_gesture_cannot_bypass_first_run(db, monkeypatch):
-    calls = []
-
-    def options():
-        calls.append("settings")
-        return engine.Settings(first_run=True)
-
-    def run_turn(*args, **kwargs):
-        calls.append((kwargs["settings"].first_run, kwargs["voice_input"]))
-
-    live = runs.Runs(db, speaking=lambda: True, turn_settings=options)
-    monkeypatch.setattr(engine, "run_turn", run_turn)
-    monkeypatch.setattr(live, "_begin", lambda run, stream: None)
-    request = "Can you laugh?"
-    assert runs.narration.performance(request, runs.DEFAULT_TTS)
-    live.start("thread", request, "one", speak=True, voice_input=True)
-    assert calls == ["settings", (True, True)]
 
 
 def test_a_spoken_laugh_reaches_only_synthesis(voiced, model_server, engines):

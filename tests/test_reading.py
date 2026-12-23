@@ -18,14 +18,14 @@ import test_api_app as web
 import test_turn_engine as turns
 from fake_model_server import Stalled, reply, text_of, written
 from fastapi.testclient import TestClient
+from kept_note import keep
 
-from assistant import mail_copy, owner, volatile
+from assistant import mail_copy, volatile
 from assistant.agent import engine, reading, security
 from assistant.api import private_chat
 from assistant.conversations import attachments, record, store
 from assistant.mcp import keychain, signin
 from assistant.models import gateway, server
-from assistant.owner import extract
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 
@@ -659,17 +659,9 @@ def splash(db, start, keeping, ran, quick, names, monkeypatch):
     monkeypatch.setattr(web.connection_settings, "CONNECTIONS_PATH", db.parent / "none")
     monkeypatch.setattr(web.mcp, "start", lambda **_: [])
     with web.serving(db, desktop=True) as client:
-        named = {"name": "Sam", "prepare": False}
-        client.put("/v0/profile", json=named).raise_for_status()
-        monkeypatch.setattr(extract, "_classify", lambda _: ["project"])
-        meeting, said = store.create_thread(meeting=True, db_path=db), "I build a boat."
-        turn_id = record.new_turn_id()
-        record.append_user(meeting, turn_id, said, surface="web", db_path=db)
-        owner.collect(db, meeting, turn_id, said)
-        [note] = owner.review(db, meeting)
-        path = f"/v0/owner/{note['id']}"
-        choice = {"revision": note["revision"], "action": "save"}
-        client.post(path, json=choice).raise_for_status()
+        client.put("/v0/profile", json={"name": "Sam"}).raise_for_status()
+        keep(db, "I build a boat")
+        reading.refresh()
         kept_as(keeping, "Sam", "I build a boat")
         yield client
 

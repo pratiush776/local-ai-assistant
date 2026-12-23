@@ -478,10 +478,9 @@ export function useJobs(threadId: string, jobs: Job[]): ShownJob[] {
  * Makes a new chat and puts it in the page as the backend has it, empty, so that it is
  * drawn at once until it is read. Returns its id.
  */
-export async function createChat(api: Api, queryClient: QueryClient, meeting = false): Promise<string> {
-  const id = await (meeting ? api.createMeeting() : api.createThread())
+export async function createChat(api: Api, queryClient: QueryClient): Promise<string> {
+  const id = await api.createThread()
   const empty: Thread = {
-    ...(meeting && { meeting: true }),
     thread_id: id,
     title: '',
     turns: [],
@@ -652,7 +651,6 @@ export function knowledgeChanged(
   return Promise.all([
     invalidateRefs(queryClient, apps, refs),
     queryClient.invalidateQueries({ queryKey: ['owner'] }),
-    queryClient.invalidateQueries({ queryKey: ['meeting'] }),
     queryClient.invalidateQueries({ queryKey: ['item', 'knowledge'] }),
     (!today || today.morning) && queryClient.resetQueries({ queryKey: ['day', 0], exact: true }),
   ])
@@ -840,8 +838,6 @@ export function closesWithTalk(looks: Looks, talk: Pick<HandsFreeSession, 'curre
  * question locked is free.
  */
 export function chatDeleted(queryClient: QueryClient, api: Api, looks: Looks, threadId: string): void {
-  void queryClient.invalidateQueries({ queryKey: ['desktop-profile'] })
-  queryClient.removeQueries({ queryKey: ['meeting', threadId] })
   queryClient.removeQueries({ queryKey: threadQuery(api, threadId).queryKey })
   looks.set(threadId, null)
   void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })

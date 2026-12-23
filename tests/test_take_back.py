@@ -16,8 +16,6 @@ from types import SimpleNamespace
 import pytest
 import test_api_app
 import test_delete_leaves_nothing as deleted
-import test_first_run as first_run
-import test_guided_intro as intro
 import test_private_chat as private
 from fake_model_server import Stalled, final, piece, reply, tool_call, untimed
 from test_api_app import (
@@ -45,8 +43,7 @@ from assistant.tools import registry, store
 from assistant.tools.tool import ToolResult
 
 start, names, engines = test_api_app.start, test_api_app.names, test_api_app.engines
-db, data, profile = deleted.db, deleted.data, intro.profile
-launch = first_run.launch
+db, data = deleted.db, deleted.data
 
 
 @pytest.fixture
@@ -556,44 +553,3 @@ def test_a_name_that_comes_after_the_message_was_taken_back_is_not_written(
     until(lambda: not workers(), "the worker to end")
 
     assert rows(db) == before
-
-
-# ---------- the first conversation ----------
-
-
-@pytest.mark.parametrize("setup", [False, True], ids=["later", "at the first start"])
-def test_nothing_of_a_message_taken_back_is_noted_in_the_first_conversation(
-    launch, profile, start, names, ran, monkeypatch, setup
-):
-    monkeypatch.setattr(runs, "OPEN_SECONDS", 1)
-    app = launch() if setup else serving(profile[0], desktop=True)
-    with app as web:
-        thread_id = first_run.current(web) if setup else intro.begin(web)
-        before = intro.review(web, thread_id)["guide"]
-        with speak(web, thread_id, "I am Rory") as response:
-            next(parse(response))
-            assert taken(web, thread_id)
-        assert intro.review(web, thread_id)["guide"] == before
-
-        assert "Rory" in test_api_app.glued(whole(web, thread_id, "I am Rory", "c2"))
-        assert not taken(web, thread_id, "c2")
-        notes = intro.review(web, thread_id)["guide"]["notes"]
-        assert intro.texts(notes) == {"name": "Rory"}
-
-
-def test_an_introductions_notes_are_prepared_only_once_the_message_stands(
-    client, db, model_server, monkeypatch
-):
-    monkeypatch.setattr(runs, "OPEN_SECONDS", 0.5)
-    noted = []
-    introduction = SimpleNamespace(answered=lambda *said: noted.append(said))
-    live = runs.Runs(db, introduction=introduction)
-    thread_id = conversations.create_thread(meeting=True, db_path=db)
-    model_server.script(*[reply("Tell me more.")] * 2)
-
-    run = live.start(thread_id, "I play the", "c1", voice_input=True, open=True)
-    assert live.take_back(thread_id, "c1") and run.taken and not noted
-
-    run = live.start(thread_id, "I play the cello", "c2", voice_input=True, open=True)
-    assert run.finished.wait(5) and noted
-    assert not live.take_back(thread_id, "c2")

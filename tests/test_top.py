@@ -13,14 +13,14 @@ from types import SimpleNamespace
 
 import pytest
 from fake_model_server import Stalled, final, piece, reply, tool_call
+from kept_note import keep
 
-from assistant import apps, knowledge_view, owner, volatile
+from assistant import apps, knowledge_view, volatile
 from assistant.agent import engine, security, top
 from assistant.context import builder
 from assistant.context.builder import VOICE
 from assistant.conversations import record, store
 from assistant.models import gateway
-from assistant.owner import extract
 from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
@@ -375,28 +375,16 @@ def known(db, thread=THREAD):
     return text.partition(f"\n\n{top.KNOWN_HEADING}\n")[2].split("\n")
 
 
-def approve_fact(path, monkeypatch, text, kind="project"):
-    """`text` said in the first meeting and kept with the person's yes."""
-    monkeypatch.setattr(extract, "_classify", lambda _passages: [kind])
-    thread = store.create_thread(meeting=True, db_path=path)
-    said = record.new_turn_id()
-    record.append_user(thread, said, text, surface="chat", db_path=path)
-    owner.collect(path, thread, said, text)
-    [note] = owner.review(path, thread)
-    choice = {"revision": note["revision"], "action": "save"}
-    owner.act(path, note["id"], choice)
-
-
 def test_a_person_it_has_never_met(db):
     assert known(db) == [top.NO_NAME, f"{top.ALL_KNOWN} {top.FIRST_TALK}"]
     assert known(db, thread=None) == known(db)
 
 
-def test_their_name_and_what_they_said_yes_to_newest_first(db, monkeypatch, written):
+def test_their_name_and_what_they_said_yes_to_newest_first(db, written):
     written("2024-05-16T12:00:00+00:00")
-    approve_fact(db, monkeypatch, "I am building a boat.")
+    keep(db, "I am building a boat.")
     written("2024-05-17T12:00:00+00:00")
-    approve_fact(db, monkeypatch, "I am writing a small book.")
+    keep(db, "I am writing a small book.")
     with store.connect(db) as record_db:
         record_db.execute("UPDATE desktop_profile SET name='Sam' WHERE id=1")
 
@@ -446,9 +434,9 @@ def test_an_earlier_chat_counts_only_while_it_is_there_and_was_theirs(db):
 
 
 @pytest.mark.parametrize("notes", [False, True])
-def test_a_private_chat_knows_nothing(db, tmp_path, monkeypatch, notes):
+def test_a_private_chat_knows_nothing(db, tmp_path, notes):
     said_before(db)
-    approve_fact(db, monkeypatch, "I am building a boat.")
+    keep(db, "I am building a boat.")
     token = volatile.current.set(volatile.Privacy(tmp_path, knowledge=notes))
     try:
         lines = known(db)
@@ -457,15 +445,13 @@ def test_a_private_chat_knows_nothing(db, tmp_path, monkeypatch, notes):
     assert lines == [top.PRIVATE, *([top.PRIVATE_NOTES] if notes else [])]
 
 
-def test_the_first_text_is_the_same_in_every_chat_of_everyone(
-    db, tmp_path, monkeypatch, setup
-):
+def test_the_first_text_is_the_same_in_every_chat_of_everyone(db, tmp_path, setup):
     first, one = top.instructions(db, THREAD)
     assert top.instructions(db, None) == (first, one)
 
     another = tmp_path / "another.db"  # with a name, a note and an earlier chat
     said_before(another)
-    approve_fact(another, monkeypatch, "I am building a boat.")
+    keep(another, "I am building a boat.")
     with store.connect(another) as chats:
         chats.execute("UPDATE desktop_profile SET name='Sam' WHERE id=1")
     seconds = [one, top.instructions(another, THREAD)[1]]

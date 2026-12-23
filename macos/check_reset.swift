@@ -1,4 +1,4 @@
-// Compiled only by check_onboarding.py. Run the real desktop bootstrap,
+// Compiled only by check_reset.py. Run the real desktop bootstrap,
 // authentication and production page without ever displaying a window.
 import Cocoa
 import WebKit
@@ -9,7 +9,7 @@ private struct CheckFailure: Error {
 }
 
 @MainActor
-private final class OnboardingCheck {
+private final class ResetCheck {
     let suite = "app.splash.check." + UUID().uuidString
     lazy var host = Splash(personal:true,preferences:UserDefaults(suiteName:suite)!)
     let resources = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -47,73 +47,14 @@ private final class OnboardingCheck {
         throw CheckFailure("Timed out waiting for \(label)")
     }
 
-    func step(_ expected: String) async throws {
-        try await wait(expected, """
-            !!document.querySelector('[data-testid="first-run"][data-step="\(expected)"]')
-        """)
-        if expected != "review" {
-            try await wait("available composer", "!!document.querySelector('textarea#message:not(:disabled)')")
-        }
-        guard host.settingsItem.isHidden, try await test("""
-            window.splashDesktop === true &&
-            !document.querySelector('button[aria-label="Chats"], button[aria-label="Settings"], button[aria-label="Apps"], a[href="/today"]') &&
-            !/Explore on my own|Finish later|New chat|Private chat/.test(document.body.innerText)
-        """) else { throw CheckFailure("Workspace controls visible during \(expected)") }
-        if expected == "name" {
-            try await wait("the name question", "document.body.innerText.includes('What should I call you?')")
-        }
-        print("WebKit verified \(expected)")
-    }
-
-    func send(_ text: String) async throws {
-        try await wait("Send control", "!!document.querySelector('button[aria-label=\"Send\"]')")
-        // The native setter lets React observe a real input transition.
-        guard try await test("""
-            (() => {
-                const field = document.querySelector('textarea#message')
-                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, '\(text)')
-                field.dispatchEvent(new Event('input', { bubbles: true }))
-                return true
-            })()
-        """) else { throw CheckFailure("Failed to fill the composer") }
-        try await wait("Send", """
-            (() => {
-                const send = document.querySelector('button[aria-label="Send"]:enabled')
-                send?.click()
-                return !!send
-            })()
-        """)
-    }
-
-    func click(_ label: String) async throws {
-        try await wait(label, """
-            (() => {
-                const button = Array.from(document.querySelectorAll('button:enabled'))
-                    .find(node => node.textContent.trim() === '\(label)' && node.getClientRects().length)
-                button?.click()
-                return !!button
-            })()
-        """)
-    }
-
     func today() async throws {
-        try await wait("Today after completion", """
-            location.pathname === '/today' && !document.querySelector('[data-testid="first-run"]') &&
+        try await wait("Today", """
+            location.pathname === '/today' && window.splashDesktop === true &&
             !!document.querySelector('button[aria-label="Chats"],button[aria-label="Settings"]')
         """)
         let limit = Date().addingTimeInterval(3)
         while host.settingsItem.isHidden {
             guard Date() < limit else { throw CheckFailure("Settings remained hidden") }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-    }
-
-    func navigate(_ url: URL) async throws {
-        host.ready = false
-        host.page.load(URLRequest(url: url))
-        let limit = Date().addingTimeInterval(30)
-        while !host.ready {
-            guard Date() < limit else { throw CheckFailure("Navigation failed to load") }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
     }
@@ -170,7 +111,7 @@ private final class OnboardingCheck {
             }
             try await Task.sleep(nanoseconds:100_000_000)
         }
-        try await step("name")
+        try await today()
         guard host.attempt == token + 1, !oldChild.isRunning,
               host.preferences.object(forKey:"splash-chats-earlier") == nil,
               host.preferences.string(forKey:"unrelated") == "preserve",
@@ -180,8 +121,8 @@ private final class OnboardingCheck {
         print("WebKit verified confirmed reset and fresh account namespace")
         await stop()
         try await boot()
-        try await step("name")
-        print("WebKit verified fresh introduction after relaunch")
+        try await today()
+        print("WebKit verified the new workspace after relaunch")
     }
 
     func run() async throws {
@@ -191,24 +132,6 @@ private final class OnboardingCheck {
                                styleMask: .borderless, backing: .buffered, defer: false)
         host.menus()
         try await boot()
-        try await step("name")
-        guard let base = host.endpoint else { throw CheckFailure("Missing desktop URL") }
-        try await navigate(base.deletingLastPathComponent().appendingPathComponent("c/unknown"))
-        try await step("name")
-        try await send("My name is Robin.")
-        try await step("project")
-        // Reload Today while the introduction is unfinished. Keep the draft
-        // and the current question, with no route to the ordinary workspace.
-        try await navigate(base)
-        try await step("project")
-        try await send("I build educational apps.")
-        try await step("routine")
-        try await send("I usually work in the mornings.")
-        try await step("preference")
-        try await send("I prefer short answers.")
-        try await step("review")
-        try await click("Review and finish")
-        try await click("Save and finish")
         try await today()
         await stop()
         try await boot()
@@ -218,18 +141,18 @@ private final class OnboardingCheck {
     }
 }
 
-func runOnboardingCheck() {
+func runResetCheck() {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
     Task { @MainActor in
-        let check = OnboardingCheck()
+        let check = ResetCheck()
         do {
             try await check.run()
             await check.stop()
             exit(EXIT_SUCCESS)
         } catch {
             await check.stop()
-            FileHandle.standardError.write(Data("Onboarding check failed: \(error)\n".utf8))
+            FileHandle.standardError.write(Data("Reset check failed: \(error)\n".utf8))
             exit(EXIT_FAILURE)
         }
     }

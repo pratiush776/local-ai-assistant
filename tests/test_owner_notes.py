@@ -1,38 +1,25 @@
-"""Owner evidence, consent, and correction in isolated personal profiles."""
-
-from uuid import uuid4
+"""What Splash knows about the person: read, corrected, linked and forgotten."""
 
 import pytest
+import test_desktop_profile as desktop
+from kept_note import keep
 
 from assistant import owner, volatile
-from assistant.conversations import record, store
+from assistant.conversations import store
 from assistant.memory import store as memory
-from assistant.models import gateway
-from assistant.owner import extract
+from assistant.owner.extract import declines, empty_thought
 from assistant.spaces import store as spaces
 from assistant.today import daily
 from assistant.today.live import desktop_name
 
+profile = desktop.profile
+
 
 @pytest.fixture
-def intro(tmp_path, monkeypatch):
+def path(tmp_path):
     path = tmp_path / "app.db"
-    thread = store.create_thread(meeting=True, db_path=path)
-    monkeypatch.setattr(
-        extract.local,
-        "structured_output",
-        lambda *a, **kw: pytest.fail("Unexpected model call"),
-    )
-    yield path, thread
+    yield path
     owner.close(path)
-
-
-def message(intro, text):
-    path, thread = intro
-    turn = uuid4().hex
-    record.append_user(thread, turn, text, surface="chat", db_path=path)
-    owner.collect(path, thread, turn, text)
-    return turn
 
 
 def choose(path, note, action, **changes):
@@ -41,116 +28,10 @@ def choose(path, note, action, **changes):
     )
 
 
-def test_only_user_passages_become_temporary_proposals(intro, monkeypatch):
-    path, thread = intro
-    text = "I’m Jo. I make little films on weekends. I have twenty minutes of footage."
-    monkeypatch.setattr(
-        extract.local,
-        "structured_output",
-        lambda *a, **kw: {
-            "labels": ["name", "routine"],
-            "text": "made up",
-            "direct": True,
-        },
-    )
-    turn = message(intro, text)
-    first, second = owner.review(*intro)
-    assert first["text"] == "Jo" and second["text"] == "I make little films on weekends"
-    for row in (first, second):
-        assert (
-            row["state"] == "pending"
-            and row["source"] in text
-            and row["turn_id"] == turn
-        )
-        assert row["subject"] == "owner" and row["purpose"] and row["observed_at"]
-    assert not owner.saved(path) and not owner.context(path)
-    with daily.connect(path) as db:
-        assert not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE name IN ('memories','owner_notes','spaces','people')"
-        ).fetchone()
-        assert daily.read(db) is None and desktop_name(db) == ""
-    choose(path, first, "dismiss")
-    assert owner.review(*intro) == [second]
-    owner.close(path)
-    assert not owner.review(*intro)
-    owner.collect(path, thread, turn, text)
-    assert not owner.review(*intro)
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Keep it short, I’m late.",
-        "My sister is studying law.",
-        "Try this tomorrow.",
-        "I'd rather skip that.",
-        "I struggle with depression.",
-        "I have therapy tonight.",
-        "I like rock climbing but don't save this.",
-        "Please don't remember this. Call me Jo.",
-        "Don't take notes. Please remember I like hiking.",
-        "My password is notforreal.",
-        "I will be working tomorrow.",
-        "Please remember I'm meeting Barry at 3 tomorrow.",
-        "Call me later.",
-        "Help me translate 'Call me Rex.'",
-        "I'm sharing an example. Call me Ji.",
-        "Call me from home.",
-        "I have a private relationship.",
-    ],
-)
-def test_no_proposals_or_inference_for_sensitive_temporary_or_non_owner_statements(
-    intro, text
-):
-    message(intro, text)
-    assert not owner.review(*intro) and not owner.context(intro[0])
-
-
-def test_explicit_commands_have_reversible_receipts_and_single_source_for_greeting(
-    intro,
-):
-    path, _ = intro
-    with daily.connect(path, write=True) as db:
-        db.execute("UPDATE desktop_profile SET name='Alex'")
-    message(
-        intro, "Call me Jo. Please always use short answers. Remember that I like tea."
-    )
-    notes = owner.review(*intro)
-    assert len(notes) == 3
-    assert {n["kind"] for n in notes} == {"name", "preference", "fact"}
-    assert all(n["state"] == "saved" and n["undoable"] for n in notes)
-    with daily.connect(path) as db:
-        assert desktop_name(db) == "Jo"
-        assert (
-            not db.execute("SELECT 1 FROM space_links").fetchone()
-            and daily.read(db) is None
-        )
-    for note in notes:
-        choose(path, note, "undo")
-    assert owner.context(path) == [{"kind": "name", "text": "Alex"}]
-    assert not memory.list_memories(path=path)
-    with pytest.raises(LookupError):
-        choose(path, notes[0], "undo")
-    with daily.connect(path, write=True) as db:
-        db.execute("UPDATE desktop_profile SET name='Taylor'")
-    assert (
-        owner.saved(path)[0]["text"] == "Taylor"
-        and owner.saved(path)[0]["source"] == ""
-    )
-
-
-def test_save_correction_link_and_delete_before_replay(intro, monkeypatch):
-    path, thread = intro
-    monkeypatch.setattr(extract, "_classify", lambda p: ["project"])
-    text = "I am building a boat."
-    turn = message(intro, text)
-    (proposal,) = owner.review(*intro)
-    choose(path, proposal, "save", text="I am building a dinghy")
-    (note,) = owner.saved(path)
-    assert not note["source"] and not note["turn_id"]
-    assert note["text"] == "I am building a dinghy" and not note["spaces"]
-    owner.close(path)
-    assert owner.saved(path) == [note]
+def test_correction_link_and_forget(path):
+    note = keep(path, "I am building a dinghy")
+    assert note["source"] and note["turn_id"] and not note["spaces"]
+    assert note["approval"] == "confirmed" and note["subject"] == "owner"
     space = spaces.make("Sailing", "", path=path)
     choose(path, note, "link", space_id=f"space-{space.id}")
     assert owner.saved(path)[0]["spaces"] == [f"space-{space.id}"]
@@ -168,143 +49,121 @@ def test_save_correction_link_and_delete_before_replay(intro, monkeypatch):
     ]
     with pytest.raises(LookupError):
         choose(path, note, "forget")
-    choose(path, owner.saved(path)[0], "forget")
+    (edited,) = owner.saved(path)
+    assert not edited["source"] and not edited["turn_id"]
+    choose(path, edited, "forget")
     assert not owner.context(path) and not spaces.links(path=path)
-    owner.close(path)
-    owner.collect(path, thread, turn, text)
-    assert not owner.review(*intro) and not memory.list_memories(path=path)
+    assert not memory.list_memories(path=path)
 
 
-def test_knowledge_changes_propagate_and_invalidate_receipts(intro):
-    path, _ = intro
-    message(intro, "Remember that I play piano.")
-    (note,) = owner.saved(path)
+@pytest.mark.parametrize(
+    "text", ["", "I don't know", "I like <b>tea</b>", "tea\ncake", "x" * 241]
+)
+def test_an_edit_needs_one_line_that_says_something(path, text):
+    note = keep(path, "I like tea", "fact")
+    with pytest.raises(ValueError):
+        choose(path, note, "edit", text=text)
+    assert owner.saved(path) == [note]
+
+
+def test_knowledge_changes_propagate(path):
+    note = keep(path, "I play piano", "interest")
     mid = int(note["memory_id"].split("-")[1])
     with daily.connect(path, write=True) as db:
         db.execute("UPDATE memories SET essence='I play organ' WHERE id=?", (mid,))
     (changed,) = owner.saved(path)
     assert changed["text"] == "I play organ" and changed["revision"] > note["revision"]
-    assert not changed["source"] and not changed["turn_id"] and not changed["undoable"]
+    assert not changed["source"] and not changed["turn_id"]
     assert memory.erase_memory(mid, path=path)
     assert not owner.saved(path)
 
 
-def test_delete_history_retains_only_approved_and_drops_evidence(intro, monkeypatch):
-    path, thread = intro
-    monkeypatch.setattr(extract, "_classify", lambda p: ["interest"])
-    message(intro, "Call me Cam. I like camping. Remember that I teach art.")
-    assert len(owner.review(*intro)) == 3
+def test_a_change_is_taken_back_only_while_it_is_the_latest(path):
+    note = keep(path, "Jo", "name")
+    assert not note["undoable"]
+    with pytest.raises(LookupError):
+        choose(path, note, "undo")
+    owner._undo[path] = {note["id"]: (note["revision"], "Alex")}
+    (note,) = owner.saved(path)
+    assert note["undoable"]
+    choose(path, note, "undo")
+    assert owner.context(path) == [{"kind": "name", "text": "Alex"}]
+    with pytest.raises(LookupError):
+        choose(path, owner.saved(path)[0], "undo")
+
+    owner._undo[path] = {note["id"]: (owner.saved(path)[0]["revision"], "Jo")}
+    with daily.connect(path, write=True) as db:
+        db.execute("UPDATE desktop_profile SET name='Robin'")
+    (renamed,) = owner.saved(path)
+    assert not renamed["undoable"]
+    with pytest.raises(LookupError):
+        choose(path, renamed, "undo")
+    assert owner.context(path) == [{"kind": "name", "text": "Robin"}]
+
+
+def test_a_deleted_chat_takes_its_passage_out_of_the_notes(path):
+    note = keep(path, "I teach art", "fact")
+    named = keep(path, "Cam", "name", note["thread_id"])
+    other = keep(path, "I like camping", "interest")
+    thread = note["thread_id"]
     assert store.delete_chat(thread, discard=True, db_path=path) == "deleted"
-    assert not owner.review(*intro)
-    assert len(owner.saved(path)) == 2
-    assert all(
-        not row["source"] and not row["turn_id"] and not row["thread_id"]
-        for row in owner.saved(path)
-    )
+    left = {n["id"]: n for n in owner.saved(path)}
+    gone = {"thread_id": None, "turn_id": None, "source": ""}
+    assert left == {n["id"]: {**n, **gone} for n in (note, named)} | {
+        other["id"]: other
+    }
+    with store.connect(path) as db:
+        [(marked,)] = db.execute("SELECT thread_id FROM meeting_threads").fetchall()
+    assert marked == other["thread_id"]
 
 
-def test_private_ordinary_and_unverified_sources_are_ineligible(intro, tmp_path):
-    path, thread = intro
-    other = store.create_thread(db_path=path)
-    message((path, other), "Call me NotMe.")
-    owner.collect(path, thread, "forged", "Call me Someone.")
-    owner.collect(
-        volatile.PrivatePath(tmp_path / "private"), thread, "x", "Call me Hidden."
-    )
+def test_a_private_chat_reads_and_changes_no_note(path, tmp_path):
+    note = keep(path, "I like tea", "fact")
     token = volatile.current.set(volatile.Privacy(tmp_path))
     try:
-        owner.collect(path, thread, "forged", "Call me Someone.")
-        assert not owner.context(path)
+        assert not owner.saved(path) and not owner.context(path)
+        with pytest.raises(LookupError):
+            choose(path, note, "forget")
+        owner.dropped(path, note["thread_id"])
     finally:
         volatile.current.reset(token)
-    assert not owner.saved(path) and not (tmp_path / "private").exists()
+    assert owner.saved(path) == [note]
 
 
-def test_close_during_background_model_does_not_restore_proposals(intro, monkeypatch):
-    def slow(_):
-        owner.close(intro[0])
-        return ["interest"]
-
-    monkeypatch.setattr(extract, "_classify", slow)
-    message(intro, "I like to draw.")
-    assert not owner.review(*intro)
-
-
-def test_invalid_model_and_preemption_cannot_promote_facts(intro, monkeypatch):
-    monkeypatch.setattr(
-        extract.local, "structured_output", lambda *a, **kw: {"labels": ["save"]}
-    )
-    message(intro, "I like to draw.")
-    assert not owner.review(*intro)
-
-    def preempted(_):
-        raise gateway.Preempted("owner_notes")
-
-    monkeypatch.setattr(extract, "_classify", preempted)
-    message(intro, "Call me Lou. I like to draw.")
-    (note,) = owner.review(*intro)
-    assert note["text"] == "Lou" and note["undoable"]
+def test_the_routes_show_and_change_the_notes_of_a_personal_app(profile):
+    path = profile[0]
+    web = desktop.client(profile, desktop=False)
+    assert web.get("/v0/owner").status_code == 404
+    web = desktop.client(profile)
+    empty = web.get("/v0/owner")
+    assert empty.headers["cache-control"] == "no-store"
+    assert empty.json() == {"notes": []}
+    note = keep(path, "I paint on weekends", "routine")
+    url = "/v0/owner/" + note["id"]
+    assert web.get("/v0/owner").json() == {"notes": [note]}
+    edit = {"action": "edit", "revision": note["revision"], "text": "I draw"}
+    for wrong in (
+        {**edit, "revision": True},
+        {**edit, "action": "dismiss"},
+        {**edit, "text": "<b>"},
+        {**edit, "more": 1},
+    ):
+        assert web.post(url, json=wrong).status_code == 422
+    assert web.post(url, json=edit).json() == {}
+    assert web.post(url, json=edit).status_code == 409
+    assert web.post(url + "x", json=edit).status_code == 409
+    web.put("/v0/profile", json={"name": "Jae"}).raise_for_status()
+    named, drawn = web.get("/v0/owner").json()["notes"]
+    assert (named["kind"], named["text"]) == ("name", "Jae")
+    assert drawn["text"] == "I draw" and drawn["approval"] == "edited"
+    forget = {"action": "forget", "revision": named["revision"]}
+    web.post("/v0/owner/" + named["id"], json=forget).raise_for_status()
+    with daily.connect(path) as db:
+        assert desktop_name(db) == ""
 
 
 @pytest.mark.parametrize(
     "text",
-    [
-        "Please remember I have a presentation Friday.",
-        "I’m going through a breakup.",
-        "I have a few minutes left.",
-        "If I introduce myself, call me Somebody.",
-        "My friend said, call me Al.",
-        "Please remember I play guitar. I do not want that saved.",
-        "Call me Nate. No notes though.",
-        "I’m Al. Don’t put this in your memory.",
-    ],
-)
-def test_declines_hypotheticals_and_dated_requests_take_precedence(intro, text):
-    message(intro, text)
-    assert not owner.review(*intro)
-
-
-def test_direct_action_precedes_model_and_permission_does_not_extend_to_other_facts(
-    intro, monkeypatch
-):
-    path, _ = intro
-
-    def classify(passages):
-        assert owner.context(path) == [{"kind": "name", "text": "Noa"}]
-        assert passages == ["I like cooking"]
-        return ["interest"]
-
-    monkeypatch.setattr(extract, "_classify", classify)
-    message(intro, "Call me Noa, please. I like cooking and I have diabetes.")
-    saved, pending = owner.review(*intro)
-    assert saved["undoable"] and pending["state"] == "pending"
-    choose(path, saved, "undo")
-    assert owner.review(*intro) == [pending]
-    message(intro, "Please remember that I have diabetes.")
-    (note,) = owner.saved(path)
-    assert note["text"] == "I have diabetes" and note["undoable"]
-
-
-def test_general_rename_supersedes_pending_and_old_receipts(intro, monkeypatch):
-    path, _ = intro
-    message(intro, "Call me Joe.")
-    (previous,) = owner.saved(path)
-    message(intro, "Actually, call me Joey instead.")
-    (latest,) = owner.saved(path)
-    assert latest["text"] == "Joey" and latest["revision"] > previous["revision"]
-    assert "Joe." not in latest["source"]
-    choose(path, latest, "undo")
-    assert not owner.review(*intro)
-    assert owner.context(path) == [{"kind": "name", "text": "Joe"}]
-    with daily.connect(path, write=True) as db:
-        db.execute("UPDATE desktop_profile SET name='Robin'")
-    with pytest.raises(LookupError):
-        choose(path, previous, "undo")
-    assert owner.context(path) == [{"kind": "name", "text": "Robin"}]
-
-
-@pytest.mark.parametrize(
-    "request_text",
     [
         "Please don't remember any of this.",
         "Don’t keep anything from this chat.",
@@ -314,28 +173,8 @@ def test_general_rename_supersedes_pending_and_old_receipts(intro, monkeypatch):
         "Please stop taking notes.",
     ],
 )
-def test_opt_out_clears_prior_proposals_and_survives_restart(
-    intro, monkeypatch, request_text
-):
-    path, thread = intro
-    assert not owner.declined(*intro)
-    assert not owner.declines("I don't know if I should keep the first shot.")
-    with monkeypatch.context() as fake:
-        fake.setattr(extract, "_classify", lambda p: ["interest"])
-        message(intro, "I like color grading.")
-    assert owner.review(*intro)
-    message(intro, request_text)
-    assert not owner.review(*intro)
-    owner.close(path)
-    assert owner.declined(*intro)
-    message(intro, "I like documentaries.")
-    assert not owner.review(*intro)
-    message(intro, "Remember that I teach art. I enjoy documentaries.")
-    (only,) = owner.saved(path)
-    assert only["text"] == "I teach art"
-    assert not owner.declined(path, store.create_thread(meeting=True, db_path=path))
-    assert store.delete_chat(thread, discard=True, db_path=path) == "deleted"
-    assert not owner.declined(*intro)
+def test_a_wish_that_nothing_is_kept(text):
+    assert declines(text)
 
 
 @pytest.mark.parametrize(
@@ -347,22 +186,25 @@ def test_opt_out_clears_prior_proposals_and_survives_restart(
         "Please don't save the file.",
         "Can you remember this?",
         "I don't know which shot to keep.",
+        "I don't know if I should keep the first shot.",
         "She said don't save this.",
         "I have no idea what I'm doing.",
     ],
 )
 def test_normal_request_is_not_a_retention_opt_out(text):
-    assert not owner.declines(text)
+    assert not declines(text)
 
 
-def test_weekly_hobby_is_reviewable_but_one_saturday_is_not(intro, monkeypatch):
-    monkeypatch.setattr(extract, "_classify", lambda parts: ["routine"] * len(parts))
-    hobby = "I play mandolin every Saturday."
-    message(intro, hobby)
-    message(intro, "I play mandolin next Saturday.")
-    message(intro, "I play mandolin on Saturday.")
-    (note,) = owner.review(*intro)
-    assert (
-        note["text"] == "I play mandolin every Saturday" and note["state"] == "pending"
-    )
-    assert owner.saved(intro[0]) == []
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Um, well, I don’t know…",
+        "I don't know.",
+        "I don’t know, I guess.",
+        "Probably... yeah.",
+        "No idea!",
+    ],
+)
+def test_hesitations(text):
+    assert empty_thought(text)
+    assert not empty_thought("I'm unsure whether to change careers")

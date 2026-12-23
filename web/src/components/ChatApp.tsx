@@ -417,15 +417,7 @@ export function ChatApp({
       {/* Retain edits, selection and scroll position when dismissing the drawer. */}
       <div className="contents" hidden={choosing}>
         <AppShell
-          about={about && <AboutMe
-            threadId={threadId}
-            review={look.review}
-            done={() => show(null, MESSAGE_FIELD_ID)}
-            start={() => {
-              show(null, null)
-              navigate('/today', { state: { meeting: true } })
-            }}
-          />}
+          about={about && <AboutMe />}
           look={look}
           name={drawnName}
           status={status.isError ? undefined : status.data}
@@ -468,7 +460,7 @@ export function ChatApp({
           // The focus stays on the tab, or in the search box. A search made on a tab that
           // keeps it chosen (Spaces) ends on that tab too.
           onTab={(tab) => {
-            if (tab !== chosen || look.review || 'q' in look.list) show({ app: look.app, list: { tab }, open: null }, null)
+            if (tab !== chosen || 'q' in look.list) show({ app: look.app, list: { tab }, open: null }, null)
           }}
           // A search keeps the tab it was made from, through each change of its words.
           onSearch={(q) => {

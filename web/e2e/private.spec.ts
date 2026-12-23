@@ -256,20 +256,19 @@ test.describe('private voice', () => {
   })
 })
 
-test('a private Get to know me request on Mac never starts an introduction or reads owner notes', async ({ page }) => {
+test('a private chat on Mac never reads the profile or owner notes', async ({ page }) => {
   await page.addInitScript(() => Object.assign(window, { splashDesktop: true }))
   await page.route('**/v0/profile', route => route.fulfill({ json: { name: '', onboarded: true } }))
-  const seen = await privateServer(page, 'Get to know me')
+  const seen = await privateServer(page, 'Call me Jo')
   const personal: string[] = []
   page.on('request', request => {
     const path = new URL(request.url()).pathname
-    if (/^\/v0\/(meeting|profile|owner)/.test(path)) personal.push(path)
+    if (/^\/v0\/(profile|owner)/.test(path)) personal.push(path)
   })
   const field = page.getByPlaceholder('Message privately')
-  await field.fill('Get to know me')
+  await field.fill('Call me Jo')
   await field.press('Enter')
   await expect(page.getByText(ask.warning!)).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Back to Today' })).toHaveCount(0)
   await page.getByRole('button', { name: 'End private chat' }).click()
   await expect(page.getByText('Private chat ended · No chat saved')).toBeVisible()
   expect(seen).toEqual(['POST', 'DELETE'])

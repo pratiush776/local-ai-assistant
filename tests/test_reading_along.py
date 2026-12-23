@@ -292,11 +292,17 @@ def test_the_route_answers_at_once_and_the_model_reads(splash, keeping):
     web.until(lambda: keeping.holds().endswith("]\n"), "a new chat")
 
 
-def test_the_route_reads_nothing_where_it_should_not(splash, db, keeping):
+def test_the_route_reads_along_in_a_meeting_chat(splash, db, keeping):
+    meeting = store.create_thread(meeting=True, db_path=db)
+    settled()
+    assert ask(splash, meeting, SAID) == 204
+    web.until(lambda: SAID in keeping.holds(), "their words to be read")
+
+
+def test_the_route_reads_nothing_where_it_should_not(splash, keeping):
     begun = splash.post("/v0/private").json()
     header = {private_chat.HEADER: begun["token"]}
     thread_id = web.new_thread(splash)
-    meeting = store.create_thread(meeting=True, db_path=db)
     settled()
     before = len(keeping.reads)
     today = {"app": "today", "kind": "finding", "id": "f1"}
@@ -305,7 +311,6 @@ def test_the_route_reads_nothing_where_it_should_not(splash, db, keeping):
     assert ask(splash, begun["thread_id"], headers=header) == 403
     assert ask(splash, begun["thread_id"]) == 204
     assert ask(splash, "no-such-chat") == 204
-    assert ask(splash, meeting) == 204
     assert ask(splash, thread_id, screen={"app": "no such"}) == 204
     assert ask(splash, thread_id, screen=today) == 204
     settled()

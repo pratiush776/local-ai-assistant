@@ -28,33 +28,6 @@ def exists(db, table):
     )
 
 
-def source(db, thread_id: str, turn_id: str):
-    """Authorize only a recorded first-person message in an introduction."""
-    if not exists(db, "meeting_threads"):
-        return None
-    return db.execute(
-        """SELECT e.id, json_extract(e.payload,'$.text') AS text, e.created_at
-           FROM thread_entries e JOIN meeting_threads m ON e.thread_id=m.thread_id
-           WHERE m.thread_id=? AND e.turn_id=? AND e.kind='user'""",
-        (thread_id, turn_id),
-    ).fetchone()
-
-
-def claim(db, thread_id: str, turn_id: str, text: str):
-    passage = source(db, thread_id, turn_id)
-    if not passage or passage["text"] != text:
-        return None
-    # A dismissed, corrected or forgotten passage cannot regenerate a note on
-    # retries. Retain just its source id and only as long as the chat survives.
-    db.execute("""CREATE TABLE IF NOT EXISTS owner_processed(
-        thread_id TEXT, turn_id TEXT, PRIMARY KEY(thread_id,turn_id))""")
-    if db.execute(
-        "INSERT OR IGNORE INTO owner_processed VALUES(?,?)", (thread_id, turn_id)
-    ).rowcount:
-        return passage
-    return None
-
-
 def _ensure(db):
     db.execute("""CREATE TABLE IF NOT EXISTS owner_notes(
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, memory_id INTEGER UNIQUE,
@@ -65,7 +38,7 @@ def _ensure(db):
         """INSERT OR IGNORE INTO owner_notes(id,kind) VALUES ('owner-name','name')"""
     )
     # General and Knowledge already have mature edit/delete controls. Keep a
-    # revision even on an empty greeting so a stale review cannot overwrite it.
+    # revision even on an empty greeting so a stale edit cannot overwrite it.
     db.execute("""CREATE TRIGGER IF NOT EXISTS owner_greeting AFTER UPDATE OF name ON desktop_profile
         WHEN OLD.name!=NEW.name BEGIN
         UPDATE owner_notes SET revision=revision+1, thread_id=NULL, turn_id=NULL,
@@ -98,14 +71,6 @@ def write(path: Path):
             raise LookupError("No personal profile.")
         _ensure(db)
         yield db
-
-
-def greeting_revision(db):
-    if not exists(db, "owner_notes"):
-        return 1
-    return db.execute(
-        "SELECT revision FROM owner_notes WHERE id=?", (NAME,)
-    ).fetchone()[0]
 
 
 def details(kind: str):

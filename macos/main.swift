@@ -198,7 +198,7 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         confirm.alertStyle = .warning
         confirm.messageText = "Reset Splash on this Mac?"
         confirm.informativeText = """
-        This permanently erases your profile, chats, memories, Spaces, local files and settings. Splash will disconnect your accounts and return to the introduction.
+        This permanently erases your profile, chats, memories, Spaces, local files and settings. Splash will disconnect your accounts and start over.
 
         Downloaded models, files you exported and data in other apps will stay where they are.
         """
@@ -290,7 +290,7 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             case "reset-done" where erasing:
                 erasing = false
                 for key in choices.keys { preferences.removeObject(forKey:key) }
-                loading("Starting your introduction…")
+                loading("Opening your workspace…")
             case "reset-incomplete" where personal:
                 resetFailed = true
                 failure = "A reset was interrupted. Finish erasing the old workspace to start over."
@@ -508,8 +508,8 @@ final class Splash: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     }
 }
 
-#if SPLASH_ONBOARDING_CHECK
-runOnboardingCheck()
+#if SPLASH_RESET_CHECK
+runResetCheck()
 #else
 let app=NSApplication.shared
 let delegate=Splash()

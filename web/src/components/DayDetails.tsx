@@ -10,7 +10,6 @@ import { DayPanel } from './DayIsland'
 import { FIELD } from './RowEdit'
 import { EditScheduleItem } from './ScheduleActivity'
 import { useDayIsland } from './dayNotices'
-import { useNoteChange } from './useNotes'
 
 export type DayEntry = Finding | MorningItem | Activity
 type Change = (action: MorningAction) => void
@@ -118,55 +117,6 @@ function TimeChange({ change, at }: { change: NonNullable<Finding['schedule_chan
   </>
 }
 
-function PickupDetails({ finding, pickup, close }: {
-  finding: Finding; pickup: NonNullable<Finding['pickup']>; close: () => void
-}) {
-  const [editing, setEditing] = useState(false)
-  const [text, setText] = useState(finding.summary)
-  const [title, ...timing] = finding.summary.split(' · ')
-  const source = finding.sources[0]
-  const { mutate, isPending, problem } = useNoteChange({
-    id: finding.id, revision: pickup.revision, state: 'saved', kind: 'tomorrow',
-    text: finding.summary, source: source?.text ?? '',
-  })
-  function cancel() {
-    setEditing(false)
-    setText(finding.summary)
-  }
-  return <DayPanel label="Details" title={editing ? 'Edit suggestion' : title} close={close} back={editing ? cancel : undefined}>
-    {editing ? (
-      <form className="grid gap-3" onSubmit={e => {
-        e.preventDefault()
-        mutate({ action: 'edit', text }, { onSuccess: close })
-      }}>
-        <label className="grid gap-1 text-row">Suggestion for today
-          <input className={FIELD} autoFocus value={text} maxLength={180} required
-            onChange={e => setText(e.target.value)} />
-        </label>
-        <p className="text-row text-ink-muted">Your edit replaces the original suggestion and its details.</p>
-        <div className="flex flex-wrap gap-1">
-          <button type="submit" className={DAY_PRIMARY} disabled={isPending || !text.trim() || text.trim() === finding.summary}>Save</button>
-          <button type="button" className={DAY_QUIET} disabled={isPending} onClick={cancel}>Cancel</button>
-        </div>
-      </form>
-    ) : <>
-      <p className="text-row text-ink-muted">{[...timing, 'No time set'].join(' · ')}</p>
-      {pickup.detail && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{pickup.detail}</p>}
-      {source && <section className="text-row">
-        <h3 className={eyebrow}>{source.text === finding.summary ? 'Edited suggestion' : source.title}
-          {source.published && <> · <EvidenceDate date={source.published} /></>}</h3>
-        {source.text !== finding.summary && <blockquote className="[overflow-wrap:anywhere]">“{source.text}”</blockquote>}
-      </section>}
-      <div className="flex flex-wrap items-center gap-1">
-        <button type="button" className={DAY_PRIMARY} disabled={isPending} onClick={() => setEditing(true)}>Edit</button>
-        <button type="button" className={DAY_QUIET} disabled={isPending}
-          onClick={() => mutate({ action: 'dismiss' }, { onSuccess: close })}>Dismiss</button>
-      </div>
-    </>}
-    {problem && <p role="alert" className="text-row">{problem}</p>}
-  </DayPanel>
-}
-
 export function DayDetails({ entry, update, morning, change, close, pick, showTime }: {
   showTime?: (minute: number) => void
   entry: DayEntry; update?: Finding; morning: Morning; change: Change; close: () => void; pick: (id: string) => void
@@ -202,7 +152,6 @@ export function DayDetails({ entry, update, morning, change, close, pick, showTi
     restore.current = true
     setEditing(false)
   }
-  if (finding?.pickup) return <PickupDetails finding={finding} pickup={finding.pickup} close={close} />
   if (event && editing) return (
     <DayPanel label="Details" title={event.kind === 'reminder' ? 'Edit reminder' : 'Edit calendar entry'} close={close} back={cancelEdit}>
       <div ref={form}>
