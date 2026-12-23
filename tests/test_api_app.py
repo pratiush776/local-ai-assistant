@@ -2656,9 +2656,9 @@ def engines(monkeypatch):
             self.heard.append(("flush",))
             super().flush()
 
-        def end(self):
+        def end(self, stopped=None):
             self.heard.append(("end",))
-            super().end()
+            super().end(stopped)
 
         def cancel(self):
             self.heard.append(("cancel",))
@@ -2923,7 +2923,10 @@ def test_a_spoken_turn_that_fails_still_ends_its_speech(voiced, model_server, en
     [speaker] = engines.speakers
     assert speaker.heard[-1] == ("end",)
     with speech_of(voiced, thread_id) as heard:
-        assert [m["event"] for m in parse(heard)] == ["end"]
+        assert [m["data"].get("text") for m in parse(heard)] == [
+            aloud.ENDINGS["model_error"],
+            None,  # end
+        ]
 
 
 def test_a_spoken_turn_whose_loop_raises_still_ends_its_speech(
@@ -2945,6 +2948,7 @@ def test_a_spoken_turn_whose_loop_raises_still_ends_its_speech(
         assert [m["data"].get("text") for m in parse(heard)] == [
             "One here.",
             "Two",
+            aloud.ENDINGS["model_error"],
             None,  # end
         ]
 
@@ -5281,7 +5285,7 @@ def test_paused_label_ends_on_new_input_or_discard(client, db):
 @pytest.mark.parametrize(
     "choice,heard",
     [
-        ("yes", "Reminder added: buy milk, Thursday, May 16."),
+        ("yes", "Reminder added."),  # the line says the rest
         ("no", "I didn't add that reminder."),
     ],
 )
