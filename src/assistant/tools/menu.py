@@ -177,7 +177,7 @@ _ITEMS = {
     "email": mail_view.KIND,
     "mail": mail_view.KIND,
     "draft": which.DRAFT,
-    "event": which.EVENT,
+    **dict.fromkeys(("event", "calendar", "appointment"), which.EVENT),
     "reminder": which.REMINDER,
     "space": knowledge_view.SPACE,
 }

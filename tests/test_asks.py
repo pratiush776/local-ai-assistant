@@ -754,8 +754,9 @@ def test_several_are_told_apart_by_a_title_and_a_day_when_asked_again(say, chat,
     assert count("events") == 1
 
 
+@pytest.mark.parametrize("named", ["event 13", "calendar event 13"])
 def test_an_event_that_was_searched_for_is_opened_on_its_tab_and_read_whole(
-    say, model_server
+    say, model_server, named
 ):
     note = "Ask about the lease. " * 20 + "The blue folder."
     event("1", "Standup")
@@ -765,7 +766,7 @@ def test_an_event_that_was_searched_for_is_opened_on_its_tab_and_read_whole(
     events = say(
         "open the Blue Sparrow dinner",
         ("find", {"what": "events", "words": "Blue Sparrow dinner"}),
-        ("open", {"what": "event 13"}),
+        ("open", {"what": named}),
         "It is on your screen.",
     )
 
