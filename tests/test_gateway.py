@@ -1041,7 +1041,10 @@ def test_wanted_says_whether_a_person_s_call_has_the_model(model_server, monkeyp
     assert gateway.wanted() is False
 
 
-def test_wait_unwanted_returns_once_no_person_s_call_has_the_model(model_server):
+def test_wait_unwanted_returns_once_no_person_s_call_has_the_model(
+    model_server, monkeypatch
+):
+    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.05)
     stop = threading.Event()
     later = time.monotonic() + 60
     assert gateway.wait_unwanted(later, stop) is True  # free already
@@ -1058,6 +1061,24 @@ def test_wait_unwanted_returns_once_no_person_s_call_has_the_model(model_server)
 
     waiter.join(5)
     assert box["value"] == (True, True)
+
+
+def test_wait_unwanted_does_not_return_between_two_words(model_server, monkeypatch):
+    """While somebody speaks, their words are read a few at a time."""
+    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.4)
+    later, stop = time.monotonic() + 60, threading.Event()
+    gateway.chat(MSG, purpose="agent_step")
+    waiter, box = _in_thread(
+        lambda: (gateway.wait_unwanted(later, stop), time.monotonic())
+    )
+    for _ in range(6):
+        time.sleep(0.1)  # the model is free, and they go on
+        spoken = time.monotonic()
+        gateway.chat(MSG, purpose="agent_step")
+
+    waiter.join(5)
+    returned, at = box["value"]
+    assert returned is True and at - spoken >= 0.4
 
 
 def test_wait_unwanted_ends_when_it_is_stopped(model_server, monkeypatch):

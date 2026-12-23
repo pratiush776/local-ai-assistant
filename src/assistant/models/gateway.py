@@ -41,6 +41,7 @@ every call that would load a model fails at once with `Away`, never waiting on a
 import contextlib
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -406,6 +407,7 @@ class _Gate:
         self._changed = threading.Condition()
         self._running: _Call | None = None
         self._waiting: dict[str, deque[_Call]] = {lane: deque() for lane in LANES}
+        self._left = -math.inf  # when a person's call last left, by the monotonic clock
 
     def _next(self) -> "_Call | None":
         for lane in LANES:
@@ -455,6 +457,8 @@ class _Gate:
         with self._changed:
             if self._running is call:
                 self._running = None
+                if call.lane != "background":
+                    self._left = time.monotonic()
                 self._changed.notify_all()
 
     def nudge(self) -> None:
@@ -484,17 +488,21 @@ class _Gate:
         )
 
     def wait_unwanted(self, until: float, stop: threading.Event) -> bool:
-        """Wait until only background calls hold the gate or wait for it: True then;
-        False once `stop` is set or the monotonic clock reaches `until`. Woken by every
-        change of the gate, and at least every `_STOP_CHECK_SECONDS` to look at
-        `stop`."""
+        """Wait until only background calls have held the gate or waited for it for
+        `_QUIET_SECONDS`: True then; False once `stop` is set or the monotonic clock
+        reaches `until`. Woken by every change of the gate, and at least every
+        `_STOP_CHECK_SECONDS` to look at `stop`."""
         with self._changed:
-            while self._wanted():
-                left = until - time.monotonic()
-                if stop.is_set() or left <= 0:
+            while not stop.is_set():
+                now = time.monotonic()
+                quiet_at = (now if self._wanted() else self._left) + _QUIET_SECONDS
+                if now >= quiet_at:
+                    return True
+                if now >= until:
                     return False
+                left = min(quiet_at, until) - now
                 self._changed.wait(min(left, _STOP_CHECK_SECONDS))
-            return not stop.is_set()
+            return False
 
 
 _gate = _Gate()
@@ -516,13 +524,17 @@ def wanted() -> bool:
 # How long a wait for the model (`wait_unwanted`) goes without looking at its stop
 # event: nothing on the gate changes when the waiter's own process is shutting down.
 _STOP_CHECK_SECONDS = 0.5
+# How long no person's call has the model before such a wait ends. While somebody speaks
+# their words are read a few at a time, and in between the model is free for a moment: a
+# call begun there would hold up the next words.
+_QUIET_SECONDS = 3.0
 
 
 def wait_unwanted(until: float, stop: threading.Event) -> bool:
-    """Wait until no person's call has the model (see `wanted`). True then; False once
-    `stop` is set or the monotonic clock reaches `until`. For work a person asked for
-    that gave the model to a person's call (`Preempted`) and is to be done as soon as
-    the model is free."""
+    """Wait until no person's call has had the model for `_QUIET_SECONDS` (see
+    `wanted`). True then; False once `stop` is set or the monotonic clock reaches
+    `until`. For work a person waits for that gave the model to a person's call
+    (`Preempted`) and is to be done as soon as the model is free."""
     return _gate.wait_unwanted(until, stop)
 
 

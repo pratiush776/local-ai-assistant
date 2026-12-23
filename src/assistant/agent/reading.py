@@ -10,8 +10,9 @@ when the files no longer hold what a new chat begins with. A surface says what h
 * `uploaded`: a picture was uploaded to a chat, for the message a person is writing.
   The chat is read up to the end of that picture while they write (`ready`).
 * `along`: the person is saying their next message. The chat is read up to its last
-  certain word, at once: it stops the reading of another chat and the making of room
-  in this one, but no reading of this one, which begins the same request.
+  certain word, at once: it stops the reading of another chat and the room made in this
+  one while nobody talked, but not what the next turn needs of it (its reading, which
+  begins the same request, and room without which that turn does not fit).
 * `refresh`: something was changed, so what every chat begins with may be another text.
   The files that no longer fit are deleted before it returns: what the person erased must
   not stay in one. If one is missing then, the chat served or opened last is read again,
@@ -77,7 +78,8 @@ class _Wish:
 
     def once_quiet(self) -> "_Wish":
         """The same chat, once nobody has talked for a while."""
-        return replace(self, due=time.monotonic() + QUIET_SECONDS, quiet=True)
+        due = time.monotonic() + QUIET_SECONDS
+        return replace(self, due=due, spoken=None, quiet=True)
 
 
 class _Reader:
@@ -223,8 +225,7 @@ class _Reader:
                 if stop.cancelled:
                     continue
                 if read:
-                    chat_alone = wish.chat.thread_id and wish.spoken is None
-                    if self._wish is None and chat_alone and not wish.quiet:
+                    if self._wish is None and wish.chat.thread_id and not wish.quiet:
                         self._wish = wish.once_quiet()
                     continue
                 if leaving:

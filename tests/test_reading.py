@@ -301,6 +301,19 @@ def test_they_begin_to_speak_while_room_is_made(lively, db, keeping, monkeypatch
     assert silent.closed.is_set() and not summaries(db, thread_id)
 
 
+def test_words_they_never_send_only_put_the_room_off(lively, db, keeping, monkeypatch):
+    thread_id, ask = lively
+    keeping.script(*[answers] * 20)
+    ask("and now?")
+    monkeypatch.setattr(reading, "QUIET_SECONDS", 0.05)
+
+    reading.along(thread_id, "one more", None, db_path=db)
+
+    web.until(lambda: "summary" in purposes(keeping), "the room")
+    settled()
+    assert not keeping.holds().endswith("one more")
+
+
 def test_a_long_chat_that_is_opened_is_read_first_and_gets_room_later(
     lively, db, keeping, monkeypatch
 ):
@@ -670,6 +683,38 @@ def kept_as(fake, *words):
 
     web.until(there, f"the file with {words}")
     settled()
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_a_chat_gets_its_name_though_a_reading_takes_the_model_from_it(
+    splash, db, keeping, names, monkeypatch, opened
+):
+    """The reading of another chat, which they open meanwhile, or of this one again,
+    after a turn that changed what every chat begins with."""
+    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.05)
+    other, thread_id = chat_with(db, "an older chat"), web.new_thread(splash)
+    writing, read = Stalled(), engine.read_ahead
+    names.script(writing, web.named("Boiler service"))
+
+    def reads(*args, **kwargs):
+        assert writing.stalled.wait(5)
+        return read(*args, **kwargs)
+
+    def says(seen):
+        if not opened:
+            with store.connect(db) as conn:
+                conn.execute("UPDATE desktop_profile SET name='Robin' WHERE id=1")
+        return reply("On Tuesday.")
+
+    monkeypatch.setattr(engine, "read_ahead", reads)
+    keeping.script(says)
+    web.whole_turn(splash, thread_id, "When is the boiler service?")
+    if opened:
+        splash.get(f"/v0/threads/{other}").raise_for_status()
+
+    web.until(lambda: not web.listed(splash, thread_id)["naming"], "the name")
+    assert writing.closed.is_set()
+    assert web.listed(splash, thread_id)["title"] == "Boiler service"
 
 
 @pytest.fixture

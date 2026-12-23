@@ -22,8 +22,9 @@ can still be joined for `KEEP_SECONDS`.
 A run that gave its chat the first reply with text also gives the chat a written name
 (`titles`): the chat is `naming` from that turn's ``done`` until the name is written,
 after the generator's end. The model writes it in its other place, so it still holds the
-chat. A naming call that gave the model to a person's call (`gateway.Preempted`) leaves
-the chat's name owed: it is written after the chat's next turn.
+chat. A naming call that gave the model to a person's call (`gateway.Preempted`: another
+chat was opened, this one is read again) is made again once the model is free. When the
+chat's next message comes first, the name is owed, and written after that turn.
 
 A spoken message can be sent `open`: the person may still be speaking. Its turn runs as
 any other, but waits before a step that changes something, asks a question or sends
@@ -84,6 +85,7 @@ HEARTBEAT_SECONDS = 10.0  # the longest silence on a stream before a comment lin
 SHUTDOWN_SECONDS = 10.0  # how long shutdown waits for each stopped turn's record
 OPEN_SECONDS = 1.5  # the age an open message reaches before anything is done for it
 FOLLOW_SECONDS = 4.0  # how long after an open run's `done` the work after it waits
+NAME_SECONDS = 60.0  # how long the naming of a chat is tried when it has to make way
 TAKEN_BACK = {"stopped": "taken_back"}  # the ``done`` of a turn taken back
 
 
@@ -344,14 +346,14 @@ class Runs:
 
     def _get(self, thread_id: str) -> Run | None:
         """Under the lock: drop the runs past their keep time, then the thread's. A run
-        whose generator is still being read (a summary after the answer) is kept, so a
-        delete can wait for it (`settle`)."""
+        whose worker is still at work (a summary after the answer, the chat's name) is
+        kept, so a delete can wait for it (`settle`) and what comes next can hurry it."""
         now = time.monotonic()
         for kept, run in list(self._runs.items()):
             if (
                 run.ended_at is not None
                 and now - run.ended_at >= KEEP_SECONDS
-                and run.drained.is_set()
+                and run.over.is_set()
             ):
                 del self._runs[kept]
         return self._runs.get(thread_id)
@@ -455,15 +457,15 @@ class Runs:
 
     def settle(self, thread_id: str) -> bool:
         """For a chat held for its delete, before it is erased: stop the work the
-        engine still does in it while nobody waits (the summaries, a read-ahead), and
-        wait for its end (`engine.settle_background`), then for the chat's run to read
-        its generator to the end, each at most `SHUTDOWN_SECONDS`, so nothing that work
-        writes (a summary, its model-call record) lands after the erase. False when it
-        did not end in time."""
-        if not engine.settle_background(thread_id, timeout=SHUTDOWN_SECONDS):
-            return False
+        engine still does in it while nobody waits, and wait for its end: first what the
+        chat's run does after its answer, then the summaries and read-aheads of others
+        (`engine.settle_background`), each at most `SHUTDOWN_SECONDS`. So nothing that
+        work writes (a summary, its model-call record) lands after the erase. False when
+        it did not end in time."""
         run = self.get(thread_id)
-        return run is None or run.drained.wait(SHUTDOWN_SECONDS)
+        if run is not None and not self._drained(run):
+            return False
+        return engine.settle_background(thread_id, timeout=SHUTDOWN_SECONDS)
 
     def start(
         self,
@@ -884,14 +886,14 @@ class Runs:
             return thread_id in self._owed_names
 
     def _name(self, run: Run) -> None:
-        """Write the chat's name (`titles.name`) and end `naming`. A failure is logged:
-        the title it has stays, and the turn and its record are as they were. A naming
-        call that gave the model to a person's call (`gateway.Preempted`) is no failure:
+        """Write the chat's name (`_written_name`) and end `naming`. A failure is
+        logged: the title it has stays, and the turn and its record are as they were. To
+        have made way until the next message (`gateway.Preempted`) is no failure:
         nothing is written, and the name is owed to the chat's next turn
         (`_owes_name`). Nothing is written either once the run was taken back."""
         thread_id, owed = run.thread_id, False
         try:
-            title = titles.name(thread_id, db_path=self.db_path)
+            title = self._written_name(run)
             if title is not None:
                 with self._lock:
                     if not run.taken:
@@ -910,6 +912,19 @@ class Runs:
                         self._owed_names.add(thread_id)
                     else:
                         self._owed_names.discard(thread_id)
+
+    def _written_name(self, run: Run) -> str | None:
+        """The name the model gives the chat (`titles.name`). A call that gave the model
+        to a person's call is made again once the model is free
+        (`gateway.wait_unwanted`), until `NAME_SECONDS` from now or until the chat is
+        needed (`Run.hurry`): `gateway.Preempted` is raised then."""
+        until = time.monotonic() + NAME_SECONDS
+        while True:
+            try:
+                return titles.name(run.thread_id, db_path=self.db_path)
+            except gateway.Preempted:
+                if not gateway.wait_unwanted(until, run.hurry):
+                    raise
 
     @staticmethod
     def _trace(run: Run, events: list[Event]) -> None:

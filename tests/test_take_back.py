@@ -383,6 +383,34 @@ def test_work_that_does_not_end_in_time_is_stopped_and_stands(
     assert record.entries(thread_id, db_path=db)
 
 
+def test_a_chat_is_settled_once_the_step_that_can_not_be_stopped_has_ended(
+    client, db, model_server, monkeypatch
+):
+    """The one who asks again and again (`private_chat`) waits meanwhile."""
+    monkeypatch.setattr(runs, "SHUTDOWN_SECONDS", 0.2)
+    began, let_go = threading.Event(), threading.Event()
+
+    def looks(name, args):
+        began.set()
+        assert let_go.wait(5)
+        return ToolResult("Nothing.")
+
+    monkeypatch.setattr(registry, "run", looks)
+    live = runs.Runs(db)
+    thread_id = new_thread(client)
+    model_server.script(final(tool_calls=[tool_call("day", {})]))
+    run = live.start(thread_id, "what is on today?", "c1")
+    assert began.wait(5)
+    live.stop_all()
+
+    asked = time.monotonic()
+    assert live.settle(thread_id) is False
+    assert time.monotonic() - asked >= 0.2
+
+    let_go.set()
+    assert live.settle(thread_id) is True and run.drained.is_set()
+
+
 # ---------- nothing is done before the message is old enough ----------
 
 ADDRESS = "https://example.org/tides"

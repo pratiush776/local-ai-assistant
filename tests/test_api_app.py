@@ -2201,6 +2201,7 @@ def test_a_save_that_gave_the_model_to_a_person_is_tried_again_and_done(
 def test_a_save_that_gave_the_model_to_a_person_waits_until_the_model_is_free(
     db, start, model_server, names, ran, monkeypatch, caplog, asked
 ):
+    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.05)
     distill = PreemptedOnce()
     waiting = threading.Event()
     wait_unwanted = gateway.wait_unwanted
@@ -2508,20 +2509,46 @@ def test_a_chat_is_named_once(client, db, model_server, names):
     assert len(names.chats) == 1
 
 
-def test_a_name_that_gave_the_model_to_a_person_is_written_after_the_next_turn(
-    client, db, model_server, names, caplog
+def test_a_name_that_gave_the_model_to_a_person_is_written_when_it_is_free(
+    client, db, model_server, names, monkeypatch, caplog
+):
+    monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.05)
+    model_server.script(reply("Tuesday."), reply("At nine."))
+    names.script(*[gateway.Preempted(titles.PURPOSE)] * 2, named("Boiler service"))
+    thread_id = new_thread(client)
+
+    whole_turn(client, thread_id, "When is the boiler service?")
+    until(lambda: names.chats, "the first try")
+    assert listed(client, thread_id)["naming"] is True
+    settled()
+    assert listed(client, thread_id)["title"] == "Boiler service"
+    assert "the name of the chat" not in caplog.text
+
+    whole_turn(client, thread_id, "And what time?", client_id="c2")
+    settled()
+    assert len(names.chats) == 3  # named once it was, then never again
+
+
+@pytest.mark.parametrize("too_long", [False, True])
+def test_a_name_that_still_waits_when_the_next_message_comes_is_written_after_it(
+    client, db, model_server, names, monkeypatch, caplog, too_long
 ):
     # The naming call is on the background lane: a person's call takes the model from
     # it (the gateway raises `Preempted`). The chat keeps its first title for now, no
-    # failure is logged, and its next turn names it.
+    # failure is logged, and its next turn names it. So too when it waited too long.
+    if too_long:
+        monkeypatch.setattr(runs, "NAME_SECONDS", 0)
     model_server.script(reply("Tuesday."), reply("At nine."), reply("Fine."))
     names.script(gateway.Preempted(titles.PURPOSE), named("Boiler service"))
     thread_id = new_thread(client)
 
     whole_turn(client, thread_id, "When is the boiler service?")
-    settled()
+    until(lambda: names.chats, "the first try")
+    if too_long:
+        settled()
     shown = listed(client, thread_id)
-    assert (shown["naming"], shown["title"]) == (False, "When is the boiler service?")
+    waits = not too_long
+    assert (shown["naming"], shown["title"]) == (waits, "When is the boiler service?")
     assert "the name of the chat" not in caplog.text
 
     whole_turn(client, thread_id, "And what time?", client_id="c2")
