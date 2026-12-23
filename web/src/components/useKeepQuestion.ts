@@ -6,7 +6,7 @@ import { useServices, type Paper } from '../services'
  * What the first meeting asks at its end, as a card that waits: the id of the question, or
  * null while there is none to answer. At first it waits for Splash to finish speaking, and
  * for the notes of that answer, though no longer than `NOTES_WAIT_MS`. Once it has been up
- * the person knows it, and may answer it whatever was said since: it is gone only while an
+ * the person knows it, and it waits on whatever else is said: it is gone only while an
  * answer runs (`answering`). With other lines it is another question.
  */
 export function useKeepQuestion(paper: Paper | null, answering: boolean): string | null {

@@ -13,7 +13,7 @@ import {
   type RefObject,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { cardAnswer } from '../core/cardAnswer'
+import { cardAnswer, saysWhat } from '../core/cardAnswer'
 import { PICTURE_TYPES, pictureIntent, preparePicture } from '../core/pictures'
 import { timingsLine } from '../core/stopwatch'
 import { handsFree, idleFiller } from '../core/handsfree'
@@ -273,13 +273,13 @@ export function Composer({
 
   // The single permitted handoff is from Today to its own new thread.
   const mounted = useRef(false)
-  // The newest card on the screen: since when, also when it was gone for a while, and
-  // whether an unsure answer had it asked again.
+  // The newest card on the screen: since when, also when it was gone for a while, whether
+  // an unsure answer had it asked again, and whether something else was said since it asked.
   const cardId = card?.decision.request_id
-  const cardSeen = useRef<{ id?: string; at: number; again: boolean }>({ at: 0, again: false })
+  const cardSeen = useRef<{ id?: string; at: number; again: boolean; past: boolean }>({ at: 0, again: false, past: false })
   useLayoutEffect(() => {
     if (cardId === undefined || cardId === cardSeen.current.id) return
-    cardSeen.current = { id: cardId, at: performance.now(), again: false }
+    cardSeen.current = { id: cardId, at: performance.now(), again: false, past: false }
   }, [cardId])
   useLayoutEffect(() => {
     mounted.current = true
@@ -375,7 +375,7 @@ export function Composer({
     if (said === 'message') return false
     const early = !readOver && final.began !== undefined && final.began < cardSeen.current.at + READ_MS
     if (early || said === 'wait') return true
-    if (said !== 'unsure') answerCard(card, said, true)
+    if (said !== 'unsure') answerCard(card, said, final.text, true)
     else if (!cardSeen.current.again) {
       cardSeen.current.again = true
       setNotice(MISSED)
@@ -384,7 +384,14 @@ export function Composer({
     return true
   }
 
-  function answerCard(card: WaitingCard, choice: 'yes' | 'no', spoken: boolean) {
+  function answerCard(card: WaitingCard, choice: 'yes' | 'no', words: string, spoken: boolean) {
+    if (cardSeen.current.past && !saysWhat(card.decision, words)) {
+      // "Okay" to a card that asked a while ago is an answer to what was said since: it asks again.
+      cardSeen.current = { ...cardSeen.current, at: performance.now(), past: false }
+      setNotice(card.decision.title)
+      if (spoken) askAgain(card)
+      return
+    }
     if (choice === 'no' || !card.decision.needs_press) return card.answer(choice, spoken)
     setNotice(PRESS_IT)
     if (spoken) askAgain(card)
@@ -465,6 +472,7 @@ export function Composer({
     extras: Omit<MessageOptions, 'voiceInput' | 'pasted'>,
     putBack?: () => void,
   ) {
+    cardSeen.current.past = true
     const { text, voiceInput } = message
     const pasted = pastedInto(message)
     let options: MessageOptions = { ...extras, voiceInput, ...(pasted.length > 0 && { pasted }) }
@@ -506,7 +514,7 @@ export function Composer({
     if (waiting) return
     setDraft(EMPTY_DRAFT)
     const said = card && !pictures.length && cardAnswer(card.decision, text, true)
-    if (card && (said === 'yes' || said === 'no')) return answerCard(card, said, draft.voiceInput)
+    if (card && (said === 'yes' || said === 'no')) return answerCard(card, said, text, draft.voiceInput)
     const { attachments, putBack, ...intent } = tray.take()
     // A restored recording has no active microphone gesture to wake playback.
     if (draft.voiceInput && ability?.speak && settings?.spoken_replies !== 'never') {

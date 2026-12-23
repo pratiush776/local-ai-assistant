@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cardAnswer } from '../src/core/cardAnswer'
+import { cardAnswer, saysWhat } from '../src/core/cardAnswer'
 
 const add = { action: 'Add reminder', title: 'Add this reminder?' }
 const forget = { action: 'Forget memory', title: 'Forget this memory?' }
@@ -49,6 +49,16 @@ describe('what words are to the card that waits', () => {
     expect(saidTo(person, 'Add to people.')).toBe('yes')
     expect(saidTo(person, 'Add Tom Baker to my people.')).toBe('yes')
     expect(saidTo(person, 'Add Tom Miller to people.')).toBe('message')
+  })
+
+  it('tells an answer that says what it answers from one that may be to something else', () => {
+    const keep = { action: 'Keep these', no: 'Keep nothing', title: 'Should I keep these?' }
+    for (const words of ['Yes, keep them.', 'Keep these.', 'Okay, keep it.', 'Keep nothing.', 'No, don’t keep them.']) {
+      expect(saysWhat(keep, words), words).toBe(true)
+    }
+    for (const words of ['Okay.', 'Yes.', 'All right, sure.', 'No.', 'No, thanks.']) {
+      expect(saysWhat(keep, words), words).toBe(false)
+    }
   })
 
   it('takes a word that a noise is heard as for a yes only when it was clearly heard', () => {

@@ -56,6 +56,12 @@ function ownNo({ action, no }: Question): string[] {
   return no === undefined ? [] : [normalized(no), `(?:don ?t|do not) ${normalized(action).split(' ')[0]} ${THEM}`]
 }
 
+/** Whether `words`, an answer to `card`, say what they answer: "yes, keep them", and not "okay". */
+export function saysWhat(card: Question, words: string): boolean {
+  const phrases = [...own(card), ...ownNo(card)]
+  return new RegExp(`(?:^| )(?:${phrases.join('|')})(?: |$)`, 'u').test(normalized(words))
+}
+
 /** Whether `said` is made of phrases of these kinds alone. */
 const only = (said: string, ...kinds: string[][]) =>
   new RegExp(`^(?:(?:${kinds.flat().join('|')})(?: |$))+$`, 'u').test(said)

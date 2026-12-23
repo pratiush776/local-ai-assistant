@@ -582,11 +582,13 @@ words are labels only: no sentence explains it.
   open: each line has a ×, and the foot holds **Keep these** (ink) and **Keep nothing**. A line
   taken off goes at once.
 - **"Should I keep these?"** waits as a question card does and is answered in words by the same
-  rules (Composer), a plain yes for the lines that stand there, a plain no for none. In a
-  hands-free talk it is asked aloud: after the answer has been spoken to its end and its notes
-  are through (8 seconds at most), not over the person, once, and again only when the lines
-  are others. In a narrow window the paper then comes up over the message box by itself,
-  without a veil and without taking the focus; closed, it is the chip again.
+  rules (Composer), a plain yes for the lines that stand there, a plain no for none. A message
+  does not answer it: the talk may go on, and it waits. An "okay" after one is said to what
+  came since, so the question is asked again; its own words ("yes, keep them") count at once.
+- In a hands-free talk it is asked aloud: after the answer has been spoken to its end and its
+  notes are through (8 seconds at most), not over the person, once, and by itself again only
+  when the lines are others. In a narrow window the paper then comes up over the message box by
+  itself, without a veil and without taking the focus; closed, it is the chip again.
 - **After either** the microphone is off, the chats panel is back in the paper's place, and
   Today is there. No receipt.
 - **Come back to**, the app opens on the open meeting's chat with its paper as it was. Knowledge

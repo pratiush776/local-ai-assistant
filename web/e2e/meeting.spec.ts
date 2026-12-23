@@ -244,6 +244,31 @@ test('the person who speaks first is not spoken over', async ({ page }) => {
   await expect.poll(() => asked('question'), { timeout: 15_000 }).toBe(1)
 })
 
+test('an okay after something else was said is an answer to that: the question is asked again', async ({ page }) => {
+  await voiceOn(page, STREAMING)
+  const mic = await listener(page)
+  const { asked, did, messages } = await spoken(page, mic)
+  await mic.listens()
+  await mic.say('That is all from me')
+  await expect.poll(() => asked('question'), { timeout: 15_000 }).toBe(1)
+  await mic.listens()
+  const answers = await button(page, 'Copy answer').count()
+  await mic.say('Tell me nothing more')
+  await expect(button(page, 'Copy answer')).toHaveCount(answers + 1, { timeout: 15_000 })
+  await expect(button(page, 'Keep these')).toBeVisible()
+  await mic.listens()
+  await page.waitForTimeout(600)
+  await mic.say('Okay.')
+  await expect.poll(() => asked('question')).toBe(2)
+  expect(did('POST /keep')).toEqual([])
+  await mic.listens()
+  await page.waitForTimeout(600) // a word begun sooner is not said to the question
+  await mic.say('Okay.')
+  await expect(page).toHaveURL(/\/today$/)
+  expect(did('POST /keep')).toHaveLength(1)
+  expect(messages.at(-1)).toBe('Tell me nothing more')
+})
+
 test('notes that do not come hold the question for eight seconds at most', async ({ page }) => {
   await voiceOn(page, STREAMING)
   const mic = await listener(page)
