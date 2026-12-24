@@ -1685,8 +1685,6 @@ def create_app(
         as soon as it holds the chat, before the worker claims it."""
         if private_chat.current() is not None:
             return {"memory": "none"}
-        if thread.meeting:
-            return {"memory": "none", "meeting": True}
         if stored == "pending":
             if live.held(thread.thread_id):
                 return {"memory": "saving"}
@@ -2455,7 +2453,7 @@ def create_app(
         return _speech_stream(read_aloud(line))
 
     if desktop:
-        meeting_routes.install(app, API, db_path, live, say)
+        meeting_routes.install(app, API, db_path, say)
 
     @app.get(f"{API}/waiting")
     def get_waiting() -> dict:

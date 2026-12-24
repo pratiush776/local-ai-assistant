@@ -50,7 +50,7 @@ Four kinds of entry, the same four things a chat model's own conversation format
     normally), ``approval_requested`` / ``approval_granted`` / ``approval_denied``
     (``request_id``), ``cancelled``, ``scope`` (``tools``: the names the model may call
     in its turn), ``notepad`` (``text``, ``closing``: what stands in front of the turn's
-    message, in a talk Splash leads (`assistant.meeting`) or when it brings up something
+    message, in the first conversation (`assistant.meeting`) or when it brings up something
     that is still open (`assistant.still_open`); then with ``offered``, the id of the
     note about the person it brings up) and ``people_harvest``
     (``source_thread``, ``subject``, ``note``, ``evidence``: where a harvest ask's fact

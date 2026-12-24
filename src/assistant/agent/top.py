@@ -15,8 +15,8 @@ The second holds what does. How things are now: whether the chat is kept, whethe
 Gmail is connected, whether reminders are shown as notifications. It changes when they
 connect Gmail or sign out, and is another in a private chat. Then what Splash knows about
 the person, from the notes about them (`assistant.owner`). It changes when they do, and
-in a private chat it says that nothing is known. The chat in which Splash
-gets to know the person ends with how to lead that talk (`assistant.meeting`).
+in a private chat it says that nothing is known. The chat in which the two
+meet ends with how to talk in it (`assistant.meeting`).
 
 A note is added after almost any message, and a chat whose text changed is read again
 whole. So a chat keeps what it was told of the person for as long as the model still has

@@ -4188,7 +4188,7 @@ def test_a_read_ahead_leads_the_first_conversation_as_any_other(model_server, db
     settings = engine.Settings(personal=True)
     model_server.script(reply("What do you grow?"))
     assert engine.read_ahead(settings=settings, db_path=db)
-    first = store.create_thread(meeting=True, db_path=db)
+    first = store.create_thread(db_path=db)
     list(
         engine.run_turn(
             first, "I design gardens.", surface="web", settings=settings, db_path=db

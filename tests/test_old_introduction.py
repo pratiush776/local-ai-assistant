@@ -1,6 +1,6 @@
 """What an older version's four-question introduction left in a personal database: its own
-tables go when the app starts, the notes, the name and the chat stay, and the chat stays
-out of the memory."""
+tables go when the app starts, the notes, the name and the chat stay, and what was said in
+the chat up to then stays out of the memory."""
 
 import sqlite3
 from contextlib import closing
@@ -13,13 +13,11 @@ from fake_model_server import reply
 from kept_note import keep
 
 from assistant.api import profile as profiles
-from assistant.conversations import harvest, record, retirement, store
+from assistant.conversations import harvest, retirement, store
 from assistant.spaces import store as spaces
-from assistant.today import project_reader
 
 profile = desktop.profile
 start, names, ran = webapp.start, webapp.names, webapp.ran
-START = datetime(2026, 12, 18, 13, tzinfo=UTC)
 SAID = "zebrawood is what I carve in the evenings"  # copied into the old tables
 
 TABLES = """
@@ -93,6 +91,8 @@ def as_it_was_left(path):
             (space.id, note["memory_id"].split("-")[1]),
         )
         db.execute("DELETE FROM first_meeting")
+        db.execute("CREATE TABLE meeting_threads(thread_id TEXT PRIMARY KEY)")
+        db.execute("INSERT INTO meeting_threads VALUES(?)", (chat,))
         db.executescript(TABLES + TRIGGERS)
         for table, values in {
             "owner_processed": (chat, "t1"),
@@ -118,8 +118,6 @@ KEPT = (
     "memories",
     "space_links",
     "desktop_profile",
-    "meeting_threads",
-    "conversations",
     "thread_entries",
 )
 
@@ -134,7 +132,7 @@ def test_the_old_tables_go_once_and_the_notes_the_name_and_the_chat_stay(profile
     web = desktop.client(profile)
 
     assert not {n for n in schema(path) if n in OLD or n.startswith("portrait_")}
-    assert "remove_today_request" not in schema(path)
+    assert not {"remove_today_request", "meeting_threads"} & schema(path)
     assert {"owner_greeting", "owner_corrected", "owner_erase"} < schema(path)
     assert SAID.encode() not in path.read_bytes()
     notes = [
@@ -174,33 +172,25 @@ def test_another_app_leaves_a_database_as_it_is(profile):
 
 @pytest.mark.parametrize("unsaved", ["", "?unsaved=save", "?unsaved=discard"])
 def test_its_chat_is_deleted_without_a_question(profile, unsaved):
+    chat, _ = as_it_was_left(profile[0])
     web = desktop.client(profile)
-    chat = keep(profile[0], "I teach art", "fact")["thread_id"]
     assert web.delete(f"/v0/threads/{chat}{unsaved}").status_code == 204
     assert web.get(f"/v0/threads/{chat}").status_code == 404
-    [note] = web.get("/v0/owner").json()["notes"]
+    _, note = web.get("/v0/owner").json()["notes"]
     assert note["text"] == "I teach art" and not note["source"]
 
 
 def test_its_chat_stays_out_of_the_memory_until_it_expires(profile):
     path = profile[0]
+    chat, _ = as_it_was_left(path)
     web = desktop.client(profile)
-    chat = store.create_thread(meeting=True, db_path=path)
-    said = "I need to finish my album tomorrow."
-    now = START.isoformat()
-    record.append_user(chat, "t", said, surface="web", db_path=path, now=now)
-    detail = web.get(f"/v0/threads/{chat}").json()
     [listed] = web.get("/v0/threads").json()["threads"]
-    for row in (listed, detail):
-        assert row["meeting"] and row["memory"] == "none"
-    assert web.post(f"/v0/threads/{chat}/save").status_code == 204
-    with store.connect(path) as db:
-        assert not project_reader.snapshot(db, knowledge=True)["messages"]
-    after = START + timedelta(hours=6, minutes=1)
+    assert listed["memory"] == "saved" and "meeting" not in listed
+    after = datetime.now(UTC) + timedelta(hours=6, minutes=1)
     assert retirement.retire_idle(after, db_path=path) == [chat]
 
     def forbidden(*args):
-        pytest.fail("a meeting chat entered the memory")
+        pytest.fail("the old chat entered the memory")
 
     assert not harvest.harvest_chat(chat, after, distill=forbidden, db_path=path)
     assert harvest.harvest_pending(after, distill=forbidden, db_path=path) == []
@@ -209,17 +199,14 @@ def test_its_chat_stays_out_of_the_memory_until_it_expires(profile):
     assert harvest.delete_expired(late, db_path=path) == []
     store.set_pinned(chat, False, db_path=path)
     assert harvest.delete_expired(late, db_path=path) == [chat]
-    with store.connect(path) as db:
-        for table in ("thread_entries", "meeting_threads"):
-            assert not db.execute(f"SELECT * FROM {table}").fetchall()
+    assert rows(path, ["thread_entries"]) == {"thread_entries": []}
 
 
 def test_its_chat_goes_on_with_the_ordinary_answer(
     profile, start, model_server, names, ran
 ):
+    chat, _ = as_it_was_left(profile[0])
     with webapp.serving(profile[0], desktop=True) as web:
-        chat = keep(profile[0], "I teach art", "fact")["thread_id"]
         model_server.script(reply("Tell me about a class."))
         messages = webapp.whole_turn(web, chat, "Please don't take notes tomorrow.")
         assert webapp.glued(messages) == "Tell me about a class."
-        assert webapp.listed(web, chat)["memory"] == "none"

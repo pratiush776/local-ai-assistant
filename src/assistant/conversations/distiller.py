@@ -206,8 +206,6 @@ def distill_thread(
     is written. Stopped in the report, nothing was; stopped in a memory decision, the
     takeaways before it are written, and a later harvest of the thread does not write
     them twice (memory keeps one row per essence, People one ledger row per fact)."""
-    if thread.meeting:
-        return {"takeaways": 0, "reference": None}
     from assistant.owner.extract import declines
 
     user_messages = [m.content for m in messages if m.role == "user"]

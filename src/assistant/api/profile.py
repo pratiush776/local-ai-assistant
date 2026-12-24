@@ -59,9 +59,10 @@ def prepare(path: Path) -> None:
     """Make a personal database ready as the app starts, in one transaction: the
     profile and the first meeting are there (`meeting.prepare`), how far the chats were
     read for notes is known (`notebook.prepare`), and nothing of the old introduction
-    is. The triggers go before the tables they write to, so an edit of a note never
-    meets a missing table. What the notes about the person say, their name and their
-    chats are not touched."""
+    is, nor of the old meeting's paper (`meeting.leave_unread`). The triggers go before
+    the tables they write to, so an edit of a note never meets a missing table. What the
+    notes about the person say, their name and their chats are not touched. Then a
+    meeting nobody spoke in is undone (`meeting.undo_unspoken`)."""
     with store.connect(path) as db:  # what it drops is overwritten in the file
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS desktop_profile(
@@ -77,7 +78,9 @@ def prepare(path: Path) -> None:
                 "SELECT name FROM sqlite_master WHERE type='table'"
             )
         }
-        old = [table for table in _OLD_TABLES if table in tables]
+        if "meeting_threads" in tables:
+            meeting.leave_unread(db)
+        old = [t for t in (*_OLD_TABLES, *meeting.OLD_TABLES) if t in tables]
         for table in old:
             db.execute(f"DROP TABLE {table}")
         meeting.prepare(db, known=not made)
@@ -86,7 +89,8 @@ def prepare(path: Path) -> None:
         try:
             empty_write_ahead_log(path)
         except (sqlite3.Error, RuntimeError):
-            log.exception("the old introduction's pages are still in the log")
+            log.exception("the pages of the old tables are still in the log")
+    meeting.undo_unspoken(path)
 
 
 def install(app: FastAPI, prefix: str, path: Path) -> None:

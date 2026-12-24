@@ -17,7 +17,7 @@ from fake_model_server import Stalled, reply
 from kept_note import keep
 from test_notes import answer
 
-from assistant import meeting, still_open
+from assistant import by_example, meeting
 from assistant.agent import engine, reading, security, snapshot
 from assistant.api import private_chat, profile
 from assistant.conversations import record, store
@@ -123,7 +123,7 @@ def test_what_is_read_along_begins_what_the_turn_sends(
         send(ahead, db, thread_id, "Kofi.")
     elif case == "a chat with room":
         keep(db, "Redo the CV", "open")
-        monkeypatch.setattr(still_open, "_room", lambda _said: True)
+        monkeypatch.setattr(by_example.Kind, "has", lambda *_: True)
         before = len(ahead.reads)
         reading.ready()  # what a chat begins with has the note
         web.until(lambda: len(ahead.reads) > before, "the reading")
@@ -147,7 +147,7 @@ def test_what_is_read_along_begins_what_the_turn_sends(
     read = say(ahead, db, thread_id, words, screen)
     if thread_id is None:
         thread_id = store.create_thread(db_path=db)
-    sent, new = send(ahead, db, thread_id, words + REST if words else SAID, screen)
+    sent, new = send(ahead, db, thread_id, SAID + REST, screen)
 
     same = len(os.path.commonprefix([read, sent]))
     offered = "They have time now." in sent
@@ -158,10 +158,33 @@ def test_what_is_read_along_begins_what_the_turn_sends(
     assert read[same:] == ""  # where it goes another way
     assert read.endswith(words or "]\n")
     # what is left to be read is the rest of the message, and what ends one
-    rest = REST if words else SAID
+    rest = REST if words else SAID + REST
     assert sent[len(read) :].startswith(rest)
     assert new < len(rest) + 60
-    assert ("Still missing on your notepad" in sent) == (case == "the first meeting")
+    assert (meeting.ASK in sent) == (case == "the first meeting")
+
+
+@pytest.mark.parametrize(
+    ("words", "read_as", "sent_as"),
+    [
+        (3, meeting.ASK, meeting.NEW_MATTER),
+        (12, meeting.ASK, meeting.ASK),
+        (40, meeting.DEEPER, meeting.DEEPER),
+    ],
+)
+def test_what_is_read_of_a_message_in_the_first_meeting(
+    ahead, db, words, read_as, sent_as
+):
+    """How to take the turn can not be told of a short one before it is sent."""
+    profile.prepare(db)
+    thread_id, _ = meeting.begin(db)
+    send(ahead, db, thread_id, "Kofi.")
+    said = " ".join(["word"] * words)
+    read = say(ahead, db, thread_id, said)
+    sent, _ = send(ahead, db, thread_id, said)
+    assert read.endswith(f"{read_as}]\n{said}")
+    assert f"{sent_as}]\n{said}" in sent
+    assert sent.startswith(read) == (read_as == sent_as)
 
 
 def test_words_that_come_out_otherwise_cost_the_message_alone(ahead, db, at):
@@ -314,9 +337,9 @@ def test_the_route_answers_at_once_and_the_model_reads(splash, keeping):
 
 
 def test_the_route_reads_along_in_a_meeting_chat(splash, db, keeping):
-    meeting = store.create_thread(meeting=True, db_path=db)
+    thread_id = splash.post("/v0/meeting").json()["thread_id"]
     settled()
-    assert ask(splash, meeting, SAID) == 204
+    assert ask(splash, thread_id, SAID) == 204
     web.until(lambda: SAID in keeping.holds(), "their words to be read")
 
 

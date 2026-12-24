@@ -17,7 +17,7 @@ import pytest
 from fake_model_server import Stalled, final, piece, reply, tool_call
 from kept_note import keep
 
-from assistant import apps, clock, knowledge_view, meeting, volatile
+from assistant import apps, clock, knowledge_view, volatile
 from assistant.agent import engine, security, top
 from assistant.context import builder
 from assistant.context.builder import VOICE
@@ -356,10 +356,9 @@ def test_the_map_names_what_this_setup_has(db, setup):
     assert "Connections" not in named_after(sample, "- Settings: ")
 
 
-@pytest.mark.parametrize("text", [top.CHAT, meeting.SECTION])
-def test_what_splash_says_of_how_long_a_chat_stays_is_the_rule(text):
-    assert f"after {harvest.LONG_TTL.days} days without a message" in text.lower()
-    assert "until they delete it" not in text
+def test_what_splash_says_of_how_long_a_chat_stays_is_the_rule():
+    assert f"after {harvest.LONG_TTL.days} days without a message" in top.CHAT.lower()
+    assert "until they delete it" not in top.CHAT
 
 
 def test_a_private_chat_reads_that_nothing_of_it_is_kept(db, setup):

@@ -69,8 +69,8 @@ def erase(
     and none can start in.
 
     What was noted of the message goes too, and what it had taken out of the notes about
-    the person comes back (`owner.untell`); a line it had taken off the paper of a meeting
-    does not. The chat gets no mark for it: it does not hold the words any more.
+    the person comes back (`owner.untell`). The chat gets no mark for it: it does not hold
+    the words any more.
 
     What the turn wrote about an earlier one goes too: the results that settled what that
     one had left open (its question waits again), and a summary that covers the turn. A
@@ -117,10 +117,6 @@ def _erase_entries(
         _under_the_turn_before(db, thread_id, by_hand, before)
         db.executemany(
             "DELETE FROM thread_entries WHERE id = ?", [(e.id,) for e in gone]
-        )
-        db.executemany(  # what was noted of it on a meeting's paper
-            "DELETE FROM meeting_lines WHERE turn_id = ?",
-            [(each,) for each in turn_ids],
         )
         spoken = {record.USER, record.ASSISTANT}
         if not any(e.kind in spoken for e in since if e not in gone):

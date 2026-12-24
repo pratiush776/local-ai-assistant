@@ -10,29 +10,19 @@ id of the note it is about. That is also the only place where it stands which on
 brought up, and when: the line of a note the person erases or corrects goes with its
 words (`memory.store.forget_offers`).
 
-Whether there is room is told by examples: how much nearer a message is to those of
-somebody with nothing special in mind (`ROOM`) than to everything else people begin with
-(`ELSE`). The examples, `LEAD` and the prefix were measured together, with the small
-embedding model."""
+Whether there is room is told by examples (`assistant.by_example`): those of somebody
+with nothing special in mind (`ROOM`) against everything else people begin with
+(`ELSE`)."""
 
-import functools
-import logging
 import sqlite3
-import threading
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-import numpy as np
-
-from assistant import clock, volatile
+from assistant import by_example, clock, volatile
 from assistant.context.history import local_time
 from assistant.conversations import store as conversations
-from assistant.knowledge import rag
 from assistant.owner import store as owner
 from assistant.tools import when
-
-log = logging.getLogger(__name__)
-log.addFilter(volatile.public_record)
 
 MOST_CHARS = 200  # a longer message has something in mind
 # How a message begins that the page writes when they pick one of these things on Today,
@@ -79,10 +69,8 @@ ELSE = (
     "What did I want to come back to?",
     "What is still open?",
 )
-LEAD = 0.04  # there is room when a message is nearer to `ROOM` by more than this
-# The most a message waits for that. It takes a few milliseconds, but for a small model
-# that is still starting, or hangs.
-WAIT_SECONDS = 1.0
+LEAD = 0.04
+_FREE = by_example.Kind("whether there is room for something open", ROOM, ELSE, LEAD)
 
 
 def offer(thread_id: str | None, said: str, *, db_path: Path) -> dict | None:
@@ -104,7 +92,7 @@ def offer(thread_id: str | None, said: str, *, db_path: Path) -> dict | None:
         return None
     if picked:
         return {"text": PICKED, "closing": False, "offered": note["id"]}
-    if not _room(said):  # last: only this costs anything
+    if not _FREE.has(said):  # last: only this costs anything
         return None
     told = _when(local_time(note["observed_at"]).date())
     line = LINE.format(when=told, text=_words(note["text"]))
@@ -114,7 +102,7 @@ def offer(thread_id: str | None, said: str, *, db_path: Path) -> dict | None:
 def _begins(db: sqlite3.Connection, thread_id: str | None) -> bool:
     """Whether the next message is the first of an ordinary chat."""
     return not db.execute(
-        "SELECT EXISTS (SELECT 1 FROM meeting_threads WHERE thread_id = :chat) "
+        "SELECT EXISTS (SELECT 1 FROM meeting_openings WHERE thread_id = :chat) "
         "OR EXISTS (SELECT 1 FROM thread_entries WHERE thread_id = :chat "
         "AND kind = 'user')",
         {"chat": thread_id},
@@ -163,46 +151,3 @@ def _when(day: date) -> str:
         return "Yesterday"
     # %A is English: no locale is set
     return f"On {day:%A}" if ago < 7 else f"On {when.month_day(day)}"
-
-
-# ---------- whether there is room ----------
-
-
-def _room(said: str) -> bool:
-    """Whether they have nothing special in mind. False also when that can not be told
-    within `WAIT_SECONDS`, which is logged: the message goes on without it."""
-    told = []
-
-    def tell() -> None:
-        try:
-            told.append(_lead(said) > LEAD)
-        except Exception:
-            log.exception("whether there is room for something open could not be told")
-
-    asked = threading.Thread(target=tell, name="room", daemon=True)
-    asked.start()
-    asked.join(WAIT_SECONDS)
-    if asked.is_alive():
-        log.warning("whether there is room for something open was not told in time")
-    return told == [True]
-
-
-def _lead(said: str) -> float:
-    """How much nearer the message is to `ROOM` than to `ELSE`: of each the mean of the
-    two nearest."""
-    [vector] = _vectors((said,))
-    room, other = (np.sort(side @ vector)[-2:].mean() for side in _examples())
-    return float(room - other)
-
-
-@functools.cache
-def _examples() -> tuple[np.ndarray, np.ndarray]:
-    """The vectors of `ROOM` and of `ELSE`, made once. A failure is not kept."""
-    found = _vectors(ROOM + ELSE)
-    return found[: len(ROOM)], found[len(ROOM) :]
-
-
-def _vectors(texts: tuple[str, ...]) -> np.ndarray:
-    """One row a text, of unit length."""
-    found = rag.embed(list(texts), "classification")
-    return found / np.linalg.norm(found, axis=1, keepdims=True)

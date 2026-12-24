@@ -398,11 +398,6 @@ def _mark_emails(args: dict, waiting: dict | None) -> tuple[str, dict]:
 
 EVERYTHING = "everything"
 NOBODY = 'Nothing changed: nobody called "{name}" is saved.'
-ON_THE_NOTEPAD = (
-    "Nothing to do here: that is the person you are talking with. What they tell you "
-    "about themselves the app writes on your notepad by itself, and what they want "
-    "forgotten it takes off. Go on with the talk."
-)
 WRITTEN_DOWN = (
     "Nothing to do here: that is the person you are talking with. What they tell you "
     "about themselves the app writes down, and what they want forgotten it takes out, "
@@ -499,8 +494,7 @@ def _not_them(name: str) -> None:
 
     chat = snapshot.current_chat()
     if chat is not None and meeting.is_them(name, chat[0], db_path=chat[1]):
-        talking = meeting.talking(chat[0], db_path=chat[1])
-        raise Needless(ON_THE_NOTEPAD if talking else WRITTEN_DOWN)
+        raise Needless(WRITTEN_DOWN)
 
 
 def _save_person(args: dict, waiting: dict | None) -> tuple[str, dict]:

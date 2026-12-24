@@ -1,5 +1,6 @@
 """The first meeting (`assistant.meeting`) through the app's own routes: its chat, what
-the model reads in it, the paper that fills up beside it, and what the person keeps.
+the model reads in it, the line in front of each message, the paper that fills up beside
+it, and how it ends.
 
 The model is scripted, the notes requests (`notes.PURPOSE`) apart from the turns, as the
 names of chats are; the tools are stubbed."""
@@ -8,9 +9,11 @@ import itertools
 import sqlite3
 import threading
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
+import numpy as np
 import pytest
 import test_api_app as web
 import test_delete_leaves_nothing as deleted
@@ -19,20 +22,42 @@ from fake_model_server import FakeModelServer, Stalled, final, piece, reply, too
 from test_api_app import read_thread, serving, until, whole_turn, workers
 from test_notes import answer
 
-from assistant import meeting, notebook
+from assistant import by_example, meeting, notebook
 from assistant.agent import notes, reading, snapshot, top
-from assistant.conversations import record, titles
+from assistant.api import profile
+from assistant.context import builder
+from assistant.conversations import harvest, record, retirement, titles
 from assistant.conversations import store as conversations
 from assistant.models import gateway
-from assistant.owner import store as owner
 from assistant.tools import menu
 from assistant.tools.tool import ToolResult
 
 start, ran, engines = web.start, web.ran, web.engines
 db, data = deleted.db, deleted.data
 
-HELLO = "Hi, I'm Splash. What should I call you?"
-ALL_WANTED = [("mind", "Feels lost"), ("day", "Up at six"), ("way", "Straight out")]
+HELLO = "Hi, I'm Splash. I just moved in on this Mac, so I'm new here. What should I call you?"
+HELLO_LATER = "Hi, I'm Splash. We haven't really met yet. What should I call you?"
+HELLO_MAYA = "Hi Maya. We haven't really met yet, you and I. How is your day going?"
+LEAVES = "I'm off now, see you."
+
+
+@pytest.fixture(autouse=True)
+def embedded(monkeypatch):
+    """The vectors: goodbyes lie one way, everything else another. The messages whose
+    kind was asked for."""
+    asked = []
+
+    def embed(texts, task_prefix, **_):
+        if task_prefix != "classification":
+            return np.ones((len(texts), 768))
+        asked.extend(texts if len(texts) == 1 else ())
+        byes = (*meeting.BYE, LEAVES)
+        return np.array([[1.0, 0.0] if t in byes else [0.0, 1.0] for t in texts])
+
+    monkeypatch.setattr(by_example.rag, "embed", embed)
+    meeting._GOODBYE.__dict__.pop("_sides", None)
+    yield asked
+    meeting._GOODBYE.__dict__.pop("_sides", None)
 
 
 @pytest.fixture
@@ -77,21 +102,12 @@ def stands(client):
 
 
 def noted(client):
-    until(lambda: not stands(client)["writing"], "the notes")
+    thread_id = stands(client)["thread_id"]
+    until(lambda: not read_thread(client, thread_id)["noting"], "the notes")
 
 
 def paper(client):
     return [(line["heading"], line["text"]) for line in stands(client)["lines"]]
-
-
-def keep(client, *ids):
-    return client.post("/v0/meeting/keep", json={"lines": list(ids)})
-
-
-def keep_all(client):
-    kept = keep(client, *(line["id"] for line in stands(client)["lines"]))
-    assert kept.status_code == 200
-    return kept.json()
 
 
 def rows(db, table, what="*"):
@@ -100,7 +116,13 @@ def rows(db, table, what="*"):
 
 
 def about(client):
-    return {(n["kind"], n["text"]) for n in client.get("/v0/owner").json()["notes"]}
+    return [(n["kind"], n["text"]) for n in client.get("/v0/owner").json()["notes"]]
+
+
+def gone(client, thread_id):
+    assert web.delete(client, thread_id, "discard").status_code < 300
+    until(lambda: web.listed(client, thread_id) is None, "the delete")
+    until(lambda: not workers(), "the workers")
 
 
 def asked(noter, n=-1):
@@ -129,12 +151,12 @@ def test_it_begins_once_as_a_chat_with_a_name_and_a_line_of_its_own(
 
     assert first == again and first["state"] == "talking"
     assert first["hello"] == HELLO and first["lines"] == []
-    assert first["missing"] == ["name", "mind", "day", "way"]
-    assert not first["closing"] and not first["writing"] and first["question"] is None
+    assert set(first) == {"state", "thread_id", "hello", "lines"}
     assert asked_for == [(first["thread_id"],)]  # read ahead when it is made
     chat = read_thread(client, first["thread_id"])
     assert (chat["title"], chat["hello"]) == ("Getting to know you", HELLO)
     assert chat["turns"] == []  # the line is no message of the record
+    assert chat["memory"] == "none" and "meeting" not in chat
     told = client.get("/v0/profile").json()["meeting"]
     assert told == {"state": "talking", "thread_id": first["thread_id"]}
     assert "hello" not in read_thread(client, web.new_thread(client))
@@ -170,46 +192,56 @@ def test_only_the_end_of_its_second_text_is_its_own(client, talk, model_server):
 
 
 @pytest.mark.parametrize(
-    ("first", "name", "heading", "begins", "asks_name"),
+    ("first", "name", "hello", "begins", "moved_in"),
     [
         (
             True,
             "",
-            "This is your first talk with them",
-            "They have just opened the app for the first time, and you have asked what "
-            + "to call them. You lead",
+            HELLO,
+            "This is your first talk with them\nThey have just opened the app for the "
+            + "first time, and you have asked what to call them. Talk like two people",
             True,
         ),
         (
             False,
+            "",
+            HELLO_LATER,
+            "This is the talk in which you get to know them\nThey want you two to get to "
+            + "know each other, and you have asked what to call them. Talk like",
+            False,
+        ),
+        (
+            False,
             "Maya",
-            "This is the talk in which you get to know them",
-            "They want you two to get to know each other, and you have asked what is "
-            + "on their mind these days. You lead",
+            HELLO_MAYA,
+            "This is the talk in which you get to know them\nThey want you two to get to "
+            + "know each other, and you have asked how their day is going. Talk like",
             False,
         ),
     ],
 )
-def test_the_section_is_put_together_from_two_facts(
-    first, name, heading, begins, asks_name
+def test_the_first_line_and_the_section_have_three_forms(
+    first, name, hello, begins, moved_in
 ):
-    section = meeting.Opening(first, name).section
-    assert section.startswith(f"{heading}\n{begins}")
-    assert ("- what to call them\n" in section) == asks_name
-    assert section.endswith("keep the notes: you do not ask that.")
+    opening = meeting.Opening(first, name)
+    assert opening.hello == hello and opening.section.startswith(begins)
+    here = ", and you moved in today" if moved_in else ""
+    assert f"all you know of the world{here}. You never sleep." in opening.section
+    assert opening.section.endswith("Do that, and never speak of it.")
 
 
 def test_a_second_one_leaves_the_first_ones_line_and_text_as_they_were(
     client, db, talk, model_server
 ):
     talk.say("Maya.", name="Maya")
-    keep_all(client)
+    talk.say(LEAVES, says="It was good to meet you.")
+    assert stands(client)["state"] == "done"
     second = client.post("/v0/meeting").json()
 
-    assert second["thread_id"] != talk.id
-    line = "Hi Maya. Let's get to know each other. What's on your mind these days?"
-    assert second["hello"] == line == read_thread(client, second["thread_id"])["hello"]
-    assert second["missing"] == ["mind", "day", "way"]
+    assert second["state"] == "talking" and second["thread_id"] != talk.id
+    shown = read_thread(client, second["thread_id"])["hello"]
+    assert second["hello"] == HELLO_MAYA == shown
+    assert paper(client) == [("name", "Maya")]  # they know it, wherever it was told
     assert read_thread(client, talk.id)["hello"] == HELLO
     opening = meeting.opening(second["thread_id"], db_path=db)
     assert opening == meeting.Opening(first=False, name="Maya")
@@ -225,7 +257,6 @@ def test_a_second_one_leaves_the_first_ones_line_and_text_as_they_were(
 def test_each_message_is_noted_after_its_answer(client, db, talk, noter):
     talk.say("Kofi. I drive a night bus.", ("day", "Drives a night bus"), name="Kofi")
     assert paper(client) == [("name", "Kofi"), ("day", "Drives a night bus")]
-    assert stands(client)["missing"] == ["mind", "way"]
     assert "noted already:\nSplash:\n> " + HELLO in asked(noter)
 
     talk.say("Days since May.", ("day", "Drives by day"), wrong=[2])
@@ -236,18 +267,64 @@ def test_each_message_is_noted_after_its_answer(client, db, talk, noter):
     assert read.endswith("now:\n> Days since May.") and len(noter.replies) == 2
 
     talk.say("Call me Koko.", ("day", "Drives by day"), name="Koko")
-    assert paper(client) == [("day", "Drives by day"), ("name", "Koko")]
-    [line] = [row for row in rows(db, "meeting_lines") if "Koko" in row]
-    said = [e for e in record.entries(talk.id, db_path=db) if e.kind == record.USER][-1]
-    assert line[4:] == (said.turn_id, said.created_at)
+    assert paper(client) == [("name", "Koko"), ("day", "Drives by day")]
 
 
-def test_what_is_still_open_goes_on_the_paper_and_becomes_a_note(client, talk):
+def test_a_line_on_the_paper_is_a_note_at_once(client, talk, model_server):
+    talk.say("Kofi. I drive a bus.", ("day", "Drives a bus"), name="Kofi")
     talk.say("I should redo my CV.", ("open", "Redo the CV"))
-    assert paper(client) == [("open", "Redo the CV")]
-    assert "open" not in stands(client)["missing"]
-    keep_all(client)
-    assert ("open", "Redo the CV") in about(client)
+    lines = stands(client)["lines"]
+    in_about_me = client.get("/v0/owner").json()["notes"]
+    assert [(line["heading"], line["text"]) for line in lines] == [
+        ("name", "Kofi"),
+        ("day", "Drives a bus"),
+        ("open", "Redo the CV"),  # the oldest first
+    ]
+    assert {(line["id"], line["revision"]) for line in lines} == {
+        (note["id"], note["revision"]) for note in in_about_me
+    }
+    assert client.get("/v0/profile").json()["name"] == "Kofi"
+    assert read_thread(client, talk.id)["turns"][1]["noted"]["open"] == ["Redo the CV"]
+
+    other = web.new_thread(client)
+    model_server.script(reply("Hi."))
+    whole_turn(client, other, "Hello.", "elsewhere")
+    assert "Drives a bus" in read_by_the_model(model_server)[1]["content"]
+
+
+def test_the_paper_holds_what_came_from_this_chat_alone(
+    client, talk, model_server, noter
+):
+    talk.say("I drive a bus.", ("day", "Drives a bus"))
+    other = web.new_thread(client)
+    noter.script(answer(("also", "Plays chess")))
+    model_server.script(reply("Nice."))
+    whole_turn(client, other, "I play chess.", "elsewhere")
+    until(lambda: not read_thread(client, other)["noting"], "the notes")
+    assert ("also", "Plays chess") in about(client)
+    assert paper(client) == [("day", "Drives a bus")]
+
+
+def take_out(client, line):
+    body = {"revision": line["revision"], "action": "forget"}
+    return client.post(f"/v0/owner/{line['id']}", json=body).status_code
+
+
+def test_a_line_and_the_name_are_taken_out_as_in_about_me(client, talk):
+    talk.say("Kofi. I drive a bus.", ("day", "Drives a bus"), name="Kofi")
+    name, line = stands(client)["lines"]
+    assert take_out(client, line) == 200
+    assert paper(client) == [("name", "Kofi")]
+    assert take_out(client, line) == 409
+    assert take_out(client, name) == 200
+    assert paper(client) == about(client) == []
+    assert client.get("/v0/profile").json()["name"] == ""
+
+
+def test_what_they_want_forgotten_leaves_the_paper(client, talk):
+    talk.say("I drive a bus.", ("day", "Drives a bus"))
+    talk.say("Forget that.", wrong=[1])
+    assert paper(client) == about(client) == []
 
 
 def test_the_page_hears_that_the_notes_are_on_their_way(
@@ -257,7 +334,7 @@ def test_the_page_hears_that_the_notes_are_on_their_way(
     noter.script(late)
     model_server.script(reply("Tell me."))
     assert whole_turn(client, talk.id, "I feel lost.")[-1]["event"] == "done"
-    assert stands(client)["writing"] is True
+    assert read_thread(client, talk.id)["noting"] is True
     late.finish()
     noted(client)
     assert paper(client) == [("mind", "Feels lost")]
@@ -399,12 +476,7 @@ def test_a_file_or_a_picture_of_theirs_counts_as_others_text():
     assert notebook._of_others(SimpleNamespace(kind=record.USER, payload=with_a_file))
 
 
-# ---------- what is still missing, and the end ----------
-
-
-def in_front_of(model_server):
-    """The line in brackets in front of the last message."""
-    return read_by_the_model(model_server)[-1]["content"].partition("]\n")[0]
+# ---------- whom a card would save ----------
 
 
 def saving(person, says="", **more):
@@ -438,7 +510,7 @@ def test_no_card_would_save_the_person_themselves(client, talk, model_server, na
     talk.say("A long walk.")
     *_, own, told, _ = read_by_the_model(model_server)
     assert own["tool_calls"][0]["function"]["name"] == "save_person"
-    assert told["content"] == menu.ON_THE_NOTEPAD
+    assert told["content"] == menu.WRITTEN_DOWN
 
 
 def test_with_no_word_said_the_model_is_asked_for_one(client, talk, model_server):
@@ -448,7 +520,7 @@ def test_with_no_word_said_the_model_is_asked_for_one(client, talk, model_server
     assert last_turn(client, talk.id)["parts"] == [
         {"type": "text", "text": "It is off."}
     ]
-    assert read_by_the_model(model_server)[-1]["content"] == menu.ON_THE_NOTEPAD
+    assert read_by_the_model(model_server)[-1]["content"] == menu.WRITTEN_DOWN
 
 
 def test_before_it_has_a_name_whoever_is_named_is_them(client, talk, model_server):
@@ -464,259 +536,407 @@ def test_somebody_else_is_asked_about_as_in_any_chat(client, talk, model_server)
     [card] = last_turn(client, talk.id)["parts"]
     assert card["type"] == "decision"
 
-    other = web.new_thread(client)
-    model_server.script(saving("Nora", note="Wants it straight"))
+    other = web.new_thread(client)  # they are Nora there too, at once
+    model_server.script(saving("Nora", says="I will.", note="Wants it straight"))
     whole_turn(client, other, "Remember that.", "elsewhere")
-    [card] = last_turn(client, other)["parts"]
-    assert card["type"] == "decision"
+    [part] = last_turn(client, other)["parts"]
+    assert part["type"] == "text"
 
 
-def test_what_is_missing_stands_in_front_of_their_words(client, talk, model_server):
-    talk.say("Kofi.", name="Kofi")
-    assert "notepad" not in in_front_of(model_server)
-    talk.say("I feel lost.", ("mind", "Feels lost"))
-    wants = [meeting.WANTS[h] for h in ("mind", "day", "way")]
-    assert meeting.MISSING.format(wants="; ".join(wants)) in in_front_of(model_server)
+# ---------- the line in front of their words ----------
+
+
+SAYS, ASKS = "I like that.", "What did you do?"
+LONG = " ".join(["word"] * 30)
+
+
+def add(db, thread_id, answered, text="Hm.", closing=False):
+    """A message of theirs and its answer (None: none reached them), as a turn records
+    them."""
+    turn_id = record.new_turn_id()
+    record.append_user(thread_id, turn_id, text, surface="web", db_path=db)
+    if closing:
+        data = {"text": meeting.CLOSE, "closing": True}
+        record.append_note(thread_id, turn_id, builder.NOTEPAD, data, db_path=db)
+    if answered is not None:
+        record.append_assistant(
+            thread_id, turn_id, answered, stop_reason="stop", db_path=db
+        )
+    record.append_note(thread_id, turn_id, "cleared", {}, db_path=db)
+
+
+@pytest.fixture
+def begun(tmp_path):
+    """`begun(*answers, name=)`: an open meeting in which Splash answered so."""
+    path = tmp_path / "met.db"
+
+    def make(*answers, name=""):
+        profile.prepare(path)
+        with conversations.connect(path) as con:
+            con.execute("UPDATE desktop_profile SET name = ?", (name,))
+        thread_id, _ = meeting.begin(path)
+        for text in answers:
+            add(path, thread_id, text)
+        return thread_id, path
+
+    return make
+
+
+def line(begun, said, **how):
+    thread_id, path = begun
+    return meeting.notepad(thread_id, said, db_path=path, **how)
+
+
+@pytest.mark.parametrize(
+    ("answers", "said", "text"),
+    [
+        # their first message: the first line asked for the name
+        ((), "Kofi.", meeting.FIRST),
+        ((), LONG, meeting.FIRST),
+        ((), LEAVES, meeting.FIRST),
+        # the first line and one answer asked: two in a row
+        ((ASKS,), "Fine.", meeting.TELL),
+        ((ASKS,), "I drive a night bus here.", meeting.TELL),
+        ((ASKS,), LONG, meeting.DEEPER),
+        ((SAYS, ASKS), "I drive a night bus here.", meeting.ASK),
+        ((SAYS, ASKS), "Fine.", meeting.ASK),
+        ((SAYS, ASKS, ASKS), "Fine.", meeting.TELL),
+        ((SAYS, ASKS, ASKS, SAYS), "Fine.", meeting.NEW_MATTER),
+        ((SAYS,), "one two three four five six", meeting.NEW_MATTER),
+        ((SAYS,), "one two three four five six seven", meeting.ASK),
+        ((SAYS,), " ".join(["word"] * 29), meeting.ASK),
+        ((SAYS,), LONG, meeting.DEEPER),
+        ((SAYS,), LEAVES, meeting.CLOSE),
+        ((ASKS, ASKS), LEAVES, meeting.CLOSE),
+        ((None,), "Fine.", meeting.NEW_MATTER),  # nothing of it reached them
+        # their ninth, and their tenth
+        ((SAYS,) * 8, "one two three four five six seven", meeting.ASK),
+        ((SAYS,) * 9, "Fine.", meeting.CLOSE),
+        ((ASKS,) * 9, LONG, meeting.CLOSE),
+        ((SAYS,) * 11, "Fine.", meeting.CLOSE),
+    ],
+)
+def test_each_message_gets_the_first_line_that_fits(begun, answers, said, text):
+    closing = text == meeting.CLOSE
+    assert line(begun(*answers), said) == {"text": text, "closing": closing}
+
+
+@pytest.mark.parametrize(
+    ("said", "text"), [("Good.", meeting.ASK), (LEAVES, meeting.ASK)]
+)
+def test_with_a_name_known_the_first_message_is_no_greeting(begun, said, text):
+    assert line(begun(name="Maya"), said) == {"text": text, "closing": False}
+
+
+def test_what_did_not_reach_them_of_an_answer_does_not_count(begun):
+    thread_id, path = begun(SAYS)
+    turn_id = record.new_turn_id()
+    record.append_user(thread_id, turn_id, "Hm.", surface="web", db_path=path)
+    record.append_assistant(
+        thread_id,
+        turn_id,
+        f"{SAYS} {ASKS}",
+        stop_reason="stop",
+        interrupted_after=len(SAYS),
+        db_path=path,
+    )
+    assert line((thread_id, path), "Fine.")["text"] == meeting.NEW_MATTER
+
+
+def test_a_goodbye_is_looked_for_only_where_it_counts(begun, embedded):
+    line(begun(), LEAVES)
+    talk = begun(SAYS)
+    line(talk, "  ")
+    assert embedded == []
+    line(talk, LEAVES)
+    assert embedded == [LEAVES]
+    for _ in range(8):
+        add(talk[1], talk[0], SAYS)
+    line(talk, "Fine.")
+    assert embedded == [LEAVES]
+
+
+def test_when_it_can_not_be_told_it_is_no_goodbye(begun, monkeypatch, caplog):
+    monkeypatch.setattr(by_example.rag, "embed", lambda *_, **__: 1 / 0)
+    assert line(begun(SAYS), LEAVES)["text"] == meeting.NEW_MATTER
+    assert "goodbye could not be told" in caplog.text and LEAVES not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("answers", "words", "spoken", "sent"),
+    [
+        ((SAYS,), 3, meeting.ASK, meeting.NEW_MATTER),
+        ((SAYS,), 12, meeting.ASK, meeting.ASK),
+        ((SAYS,), 40, meeting.DEEPER, meeting.DEEPER),
+        ((SAYS, ASKS, ASKS), 3, meeting.TELL, meeting.TELL),
+        ((), 3, meeting.FIRST, meeting.FIRST),
+        ((SAYS,) * 9, 0, meeting.CLOSE, meeting.CLOSE),
+    ],
+)
+def test_while_they_speak_only_a_short_one_can_not_be_told(
+    begun, answers, words, spoken, sent
+):
+    talk, said = begun(*answers), " ".join(["word"] * words)
+    assert line(talk, said, whole=False)["text"] == spoken
+    assert line(talk, said)["text"] == sent
+
+
+def test_no_other_chat_has_one(begun):
+    thread_id, path = begun(SAYS)
+    other = conversations.create_thread(db_path=path)
+    assert meeting.notepad(other, "Fine.", db_path=path) is None
+    assert meeting.notepad(None, "Fine.", db_path=path) is None
+    add(path, thread_id, SAYS, closing=True)
+    assert meeting.notepad(thread_id, "Fine.", db_path=path) is None  # it is done
+
+
+def in_front_of(model_server):
+    """The line in brackets in front of the last message."""
+    return read_by_the_model(model_server)[-1]["content"].partition("]\n")[0]
+
+
+def test_the_model_reads_it_in_front_of_the_message(client, talk, model_server):
+    talk.say("Kofi.", says=SAYS)
+    assert in_front_of(model_server).endswith(f"typed. {meeting.FIRST}")
+    talk.say("I drive a night bus, and that since May.", says=ASKS)
+    assert in_front_of(model_server).endswith(f"typed. {meeting.ASK}")
     second = read_by_the_model(model_server)[-1]
     talk.say("Hm.")
     assert second in read_by_the_model(model_server)  # it reads the same later
-    assert meeting.WANTS["mind"] not in in_front_of(model_server)
 
 
-def test_with_every_heading_filled_the_talk_comes_to_its_end(
-    client, talk, model_server
-):
-    talk.say("Kofi. All of it.", *ALL_WANTED, name="Kofi")
-    now = stands(client)
-    assert now["missing"] == [] and not now["closing"] and now["question"] is None
+# ---------- how it ends ----------
 
-    held = Stalled(before=piece("Good"), after=reply(" talk."))
+
+def test_it_is_done_once_the_goodbye_is_out(client, talk, model_server):
+    talk.say("Kofi. I drive a bus.", ("day", "Drives a bus"), name="Kofi")
+    held = Stalled(before=piece("Good"), after=reply(" to meet you."))
     model_server.script(held)
-    ends = threading.Thread(
-        target=whole_turn, args=(client, talk.id, "That is me.", "end")
-    )
+    ends = threading.Thread(target=whole_turn, args=(client, talk.id, LEAVES, "end"))
     ends.start()
     assert held.stalled.wait(5)
-    assert not stands(client)["closing"]  # its answer is not there yet
+    assert stands(client)["state"] == "talking"  # its answer is not there yet
     held.finish()
     ends.join(5)
     noted(client)
-    assert meeting.CLOSE in in_front_of(model_server)
+    assert in_front_of(model_server).endswith(meeting.CLOSE)
+
     now = stands(client)
-    assert now["closing"] and now["question"] == "Should I keep these?"
+    assert (now["state"], now["thread_id"]) == ("done", talk.id)
+    assert now["hello"] == HELLO
+    assert paper(client) == [("name", "Kofi"), ("day", "Drives a bus")]
+    told = client.get("/v0/profile").json()["meeting"]
+    assert told == {"state": "done", "thread_id": talk.id}
 
     talk.say("One thing more.", ("also", "Plays chess"), says="Nice.")  # it may go on
-    assert ("also", "Plays chess") in paper(client)
-    assert stands(client)["question"] == "Should I keep these?"
-    for line in stands(client)["lines"]:
-        client.delete(f"/v0/meeting/lines/{line['id']}").raise_for_status()
-    now = stands(client)
-    assert now["closing"] and now["question"] is None and now["lines"] == []
+    assert in_front_of(model_server).endswith("typed")  # with no line
+    assert stands(client)["state"] == "done"
+    assert paper(client)[-1] == ("also", "Plays chess")
 
 
-def test_a_question_of_splashs_own_comes_before_the_one_about_the_notes(
-    client, talk, model_server
-):
-    talk.say("Kofi. All of it.", *ALL_WANTED, name="Kofi")
-    talk.say("I run.", says="Want me to put a run in your calendar? Talk any time.")
-    now = stands(client)
-    assert now["closing"] and now["question"] is None
-
-    model_server.script(final(tool_calls=[tool_call("add_reminder", web.REMINDER)]))
-    talk.say("Yes, please.", says=None)
-    now = stands(client)
-    assert now["closing"] and now["question"] is None  # a card waits
-    [*_, card] = read_thread(client, talk.id)["turns"][-1]["parts"]
-    model_server.script(reply("Added it."))
-    web.answered(client, talk.id, card["decision"]["request_id"], "yes")
-    until(lambda: stands(client)["question"] == meeting.QUESTION, "the question")
-
-
-def test_it_does_not_ask_after_an_answer_that_was_stopped(client, talk, model_server):
-    talk.say("Kofi. All of it.", *ALL_WANTED, name="Kofi")
-    held = Stalled(before=piece("It was good to meet you."))
-    model_server.script(held)
-    ends = threading.Thread(target=whole_turn, args=(client, talk.id, "Bye.", "end"))
-    ends.start()
-    assert held.stalled.wait(5)
-    assert client.post(f"/v0/threads/{talk.id}/stop").json() == {"stopped": True}
-    ends.join(5)
-    noted(client)
-    now = stands(client)
-    assert now["closing"] and now["question"] is None
-    talk.say("Sorry, go on.", says="It was good to meet you.")
-    assert stands(client)["question"] == meeting.QUESTION
-
-
-def test_after_twelve_messages_it_comes_to_its_end(client, talk, model_server):
-    for n in range(12):
-        talk.say(f"Word {n}.")
-    assert "Still missing" in in_front_of(model_server)
-    assert not stands(client)["closing"]
-    talk.say("Word 12.")
-    assert meeting.CLOSE in in_front_of(model_server) and stands(client)["closing"]
-
-
-def test_what_they_kept_before_is_not_asked_again_but_their_mind_is(client, talk):
-    talk.say("Kofi.", *ALL_WANTED, name="Kofi")
-    keep_all(client)
-    assert client.post("/v0/meeting").json()["missing"] == ["mind"]
-
-
-def test_once_it_is_over_its_chat_is_one_like_any_other(
-    client, talk, model_server, noter
-):
-    """What was said up to then has had its choice, and is not read again."""
-    talk.say("Kofi. I drive a night bus.", ("day", "Drives a night bus"), name="Kofi")
-    client.post("/v0/meeting/skip").raise_for_status()
-    before = len(noter.replies)
-    noter.script(answer(("mind", "Feels lost")))
-    model_server.script(reply("Fine."))
-    whole_turn(client, talk.id, "I feel lost.", "later")
-    until(lambda: not workers(), "the turn's work")
-    assert "notepad" not in in_front_of(model_server)
-    assert len(noter.replies) == before + 1
-    assert "The notes so far:\n(nothing yet)" in asked(noter)
-    assert about(client) == {("mind", "Feels lost")} and paper(client) == []
-
-
-# ---------- kept, or not ----------
-
-
-def test_nothing_is_known_before_they_keep_it(client, db, talk, model_server):
-    talk.say("Kofi. I feel lost.", ("mind", "Feels zebra lost"), name="Kofi")
-    talk.say("Yes.")
-
-    assert about(client) == set() and client.get("/v0/profile").json()["name"] == ""
-    tables = {
-        name for (name,) in rows(db, "sqlite_master WHERE type = 'table'", "name")
-    }
-    assert {t for t in tables if "zebra" in str(rows(db, t))} == {"meeting_lines"}
-    model_server.script(reply("Hi."))
-    whole_turn(client, web.new_thread(client), "Hello.")
-    assert "zebra" not in str([seen.json for seen in model_server.chats])
-
-
-def test_what_they_keep_becomes_notes_about_them(client, db, talk, monkeypatch):
-    talk.say("Kofi. All of it.", *ALL_WANTED, name="Kofi")
-    ids = {line["heading"]: line["id"] for line in stands(client)["lines"]}
-    refreshed = []
-    monkeypatch.setattr(reading, "refresh", lambda: refreshed.append(True))
-
-    after = keep(client, ids["name"], ids["mind"]).json()
-
-    assert (after["state"], after["thread_id"], after["lines"]) == ("done", None, [])
-    assert refreshed
-    assert about(client) - {("name", "Kofi")} == {("mind", "Feels lost")}
-    assert client.get("/v0/profile").json()["name"] == "Kofi"
-    said = record.entries(talk.id, db_path=db)[0]
-    with conversations.connect(db) as con:
-        [kept] = [n for n in owner.approved(con) if n["kind"] == "mind"]
-    assert (kept["approval"], kept["source"]) == ("confirmed", "")
-    assert (kept["thread_id"], kept["turn_id"]) == (talk.id, said.turn_id)
-    assert rows(db, "meeting_lines") == []
-
-
-def test_a_line_that_is_gone_keeps_none_of_them(client, db, talk):
-    talk.say("Kofi. All of it.", *ALL_WANTED, name="Kofi")
-    lines = [line["id"] for line in stands(client)["lines"]]
-    assert client.delete(f"/v0/meeting/lines/{lines[-1]}").status_code == 204
-    assert client.delete(f"/v0/meeting/lines/{lines[-1]}").status_code == 404
-
-    refused = keep(client, *lines)
-
-    assert (refused.status_code, refused.json()) == (409, {"error": "changed"})
-    assert stands(client)["state"] == "talking" and len(paper(client)) == 3
-    assert about(client) == set() and rows(db, "memories") == []
-    assert keep(client, *lines[:-1]).status_code == 200
-    assert keep(client).status_code == 409  # none is open
-
-
-def test_what_knowledge_holds_already_counts_as_kept(client, db, talk, model_server):
-    talk.say("I feel lost.", ("mind", "Feels lost"))
-    keep_all(client)
-    second = client.post("/v0/meeting").json()["thread_id"]
-    with conversations.connect(db) as con:
-        con.execute(
-            "INSERT INTO meeting_lines (thread_id, heading, text, turn_id, observed_at)"
-            " VALUES (?, 'mind', 'Feels lost', 't', '2026-12-22T10:00:00+00:00')",
-            (second,),
-        )
-    assert keep_all(client)["state"] == "done"
-    assert about(client) == {("mind", "Feels lost")}
-    assert len(rows(db, "memories")) == 1
-
-
-@pytest.mark.parametrize("how", ["keep nothing", "delete the chat"])
-def test_what_they_do_not_keep_is_nowhere(client, db, data, talk, how):
-    tokens = {kind: deleted.token(kind) for kind in ("mind", "day")}
-    talk.say("Kofi.", *((kind, f"The {tokens[kind]}") for kind in tokens), name="Kofi")
-    assert set(deleted.found(deleted.database_files(data), tokens)) == set(tokens)
-    if how == "keep nothing":
-        assert keep(client).json()["state"] == "done"
-        assert read_thread(client, talk.id)["turns"]
-    else:
-        assert web.delete(client, talk.id, "discard").status_code < 300
-        until(lambda: web.listed(client, talk.id) is None, "the delete")
-        assert client.get("/v0/profile").json()["meeting"]["state"] == "skipped"
-        assert rows(db, "meeting_openings") == rows(db, "notes_read") == []
-    until(lambda: not workers(), "the workers")
-    assert deleted.found(deleted.everything(data), tokens) == {}
-    assert rows(db, "meeting_lines") == []
-    assert about(client) == set()
-
-
-# ---------- passed over ----------
-
-
-def test_a_chat_nobody_spoke_in_goes_when_they_look_around_on_their_own(client, db):
-    assert client.post("/v0/meeting/skip").json()["state"] == "skipped"
-    thread_id = client.post("/v0/meeting").json()["thread_id"]
-    after = client.post("/v0/meeting/skip").json()
-    assert (after["state"], after["thread_id"]) == ("skipped", None)
-    assert conversations.get_thread(thread_id, db_path=db) is None
-
-
-def test_one_with_a_message_stays_an_ordinary_chat(client, db, talk):
+def test_a_goodbye_taken_back_takes_the_end_back(client, talk, model_server, noter):
     talk.say("Kofi.", name="Kofi")
+    model_server.script(reply("It was good to meet you."))
+    test_take_back.whole(client, talk.id, LEAVES, "t1")
+    noted(client)
+    assert stands(client)["state"] == "done"
+    assert test_take_back.taken(client, talk.id, "t1")
+    assert stands(client)["state"] == "talking"
+    talk.say("I'm off to work each day at five, by bus.")
+    assert stands(client)["state"] == "talking"
+
+
+def test_its_tenth_message_is_answered_with_the_goodbye(client, talk, model_server):
+    for n in range(9):
+        talk.say(f"Word {n}.")
+        assert meeting.CLOSE not in in_front_of(model_server)
+    talk.say("Word 9.")
+    assert meeting.CLOSE in in_front_of(model_server)
+    assert stands(client)["state"] == "done"
+
+
+@pytest.mark.parametrize("how", ["done", "talking", "empty", "a later empty one"])
+def test_when_its_chat_is_deleted(client, db, talk, how):
+    thread_id, after = talk.id, {"done": "done", "empty": "new"}.get(how, "skipped")
+    if how == "a later empty one":
+        talk.say("Kofi.")
+        talk.say(LEAVES)
+        thread_id = client.post("/v0/meeting").json()["thread_id"]
+    elif how != "empty":
+        talk.say("Kofi. I drive a bus.", ("day", "Drives a bus"), name="Kofi")
+        if how == "done":
+            talk.say(LEAVES)
+    gone(client, thread_id)
+    now = stands(client)
+    assert now == {"state": after, "thread_id": None, "hello": None, "lines": []}
+    opened = [talk.id] if how == "a later empty one" else []
+    assert [row[0] for row in rows(db, "meeting_openings")] == opened
+    if how in ("done", "talking"):  # what they told stays
+        assert about(client) == [("name", "Kofi"), ("day", "Drives a bus")]
+
+
+def test_a_deleted_chat_leaves_nothing_but_the_notes(client, db, data, talk):
+    tokens = {kind: deleted.token(kind) for kind in ("said", "answered")}
+    talk.say(f"The {tokens['said']}", ("day", "Rows"), says=f"A {tokens['answered']}.")
+    assert set(deleted.found(deleted.database_files(data), tokens)) == set(tokens)
+    gone(client, talk.id)
+    assert deleted.found(deleted.everything(data), tokens) == {}
+    assert rows(db, "meeting_openings") == rows(db, "notes_read") == []
+    assert about(client) == [("day", "Rows")]
+
+
+# ---------- passed over, or begun and not spoken in ----------
+
+
+def test_only_one_never_begun_is_passed_over(client, db):
+    assert client.post("/v0/meeting/skip").json()["state"] == "skipped"
+    begun = client.post("/v0/meeting").json()
+    assert begun["hello"] == HELLO_LATER
     after = client.post("/v0/meeting/skip").json()
-    assert (after["state"], after["lines"]) == ("skipped", [])
-    assert read_thread(client, talk.id)["turns"]
-    assert rows(db, "meeting_lines") == []
+    assert after == begun and after["state"] == "talking"
 
 
-def test_an_empty_one_deleted_by_hand_is_still_to_come(client, db):
-    thread_id = client.post("/v0/meeting").json()["thread_id"]
-    assert web.delete(client, thread_id, "discard").status_code < 300
-    until(lambda: stands(client)["state"] == "new", "the delete")
-    assert rows(db, "meeting_openings") == []
+@pytest.mark.parametrize("later", [False, True])
+@pytest.mark.parametrize("spoken", [False, True])
+def test_a_start_undoes_one_nobody_spoke_in(db, data, noter, ran, later, spoken):
+    with serving(db, desktop=True) as client:
+        if later:
+            client.post("/v0/meeting/skip").raise_for_status()
+        thread_id = client.post("/v0/meeting").json()["thread_id"]
+        if spoken:
+            whole_turn(client, thread_id, "Kofi.")
+            noted(client)
+    with serving(db, desktop=True) as client:
+        now = stands(client)
+        chat = conversations.get_thread(thread_id, db_path=db)
+        if spoken:
+            assert (now["state"], now["thread_id"]) == ("talking", thread_id)
+            assert chat is not None
+            return
+        assert now["state"] == ("skipped" if later else "new")
+        assert chat is None and rows(db, "meeting_openings") == []
+        if not later:  # they are greeted again
+            assert client.post("/v0/meeting").json()["hello"] == HELLO
 
 
-# ---------- its two lines aloud ----------
+# ---------- a chat like any other ----------
 
 
-def test_its_lines_are_read_aloud(db, data, noter, ran, engines, model_server):
+def test_it_is_read_into_memory_and_goes_after_30_quiet_days(client, db, talk):
+    talk.say("Kofi. I drive a bus.", ("day", "Drives a bus"), name="Kofi")
+    talk.say(LEAVES)
+    assert web.listed(client, talk.id)["memory"] == "pending"
+    assert web.delete(client, talk.id).status_code == 409  # not without a word
+
+    now = datetime.now(UTC) + timedelta(hours=7)
+    assert retirement.retire_idle(now, db_path=db) == [talk.id]
+    read = []
+    harvested = harvest.harvest_pending(
+        now, distill=lambda thread, _: read.append(thread.thread_id), db_path=db
+    )
+    assert harvested == read == [talk.id]
+    assert read_thread(client, talk.id)["title"] == meeting.TITLE
+    late = now + timedelta(days=30)
+    assert harvest.delete_expired(late, db_path=db) == [talk.id]
+    now = stands(client)
+    assert (now["state"], now["thread_id"]) == ("done", None)
+    assert about(client) == [("name", "Kofi"), ("day", "Drives a bus")]
+
+
+# The tables of the version before, whose lines were kept only by a choice at the end.
+OLD_TABLES = """
+CREATE TABLE meeting_threads (thread_id TEXT PRIMARY KEY);
+CREATE TABLE meeting_lines (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id   TEXT NOT NULL,
+    heading     TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    turn_id     TEXT NOT NULL,
+    observed_at TEXT NOT NULL
+);
+"""
+
+
+@pytest.mark.parametrize("meets", ["open", "done"])
+def test_what_an_older_version_noted_on_a_paper_becomes_no_note(
+    db, data, noter, ran, behind, meets
+):
+    profile.prepare(db)
+    chats = [conversations.create_thread(title=meeting.TITLE, db_path=db) for _ in "ab"]
+    ordinary = conversations.create_thread(db_path=db)
+    for thread_id in (*chats, ordinary):
+        add(db, thread_id, SAYS, text="I feel zebra lost.")
+    of_then = "2026-12-01T10:00:00+00:00"
+    with closing(sqlite3.connect(db)) as con, con:
+        con.executescript(OLD_TABLES)
+        con.executemany("INSERT INTO meeting_threads VALUES (?)", [(c,) for c in chats])
+        con.executemany(
+            "INSERT INTO meeting_openings VALUES (?, 1, '')", [(c,) for c in chats]
+        )
+        con.execute(  # read for memory before, for whatever reason
+            "UPDATE conversations SET extracted_at = ? WHERE thread_id = ?",
+            (of_then, chats[0]),
+        )
+        [(last,)] = con.execute(
+            "SELECT MAX(id) FROM thread_entries WHERE thread_id = ?", (chats[0],)
+        )
+        con.execute("INSERT INTO notes_read VALUES (?, ?)", (chats[0], last))
+        if meets == "open":
+            con.execute(
+                "INSERT INTO meeting_lines VALUES (1, ?, 'mind', 'zebra', 't', ?)",
+                (chats[1], of_then),
+            )
+            stood = ("talking", chats[1])
+        else:
+            con.execute("INSERT INTO notes_read VALUES (?, ?)", (chats[1], last + 99))
+            stood = ("done", None)
+        con.execute("UPDATE first_meeting SET state = ?, thread_id = ?", stood)
+
+    with serving(db, desktop=True) as client:
+        tables = {name for (name,) in rows(db, "sqlite_master", "name")}
+        assert not {"meeting_lines", "meeting_threads"} & tables
+        now = stands(client)
+        assert (now["state"], now["thread_id"]) == stood
+        read_for_notes = []
+        noter.script(lambda seen: read_for_notes.append(seen) or answer())
+        behind.run()  # what a start catches up with
+        assert about(client) == [] and len(noter.replies) == 1  # the ordinary chat's
+        listed = {
+            t["thread_id"]: t["memory"]
+            for t in client.get("/v0/threads").json()["threads"]
+        }
+        assert [listed[c] for c in (*chats, ordinary)] == ["saved", "saved", "pending"]
+    at = dict(rows(db, "conversations", "thread_id, extracted_at"))
+    assert at[chats[0]] == of_then and at[ordinary] is None
+    later = datetime.now(UTC) + timedelta(hours=7)
+    retirement.retire_idle(later, db_path=db)
+    harvested = harvest.harvest_pending(later, distill=lambda *_: None, db_path=db)
+    assert harvested == [ordinary]
+
+
+# ---------- its first line aloud ----------
+
+
+def test_its_first_line_is_read_aloud(db, data, noter, ran, engines, model_server):
     data.mkdir()
     web.switched_on(db, "voice_on")
 
-    def aloud(client, line):
-        return client.post("/v0/meeting/speech", json={"line": line})
+    def aloud(client):
+        return client.post("/v0/meeting/speech")
 
     with serving(db, desktop=True, machine=web.VOICED) as client:
         until(lambda: web.voice_state(client) == "ready", "the engines")
-        assert aloud(client, "hello").status_code == 404  # none is open
+        assert aloud(client).status_code == 404  # none is open
         thread_id = client.post("/v0/meeting").json()["thread_id"]
-        assert aloud(client, "hello").status_code == 200
+        assert aloud(client).status_code == 200
         assert " ".join(engines.synthesized) == HELLO
-        assert aloud(client, "question").status_code == 404  # not at its end
-        noter.script(answer(*ALL_WANTED, name="Kofi"))
-        model_server.script(reply("Hm."), reply("Fine."))
-        for text in ("Kofi.", "That is me."):
-            whole_turn(client, thread_id, text, text)
-            noted(client)
-        engines.synthesized.clear()
-        assert aloud(client, "question").status_code == 200
-        assert engines.synthesized == [meeting.QUESTION]
         client.put("/v0/features/voice", json={"on": False}).raise_for_status()
-        off = aloud(client, "hello")
+        off = aloud(client)
         assert (off.status_code, off.json()) == (409, {"error": "voice_off"})
+        client.put("/v0/features/voice", json={"on": True}).raise_for_status()
+        until(lambda: web.voice_state(client) == "ready", "the engines")
+        for text in ("Kofi.", LEAVES):
+            model_server.script(reply("Good."))
+            whole_turn(client, thread_id, text, text)
+        assert stands(client)["state"] == "done"
+        assert aloud(client).status_code == 404

@@ -2,10 +2,8 @@
 
 After each answer the messages nobody has taken notes of are read, one request each
 (`agent.notes`), and what one changes is kept at once: `next_message` says what to read
-and `keep` puts what was found where it goes (`api.runs` does the work between the two).
-In the open meeting that is its paper (`assistant.meeting`), which becomes knowledge only
-when the person keeps it. In every other chat it is the notes about them
-(`assistant.owner`), which every new chat begins with.
+and `keep` puts what was found in the notes about them (`assistant.owner`), which every
+new chat begins with (`api.runs` does the work between the two).
 
 Only what the person says themselves is read for notes: not a job's own message, not a
 long text they pasted into theirs, and in a private chat nobody takes notes. What Splash
@@ -47,12 +45,11 @@ _FIRST_START = "notes_in_every_chat"  # its mark among what is done once in a da
 
 @dataclass(frozen=True)
 class Standing:
-    """A line that stands in the request: a note about the person as it was read (its
-    id and revision), or a line of the open meeting's paper (its number)."""
+    """A note about the person that stands in the request, as it was read."""
 
-    id: str | int
+    id: str
     line: notes.Line = field(repr=False)
-    revision: int = 0
+    revision: int
 
 
 @dataclass(frozen=True)
@@ -68,7 +65,6 @@ class Message:
     day: date
     before: tuple[notes.Said, ...] = field(repr=False)
     standing: tuple[Standing, ...] = field(repr=False)
-    on_paper: bool  # what is found goes on the paper of the open meeting
     known: str = field(repr=False)  # what Splash called them when it was read
     # What its answer asked to save about people they know, the words of each request.
     saving: tuple[str, ...] = field(default=(), repr=False)
@@ -80,8 +76,7 @@ class Message:
 
 def prepare(db: sqlite3.Connection) -> None:
     """In the transaction that makes a personal database ready: the chats that are there
-    when this is first done count as read. Nothing old is gone through, but for the open
-    meeting, whose notes were taken all along."""
+    when this is first done count as read. Nothing old is gone through."""
     db.execute(conversations.ONCE)
     now = datetime.now(UTC).isoformat()
     if db.execute(
@@ -89,8 +84,7 @@ def prepare(db: sqlite3.Connection) -> None:
     ).rowcount:
         db.execute(
             "INSERT OR IGNORE INTO notes_read SELECT thread_id, MAX(id) "
-            "FROM thread_entries WHERE thread_id IS NOT "
-            "(SELECT thread_id FROM first_meeting) GROUP BY thread_id"
+            "FROM thread_entries GROUP BY thread_id"
         )
 
 
@@ -164,7 +158,6 @@ def next_message(thread_id: str, *, db_path: Path) -> Message | None:
         known = desktop_name(db)
         if known is None or not waiting:
             return None
-        paper = meeting.lines_of(db, thread_id)
         entries = record.entries_in(db, thread_id, after=0)
     entry_id = waiting[-NOTED_AT_ONCE:][0]
     [message] = [entry for entry in entries if entry.id == entry_id]
@@ -178,35 +171,29 @@ def next_message(thread_id: str, *, db_path: Path) -> Message | None:
         said=said,
         day=local_times([message])[entry_id].date(),
         before=_before(opening and opening.hello, message, entries),
-        standing=_standing(db_path, said, paper or []),
-        on_paper=paper is not None,
+        standing=_standing(db_path, said),
         known=known,
         saving=_saving(entry for entry in entries if entry.turn_id == message.turn_id),
     )
 
 
-def _standing(
-    db_path: Path, said: str, paper: list[sqlite3.Row]
-) -> tuple[Standing, ...]:
+def _standing(db_path: Path, said: str) -> tuple[Standing, ...]:
     """The lines that stand in the request: the name, the newest notes, and of the others
-    those nearest to what was said, oldest first; then the `paper`'s. All the notes of a
-    year would take longer to read than the answer took."""
-    on_paper = [Standing(r["id"], notes.Line(r["heading"], r["text"])) for r in paper]
+    those nearest to what was said, oldest first. All the notes of a year would take
+    longer to read than the answer took."""
     name, others = [], []
     for note in owner.saved(db_path):  # the newest first
         line = Standing(
             note["id"], notes.Line(note["kind"], note["text"]), note["revision"]
         )
         (name if note["kind"] == notes.NAME else others).append(line)
-    if any(each.line.heading == notes.NAME for each in on_paper):
-        name = []  # what they want to be called now
     chosen, older = others[:NEWEST], others[NEWEST:]
     if len(older) > NEAREST:
         near = owner.nearest(
             db_path, notes.shortened(said), [note.id for note in older], NEAREST
         )
         older = [note for note in older if note.id in near]
-    return (*name, *reversed([*chosen, *older]), *on_paper)
+    return (*name, *reversed([*chosen, *older]))
 
 
 def _before(
@@ -280,29 +267,21 @@ def _signs(text: str) -> str:
 
 def keep(message: Message, found: notes.Found, *, db_path: Path) -> None:
     """Keep what the notes request found in `message`, and mark the message as read
-    (`owner.tell`; on the paper: `meeting.write_down`, where only a line of the paper can
-    go). Nothing is written once the message is gone."""
+    (`owner.tell`). Nothing is written once the message is gone."""
 
     def goes_to_people(text: str) -> bool:
         return any(_is_in(text, each) for each in message.saving)
 
     wrong = [message.standing[n - 1] for n in found.wrong]
-    told = {
-        "thread_id": message.thread_id,
-        "turn_id": message.turn_id,
-        "entry_id": message.entry_id,
-        "at": message.at,
-        "lines": [line for line in found.lines if not goes_to_people(line.text)],
-        "name": None if goes_to_people(found.name or "") else found.name,
-    }
-    if message.on_paper:
-        lines = [each.id for each in wrong if isinstance(each.id, int)]
-        meeting.write_down(db_path, **told, wrong=lines)
-        return
     if owner.tell(
         db_path,
-        **told,
+        thread_id=message.thread_id,
+        turn_id=message.turn_id,
+        entry_id=message.entry_id,
+        at=message.at,
+        lines=[line for line in found.lines if not goes_to_people(line.text)],
         wrong={each.id: each.revision for each in wrong},
+        name=None if goes_to_people(found.name or "") else found.name,
         known=message.known,
     ):
         reading.refresh(read=False)

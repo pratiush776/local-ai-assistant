@@ -176,57 +176,48 @@ reading `GET /v0/profile` before rendering a workspace.
 
 ### The first meeting
 
-A chat like any other, which Splash leads: it opens with a fixed line, and what the
-person tells is noted on a paper they keep or not at the end. Only a personal app has
-it. Every answer carries `Cache-Control: no-store`.
+Two who have just met: a chat like any other, which opens with a fixed line and in which
+Splash gives the pace. What the person tells is a note at once, as in every chat. Only a
+personal app has it. Every answer carries `Cache-Control: no-store`.
 
-- `state` is `new` (never begun), `talking` (open), `done` (ended by the choice about
-  the notes) or `skipped`. `thread_id` is its chat while it is open, else null. Somebody
-  who had a profile before the meeting existed is `skipped`.
+- `state` is `new` (never begun), `talking` (open), `done` or `skipped`. It is `done` once
+  the answer in which Splash says goodbye is out: the one to the person's tenth message, or
+  to one in which they say goodbye themselves. The talk may go on after it. A message taken
+  back takes that back too. `thread_id` is its chat in `talking` and in `done`, null
+  without one. Somebody who had a profile before the meeting existed is `skipped`.
 - `GET /v0/meeting` returns
 
   ```json
   {
     "state": "talking", "thread_id": "…",
-    "hello": "Hi, I'm Splash. What should I call you?",
-    "lines": [{"id": 7, "heading": "name", "text": "Maya"}],
-    "missing": ["mind", "day", "way"],
-    "closing": false, "question": null, "writing": false
+    "hello": "Hi, I'm Splash. I just moved in on this Mac, so I'm new here. What should I call you?",
+    "lines": [{"id": "owner-name", "revision": 2, "heading": "name", "text": "Maya"}]
   }
   ```
 
-  A `heading` is `name`, `open`, `mind`, `day`, `way` or `also`; `open` is what they want
-  to do, decide or talk about some other time and have not settled yet. `missing` are the
-  headings Splash still asks for: not `open`, not `also`, and not what a saved note answers
-  already. `closing` is true once Splash has brought the talk to its end; the talk may go on, and is noted
-  as before. `question` is what Splash asks then: null while there is no line to keep,
-  while an answer is on its way, and after one that was stopped or holds a question of its
-  own. The person answers that one first, and a yes to "Want me to put that in your
-  calendar?" keeps no notes. `writing` is true from an answer's `done` until its notes are
-  through: read again until it is false. While no meeting is open, `hello` and `question` are null, the lists empty and
-  the rest false.
+  `lines` are the notes about the person that came from this chat, the oldest first, after
+  what Splash calls them, when it knows a name, wherever that came from. A `heading` is
+  `name`, `open`, `mind`, `day`, `way` or `also`; `open` is what they want to do, decide or
+  talk about some other time and have not settled yet. A line is taken out as in About me,
+  the name too: `POST /v0/owner/{id}` with its `revision` and `forget`. Whether notes are
+  still being written is `noting` of the chat. Without a chat (`new`, `skipped`, or `done`
+  and the chat is gone) `hello` is null and `lines` empty.
 - `POST /v0/meeting` begins it, also after `done` and `skipped`, or gives the open one:
   the same shape. The chat has a fixed title and no message. Its
   `GET /v0/threads/{thread_id}` carries `hello`, the same for as long as the chat exists.
-- `POST /v0/meeting/skip` ends a `new` or open meeting as `skipped`, without its paper:
-  the same shape. A chat with a message stays an ordinary chat, an empty one is deleted.
-- `DELETE /v0/meeting/lines/{id}` takes a line off the paper: 204, or 404.
-- `POST /v0/meeting/keep` takes `{"lines": [7]}`. Those become saved notes (`name` the
-  person's name), the paper is empty, the meeting `done`: the same shape. An empty list
-  keeps nothing. 409 `changed`, and nothing kept, when a line is no longer there or no
-  meeting is open.
-- `POST /v0/meeting/speech` takes `{"line": "hello"}` or `{"line": "question"}` and reads
-  that line aloud, as a question is asked again (`…/decisions/{request_id}/speech`). 404
-  when there is no such line now, 409 `voice_off`.
-- Deleting the chat of an open meeting deletes its paper. The meeting is `skipped` then,
-  or `new` again when it was `new` before and nothing was said. A message taken back
-  takes its lines off the paper.
+- `POST /v0/meeting/skip` makes a `new` meeting `skipped`, and changes nothing otherwise:
+  the same shape.
+- `POST /v0/meeting/speech` takes no body and reads `hello` aloud, as a question is asked
+  again (`…/decisions/{request_id}/speech`). 404 when no meeting is open, 409 `voice_off`.
+- When its chat is deleted, or goes after 30 days, `done` stays `done`. An open meeting is
+  `skipped` then, or `new` again when it was `new` before and nothing was said.
+- When the app starts, an open meeting in which nobody has said a word is undone: its chat
+  is deleted, and it is `new` again when it was `new` before, else `skipped`.
 
 ### Notes about the person
 
 What the person tells about themselves, in any chat of a personal app, is noted after the
-answer and known in the next chat. Nothing is noted in a private chat. In the chat of an
-open first meeting the lines go on its paper instead, and become notes when they are kept.
+answer and known in the next chat. Nothing is noted in a private chat.
 
 - **`noting`** of a chat is true from an answer's `done` until the notes of what was said
   are through: read the chat again every second and a half while it is. The chats of the
@@ -247,7 +238,7 @@ open first meeting the lines go on its paper instead, and become notes when they
   ones out of the notes and puts back what the message had taken out or replaced, as far as
   that is still known. A note the person has corrected since is theirs and stays.
 - `GET /v0/owner` returns `{notes}`, the notes for About me, the name first and then the
-  newest first. Each has `id`, `kind` (a `heading` of the first meeting's paper), `text`,
+  newest first. Each has `id`, `kind` (a `heading` of the first meeting), `text`,
   `source`, `state` (`saved`), `revision`, `spaces`, `observed_at` (when it was told), and,
   where applicable, `turn_id` and `memory_id`. The list on Today of what is still open is
   made of these: the notes of the kind `open`, the newest first.
@@ -260,9 +251,6 @@ open first meeting the lines go on its paper instead, and become notes when they
   content is never included in the screen context sent with a message.
 - Deleting a chat keeps the notes that came from it, without where they came from: their
   `thread_id`, `turn_id` and `source` are empty.
-- A chat of a first meeting has `meeting: true` in the thread and in its summary. It stays
-  out of general memory extraction: its `memory` is always `none`, saving it saves nothing,
-  and deleting it needs no `unsaved` choice. In every other way it is an ordinary chat.
 
 ## Daily preparation
 

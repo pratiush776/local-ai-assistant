@@ -1076,7 +1076,7 @@ def run_turn(
         shown = None if isinstance(screen, chat_context.Selection) else screen
         if isinstance(shown, snapshot.NoScreen):
             shown = snapshot.as_screen(thread_id, db_path=db_path)
-        notepad = meeting.notepad(thread_id, db_path=db_path)
+        notepad = meeting.notepad(thread_id, text, db_path=db_path)
         # The person's own words in the app, with nothing beside them.
         plain = not (first_step or attachments or selection)
         offered = None
@@ -1713,10 +1713,11 @@ def _hold_thread(
     finally:
         part.end()
     if ended and summarize and volatile.current.get() is None:
-        if settings.personal:
-            chat = conversations.get_thread(thread_id, db_path=turn.db_path)
-            if chat is None or chat.meeting:
-                return
+        if (
+            settings.personal
+            and conversations.get_thread(thread_id, db_path=turn.db_path) is None
+        ):
+            return
         yield from _after_turn(turn)
 
 
@@ -3721,7 +3722,7 @@ def _next_message_of(
     if spoken is not None:
         if begun:
             return None
-        notepad = meeting.notepad(thread_id, db_path=db_path)
+        notepad = meeting.notepad(thread_id, spoken.text, whole=False, db_path=db_path)
         if notepad is None:
             notepad = still_open.offer(thread_id, spoken.text, db_path=db_path)
         running, turn = spoken.entries(thread_id or "", entries, notepad)

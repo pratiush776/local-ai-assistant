@@ -1,4 +1,4 @@
-"""A note about the person, as one they said yes to in a meeting chat is stored."""
+"""A note about the person, as one they said yes to is stored."""
 
 from uuid import uuid4
 
@@ -9,10 +9,10 @@ from assistant.owner import store as notes
 
 
 def keep(path, text, kind="mind", thread_id=None):
-    """Say `text` in `thread_id` (a meeting chat of its own when None) and keep it. The
+    """Say `text` in `thread_id` (a chat of its own when None) and keep it. The
     note as About me shows it."""
     profile.prepare(path)
-    thread_id = thread_id or store.create_thread(meeting=True, db_path=path)
+    thread_id = thread_id or store.create_thread(db_path=path)
     turn_id = record.new_turn_id()
     said = record.append_user(thread_id, turn_id, text, surface="web", db_path=path)
     note = {

@@ -2,7 +2,6 @@
 (`assistant.still_open`): when, which, in what words, and what becomes of the line. The
 vectors are the test's, and the model is scripted."""
 
-import threading
 from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
@@ -10,7 +9,7 @@ import pytest
 from fake_model_server import reply
 from kept_note import keep
 
-from assistant import knowledge_view, meeting, owner, still_open, volatile
+from assistant import by_example, knowledge_view, meeting, owner, still_open, volatile
 from assistant.agent import engine, security
 from assistant.api import profile
 from assistant.context import builder
@@ -44,12 +43,12 @@ def asked(monkeypatch):
             return np.array([direction(text) for text in texts])
         return np.ones((len(texts), 768))
 
-    still_open._examples.cache_clear()
-    monkeypatch.setattr(still_open.rag, "embed", embed)
+    still_open._FREE.__dict__.pop("_sides", None)
+    monkeypatch.setattr(by_example.rag, "embed", embed)
     monkeypatch.setattr(memory, "embed", embed)
     monkeypatch.setattr(security, "known_contacts", lambda: frozenset())
     yield calls
-    still_open._examples.cache_clear()
+    still_open._FREE.__dict__.pop("_sides", None)
 
 
 def compared(asked):
@@ -114,47 +113,13 @@ def test_it_is_offered_where_there_is_room_and_nowhere_else(db, open_note, asked
     assert compared(asked) == [[FREE], examples, [BUSY]]
 
 
-@pytest.mark.parametrize(("lead", "room"), [(0.039, False), (0.041, True)])
-def test_the_lead_has_to_be_above_the_mark(monkeypatch, lead, room):
-    monkeypatch.setattr(still_open, "_lead", lambda _said: lead)
-    assert still_open._room("…") is room
-
-
-def test_the_lead_is_of_the_two_nearest_on_each_side(monkeypatch):
-    """The message lies along the first axis: a text's own first number is its cosine."""
-    near = dict.fromkeys((*still_open.ROOM, *still_open.ELSE), -1.0)
-    near |= {still_open.ROOM[3]: 0.9, still_open.ROOM[5]: 0.7}
-    near |= {still_open.ELSE[0]: 0.6, still_open.ELSE[17]: 0.4, FREE: 1.0}
-
-    def embed(texts, _prefix):
-        return np.array([[5 * near[t], 5 * (1 - near[t] ** 2) ** 0.5] for t in texts])
-
-    monkeypatch.setattr(still_open.rag, "embed", embed)
-    assert still_open._lead(FREE) == pytest.approx(0.8 - 0.5)
-
-
-def test_when_it_can_not_be_told_there_is_no_line_and_it_is_logged(
-    db, open_note, monkeypatch, caplog
-):
+def test_when_it_can_not_be_told_there_is_no_line(db, open_note, monkeypatch):
     note = open_note("Redo the CV")
-    embed = still_open.rag.embed
-    monkeypatch.setattr(still_open.rag, "embed", lambda *_, **__: 1 / 0)
+    embed = by_example.rag.embed
+    monkeypatch.setattr(by_example.rag, "embed", lambda *_, **__: 1 / 0)
     assert offered(db) is None
-    assert "could not be told" in caplog.text and FREE not in caplog.text
-    monkeypatch.setattr(still_open.rag, "embed", embed)
+    monkeypatch.setattr(by_example.rag, "embed", embed)
     assert offered(db) == note["id"]
-
-
-def test_the_message_does_not_wait_for_a_model_that_hangs(db, open_note, monkeypatch):
-    open_note("Redo the CV")
-    late = threading.Event()
-    monkeypatch.setattr(still_open, "WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(still_open, "_lead", lambda _said: late.wait(5) and 1.0)
-    try:
-        assert offered(db) is None
-        assert not late.is_set()
-    finally:
-        late.set()
 
 
 # ---------- when it is not asked for ----------
@@ -317,7 +282,7 @@ def test_a_turn_with_something_beside_the_words_does_not_ask(
     db, open_note, model_server, monkeypatch, case
 ):
     open_note("Redo the CV")
-    monkeypatch.setattr(still_open, "_room", lambda _said: True)
+    monkeypatch.setattr(by_example.Kind, "has", lambda *_: True)
     monkeypatch.setattr(registry, "run", lambda *_: ToolResult("Nothing."))
     text, how = FREE, {}
     if case == "a job":

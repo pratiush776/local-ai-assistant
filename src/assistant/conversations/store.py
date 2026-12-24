@@ -62,7 +62,6 @@ class Thread:
     retired_at: str | None
     job_id: str | None = None  # the background job that started it; None for a chat
     memory_paused: bool = False  # the automatic retry budget is exhausted
-    meeting: bool = False  # only explicitly accepted owner notes may leave this chat
 
 
 @dataclass
@@ -104,14 +103,8 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
                 job_id          TEXT
             )
         """)
-        # Kept separate so older databases need no table rewrite. The boundary
-        # lasts for every turn, including after a restart or a change of title.
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS meeting_threads (thread_id TEXT PRIMARY KEY)"
-        )
-        # The talk in which Splash gets to know the person (`assistant.meeting`): where it
-        # stands, what the opening of each such chat was made from, and the lines on its
-        # paper.
+        # The first conversation (`assistant.meeting`): where it stands, and what the
+        # opening of each such chat was made from. That row marks the chat as one.
         db.execute("""
             CREATE TABLE IF NOT EXISTS first_meeting (
                 id        INTEGER PRIMARY KEY CHECK (id = 1),
@@ -124,16 +117,6 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
                 thread_id TEXT PRIMARY KEY,
                 first     INTEGER NOT NULL,
                 name      TEXT NOT NULL
-            )
-        """)
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS meeting_lines (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                thread_id   TEXT NOT NULL,
-                heading     TEXT NOT NULL,
-                text        TEXT NOT NULL,
-                turn_id     TEXT NOT NULL,
-                observed_at TEXT NOT NULL
             )
         """)
         # The last message of each chat whose notes were taken (`assistant.notebook`).
@@ -203,8 +186,7 @@ def _now() -> str:
 
 # Include the retry state in the same query for a chat and the whole chat list.
 _THREAD_SELECT = (
-    "SELECT conversations.*, conversations.thread_id IN (SELECT thread_id FROM meeting_threads) AS meeting, "
-    "(r.thread_id IS NOT NULL AND r.retry_at IS NULL) AS memory_paused "
+    "SELECT conversations.*, (r.thread_id IS NOT NULL AND r.retry_at IS NULL) AS memory_paused "
     "FROM conversations LEFT JOIN harvest_retries r USING (thread_id) "
 )
 
@@ -221,7 +203,6 @@ def _thread(r: sqlite3.Row) -> Thread:
         retired_at=r["retired_at"],
         job_id=r["job_id"],
         memory_paused=bool(r["memory_paused"]),
-        meeting=bool(r["meeting"]),
     )
 
 
@@ -231,23 +212,20 @@ def _thread(r: sqlite3.Row) -> Thread:
 def create_thread(
     *,
     title: str = "",
-    meeting: bool = False,
     job_id: str | None = None,
     now: str | None = None,
     db_path: Path = APP_DB_PATH,
 ) -> str:
     """Open a new thread and return its stable id. `job_id` names the background job
-    that starts it; None for a chat. `meeting` marks a talk about the person: it stays out
-    of memory for its whole life (`meeting_threads`)."""
+    that starts it; None for a chat."""
     with connect(db_path) as db:
-        return create_in(db, title=title, meeting=meeting, job_id=job_id, now=now)
+        return create_in(db, title=title, job_id=job_id, now=now)
 
 
 def create_in(
     db: sqlite3.Connection,
     *,
     title: str = "",
-    meeting: bool = False,
     job_id: str | None = None,
     now: str | None = None,
 ) -> str:
@@ -260,8 +238,6 @@ def create_in(
         "VALUES (?, ?, ?, ?, ?)",
         (thread_id, title, job_id, stamp, stamp),
     )
-    if meeting:
-        db.execute("INSERT INTO meeting_threads VALUES (?)", (thread_id,))
     return thread_id
 
 
@@ -345,11 +321,7 @@ def _memory(status: str, extracted_at: str | None, said: bool) -> str:
 
 def memory_with_message(thread: Thread) -> str:
     """The list already checked for a user message, so it needs no second query."""
-    return (
-        "none"
-        if thread.meeting
-        else _memory(thread.status, thread.extracted_at, said=True)
-    )
+    return _memory(thread.status, thread.extracted_at, said=True)
 
 
 def memory_states(
@@ -368,9 +340,9 @@ def memory_states(
             ).fetchall()
         said = {row["thread_id"] for row in rows}
     return {
-        thread.thread_id: "none"
-        if thread.meeting
-        else _memory(thread.status, thread.extracted_at, thread.thread_id in said)
+        thread.thread_id: _memory(
+            thread.status, thread.extracted_at, thread.thread_id in said
+        )
         for thread in threads
     }
 
@@ -415,7 +387,7 @@ def _erase(db: sqlite3.Connection, thread_id: str) -> set[str]:
     before the record is erased; then its record erased, the marks of the memories
     erased or corrected from it (`erased_memories`, once the database has that table:
     what keeps it from teaching their words again, `memory.store.mark_chat`) erased, the
-    live-chat cursor taken off it, and the paper of a meeting there with it
+    live-chat cursor taken off it, and a first conversation there ended
     (`meeting.deleted`). Returns those ids."""
     from .. import meeting  # it imports this module: not at import
 
@@ -457,8 +429,6 @@ def _drop_origin(db_path: Path, thread_id: str) -> None:
     from assistant import owner
 
     owner.dropped(db_path, thread_id)
-    with connect(db_path) as db:
-        db.execute("DELETE FROM meeting_threads WHERE thread_id=?", (thread_id,))
 
 
 def _forget_texts(thread_id: str) -> None:
@@ -550,13 +520,7 @@ def _delete_chat(
         memory = _memory(row["status"], row["extracted_at"], said is not None)
         if memory == "saving":
             return "saving", None
-        if (
-            memory == "pending"
-            and not discard
-            and not db.execute(
-                "SELECT 1 FROM meeting_threads WHERE thread_id=?", (thread_id,)
-            ).fetchone()
-        ):
+        if memory == "pending" and not discard:
             return "not_saved", None
         db.execute("DELETE FROM conversations WHERE thread_id = ?", (thread_id,))
         return "deleted", _erase(db, thread_id)
@@ -579,7 +543,7 @@ def drop_screen_state(*, db_path: Path = APP_DB_PATH) -> tuple[int, int]:
     so what an older version kept of each chat's own screen goes. In one transaction,
     every entry of a turn code made for a list asked for on the screen (its
     ``screen_call`` note) and every note of `_SCREEN_NOTES` are dropped; then every
-    hidden draft (empty, outside meetings and the live chat) is deleted via `delete_chat`;
+    hidden draft (empty, and not the live chat) is deleted via `delete_chat`;
     then the mark is kept. Once marked it does nothing, so a chat of this version that
     holds no message yet (a picture not sent) is never taken for a hidden draft.
     Returns how many entries and drafts went."""
@@ -607,7 +571,6 @@ def drop_screen_state(*, db_path: Path = APP_DB_PATH) -> tuple[int, int]:
             row["thread_id"]
             for row in db.execute(
                 "SELECT thread_id FROM conversations c WHERE job_id IS NULL "
-                "AND thread_id NOT IN (SELECT thread_id FROM meeting_threads) "
                 "AND status != 'deleted' AND NOT EXISTS (SELECT 1 FROM thread_entries "
                 f"e WHERE e.thread_id = c.thread_id AND e.{_SAID}) "
                 "AND thread_id IS NOT (SELECT thread_id FROM conversation_cursor "
@@ -761,7 +724,6 @@ def harvestable_thread_ids(*, db_path: Path = APP_DB_PATH) -> list[str]:
         rows = db.execute(
             "SELECT thread_id FROM conversations "
             "WHERE status = 'retired' AND extracted_at IS NULL AND job_id IS NULL "
-            "AND thread_id NOT IN (SELECT thread_id FROM meeting_threads) "
             "ORDER BY retired_at, thread_id"
         ).fetchall()
         return [r["thread_id"] for r in rows]
@@ -776,7 +738,6 @@ def claim_for_extraction(
         cur = db.execute(
             "UPDATE conversations SET status = 'extracting' "
             "WHERE thread_id = ? AND status = 'retired' AND extracted_at IS NULL "
-            "AND thread_id NOT IN (SELECT thread_id FROM meeting_threads) "
             "AND (? IS NULL OR NOT EXISTS ("
             "  SELECT 1 FROM harvest_retries WHERE thread_id = conversations.thread_id "
             "  AND (retry_at IS NULL OR retry_at > ?)))",
@@ -881,17 +842,16 @@ def release_claim(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
         return cur.rowcount > 0
 
 
-# ---------- long-TTL cleanup after learning or independent note review ----------
+# ---------- long-TTL cleanup after learning ----------
 
 
 def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
-    """Expiry requires a harvested chat or a meeting chat with independent
-    approved notes. Both respect pins and the ordinary inactivity limit."""
+    """The harvested chats whose last message is older than `cutoff`, but for the
+    pinned ones."""
     with connect(db_path) as db:
         rows = db.execute(
             "SELECT thread_id FROM conversations "
-            "WHERE (extracted_at IS NOT NULL OR thread_id IN (SELECT thread_id FROM meeting_threads)) "
-            "AND pinned = 0 AND status != 'deleted' "
+            "WHERE extracted_at IS NOT NULL AND pinned = 0 AND status != 'deleted' "
             "AND job_id IS NULL AND last_message_at < ?",
             (cutoff,),
         ).fetchall()
@@ -915,8 +875,7 @@ def delete_thread_content(
     with connect(db_path) as db:
         gated = db.execute(
             "DELETE FROM conversations "
-            "WHERE thread_id = ? AND (extracted_at IS NOT NULL OR thread_id IN "
-            "(SELECT thread_id FROM meeting_threads)) AND pinned = 0 "
+            "WHERE thread_id = ? AND extracted_at IS NOT NULL AND pinned = 0 "
             "AND status != 'deleted' AND job_id IS NULL AND last_message_at < ?",
             (thread_id, cutoff),
         )

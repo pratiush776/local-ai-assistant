@@ -88,9 +88,6 @@ def test_a_deleted_chat_takes_its_passage_out_of_the_notes(path):
     assert left == {n["id"]: {**n, **gone} for n in (note, named)} | {
         other["id"]: other
     }
-    with store.connect(path) as db:
-        [(marked,)] = db.execute("SELECT thread_id FROM meeting_threads").fetchall()
-    assert marked == other["thread_id"]
 
 
 def test_a_private_chat_reads_and_changes_no_note(path, tmp_path):

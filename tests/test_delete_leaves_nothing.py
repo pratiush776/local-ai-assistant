@@ -401,7 +401,6 @@ THE_CHATS = {
     "erased_memories",
     "first_meeting",
     "meeting_openings",
-    "meeting_lines",
     "notes_read",
 }
 

@@ -74,7 +74,7 @@ from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
 
-from assistant import notebook, surface, volatile
+from assistant import meeting, notebook, surface, volatile
 from assistant.agent import engine, notes, reading, security, snapshot
 from assistant.api import labels, narration
 from assistant.api.speech import Speech
@@ -893,11 +893,10 @@ class Runs:
 
     def _is_a_meeting(self, thread_id: str) -> bool:
         try:
-            thread = conversations.get_thread(thread_id, db_path=self.db_path)
+            return meeting.opening(thread_id, db_path=self.db_path) is not None
         except Exception:
-            log.exception("the row of the chat %s could not be read", thread_id)
+            log.exception("how the chat %s opened could not be read", thread_id)
             return False
-        return thread is not None and thread.meeting
 
     def _owes_name(self, thread_id: str) -> bool:
         """Whether the chat's naming gave the model to a person's call (`_name`)."""
