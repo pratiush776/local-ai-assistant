@@ -100,8 +100,7 @@ def typed(entry_id, text, *, day=False, how="typed"):
     words."""
     at = written_at(entry_id)
     said = f"{at:%A, %B} {at.day}, {at.year}, " if day else ""
-    clock = f"{at:%I:%M %p}".removeprefix("0")
-    return f"[{said}{clock}, {how}]\n{text}"
+    return f"[{said}{how}]\n{text}"
 
 
 def settings_for(window: int) -> Settings:
@@ -1615,7 +1614,7 @@ def test_a_tool_step_keeps_the_shapes_the_model_sees_today(monkeypatch):
     assert request.waiting_on == () and request.not_shown == ()
 
 
-def test_each_message_says_when_and_how_it_was_written():
+def test_each_message_says_how_it_came_and_the_day_when_it_is_new():
     thread = MemoryThread()
     thread.user("t0", "what time is the ferry", surface="voice")
     thread.reply("t0", "Nine.")
@@ -1634,18 +1633,18 @@ def test_each_message_says_when_and_how_it_was_written():
     request = make(thread.entries, times=times)
 
     assert [m["content"] for m in request.messages[1:]] == [
-        "[Monday, December 21, 2026, 9:05 PM, spoken]\nwhat time is the ferry",
+        "[Monday, December 21, 2026, spoken]\nwhat time is the ferry",
         "Nine.",
-        "[9:07 PM, typed]\nand the last one back",
+        "[typed]\nand the last one back",
         # another day than the message shown before it
-        "[Tuesday, December 22, 2026, 12:05 AM, typed]\nand on Friday",
-        "[12:30 PM, spoken]\nthanks",
+        "[Tuesday, December 22, 2026, typed]\nand on Friday",
+        "[spoken]\nthanks",
     ]
     # a message whose time is not known says only how it came, and the next one still
     # compares its day with the last one known
     unknown = make(thread.entries, times={1: late, 4: times[3]})
     assert unknown.messages[3]["content"] == "[typed]\nand the last one back"
-    assert unknown.messages[4]["content"] == "[9:07 PM, typed]\nand on Friday"
+    assert unknown.messages[4]["content"] == "[typed]\nand on Friday"
 
 
 def test_what_was_on_the_screen_comes_before_the_line_and_after_the_summary():

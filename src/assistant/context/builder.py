@@ -77,11 +77,13 @@ SUMMARY_HEADING = (
     "(those turns are no longer shown):"
 )
 
-# The line in front of every message of the person: when it was written, with the day on
-# the first message shown and on each one of another day than the message shown before
-# it, and whether it was spoken. Made from the entry alone (and its local time), so it
-# never changes afterwards. Always in this one form, whatever the Mac's clock shows: the
-# instructions describe it.
+# The line in front of every message of the person: whether it was spoken, and the day it
+# was written, on the first message shown and on each one of another day than the message
+# shown before it. Without the hour: what stands in this line the model talks about. Told
+# it, also only once in a chat, it brought up how late it was in four answers of ten in a
+# talk before midnight. For the time it looks at the day (`tools.day`). Made from the
+# entry alone (and its local time), so it never changes afterwards. Always in this one
+# form, whatever the Mac's clock shows: the instructions describe it.
 SPOKEN, TYPED = "spoken", "typed"
 VOICE = "voice"  # the surface whose messages are all spoken
 
@@ -406,18 +408,15 @@ def _written(
     """The line in front of a message of the person, written at the local time `at`, when
     the message shown before it was written `before` (None: it is the first)::
 
-        [Monday, December 21, 2026, 9:05 PM, spoken]
+        [Monday, December 21, 2026, spoken]
 
-    A message of the same day as the one before gives only the time. One whose time the
-    record can not tell gives none. What Splash's `notepad` says (`NOTEPAD`) follows as
-    a sentence of its own."""
+    A message of the same day as the one before gives no day, nor does one whose time the
+    record can not tell. What Splash's `notepad` says (`NOTEPAD`) follows as a sentence
+    of its own."""
     spoken = payload.get("voice_input") is True or payload["surface"] == VOICE
     parts = [SPOKEN if spoken else TYPED]
-    if at is not None:
-        clock = f"{at.hour % 12 or 12}:{at:%M} {'AM' if at.hour < 12 else 'PM'}"
-        parts.insert(0, clock)
-        if before is None or before.date() != at.date():
-            parts.insert(0, f"{at:%A, %B} {at.day}, {at.year}")
+    if at is not None and (before is None or before.date() != at.date()):
+        parts.insert(0, f"{at:%A, %B} {at.day}, {at.year}")
     return f"[{', '.join(parts)}{f'. {notepad}' if notepad else ''}]"
 
 

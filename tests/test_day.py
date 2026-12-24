@@ -67,6 +67,7 @@ def test_today_is_what_is_on_it_with_the_free_time_from_now_on():
     result = told()
 
     assert str(result) == (
+        "It is 11:30 AM now.\n"
         "Tuesday, December 22:\n"
         "Any time  Post the parcel (reminder)\n"
         "10:00 to 11:00 AM  Portfolio review with Priya (over)\n"
@@ -87,7 +88,7 @@ def test_what_runs_now_and_what_comes_next_say_so_today_only():
 
     today = str(told()).splitlines()
 
-    assert today[1:5] == [
+    assert today[2:6] == [
         "8:00 to 9:00 AM  Breakfast (over)",
         "11:00 AM to 12:15 PM  Workshop (now, until 12:15 PM)",
         "12:15 to 1:00 PM  Lunch with Sam (next, in 45 minutes)",
@@ -115,6 +116,7 @@ def test_another_day_is_free_before_and_after_what_is_on_it():
 
 def test_an_empty_day_is_free():
     assert str(told()) == (
+        "It is 11:30 AM now.\n"
         "Tuesday, December 22: nothing on it.\nFree: the rest of the day."
     )
     assert str(told(date="2026-12-24")) == (

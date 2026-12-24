@@ -3261,7 +3261,7 @@ def test_voice_input_is_independent_of_playback_and_only_applies_to_this_turn(
         assert response.status_code == 200
         model_input = model_server.chats[-1].json["messages"]
         came = "spoken" if microphone else "typed"
-        assert model_input[-1]["content"].endswith(f", {came}]\nA color?")
+        assert model_input[-1]["content"].endswith(f"{came}]\nA color?")
     turns = read_thread(voiced, thread)["turns"]
     assert [turn["voice_input"] for turn in turns] == [True, False, True]
     assert [turn["user"] for turn in turns] == ["A color?"] * 3

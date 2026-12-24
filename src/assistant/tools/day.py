@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 NAME = "day"
 SHOWN = 25  # lines of several days, at most
 ANY_TIME = "Any time"
+IT_IS = "It is {time} now."  # first of today: nothing else tells the model the time
 
 
 @dataclass(frozen=True)
@@ -214,6 +215,8 @@ def _one_day(day: Day) -> tuple[str, bool]:
     lines = [f"{when.in_words(day)}:", *said]
     if not entries:
         lines = [f"{when.in_words(day)}: nothing on it."]
+    if today:
+        lines.insert(0, IT_IS.format(time=when.clock_time(_now())))
     lines.append(_free(day, [entry.busy for entry in entries if entry.busy]))
     idea = _idea(day)
     if idea is not None:

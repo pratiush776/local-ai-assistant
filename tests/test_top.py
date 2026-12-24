@@ -197,7 +197,7 @@ def test_each_request_of_a_chat_begins_with_the_one_before_it(
     assert three[: len(two)] == two and len(three) > len(two)
 
 
-def test_the_line_in_front_says_when_and_how_and_the_day_only_when_it_is_new(
+def test_the_line_in_front_says_how_and_the_day_only_when_it_is_new(
     model_server, db, written, monkeypatch
 ):
     monkeypatch.delenv("ASSISTANT_TODAY", raising=False)  # the days as they were
@@ -213,14 +213,13 @@ def test_the_line_in_front_says_when_and_how_and_the_day_only_when_it_is_new(
 
     asked = model_server.chats[-1].json["messages"]
     lines = [m["content"] for m in asked if m["role"] == "user"]
-    # noon UTC falls on the same day in every zone but the farthest; the hour is local
-    first, second, third, fourth = (line.split("\n") for line in lines)
-    clock = r"\d{1,2}:\d\d [AP]M"
-    assert re.fullmatch(rf"\[Thursday, May 16, 2024, {clock}, typed\]", first[0])
-    assert re.fullmatch(rf"\[{clock}, spoken\]", second[0])
-    assert re.fullmatch(rf"\[Saturday, May 18, 2024, {clock}, spoken\]", third[0])
-    assert re.fullmatch(rf"\[{clock}, typed\]", fourth[0])
-    assert {tuple(rest) for _, *rest in (first, second, third, fourth)} == {("hello",)}
+    # noon UTC falls on the same day in every zone but the farthest
+    assert lines == [
+        "[Thursday, May 16, 2024, typed]\nhello",
+        "[spoken]\nhello",
+        "[Saturday, May 18, 2024, spoken]\nhello",
+        "[typed]\nhello",
+    ]
 
 
 # ---------- the words go out as they are written ----------

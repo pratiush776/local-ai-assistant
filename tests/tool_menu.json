@@ -3,7 +3,7 @@
   "type": "function",
   "function": {
    "name": "day",
-   "description": "See what is on their day, or on several days: events, reminders, the plan and the free time. For what they have, whether they are free, and what fits now.",
+   "description": "See what is on their day, or on several days: events, reminders, the plan and the free time. For what they have, whether they are free, and what fits now. Also for what time it is.",
    "parameters": {
     "type": "object",
     "properties": {

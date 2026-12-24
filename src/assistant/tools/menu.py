@@ -622,7 +622,7 @@ def _ask(
 ASKS: tuple[Ask, ...] = (
     _ask(
         "day",
-        "See what is on their day, or on several days: events, reminders, the plan and the free time. For what they have, whether they are free, and what fits now.",
+        "See what is on their day, or on several days: events, reminders, the plan and the free time. For what they have, whether they are free, and what fits now. Also for what time it is.",
         _day,
         date=("string", f"The day, {_DAY}. Today when left out."),
         until=("string", "The last day, when they ask about several."),

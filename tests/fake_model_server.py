@@ -192,8 +192,7 @@ def _plain(sent: list[dict]) -> list[dict]:
 
 
 _WRITTEN = re.compile(
-    r"^\[(?:(?:[A-Z][a-z]+, [A-Z][a-z]+ \d+, \d{4}, )?\d+:\d\d [AP]M, )?"
-    r"(?:typed|spoken)\](?:\n|\Z)",
+    r"^\[(?:[A-Z][a-z]+, [A-Z][a-z]+ \d+, \d{4}, )?(?:typed|spoken)\](?:\n|\Z)",
     re.MULTILINE,
 )
 
