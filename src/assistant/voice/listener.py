@@ -76,6 +76,7 @@ class Listener:
         self.candidate: Decoding | None = None
         self.rest = b""
         self._reset()
+        runtime.wake()  # the microphone opens: both engines are needed in a moment
 
     def _reset(self):
         self._discard_candidate()
