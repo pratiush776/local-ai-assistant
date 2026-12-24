@@ -25,6 +25,14 @@ from fake_model_server import final, piece, reply, tool_call
 from assistant.models import server, wire
 
 
+class _Listening(socketserver.ThreadingUnixStreamServer):
+    """Eight callers at once are let in on a busy machine too: with the usual line of
+    five waiting, a socket file turns the others away."""
+
+    daemon_threads = True
+    request_queue_size = 64
+
+
 class FakeModelServer:
     """Start with `with FakeModelServer(answer) as upstream:`, or put it in the place of
     `server.chat` or `server.embeddings`; its socket file is `upstream.address()`.
@@ -49,7 +57,7 @@ class FakeModelServer:
         self.caller_left = threading.Event()
         self.lock = threading.Lock()
         self.stops = 0
-        self._running: socketserver.ThreadingUnixStreamServer | None = None
+        self._running: _Listening | None = None
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -142,10 +150,7 @@ class FakeModelServer:
         if self._running is None:
             # not under pytest's own folder: a socket file's path has to be short
             self._folder = Path(tempfile.mkdtemp(prefix="replay-"))
-            self._running = socketserver.ThreadingUnixStreamServer(
-                str(self._folder / "model.sock"), self._handler
-            )
-            self._running.daemon_threads = True
+            self._running = _Listening(str(self._folder / "model.sock"), self._handler)
             # looks for the end of its work every 0.02 s
             threading.Thread(
                 target=self._running.serve_forever, args=(0.02,), daemon=True
