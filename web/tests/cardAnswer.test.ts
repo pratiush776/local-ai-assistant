@@ -52,12 +52,12 @@ describe('what words are to the card that waits', () => {
   })
 
   it('tells an answer that says what it answers from one that may be to something else', () => {
-    const keep = { action: 'Keep these', no: 'Keep nothing', title: 'Should I keep these?' }
-    for (const words of ['Yes, keep them.', 'Keep these.', 'Okay, keep it.', 'Keep nothing.', 'No, don’t keep them.']) {
-      expect(saysWhat(keep, words), words).toBe(true)
+    const save = { action: 'Save event', title: 'Save this event?' }
+    for (const words of ['Yes, save it.', 'Save event.', 'Okay, save the event.', 'No, don’t save it.']) {
+      expect(saysWhat(save, words), words).toBe(true)
     }
     for (const words of ['Okay.', 'Yes.', 'All right, sure.', 'No.', 'No, thanks.']) {
-      expect(saysWhat(keep, words), words).toBe(false)
+      expect(saysWhat(save, words), words).toBe(false)
     }
   })
 

@@ -17,7 +17,7 @@ import {
 } from '../components/Composer'
 import { Markdown } from '../components/Markdown'
 import { NotedRow } from '../components/NotedRow'
-import { useKeepQuestion } from '../components/useKeepQuestion'
+import { answerOver } from '../components/useMeeting'
 import { useNewlyNoted } from '../components/useNewlyNoted'
 import { Island } from '../components/Island'
 import { TRANSCRIPT } from '../components/islandDismiss'
@@ -100,7 +100,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
   // The source whose panel is open, with the turn whose answer it is a source of (its index).
   const [opened, setOpened] = useState<(OpenedSource & { turn: number }) | null>(null)
   const wide = useSyncExternalStore(subscribeWide, isWide)
-  const { sourceSlot, paper, opening, setOpening } = useShell()
+  const { sourceSlot, onPaper, paper, opening, setOpening } = useShell()
 
   // The chat's island, as this page keeps it: open exactly while an app is open in it, so
   // another app takes the place of one open in it, through the pill. Coming back to the
@@ -164,17 +164,31 @@ export function ConversationView({ threadId }: { threadId: string }) {
       // this: only then is it turned on here.
       queueMicrotask(async () => {
         if (handsFree.current() === 'off') await composer.current?.talk()
-        if (says) voice.speakMeeting(threadId, 'hello')
+        if (says) voice.speakHello(threadId)
       })
     }
   }, [begun, opening, voiceLoads, settled, listens, says, setOpening, voice, threadId])
 
   const answering = entry ? !entry.turn.ended || entry.goesOn !== null : thread?.running === true
-  const keepsAsked = useKeepQuestion(paper, answering)
-  // In a narrow window the paper comes up over the message box with its question; closed, it
-  // stays closed until the question is about other lines.
-  const [putAway, setPutAway] = useState<string | null>(null)
-  const paperUp = !wide && keepsAsked !== null && putAway !== keepsAsked && paper !== null && !paper.sheet
+
+  // The first meeting's goodbye taken back takes the end back: the meeting is read again.
+  const takenBack = entry !== undefined && entry.goesOn !== null && entry.turn.stopped === 'taken_back'
+  useEffect(() => {
+    if (takenBack) answerOver(queryClient, threadId)
+  }, [takenBack, queryClient, threadId])
+
+  // After the goodbye: `said` until nobody speaks any more. Then the microphone goes off, and
+  // in a narrow window the paper comes `up` over the message box, until it is closed. All of
+  // it is `past` once the person says more: the microphone is theirs.
+  const [goodbye, setGoodbye] = useState<'none' | 'said' | 'up' | 'past'>('none')
+  const over = paper?.over === true
+  const next = !over ? 'none'
+    : answering ? 'past'
+    : goodbye === 'none' ? 'said'
+    : goodbye === 'up' && (wide || paper.sheet) ? 'past'
+    : goodbye
+  if (next !== goodbye) setGoodbye(next)
+  const paperUp = next === 'up'
   useLayoutEffect(() => {
     const box = scroller.current
     if (paperUp && box && following.current) box.scrollTop = box.scrollHeight
@@ -357,27 +371,24 @@ export function ConversationView({ threadId }: { threadId: string }) {
     })
   }
 
-  // What the first meeting asks at its end waits as a card does, while no other card waits.
-  const keeps = asking || running || goesOn ? null : keepsAsked
   const askedIn = entry ? entry.turn : recorded.at(-1)
-  const askToKeep = () => voice.speakMeeting(threadId, 'question')
   const card: WaitingCard | undefined = asked && askedIn ? {
     decision: asked,
     answer: (choice, spoken) =>
       answer(askedIn, entry ? entry.base : recorded.length - 1, asked.request_id, choice, spoken),
     again: () => voice.askAgain(threadId, asked.request_id),
-  } : keeps !== null && paper?.question ? {
-    decision: { request_id: keeps, action: 'Keep these', no: 'Keep nothing', title: paper.question, needs_press: false },
-    answer: (choice) => paper.keep(choice === 'yes' ? paper.lines : []),
-    again: askToKeep,
-    ask: askToKeep,
   } : undefined
+
+  function endTalk() {
+    handsFree.stop()
+    setGoodbye(wide || paper?.sheet ? 'past' : 'up')
+  }
 
   return (
     <>
       <Splash ref={splash} away={phase !== 'closed'} working={running} fieldId={MESSAGE_FIELD_ID} privateChat={!!privateSession} />
       {readError}
-      <p aria-live="polite" className="sr-only">{newlyNoted.said}</p>
+      <p aria-live="polite" className="sr-only">{onPaper ? '' : newlyNoted.said}</p>
       <div
         ref={scroller}
         onScroll={(event) => {
@@ -437,7 +448,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
                   onShow={privateSession ? undefined : showList}
                   pressedSource={pressedAt(index)}
                   onSource={sourceOf(index, turn.sources)}
-                  noted={turn.noted && (
+                  noted={!onPaper && turn.noted && (
                     <NotedRow
                       threadId={threadId}
                       turnId={turn.turn_id}
@@ -469,7 +480,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
 
       <div className="composer-dock">
         <div className="mx-auto w-full max-w-column">
-          {paperUp && keeps !== null && <AboutYou paper={paper} as="card" onClose={() => setPutAway(keeps)} />}
+          {paperUp && paper && <AboutYou paper={paper} as="card" onClose={() => setGoodbye('past')} />}
           <WaitingStack threadId={threadId} kind={messagesWait.kind} />
           {privateSession && <PrivateTools session={privateSession} running={running} />}
           <Composer
@@ -486,6 +497,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
             onTyping={begun === null ? undefined : () => setOpening(null)}
             onSaying={privateSession ? undefined
               : words => api.ahead(threadId, words, onScreenNow())}
+            onQuiet={goodbye === 'said' && !asking ? endTalk : undefined}
           />
         </div>
       </div>

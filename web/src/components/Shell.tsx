@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Navigate, Outlet, useLocation, useMatch } from 'react-router'
+import { Outlet, useMatch } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
 import { handsFree } from '../core/handsfree'
 import { NEW_CHAT, openLook } from '../core/looks'
@@ -33,8 +33,6 @@ import { useMeetingPaper } from './useMeeting'
 import { useNotesFollower } from './useNotes'
 
 const SAVE_FAILED_MS = 6000
-/** The key of the place the page was opened on, before anything was followed from it. */
-const FIRST_PLACE = 'default'
 
 /**
  * The page: in a wide window the chats panel docked at the left (unless it is closed), the
@@ -82,30 +80,24 @@ function ShellLayout() {
     looks.set(place, openLook(app, apps?.find((info) => info.app === app)))
   }
 
-  // The first meeting: a profile that has not decided sees its hello in place of Today, and
-  // the app, opened with a meeting open, opens on its chat.
+  // The first meeting: a profile that has not decided sees its hello in place of Today.
   const profile = useDesktopProfile()
   const today = useMatch('/today') !== null
-  const { key } = useLocation()
-  const [resumed] = useState(() =>
-    key === FIRST_PLACE && threadId === undefined && profile?.meeting.state === 'talking' ? profile.meeting.thread_id : null)
-  const [arrived, setArrived] = useState(resumed === null)
-  if (!arrived && threadId !== undefined) setArrived(true)
   const [opening, setOpening] = useState<Opening | null>(null)
   if (opening && opening.threadId === threadId && !opening.reached) setOpening({ ...opening, reached: true })
   if (opening?.reached && opening.threadId !== threadId) setOpening(null)
   // Begun from the hello, Today is never drawn on the way to the chat: its message box would
   // take the microphone with it as it goes.
   const hello = today && (profile?.meeting.state === 'new' || (opening?.hello === true && !opening.reached))
-  const inMeeting = threadId !== undefined && profile?.meeting.state === 'talking' && profile.meeting.thread_id === threadId
   const paper = useMeetingPaper(threadId)
-  const onPaper = paper !== null && (paper.lines.length > 0 || paper.choosing)
+  const inMeeting = paper !== null
+  const drawnPaper = paper && (paper.lines.length > 0 || paper.over) ? paper : null
 
   // Where a source's panel stands beside the screen.
   const [sourceSlot, setSourceSlot] = useState<HTMLDivElement | null>(null)
 
   const { drawn: standing, leaving, dock, side } = useDock(
-    hello ? null : !inMeeting ? (docked ? 'chats' : 'none') : paper === null ? null : onPaper ? 'paper' : 'none',
+    hello ? null : !inMeeting ? (docked ? 'chats' : 'none') : !paper ? null : drawnPaper ? 'paper' : 'none',
   )
   // The chats list is the page's standing question to the backend. While it fails, the
   // page says so and asks again every few seconds, so the line goes by itself. While a
@@ -119,7 +111,7 @@ function ShellLayout() {
   const title = threadId === undefined ? null : latest ? chatTitle(latest.title, pending) : ''
   const details =
     thread && latest
-      ? { stats: thread.stats, meeting: latest.meeting, memory: latest.memory, created_at: thread.created_at }
+      ? { stats: thread.stats, memory: latest.memory, created_at: thread.created_at }
       : null
 
   // A chat this page asked to save that comes back not saved: its saving failed and it was
@@ -142,7 +134,6 @@ function ShellLayout() {
     return () => clearTimeout(timer)
   }, [saveFailed])
 
-  if (!arrived) return <Navigate to={`/c/${encodeURIComponent(resumed!)}`} replace />
   return (
     // Clipped: the screen sliding into its place, and the island on its way to and from
     // Splash, never make the page scroll.
@@ -160,7 +151,7 @@ function ShellLayout() {
       {/* `relative isolate`: the conversation's island and Splash are placed against the
           screen, and their layers stay inside it, under the sheets and menus of the page. */}
       <div ref={side} className="chats-side relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
-        {!hello && <TopBar title={title} details={details} meeting={inMeeting} paper={onPaper ? paper : null} />}
+        {!hello && <TopBar title={title} details={details} meeting={inMeeting} paper={drawnPaper} />}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {unreachable && !hello && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">
@@ -176,7 +167,7 @@ function ShellLayout() {
           )}
           {!hello && (
             <Outlet context={{
-              openApp, sourceSlot, paper: onPaper ? paper : null, opening, setOpening,
+              openApp, sourceSlot, onPaper: inMeeting, paper: paper ?? null, opening, setOpening,
             } satisfies ShellContext} />
           )}
         </main>

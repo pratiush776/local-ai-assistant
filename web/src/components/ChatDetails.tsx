@@ -10,7 +10,6 @@ const FULL_FROM = 80
 
 export interface Details {
   stats: Stats
-  meeting?: true
   memory: Memory
   /** ISO 8601, UTC. */
   created_at: string
@@ -70,7 +69,7 @@ export function ChatDetails({ details, wide }: Props) {
             </Line>
             {stats.summaries > 0 && <Line label="Summarised">{formatTimes(stats.summaries)}</Line>}
             <Line label="Your messages">{formatCount(stats.turns)}</Line>
-            <Line label="Memory">{details.meeting ? 'Reviewed notes only' : MEMORY_WORDS[details.memory]}</Line>
+            <Line label="Memory">{MEMORY_WORDS[details.memory]}</Line>
             <Line label="Started">{formatStarted(details.created_at)}</Line>
           </Popover.Popup>
         </Popover.Positioner>

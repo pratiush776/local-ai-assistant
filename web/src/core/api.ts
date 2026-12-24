@@ -426,29 +426,11 @@ export function createApi(base: string, session?: PrivateSession) {
     meeting: () => json<Meeting>('/v0/meeting', { cache: 'no-store' }),
     /** Begins the first meeting, or gives the open one. */
     beginMeeting: () => json<Meeting>('/v0/meeting', { method: 'POST' }),
-    /** Ends a meeting not begun, or an open one, without its paper. */
+    /** A meeting nobody has begun is skipped; an open one is left as it is. */
     skipMeeting: () => json<Meeting>('/v0/meeting/skip', { method: 'POST' }),
-    /** Takes a line off the paper; one no longer there is off it already. */
-    takeOffLine: async (id: number): Promise<void> => {
-      const path = `/v0/meeting/lines/${id}`
-      const res = await fetch(url(path), { method: 'DELETE' })
-      if (!res.ok && res.status !== 404) throw new ApiError(res.status, `DELETE ${path} answered ${res.status}`)
-    },
-    /** Keeps these lines as notes and ends the meeting; 409 when one is no longer there. */
-    keepLines: (lines: number[]) =>
-      json<Meeting>('/v0/meeting/keep', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ lines }),
-      }),
-    /** A line of the meeting's own, read aloud: an event stream as a spoken answer's. */
-    meetingSpeech: (line: 'hello' | 'question', signal: AbortSignal) =>
-      fetch(url('/v0/meeting/speech'), {
-        method: 'POST',
-        headers: { accept: 'text/event-stream', 'content-type': 'application/json' },
-        body: JSON.stringify({ line }),
-        signal,
-      }),
+    /** The meeting's first line, read aloud: an event stream as a spoken answer's. */
+    meetingSpeech: (signal: AbortSignal) =>
+      fetch(url('/v0/meeting/speech'), { method: 'POST', headers: { accept: 'text/event-stream' }, signal }),
 
     /** What Settings keeps that the page applies itself. */
     settings: () => json<Settings>('/v0/settings'),

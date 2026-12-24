@@ -156,16 +156,17 @@
 // as one signed out may, and keeps it: cancelled, it is signed out. The client is kept
 // nowhere here.
 // It has a personal profile (`/v0/profile`) with no name, which nobody has talked to yet.
-// The first meeting (`/v0/meeting`) is a chat like any other, answered by the same scripts.
-// Its notes are read by no model: about a second after each answer, what the person said is
-// one line under the first heading still missing ("nothing" in it: none). The message sent
-// once none is missing closes the talk. Its lines are read aloud as silence.
-// In every other chat, what the person says about themselves is noted about a second after
-// the answer (`told`): "I want to …", "I'm …", "I got …" each give a note, "I should …
-// some day" one of what is still open, "call me …" the name, "forget that" (or "forget
-// both") takes the newest note (or two) out, and "that's done" the newest one still open.
-// The turn says so (`noted`) and `…/unnote` takes it back; `GET /v0/owner` lists the notes,
-// and `POST /v0/owner/{id}` ticks one still open off (`done`) and puts it back (`undone`).
+// What the person says about themselves is noted about a second after the answer (`told`):
+// "I want to …", "I'm …", "I got …" each give a note, "I should … some day" one of what is
+// still open, "call me …" the name, "forget that" (or "forget both") takes the newest note
+// (or two) out, and "that's done" the newest one still open. The turn says so (`noted`) and
+// `…/unnote` takes it back; `GET /v0/owner` lists the notes, and `POST /v0/owner/{id}` takes
+// one out (`forget`), ticks one still open off (`done`) and puts it back (`undone`).
+// The first meeting (`/v0/meeting`) is a chat like any other, answered by the same scripts
+// and noted in the same way; its lines are the notes from it. A first message of up to three
+// words after "What should I call you?" is the name. From the second message on, "good
+// night" or "bye" in it ends the talk with its answer. Its first line is read aloud as
+// silence.
 // `POST /__reset` (the browser tests', before each test; not in web/API.md) puts all of it
 // back as it starts.
 
@@ -221,7 +222,6 @@ const SLOW_ANSWER = Array.from(
 const CUT_ANSWER =
   'The last change on the list is about how receipts are handled once a trip is over, and it starts with the'
 
-const OFFER_ANSWER = 'Good idea. Want me to put one short run in your calendar for Friday?'
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 const TIDES_ANSWER = 'High tide is at 4:12 PM. The tide table page could not be read, so that time is from the search.'
 /** The answer that marks its sources by their tags, the model's numbers 7 and 12, which the page shows as 1 and 2. */
@@ -1738,7 +1738,7 @@ function publicTurn(thread, { jobIds, ...turn }) {
   return {
     ...turn,
     parts: turn.parts.map((part) => publicPart(thread, part)),
-    noted: meeting.thread_id === thread.thread_id ? null : noted(turn.turn_id),
+    noted: noted(turn.turn_id),
     jobs: jobIds.map((id) => publicJob(jobs.get(id))),
   }
 }
@@ -1883,14 +1883,15 @@ const VOICE_PIECE_MS = 600
 
 /** How long the notes of a message take. */
 const NOTES_MS = 1000
-/** The first meeting: what it is to find out, in order. */
-const MEETING_WANTS = ['name', 'mind', 'day', 'way']
-const MEETING_AT_START = {
-  state: 'new', thread_id: null, first: false, lines: [], closing: false, writing: false,
-  /** The turns sent with nothing missing, and those whose notes were taken, by id. */
-  closers: [], noted: [],
-}
+/**
+ * The first meeting before it is begun. `first`: it was begun as `new`. `goodbye`: the turn
+ * that ended the talk, by its id.
+ */
+const MEETING_AT_START = { state: 'new', thread_id: null, first: false, goodbye: null }
 let profileName = ''
+/** The name's own note is always the same one; each change is another revision of it. */
+const NAME_ID = 'owner-name'
+let nameRevision = 1
 /**
  * The notes about the person, the oldest first, and what each message changed besides
  * giving some, by its turn's id: the name it gave and the one before it, the notes it took out.
@@ -1901,11 +1902,9 @@ let notes = []
 const changes = new Map()
 /** The notes ticked off by hand (`done`), by id, for `undone`. */
 const ticked = new Map()
-/** The one revision the notes here have: nothing here corrects one. */
+/** The one revision the other notes have: nothing here corrects one. */
 const NOTE_REVISION = 1
-let meeting = structuredClone(MEETING_AT_START)
-/** The last line's id: one is never given again. */
-let lastLine = 0
+let meeting = { ...MEETING_AT_START }
 
 /** The connections of this stand-in: one of each state the page draws a button for. */
 const CONNECTIONS = [
@@ -2572,10 +2571,6 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     show('mail', whatOf('mail', 'all', null), () => rowsOf('mail', APPS.mail.list('all', null), 'all'))
     ends('Here are your 5 latest emails.')
     done(null)
-  } else if (text.includes('offer me')) {
-    // An answer that ends on a question of its own, which the first meeting's waits for.
-    say(OFFER_ANSWER)
-    done(null)
   } else {
     say(SHORT_ANSWER)
     done(null)
@@ -2715,11 +2710,9 @@ class Run {
       this.turn.stopped = data.stopped
       this.thread.last_message_at = new Date().toISOString()
       for (const timer of this.timers) clearTimeout(timer)
-      if (meeting.thread_id === this.thread.thread_id) takeNotes(this)
-      else {
-        note(this.thread, this.turn)
-        if (data.stopped === null && this.thread.turns.length === 1) name(this.thread)
-      }
+      note(this.thread, this.turn)
+      if (saysGoodbye(this) && data.stopped === null) Object.assign(meeting, { state: 'done', goodbye: this.turn.turn_id })
+      if (data.stopped === null && this.thread.turns.length === 1 && !this.thread.hello) name(this.thread)
     }
     for (const reader of [...this.readers]) {
       reader.send(message)
@@ -2754,7 +2747,7 @@ class Run {
     for (const reader of [...this.speechReaders]) reader.stop()
     thread.turns = thread.turns.filter((other) => other !== turn)
     if (this.answers) this.answers.outcome = 'waiting'
-    meeting.lines = meeting.lines.filter((line) => line.turnId !== turn.turn_id)
+    if (meeting.goodbye === turn.turn_id) Object.assign(meeting, { state: 'talking', goodbye: null })
     unnote(turn.turn_id)
     thread.run = null
     return true
@@ -2839,9 +2832,21 @@ function addNote(thread, turnId, kind, text) {
   })
 }
 
-/** After an answer in any other chat: what its message said about the person, a little later. */
+function nameIs(name) {
+  if (name !== profileName) nameRevision += 1
+  profileName = name
+}
+
+/** The name in a chat's first message of a few words, when its first line asked for it. */
+function nameAsked(thread, turn) {
+  const words = turn.user.replace(/[.,!?]+$/, '').trim().split(/\s+/)
+  return thread.hello?.endsWith('What should I call you?') && turn === thread.turns[0] && words.length <= 3 ? words.join(' ') : null
+}
+
+/** After an answer: what its message said about the person, a little later. */
 function note(thread, turn) {
-  const { lines, open, name, out, settled } = told(turn.user)
+  const { lines, open, name: called, out, settled } = told(turn.user)
+  const name = called ?? nameAsked(thread, turn)
   if (turn.stopped === 'taken_back' || (lines.length + open.length + out === 0 && name === null && !settled)) return
   thread.noting = true
   setTimeout(() => {
@@ -2851,7 +2856,7 @@ function note(thread, turn) {
     const newest = settled ? notes.findLastIndex((each) => each.kind === 'open') : -1
     if (newest >= 0) went.push(...notes.splice(newest, 1))
     changes.set(turn.turn_id, { name, was: profileName, out: went })
-    if (name !== null) profileName = name
+    if (name !== null) nameIs(name)
     for (const line of lines) addNote(thread, turn.turn_id, 'also', line)
     for (const line of open) addNote(thread, turn.turn_id, 'open', line)
   }, NOTES_MS)
@@ -2874,13 +2879,20 @@ function putBack(back) {
   notes = [...notes, ...back].sort((a, b) => a.observed_at.localeCompare(b.observed_at))
 }
 
-/** What the person does with a note still open on Today: ticks it off (`done`), or not (`undone`). */
-function tickNote(res, id, { action, revision }) {
-  if (!['done', 'undone'].includes(action) || !Number.isInteger(revision)) return json(res, 422, { error: 'note' })
+/** What the person does with a note: takes it out (`forget`), or ticks one still open off (`done`), or not (`undone`). */
+function changeNote(res, id, { action, revision }) {
+  if (!['forget', 'done', 'undone'].includes(action) || !Number.isInteger(revision)) return json(res, 422, { error: 'note' })
+  if (id === NAME_ID) {
+    if (action !== 'forget') return json(res, 422, { error: 'note' })
+    if (!profileName || revision !== nameRevision) return json(res, 409, { error: 'changed' })
+    nameIs('')
+    return json(res, 200, {})
+  }
   const at = notes.findIndex((each) => each.id === id)
-  const note = action === 'done' ? notes[at] : ticked.get(id)
+  const note = action === 'undone' ? ticked.get(id) : notes[at]
   if (!note || revision !== NOTE_REVISION) return json(res, 409, { error: 'changed' })
-  if (action === 'done') {
+  if (action === 'forget') notes.splice(at, 1)
+  else if (action === 'done') {
     if (note.kind !== 'open') return json(res, 422, { error: 'note' })
     ticked.set(id, ...notes.splice(at, 1))
   } else {
@@ -2898,110 +2910,58 @@ function unnote(turnId) {
   if (!change) return
   changes.delete(turnId)
   putBack(change.out)
-  if (change.name !== null && change.name === profileName) profileName = change.was
+  if (change.name !== null && change.name === profileName) nameIs(change.was)
 }
 
-/** The headings with nothing under them yet. */
-function missingHeadings() {
-  const known = new Set(meeting.lines.map((line) => line.heading))
-  if (profileName) known.add('name')
-  return MEETING_WANTS.filter((heading) => !known.has(heading))
-}
+/** Whether the message of this run ends the open first meeting: from the second on, one that says goodbye. */
+const saysGoodbye = ({ thread, turn }) =>
+  meeting.state === 'talking' && meeting.thread_id === thread.thread_id
+  && thread.turns.length > 1 && /good night|bye/i.test(turn.user)
 
-/** Whether the talk's last answer is out, whole, and holds no question of its own. */
-function asksNothing(thread) {
-  const { stopped, parts } = thread.turns.at(-1)
-  return !running(thread) && stopped === null && !parts.some((part) => part.text?.includes('?'))
+/** The first line of a meeting begun now (web/API.md). */
+function helloNow() {
+  if (profileName) return `Hi ${profileName}. We haven't really met yet, you and I. How is your day going?`
+  return meeting.state === 'new'
+    ? "Hi, I'm Splash. I just moved in on this Mac, so I'm new here. What should I call you?"
+    : "Hi, I'm Splash. We haven't really met yet. What should I call you?"
 }
 
 function meetingState() {
-  const { state, thread_id, lines, closing, writing } = meeting
+  const { state, thread_id } = meeting
+  const name = { id: NAME_ID, revision: nameRevision, heading: 'name', text: profileName }
+  const told = notes.filter((each) => each.thread_id === thread_id)
+    .map(({ id, kind, text }) => ({ id, revision: NOTE_REVISION, heading: kind, text }))
   return {
     state,
     thread_id,
     hello: threads.get(thread_id)?.hello ?? null,
-    lines: lines.map(({ id, heading, text }) => ({ id, heading, text })),
-    missing: state === 'talking' ? missingHeadings() : [],
-    closing,
-    question: closing && lines.length > 0 && asksNothing(threads.get(thread_id)) ? 'Should I keep these?' : null,
-    writing,
+    lines: thread_id === null ? [] : [...(profileName ? [name] : []), ...told],
   }
 }
 
 function setMeeting(state) {
-  meeting = { ...structuredClone(MEETING_AT_START), state }
+  meeting = { ...MEETING_AT_START, state }
 }
 
-/**
- * After an answer in the open meeting: a line of what the person said, a little later.
- * "Not true any more" takes the last one off, and "nothing" is no line.
- */
-function takeNotes({ thread, turn }) {
-  const open = meeting
-  if (turn.stopped === 'taken_back') return
-  if (open.closers.includes(turn.turn_id) && turn.stopped !== 'needs_decision') open.closing = true
-  open.writing = thread.noting = true
-  setTimeout(() => {
-    open.writing = thread.noting = false
-    if (meeting === open && /not true any more/i.test(turn.user)) open.lines.pop()
-    const [heading] = missingHeadings()
-    if (meeting !== open || open.noted.includes(turn.turn_id) || !heading || /\bnothing\b|not true any more/i.test(turn.user)) return
-    if (!threads.get(open.thread_id)?.turns.includes(turn)) return
-    open.noted.push(turn.turn_id)
-    open.lines.push({ id: ++lastLine, heading, text: turn.user.slice(0, 140), turnId: turn.turn_id })
-  }, NOTES_MS)
-}
-
-async function handleMeeting(req, res, method, [what, id, ...rest]) {
+function handleMeeting(req, res, method, [what, ...rest]) {
   const answer = () => json(res, 200, meetingState())
-  if (rest.length > 0 || (id !== undefined && what !== 'lines')) return json(res, 404, { error: 'not_found' })
+  if (rest.length > 0) return json(res, 404, { error: 'not_found' })
   if (what === undefined && method === 'GET') return answer()
   if (what === undefined && method === 'POST') {
     if (meeting.state !== 'talking') {
       const thread = newThread('Getting to know you')
-      thread.hello = profileName
-        ? `Hi ${profileName}. Let's get to know each other. What's on your mind these days?`
-        : "Hi, I'm Splash. What should I call you?"
-      const first = meeting.state === 'new'
-      setMeeting('talking')
-      Object.assign(meeting, { thread_id: thread.thread_id, first })
+      thread.hello = helloNow()
+      meeting = { state: 'talking', thread_id: thread.thread_id, first: meeting.state === 'new', goodbye: null }
     }
     return answer()
   }
   if (what === 'skip' && method === 'POST') {
-    if (meeting.state === 'new' || meeting.state === 'talking') {
-      if (threads.get(meeting.thread_id)?.turns.length === 0) threads.delete(meeting.thread_id)
-      setMeeting('skipped')
-    }
-    return answer()
-  }
-  if (what === 'lines' && method === 'DELETE') {
-    const at = meeting.lines.findIndex((line) => String(line.id) === id)
-    if (at < 0) return json(res, 404, { error: 'not_found' })
-    meeting.lines.splice(at, 1)
-    res.writeHead(204)
-    return res.end()
-  }
-  if (what === 'keep' && method === 'POST') {
-    const { lines } = await readJson(req)
-    if (!Array.isArray(lines) || !lines.every(Number.isInteger)) return json(res, 422, { error: 'lines' })
-    const there = new Map(meeting.lines.map((line) => [line.id, line]))
-    if (meeting.state !== 'talking' || !lines.every((line) => there.has(line))) return json(res, 409, { error: 'changed' })
-    for (const { heading, text, turnId } of lines.map((line) => there.get(line))) {
-      if (heading !== 'name') addNote(threads.get(meeting.thread_id), turnId, heading, text)
-      else {
-        changes.set(turnId, { name: text, was: profileName, out: [] })
-        profileName = text
-      }
-    }
-    setMeeting('done')
+    if (meeting.state === 'new') setMeeting('skipped')
     return answer()
   }
   if (what === 'speech' && method === 'POST') {
-    const { line } = await readJson(req)
-    if (line !== 'hello' && line !== 'question') return json(res, 422, { error: 'line' })
-    const text = meetingState()[line]
-    return text ? readAloud(res, [{ text, ms: 300 }]) : json(res, 404, { error: 'not_found' })
+    const { state, hello } = meetingState()
+    return state === 'talking' ? readAloud(res, [{ text: hello, ms: 300 }]) : json(res, 404, { error: 'not_found' })
   }
   return json(res, 404, { error: 'not_found' })
 }
@@ -3126,7 +3086,6 @@ function summary(thread) {
   return {
     thread_id: thread.thread_id,
     title: thread.title,
-    ...(thread.hello ? { meeting: true } : {}),
     last_message_at: thread.last_message_at,
     running: running(thread),
     naming: thread.naming,
@@ -4160,17 +4119,17 @@ async function handle(req, res) {
     if (method === 'PUT') {
       const { name: given } = await readJson(req)
       if (typeof given !== 'string' || given.trim().length > 40 || /[<>]/.test(given)) return json(res, 422, { error: 'name' })
-      profileName = given.trim()
+      nameIs(given.trim())
     }
     const { state, thread_id } = meeting
     return json(res, 200, { name: profileName, meeting: { state, thread_id } })
   }
   if (v0 === 'v0' && collection === 'owner' && !id && method === 'GET') {
-    const name = { id: 'owner-name', kind: 'name', text: profileName, observed_at: null }
+    const name = { id: NAME_ID, kind: 'name', text: profileName, revision: nameRevision, observed_at: null }
     const listed = [...(profileName ? [name] : []), ...notes.toReversed()]
     return json(res, 200, { notes: listed.map((each) => ({ source: '', state: 'saved', revision: NOTE_REVISION, spaces: [], ...each })) })
   }
-  if (v0 === 'v0' && collection === 'owner' && id && !action && method === 'POST') return tickNote(res, id, await readJson(req))
+  if (v0 === 'v0' && collection === 'owner' && id && !action && method === 'POST') return changeNote(res, id, await readJson(req))
   const askAgain = collection === 'threads' && action === 'decisions' && rest.join('/') === 'speech'
   const takesNotesBack = collection === 'threads' && action === 'turns' && rest.join('/') === 'unnote'
   if (v0 !== 'v0' || (rest.length > 0 && !askAgain && !takesNotesBack)) return json(res, 404, { error: 'not_found' })
@@ -4330,7 +4289,7 @@ async function handle(req, res) {
     return json(res, 200, {
       thread_id: thread.thread_id,
       title: thread.title,
-      ...(thread.hello ? { hello: thread.hello, meeting: true } : {}),
+      ...(thread.hello ? { hello: thread.hello } : {}),
       turns: thread.turns.map((turn) => publicTurn(thread, turn)),
       running: running(thread),
       naming: thread.naming,
@@ -4361,7 +4320,9 @@ async function handle(req, res) {
     }
     threads.delete(thread.thread_id)
     for (const each of [...notes, ...ticked.values()]) if (each.thread_id === thread.thread_id) Object.assign(each, { thread_id: null, turn_id: null })
-    if (meeting.thread_id === thread.thread_id) setMeeting(meeting.first && thread.turns.length === 0 ? 'new' : 'skipped')
+    if (meeting.thread_id === thread.thread_id) {
+      setMeeting(meeting.state === 'done' ? 'done' : meeting.first && thread.turns.length === 0 ? 'new' : 'skipped')
+    }
     res.writeHead(204)
     return res.end()
   }
@@ -4427,7 +4388,7 @@ async function handle(req, res) {
     if (body.open === true && (body.voice_input !== true || ids.length > 0)) return json(res, 422, { error: 'open' })
     if (thread.turns.length === 0 && !thread.hello) thread.title = text ? titleOf(text) : '[picture]'
     thread.last_message_at = new Date().toISOString()
-    if (!thread.hello) thread.memory = 'pending'
+    thread.memory = 'pending'
     // A message sent while a question waits answers it.
     const waiting = waitingPart(thread)
     if (waiting) waiting.outcome = 'left'
@@ -4451,8 +4412,6 @@ async function handle(req, res) {
       stopped: null,
       ending: null,
     }
-    // Sent with nothing missing any more: its answer brings the talk to its end.
-    if (meeting.thread_id === thread.thread_id && missingHeadings().length === 0) meeting.closers.push(turn.turn_id)
     thread.turns.push(turn)
     const seen = screen
       ? newSnapshot(thread, 'screen', screen.app, screen.what, screen.rows, screen.open)
@@ -4484,7 +4443,7 @@ async function handle(req, res) {
     }
     if (away) return json(res, 409, { error: 'away' })
     thread.last_message_at = new Date().toISOString()
-    if (!thread.hello) thread.memory = 'pending'
+    thread.memory = 'pending'
     // Recorded at once, so a join reads from here: doing for a yes, declined for a no.
     waiting.outcome = body.answer === 'yes' ? 'doing' : 'declined'
     const turn = thread.turns.at(-1)
@@ -4575,6 +4534,7 @@ function reset() {
   wakingUntil = 0
   answers.clear()
   profileName = ''
+  nameRevision = 1
   notes = []
   changes.clear()
   ticked.clear()

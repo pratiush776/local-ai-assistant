@@ -77,13 +77,11 @@ export interface MessageOptions extends PictureIntent {
 
 /** The question card that waits in the chat, for an answer in words. */
 export interface WaitingCard {
-  decision: Pick<Decision, 'request_id' | 'action' | 'title' | 'needs_press'> & { no?: string }
+  decision: Pick<Decision, 'request_id' | 'action' | 'title' | 'needs_press'>
   /** Does what its buttons do. `spoken`: it was said, so what follows is spoken too. */
   answer: (choice: 'yes' | 'no', spoken: boolean) => void
   /** Says aloud that an answer did not count. */
   again: () => void
-  /** Asks it aloud: once, as soon as nobody speaks. A card without it was asked by the answer it stands in. */
-  ask?: () => void
 }
 
 interface Props {
@@ -111,6 +109,8 @@ interface Props {
   onTyping?: () => void
   /** Said hands-free, and not sent yet: the words that are certain, "" as speech begins. */
   onSaying?: (words: string) => void
+  /** Called for as long as it is given while nobody speaks and nothing waits to be sent. */
+  onQuiet?: () => void
   ref?: Ref<ComposerHandle>
 }
 
@@ -140,6 +140,7 @@ export function Composer({
   onSend,
   onStop,
   onSaying,
+  onQuiet,
   loading = false,
   onTyping,
   beforePrivate,
@@ -401,16 +402,10 @@ export function Composer({
     if (ability?.speak && settings?.spoken_replies !== 'never') card.again()
   }
 
-  // A question no answer asked is asked aloud in a talk, once: not over the person, nor over
-  // what Splash still says. Asked once more when it is about other things.
-  const asked = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (!card?.ask || asked.current === cardId) return
-    if (!ability?.speak || !settings || settings.spoken_replies === 'never') return
+    if (!onQuiet || (free !== 'off' && free !== 'listening') || hold !== 'idle') return
     if (speaking || session.pending || queued || sending || sendingVoice.current || review || running) return
-    if (free !== 'listening') return
-    asked.current = cardId
-    card.ask()
+    onQuiet()
   })
 
   useLayoutEffect(() => {

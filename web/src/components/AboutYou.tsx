@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
-import { FILLED, QUIET } from '../core/hand'
+import { FILLED } from '../core/hand'
 import { HEADINGS, redrawn, underHeadings, type DrawnLine, type MeetingLine } from '../core/meeting'
 import type { Paper } from '../services'
 import { reducedMotion } from '../theme/motion'
@@ -13,14 +13,12 @@ const NAME = 'About you'
 const CLOSE = 'flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink'
 
 /**
- * The first meeting's paper: what Splash noted, under its headings, and at its foot that
- * nothing is kept yet, with Finish. While the person chooses, each line can be taken off
- * and the foot keeps the lines that stand there, or nothing. A press on it keeps an open
- * island open. `as`: docked beside the talk, or inside a sheet or a card of its own.
+ * The first meeting's paper: the notes from its chat, under their headings, each with a ×
+ * that takes it out. Once Splash has said goodbye its foot leads to Today. A press on it
+ * keeps an open island open. `as`: docked beside the talk, or inside a sheet or a card of its own.
  */
 export function AboutYou({ paper, as, onClose }: { paper: Paper; as: 'panel' | 'sheet' | 'card'; onClose?: () => void }) {
   const box = useRef<HTMLElement>(null)
-  const { lines, choosing, busy } = paper
   // A press takes its own button away: the focus stays on the paper.
   const stay = () => box.current?.focus({ preventScroll: true })
   const body = (
@@ -30,23 +28,11 @@ export function AboutYou({ paper, as, onClose }: { paper: Paper; as: 'panel' | '
         {onClose && <button type="button" aria-label="Close" onClick={onClose} className={CLOSE}><CloseIcon /></button>}
       </div>
       <div className={as === 'panel' ? 'min-h-0 flex-1 overflow-y-auto' : 'min-h-0 overflow-y-auto'}>
-        <Lines lines={lines} onTakeOff={choosing ? (id) => { paper.takeOff(id); stay() } : undefined} busy={busy} />
+        <Lines lines={paper.lines} onTakeOut={(id) => { paper.takeOut(id); stay() }} />
       </div>
-      {choosing ? (
-        <div className="flex flex-col gap-2 pt-3 pr-3">
-          {lines.length > 0 && (
-            <button type="button" disabled={busy} onClick={() => paper.keep(lines)} className={`${FILLED} justify-center`}>
-              Keep these
-            </button>
-          )}
-          <button type="button" disabled={busy} onClick={() => paper.keep([])} className={`${QUIET} justify-center`}>
-            Keep nothing
-          </button>
-        </div>
-      ) : (
-        <div className="flex min-h-11 items-center justify-between gap-3 pt-3 pr-3">
-          <span className="text-meta text-ink-muted">Nothing is kept yet</span>
-          <button type="button" onClick={() => { paper.finish(); stay() }} className={QUIET}>Finish</button>
+      {paper.over && (
+        <div className="flex flex-col pt-3 pr-3 transition-opacity duration-(--motion-base) ease-out starting:opacity-0">
+          <button type="button" onClick={paper.seeDay} className={`${FILLED} justify-center`}>See your day</button>
         </div>
       )}
     </>
@@ -72,7 +58,7 @@ export function AboutYou({ paper, as, onClose }: { paper: Paper; as: 'panel' | '
 }
 
 /** The paper's lines. One that comes writes itself in, left to right; one that goes fades out to the left. */
-function Lines({ lines, onTakeOff, busy }: { lines: MeetingLine[]; onTakeOff?: (id: number) => void; busy: boolean }) {
+function Lines({ lines, onTakeOut }: { lines: MeetingLine[]; onTakeOut: (id: string) => void }) {
   // Those there when the paper is first drawn are drawn as they are.
   const [drawn, setDrawn] = useState(() => lines.map((line): DrawnLine => ({ ...line, is: 'still' })))
   const next = redrawn(drawn, lines)
@@ -91,16 +77,14 @@ function Lines({ lines, onTakeOff, busy }: { lines: MeetingLine[]; onTakeOff?: (
               onAnimationEnd={() => {
                 if (line.is === 'gone') setDrawn((now) => now.filter((one) => one !== line))
               }}
-              className={`paper-line flex items-start gap-1 ${onTakeOff ? '' : 'pr-3'}`}>
+              className="paper-line flex items-start gap-1">
               <p className={`min-w-0 flex-1 py-0.5 leading-snug wrap-anywhere ${heading === 'name' ? 'text-title' : 'text-row'}`}>
                 {line.text}
               </p>
-              {onTakeOff && (
-                <button type="button" aria-label={`Remove: ${line.text}`} disabled={busy} onClick={() => onTakeOff(line.id)}
-                  className="-my-2.5 flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted hover:text-ink [&>svg]:size-3.5">
-                  <CloseIcon />
-                </button>
-              )}
+              <button type="button" aria-label={`Remove: ${line.text}`} onClick={() => onTakeOut(line.id)}
+                className="-my-2.5 flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted hover:text-ink [&>svg]:size-3.5">
+                <CloseIcon />
+              </button>
             </div>
           ))}
         </section>
@@ -136,17 +120,18 @@ export function PaperChip({ paper }: { paper: Paper }) {
   )
 }
 
+/** The lines of `after` that `before` does not have. */
+const notIn = (before: MeetingLine[], after: MeetingLine[]) => after.filter((line) => !before.some((one) => one.id === line.id))
+
 /** Says a new line once to a screen reader, wherever the paper is: docked, a chip or a sheet. */
 export function PaperSaid({ lines }: { lines?: MeetingLine[] }) {
   // Those there when the chat is opened are not new.
   const [known, setKnown] = useState<MeetingLine[] | null>(null)
   const [said, setSaid] = useState('')
-  if (lines && (known === null || lines.some((line) => !known.some((one) => one.id === line.id)))) {
-    if (known !== null) {
-      const fresh = lines.filter((line) => !known.some((one) => one.id === line.id))
-      setSaid(fresh.map((line) => `${HEADINGS[line.heading] ?? NAME}: ${line.text}`).join('. '))
-    }
-    setKnown([...(known ?? []), ...lines])
+  const fresh = lines && known && notIn(known, lines)
+  if (lines && (!fresh || fresh.length > 0 || notIn(lines, known!).length > 0)) {
+    if (fresh?.length) setSaid(fresh.map((line) => `${HEADINGS[line.heading] ?? NAME}: ${line.text}`).join('. '))
+    setKnown(lines)
   }
   return <p role="status" className="sr-only">{said}</p>
 }

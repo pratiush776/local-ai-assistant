@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 import { useMutation, useQueries, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { ApiError } from '../core/api'
-import { OWNER, PROFILE, type NoteChange, type OwnerNote } from '../core/meeting'
+import { MEETING, OWNER, PROFILE, type NoteChange, type OwnerNote } from '../core/meeting'
 import { NOTING_POLL_MS } from '../core/noted'
 import type { Thread } from '../core/types'
 import { itemsGone, threadQuery, useServices } from '../services'
 
-/** Notes changed: they show in About me, on Today and in Knowledge. */
+/** Notes changed: they show in About me, on the first meeting's paper, on Today and in Knowledge. */
 export function refreshOwner(client: QueryClient) {
-  return Promise.all([PROFILE, OWNER, ['day'], ['items', 'knowledge'], ['item', 'knowledge']]
+  return Promise.all([PROFILE, OWNER, MEETING, ['day'], ['items', 'knowledge'], ['item', 'knowledge']]
     .map(queryKey => client.invalidateQueries({ queryKey })))
 }
 

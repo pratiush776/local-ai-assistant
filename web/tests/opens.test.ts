@@ -4,6 +4,7 @@ import type { Api, ListQuery } from '../src/core/api'
 import type { Free } from '../src/core/handsfree'
 import { LiveTurns } from '../src/core/live'
 import { Looks, type Look } from '../src/core/looks'
+import { PROFILE } from '../src/core/meeting'
 import type { AppId, AppInfo, Ref, Row } from '../src/core/types'
 import { closesWithTalk, savedLive } from '../src/services'
 import { asked, reminder, sse, streamOf } from './helpers'
@@ -58,7 +59,7 @@ async function answered({ voice = true, answer = 'yes', outcome = 'done' }: { vo
     reading.gate = new Promise<void>((resolve) => { read = resolve })
     return () => read()
   }
-  return { looks, live, changed, hold }
+  return { looks, live, changed, hold, queryClient }
 }
 
 const REMINDER: Ref = { kind: 'reminder', id: '42' }
@@ -76,6 +77,14 @@ describe('what a spoken yes saved', () => {
     expect(await changed(ref)).toBe(true)
     expect(looks.get('t')).toEqual(look)
   })
+
+  it.each([['talking', 't', true], ['done', 't', false], ['talking', 'other', false]])(
+    'after a typed yes opens only in the open first meeting: %s in %s', async (state, thread_id, opens) => {
+      const { changed, queryClient } = await answered({ voice: false })
+      queryClient.setQueryData(PROFILE, { name: '', meeting: { state, thread_id } })
+      expect(await changed(REMINDER)).toBe(opens)
+    },
+  )
 
   it('opens on its app when that is the one open, and never over another', async () => {
     const { looks, changed } = await answered()

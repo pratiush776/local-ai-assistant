@@ -38,7 +38,8 @@ export const HEADINGS = {
 export type Heading = keyof typeof HEADINGS
 
 export interface MeetingLine {
-  id: number
+  id: string
+  revision: number
   heading: Heading
   text: string
 }
@@ -48,17 +49,9 @@ export interface Meeting {
   state: 'new' | 'talking' | 'done' | 'skipped'
   thread_id: string | null
   hello: string | null
+  /** The notes about the person from its chat, the name first. */
   lines: MeetingLine[]
-  missing: Heading[]
-  closing: boolean
-  question: string | null
-  writing: boolean
 }
-
-/** How often the paper is read again while its notes are written, in ms. */
-export const NOTES_POLL_MS = 1000
-/** How long the question waits for the notes of the answer before it, in ms. */
-export const NOTES_WAIT_MS = 8000
 
 /** A line as drawn: `still` when it stood there already, `new` as it writes itself in, `gone` on its way out. */
 export interface DrawnLine extends MeetingLine {
@@ -88,7 +81,3 @@ export function underHeadings<L extends MeetingLine>(lines: L[]): { heading: Hea
     .map(heading => ({ heading, lines: lines.filter(line => line.heading === heading) }))
     .filter(section => section.lines.length > 0)
 }
-
-/** The lines the question is about: other lines make it another question. */
-export const keepId = (lines: MeetingLine[]) =>
-  'keep ' + JSON.stringify(lines.map(({ id, heading, text }) => [id, heading, text]))

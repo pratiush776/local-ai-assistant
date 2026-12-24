@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../core/api'
-import { OWNER, PROFILE } from '../core/meeting'
+import { MEETING, OWNER, PROFILE } from '../core/meeting'
 import { useServices } from '../services'
 import { FIELD } from './RowEdit'
 import { Profile, useDesktopProfile } from './useDesktopProfile'
@@ -41,7 +41,7 @@ function ProfileForm({ name }: { name: string }) {
     onSuccess(profile) {
       client.setQueryData(PROFILE, profile)
       setDraft(profile.name)
-      for (const queryKey of [['day'], OWNER]) void client.invalidateQueries({ queryKey })
+      for (const queryKey of [['day'], OWNER, MEETING]) void client.invalidateQueries({ queryKey })
     },
   })
   const invalid = save.error instanceof ApiError && save.error.status === 422

@@ -1,106 +1,108 @@
 import { useEffect, useRef, useState } from 'react'
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
-import type { Api, DesktopProfile } from '../core/api'
+import { ApiError, type Api, type DesktopProfile } from '../core/api'
 import { handsFree } from '../core/handsfree'
-import { MEETING, NOTES_POLL_MS, PROFILE, type Meeting, type MeetingLine } from '../core/meeting'
+import { MEETING, PROFILE, type Meeting } from '../core/meeting'
 import { putEmptyChat, threadsQuery, useServices, type Opening, type Paper } from '../services'
 import { useDesktopProfile } from './useDesktopProfile'
 import { refreshOwner } from './useNotes'
 
+/** Where the meeting stands, for the rest of the page: the profile says it. */
+function standsAt(client: QueryClient, { state, thread_id }: Meeting): void {
+  client.setQueryData<DesktopProfile>(PROFILE, (profile) => profile && { ...profile, meeting: { state, thread_id } })
+}
+
 /**
- * The open first meeting with its paper: read as the page opens, after each answer
- * (`answerOver`) and each change made here, and about once a second while its notes are
- * being written.
+ * The first meeting with its paper: read as its chat opens, after each answer
+ * (`answerOver`) and wherever the notes are read anew (`refreshOwner`).
  */
 const meetingQuery = (api: Api) =>
   queryOptions({
     queryKey: MEETING,
-    queryFn: api.meeting,
+    queryFn: async ({ client, signal }) => {
+      const meeting = await api.meeting()
+      // A read given up says how it was before the one that took its place.
+      if (!signal.aborted) standsAt(client, meeting)
+      return meeting
+    },
     staleTime: Infinity,
-    refetchInterval: (query) => (query.state.data?.writing ? NOTES_POLL_MS : false),
   })
 
-/** The meeting as the backend answered a change: its paper, and where the profile says it stands. */
+/** The meeting as the backend answered a change. */
 function meetingIs(client: QueryClient, meeting: Meeting): void {
   client.setQueryData(MEETING, meeting)
-  client.setQueryData<DesktopProfile>(PROFILE, (profile) =>
-    profile && { ...profile, meeting: { state: meeting.state, thread_id: meeting.thread_id } })
+  standsAt(client, meeting)
 }
 
 /**
- * The first meeting's paper while its chat `threadId` is on the screen, else null. Ending
- * it turns the microphone off, closes what opened by itself and shows Today.
+ * The first meeting's paper beside its chat `threadId`: while the talk is open, and from a
+ * goodbye said there until the chat is left. Null where none stands, undefined until it is read.
  */
-export function useMeetingPaper(threadId: string | undefined): Paper | null {
+export function useMeetingPaper(threadId: string | undefined): Paper | null | undefined {
   const { api, voice, looks } = useServices()
   const client = useQueryClient()
   const navigate = useNavigate()
   const standing = useDesktopProfile()?.meeting
-  const { data: meeting } = useQuery({ ...meetingQuery(api), enabled: standing?.state === 'talking' })
-  // Lines taken off here are gone at once; an id is never given again.
-  const [takenOff, setTakenOff] = useState<ReadonlySet<number>>(new Set())
-  // Once open the choice stays open, whatever the talk does next.
-  const [choosing, setChoosing] = useState<string | null>(null)
-  const [sheet, openSheet] = useState(false)
-  const [busy, setBusy] = useState(false)
-  if (meeting?.closing && choosing !== meeting.thread_id) setChoosing(meeting.thread_id)
-
-  // Ended elsewhere (another window): the profile is read again.
-  const over = standing?.state === 'talking' && meeting !== undefined && meeting.thread_id !== standing.thread_id
+  // The chat the talk was open in while it is on the screen: its paper outlasts the goodbye.
+  const [stood, setStood] = useState<string | null>(null)
+  const here = threadId !== undefined && standing?.thread_id === threadId
+    && (standing.state === 'talking' || (standing.state === 'done' && stood === threadId))
+  const { data, isStale } = useQuery({ ...meetingQuery(api), enabled: here })
+  const meeting = data?.thread_id === threadId ? data : undefined
+  // What the page kept from before the chat was opened does not say that the talk is still open.
+  if (here && stood !== threadId && meeting?.state === 'talking' && !isStale) setStood(threadId)
+  if (stood !== null && stood !== threadId) setStood(null)
   useEffect(() => {
-    if (over) void client.invalidateQueries({ queryKey: PROFILE })
-  }, [over, client])
+    // Read once more when the chat is opened again.
+    if (here) return () => void client.invalidateQueries({ queryKey: MEETING, refetchType: 'none' })
+  }, [here, client])
 
-  if (!meeting || standing?.state !== 'talking' || threadId === undefined || threadId !== meeting.thread_id) return null
+  // Lines taken out here are gone at once.
+  const [takenOut, setTakenOut] = useState<ReadonlySet<string>>(new Set())
+  const [sheet, openSheet] = useState(false)
 
-  /** The page's word that the backend is not there is the chats list's (Shell). */
-  const failed = () => void client.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
-  const reread = () => client.invalidateQueries({ queryKey: MEETING })
+  if (!here) return null
+  if (!meeting) return undefined
 
-  async function takeOff(id: number) {
-    setTakenOff((ids) => new Set(ids).add(id))
+  async function takeOut(id: string) {
+    const line = meeting?.lines.find((one) => one.id === id)
+    if (!line) return
+    const comesBack = () => setTakenOut((ids) => new Set([...ids].filter((one) => one !== id)))
+    setTakenOut((ids) => new Set(ids).add(id))
     try {
-      await api.takeOffLine(id)
-    } catch {
-      setTakenOff((ids) => new Set([...ids].filter((one) => one !== id)))
-      failed()
+      await api.changeNote(id, { action: 'forget', revision: line.revision })
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 409 || error.status === 404)) {
+        // It changed meanwhile: it is drawn as it is once that is read.
+        await refreshOwner(client)
+        comesBack()
+        return
+      }
+      comesBack()
+      // The page's word that the backend is not there is the chats list's (Shell).
+      void client.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
+      return
     }
-    void reread()
-  }
-
-  async function keep(lines: MeetingLine[]) {
-    if (busy) return
-    setBusy(true)
-    try {
-      const ended = await api.keepLines(lines.map((line) => line.id))
-      handsFree.stop()
-      voice.stopSpeaking()
-      looks.closeOwn()
-      void navigate('/today')
-      openSheet(false)
-      meetingIs(client, ended)
-      void refreshOwner(client)
-    } catch {
-      // A line changed meanwhile: the paper is read again, and nothing was kept.
-      void reread()
-      failed()
-    } finally {
-      setBusy(false)
-    }
+    client.setQueryData<Meeting>(MEETING, (now) =>
+      now && { ...now, lines: now.lines.filter((one) => one.id !== id) })
+    comesBack() // an id can come again: the name's is always the same
+    void refreshOwner(client)
   }
 
   return {
-    lines: meeting.lines.filter((line) => !takenOff.has(line.id)),
-    choosing: choosing === threadId,
-    question: meeting.question,
-    writing: meeting.writing,
-    busy,
+    lines: meeting.lines.filter((line) => !takenOut.has(line.id)),
+    over: meeting.state === 'done',
     sheet,
     openSheet,
-    finish: () => setChoosing(threadId),
-    takeOff: (id) => void takeOff(id),
-    keep: (lines) => void keep(lines),
+    takeOut: (id) => void takeOut(id),
+    seeDay: () => {
+      handsFree.stop()
+      voice.stopSpeaking()
+      looks.closeOwn()
+      openSheet(false)
+      void navigate('/today')
+    },
   }
 }
 
@@ -119,7 +121,7 @@ export function useBeginMeeting(): (began: (opening: Opening) => void, by: Openi
       if (threadId === null || meeting.hello === null) throw new Error('no meeting was begun')
       // Its first line is on the screen at once.
       if (!client.getQueryData(['thread', threadId])) {
-        putEmptyChat(api, client, threadId, { title: 'Getting to know you', meeting: true, hello: meeting.hello })
+        putEmptyChat(api, client, threadId, { title: 'Getting to know you', hello: meeting.hello })
       }
       began({ threadId, by })
       void navigate(`/c/${encodeURIComponent(threadId)}`)
@@ -145,13 +147,6 @@ export function useSkipMeeting(): () => Promise<void> {
       void client.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
     }
   }
-}
-
-/** An answer begins in the chat `threadId`: until it is over and read, the meeting asks nothing. */
-export function answerBegun(client: QueryClient, threadId: string): void {
-  if (client.getQueryData<Meeting>(MEETING)?.thread_id !== threadId) return
-  void client.cancelQueries({ queryKey: MEETING })
-  client.setQueryData<Meeting>(MEETING, (meeting) => meeting && { ...meeting, question: null })
 }
 
 /** An answer in the chat `threadId` is over: the meeting's paper is read again. */

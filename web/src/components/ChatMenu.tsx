@@ -89,7 +89,7 @@ export function ChatMenu({ thread, isOpen, answering, sheet }: Props) {
             <Menu.Popup
               className={`flex w-44 flex-col overflow-hidden rounded-row border border-rule bg-paper py-1 text-ink ${POPUP_MOTION}`}
             >
-              {!thread.meeting && (thread.memory === 'pending' ? (
+              {thread.memory === 'pending' ? (
                 <Menu.Item
                   disabled={answering}
                   title={answering ? STILL_ANSWERING : undefined}
@@ -114,7 +114,7 @@ export function ChatMenu({ thread, isOpen, answering, sheet }: Props) {
                       ? 'Saved to memory'
                       : 'Nothing to save'}
                 </Menu.Item>
-              ))}
+              )}
               <PinChat thread={thread} close={() => setOpen(false)} />
               <Menu.Item
                 disabled={deleteOff !== null}

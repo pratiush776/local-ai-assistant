@@ -216,7 +216,7 @@ function PrivateLayout({ end }: { end: () => void }) {
           </button>
         </header>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <Outlet context={{ sourceSlot, openApp() {}, paper: null, opening: null, setOpening() {} } satisfies ShellContext} />
+          <Outlet context={{ sourceSlot, openApp() {}, onPaper: false, paper: null, opening: null, setOpening() {} } satisfies ShellContext} />
         </main>
       </div>
       <div ref={setSourceSlot} className="contents" />

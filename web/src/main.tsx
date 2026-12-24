@@ -7,7 +7,7 @@ import '@fontsource-variable/bricolage-grotesque/opsz.css'
 import './index.css'
 import { router } from './router'
 import { DesktopWelcome } from './components/DesktopWelcome'
-import { answerBegun, answerOver } from './components/useMeeting'
+import { answerOver } from './components/useMeeting'
 import { refreshOwner } from './components/useNotes'
 import { createApi } from './core/api'
 import { SaveWatch } from './core/chats'
@@ -53,10 +53,7 @@ const queryClient: QueryClient = new QueryClient({
 const live = new LiveTurns(api, {
   // The chats list refreshes when a turn starts and when it ends; so do the questions
   // that wait, which lock the rows they are about.
-  turnStarted: (threadId) => {
-    void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
-    answerBegun(queryClient, threadId)
-  },
+  turnStarted: () => void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey }),
   turnEnded: async (threadId) => {
     void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
     void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })

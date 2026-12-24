@@ -262,23 +262,23 @@ test('the greeting on Today follows a name told in a chat left before it was not
   await expect(page.getByRole('heading', { name: 'Good morning, Mira.' })).toBeVisible()
 })
 
-test('the first meeting shows no row while it is open; kept, its chat shows them', async ({ page }) => {
+test('the first meeting shows no row beside its paper; on a later visit its chat shows them, with their Undo', async ({ page }) => {
   await page.request.post('/__reset')
   await page.goto('/today')
   await button(page, 'Type').click()
   await expect(page).toHaveURL(/\/c\/[^/]+$/)
-  const url = page.url()
   await say(page, 'June')
-  await say(page, 'Moving into design')
+  await say(page, 'I want to move into design')
   const paper = page.getByRole('complementary', { name: 'About you' })
   await expect(paper.locator('[data-line]')).toHaveCount(2)
+  await say(page, 'Good night')
+  await expect(button(page, 'See your day')).toBeVisible()
   await expect(page.getByRole('button', { name: /^Undo/ })).toHaveCount(0)
-  await button(page, 'Finish').click()
-  await button(page, 'Keep these').click()
-  await expect(page).toHaveURL(/\/today$/)
-  await page.goto(url)
+  await page.reload()
   await expect(row(page, 'Noted: You go by June')).toBeVisible()
-  await expect(row(page, 'Noted: Moving into design')).toBeVisible()
+  await undo(page, 'Noted: Wants to move into design').click()
+  await expect(row(page, 'Noted: Wants to move into design')).toHaveCount(0)
+  await expect(row(page, 'Noted: You go by June')).toBeVisible()
 })
 
 test('About me shows the day each note was told', async ({ page }) => {

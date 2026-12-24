@@ -520,10 +520,10 @@ export class Voice {
     void this.play((signal) => this.api.questionSpeech(threadId, requestId, signal), null)
   }
 
-  /** A line of the first meeting's own, read aloud in its chat `threadId` while that is on screen. */
-  speakMeeting(threadId: string, line: 'hello' | 'question'): void {
+  /** The first meeting's first line, read aloud in its chat `threadId` while that is on screen. */
+  speakHello(threadId: string): void {
     if (this.chat !== threadId) return
-    void this.play((signal) => this.api.meetingSpeech(line, signal), null)
+    void this.play((signal) => this.api.meetingSpeech(signal), null)
   }
 
   /** Silences the spoken answer at once, and closes its stream; its stopwatch is recorded. */

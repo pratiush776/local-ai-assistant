@@ -10,7 +10,7 @@ import {
   type QueryKey,
 } from '@tanstack/react-query'
 import { useOutletContext } from 'react-router'
-import { ApiError, type Api, type ListQuery } from './core/api'
+import { ApiError, type Api, type DesktopProfile, type ListQuery } from './core/api'
 import { VoiceLane } from './core/beat'
 import type { SaveWatch } from './core/chats'
 import type { Day } from './core/day'
@@ -18,7 +18,7 @@ import type { LiveEntry, LiveTurns, SendOptions, SendResult } from './core/live'
 import type { HandsFreeSession } from './core/handsfree'
 import { READING_POLL_MS, stillReading } from './core/knowledge'
 import { LIST_CEILING } from './core/lists'
-import { MEETING, PROFILE, type Meeting, type MeetingLine } from './core/meeting'
+import { MEETING, PROFILE, type MeetingLine } from './core/meeting'
 import { allHeld, backFrom, lookOfShow, refKey, sameRef, type Look, type Looks } from './core/looks'
 import { DRAFTS_TAB } from './core/mail'
 import type { LocalPictures } from './core/tray'
@@ -95,7 +95,9 @@ export interface ShellContext {
   openApp: (app: AppId) => void
   /** The page's place beside the screen, in the wide layout, for a source's panel; `null` until it is drawn. */
   sourceSlot: HTMLElement | null
-  /** The first meeting's paper, while its chat is the one on the screen. */
+  /** The first meeting's paper stands beside the chat on the screen: what is noted shows there. */
+  onPaper: boolean
+  /** That paper, once it is read. */
   paper: Paper | null
   /** The first meeting as it was just begun: by voice, or by typing. */
   opening: Opening | null
@@ -116,20 +118,15 @@ export interface Opening {
 /** The first meeting's paper, "About you", as the page draws it, and what the person does with it. */
 export interface Paper {
   lines: MeetingLine[]
-  /** The person chooses what is kept: the talk came to its end, or they pressed Finish. */
-  choosing: boolean
-  /** What Splash asks at the end, while a yes may answer it. */
-  question: string | null
-  writing: boolean
-  /** The choice is on its way. */
-  busy: boolean
+  /** Splash has said goodbye. */
+  over: boolean
   /** The paper is open as a sheet, in a narrow window. */
   sheet: boolean
   openSheet: (open: boolean) => void
-  finish: () => void
-  takeOff: (id: number) => void
-  /** Ends the meeting: these lines are kept, or none. */
-  keep: (lines: MeetingLine[]) => void
+  /** Takes the note of this id out of the notes. */
+  takeOut: (id: string) => void
+  /** Leaves the talk for Today. */
+  seeDay: () => void
 }
 
 /** What the page (Shell) gives the screen it holds: the way to open an app, and the place of a source's panel. */
@@ -820,8 +817,8 @@ const LIVES: Partial<Record<Ref['kind'], { app: AppId; tab?: string }>> = {
 /**
  * The assistant changed `refs` in the chat `threadId`: a change the person said yes to in
  * a turn they spoke opens by itself where it lives, on the list that holds it, its row lit
- * once (`Look.lit`); a draft is opened. In the first meeting it opens however they talk: that
- * is its tour of the app. Only for the chat in view, live, and over no app that
+ * once (`Look.lit`); a draft is opened. Until the first meeting's goodbye it opens however
+ * they talk: that is its tour of the app. Only for the chat in view, live, and over no app that
  * the person or a `show` opened (`Looks.mayOpen`). The lists are read as they are after the
  * change: an item in none of them (deleted, or on a day no tab shows), or lists that can not
  * be read, open nothing. True when it was opened.
@@ -841,7 +838,8 @@ export async function savedLive(
   )
   const ref = refs.find((each) => LIVES[each.kind])
   const lives = ref && LIVES[ref.kind]
-  const shows = entry?.turn.voice_input || queryClient.getQueryData<Meeting>(MEETING)?.thread_id === threadId
+  const meeting = queryClient.getQueryData<DesktopProfile>(PROFILE)?.meeting
+  const shows = entry?.turn.voice_input || (meeting?.state === 'talking' && meeting.thread_id === threadId)
   if (!isLive || !made || !shows || !ref || !lives) return false
   const { app } = lives
   const may = () => looks.inView() === threadId && looks.mayOpen(threadId, app)
@@ -888,7 +886,7 @@ export function chatDeleted(queryClient: QueryClient, api: Api, looks: Looks, th
   looks.set(threadId, null)
   void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
   // The first meeting's paper goes with its chat, and where the meeting stands is read again.
-  if (queryClient.getQueryData<Meeting>(MEETING)?.thread_id === threadId) {
+  if (queryClient.getQueryData<DesktopProfile>(PROFILE)?.meeting.thread_id === threadId) {
     queryClient.removeQueries({ queryKey: MEETING })
     void queryClient.invalidateQueries({ queryKey: PROFILE })
   }

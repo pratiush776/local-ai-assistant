@@ -123,37 +123,6 @@ test('the name is changed in Knowledge and in General', async ({ page }) => {
   await expect(page.getByRole('dialog', { name: 'Settings' }).getByLabel('Preferred name')).toHaveValue('Luz')
 })
 
-test('an old meeting chat goes on as a chat, says its memory and is deleted without a question', async ({ page }) => {
-  await personalMac(page)
-  const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
-  const mark = { meeting: true, memory: 'none' }
-  await page.route('**/v0/threads', async route => {
-    if (route.request().method() !== 'GET') return route.continue()
-    const json = await (await route.fetch()).json()
-    for (const thread of json.threads) if (thread.thread_id === id) Object.assign(thread, mark)
-    return route.fulfill({ json })
-  })
-  await page.route('**/v0/threads/' + id, async route => {
-    // The stand-in does not know the mark. The backend deletes a marked chat at once.
-    if (route.request().method() === 'DELETE') return route.continue({ url: route.request().url() + '?unsaved=discard' })
-    return route.fulfill({ json: { ...await (await route.fetch()).json(), ...mark } })
-  })
-  await page.goto('/c/' + id)
-  await field(page).fill('What can I make for lunch?')
-  await field(page).press('Enter')
-  await firstAnswerFinished(page)
-  await button(page, 'Chat details').click()
-  await expect(page.getByText('Reviewed notes only')).toBeVisible()
-  await page.keyboard.press('Escape')
-  const row = page.locator('.chat-row').filter({ has: page.locator('a[aria-current=page]') })
-  await row.getByRole('button', { name: 'Chat options' }).click()
-  await expect(page.getByRole('menuitem')).toHaveText(['Pin chat', 'Delete'])
-  await page.getByRole('menuitem', { name: 'Delete' }).click()
-  await expect(page.getByRole('alertdialog').getByRole('button')).toHaveText(['Cancel', 'Delete'])
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
-  await expect(page).toHaveURL(/\/today$/)
-})
-
 test('a profile that could not be read and a chat that could not start are tried again', async ({ page }) => {
   await personalMac(page)
   await page.route('**/v0/profile', route => route.fulfill({ status: 503 }), { times: 1 })

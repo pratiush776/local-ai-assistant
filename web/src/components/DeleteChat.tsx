@@ -32,7 +32,7 @@ export function DeleteChat({ thread, isOpen, open, onOpenChange, returnFocus }: 
   const id = thread.thread_id
   const listKey = threadsQuery(api).queryKey
 
-  const unsaved = !thread.meeting && thread.memory === 'pending'
+  const unsaved = thread.memory === 'pending'
 
   function readList() {
     return queryClient.invalidateQueries({ queryKey: listKey })
