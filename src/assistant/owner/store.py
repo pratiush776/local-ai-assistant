@@ -16,7 +16,6 @@ from assistant.knowledge import rag
 from assistant.memory import store as memory
 from assistant.models import gateway
 from assistant.spaces import store as spaces
-from assistant.today import daily
 from assistant.today.live import desktop_name
 
 NAME = "owner-name"
@@ -97,9 +96,6 @@ def _ensure(db):
     db.execute("""CREATE TRIGGER IF NOT EXISTS owner_erase AFTER DELETE ON memories BEGIN
         DELETE FROM owner_notes WHERE memory_id=OLD.id;
         END""")
-    if daily.read(db):
-        # Attach invalidators if these are the first memory or Space tables.
-        daily._ensure(db)
 
 
 @contextmanager

@@ -5,7 +5,7 @@ The caller supplies the ordered snapshot and rechecks it before publishing.
 """
 
 import re
-from string import ascii_lowercase, ascii_uppercase
+from string import ascii_uppercase
 
 from . import investigate
 
@@ -281,21 +281,7 @@ def _changes(ref, phrase, quote, rows):
     return later
 
 
-# Alphabetical order must also be chronological for cross-thread corrections.
-_RECENT_LABELS = ascii_uppercase + ascii_lowercase
-RECENT_MESSAGES = 48
-RECENT_CHARS = 1800
-
-
-def _personal_goal(text):
-    """Avoid sending unrelated chats to the project reader in the first place."""
-    from .personal_match import _INTENT
-
-    plain = _QUOTED.sub("", text)
-    return bool(_COMMITMENT.search(plain) or _INTENT.search(plain))
-
-
-def _rows(messages, *, recent=False):
+def _rows(messages):
     if not isinstance(messages, list):
         return None
     rows, seen, threads = {}, set(), {}
@@ -306,26 +292,25 @@ def _rows(messages, *, recent=False):
             continue
         key, thread = m.get("id"), m.get("thread")
         if (
-            len(rows) >= (RECENT_MESSAGES if recent else 16)
+            len(rows) >= 16
             or not investigate._short(key, 90)
             or key in seen
             or not investigate._short(thread, 120)
             or m.get("author") not in ("owner", "assistant")
             or not isinstance(m.get("text"), str)
-            or not investigate._short(
-                " ".join(m["text"].splitlines()), RECENT_CHARS if recent else 600
-            )
+            or not investigate._short(" ".join(m["text"].splitlines()), 600)
         ):
             return None
         seen.add(key)
-        label = _RECENT_LABELS[len(rows)]
+        # Alphabetical order must also be chronological for cross-thread corrections.
+        label = ascii_uppercase[len(rows)]
         rows[label] = (m, threads.setdefault(thread, len(threads) + 1))
     return rows
 
 
-def discover(messages: list[dict], *, recent: bool = False) -> list[dict] | None:
+def discover(messages: list[dict]) -> list[dict] | None:
     """Use [] for no active work. None means the check could not be completed."""
-    rows = _rows(messages, recent=recent)
+    rows = _rows(messages)
     if rows is None:
         return None
     owners = [key for key, (m, _) in rows.items() if m["author"] == "owner"]
@@ -340,22 +325,12 @@ def discover(messages: list[dict], *, recent: bool = False) -> list[dict] | None
     # slots. The verification pass still sees corrections across threads.
     groups = dict.fromkeys(rows[k][1] for k in owners)
     for group in groups:
-        here = [k for k, (_, number) in rows.items() if number == group]
-        # A long owner history is read in bounded slices. Corrections are
-        # checked against the entire window, even in a different chat.
-        size = 6 if recent and any(len(chat[k]["text"]) > 600 for k in here) else 16
-        for start in range(0, len(here), size):
-            keys = here[start : start + size]
-            labels = [k for k in keys if k in owners]
-            if not labels:
-                continue
-            if recent and not any(_personal_goal(chat[k]["text"]) for k in labels):
-                continue
-            transcript = {k: chat[k] for k in keys}
-            result = _extract(labels, transcript, rows)
-            if result is None:
-                return None
-            found.extend(result)
+        keys = [k for k, (_, number) in rows.items() if number == group]
+        labels = [k for k in keys if k in owners]
+        result = _extract(labels, {k: chat[k] for k in keys}, rows)
+        if result is None:
+            return None
+        found.extend(result)
     # Thread order is not chronology. A later restatement can supply a
     # time window for the same job. Different recipients remain separate.
     order = {row["id"]: label for label, (row, _) in rows.items()}
@@ -376,8 +351,7 @@ def discover(messages: list[dict], *, recent: bool = False) -> list[dict] | None
                 del latest[old]
         latest.pop(key, None)
         latest[key] = item
-    count = 6 if recent else 2
-    return list(latest.values())[-count:]
+    return list(latest.values())[-2:]
 
 
 def _words_key(action):

@@ -1,6 +1,6 @@
 """Today's optional starter sessions, shared by personal and sample profiles.
 
-Use the user's own next step or a reminder with no chosen time. A starter is a
+Use yesterday's check-in or a reminder with no chosen time. A starter is a
 timebox, never an estimate or a claim that the underlying work is finished.
 """
 
@@ -14,7 +14,7 @@ from .service import Conflict
 
 
 def owns(edit: ChangeMorning) -> bool:
-    return (edit.idea_id or "").startswith(("focus-", "project-"))
+    return (edit.idea_id or "").startswith("focus-")
 
 
 def _sources(day: MorningDay):
@@ -28,16 +28,6 @@ def _sources(day: MorningDay):
             [seed.first_step, "Check what’s left and adjust today’s plan if needed."],
         )
     for finding in day.morning.findings or ():
-        if finding.personal and finding.id.startswith("project-"):
-            project = finding.personal
-            yield (
-                finding.id,
-                project.title,
-                project.minutes,
-                project.rationale,
-                project.rationale,
-                project.steps,
-            )
         if finding.kind == "reminder":
             yield (
                 [finding.id, finding.version],
@@ -50,10 +40,6 @@ def _sources(day: MorningDay):
                     "If you finish the task, check it off in Reminders. Otherwise, choose a time for the rest.",
                 ],
             )
-
-
-def _placement_id(day, key):
-    return f"{day}/{key}" if key.startswith("project-") else key
 
 
 def enrich(db: sqlite3.Connection, day: MorningDay) -> MorningDay:
@@ -70,18 +56,11 @@ def enrich(db: sqlite3.Connection, day: MorningDay) -> MorningDay:
         )
         day = day.model_copy(update={"morning": m})
     links = {
-        event: key.removeprefix(day.date + "/")
+        event: key
         for key, event in placement.links(db).items()
-        if key.startswith(("focus-", day.date + "/project-"))
+        if key.startswith("focus-")
     }
-    if not (
-        day.seed
-        or links
-        or any(
-            f.kind == "reminder" or (f.personal and f.id.startswith("project-"))
-            for f in m.findings or ()
-        )
-    ):
+    if not (day.seed or links or any(f.kind == "reminder" for f in m.findings or ())):
         return day
     linked = (
         {
@@ -115,15 +94,11 @@ def enrich(db: sqlite3.Connection, day: MorningDay) -> MorningDay:
     # Keep the list short. Never lose a scheduled entry when priorities change.
     offered = 0
     for source, title, minutes, summary, reason, steps in _sources(day):
-        key = (
-            source
-            if isinstance(source, str)
-            else "focus-" + fingerprint([day.date, source])[:40]
-        )
+        key = "focus-" + fingerprint([day.date, source])[:40]
         event = scheduled.get(key)
         done = key in finished
         if not event and not done:
-            if offered >= 3 and not isinstance(source, str):
+            if offered >= 3:
                 continue
             offered += 1
         if event:
@@ -192,7 +167,7 @@ def change(db: sqlite3.Connection, current: MorningDay, edit: ChangeMorning) -> 
     if not key or not owns(edit) or edit.revision != m.revision or m.phase == "active":
         raise Conflict("This day changed. Check Today before trying again.")
     if edit.action == "remove" and any(i.idea_id == key for i in m.items):
-        placement.remove(db, idea_id=_placement_id(current.date, key))
+        placement.remove(db, idea_id=key)
         return
     idea = next((i for i in m.ideas if i.id == key and not i.completed), None)
     if not idea:
@@ -200,7 +175,7 @@ def change(db: sqlite3.Connection, current: MorningDay, edit: ChangeMorning) -> 
     if edit.action == "place" and edit.time:
         placement.schedule(
             db,
-            idea_id=_placement_id(current.date, key),
+            idea_id=key,
             title=idea.title,
             minutes=edit.minutes or idea.minutes,
             start=edit.time,

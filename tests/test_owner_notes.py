@@ -38,12 +38,7 @@ def test_correction_link_and_forget(path):
     space = spaces.set_state(spaces.get(space.id, path=path), "archived", path=path)
     assert not owner.context(path)
     spaces.set_state(space, "active", path=path)
-    with daily.connect(path, write=True) as db:
-        daily.configure(db, daily.Preferences(enabled=True, knowledge=True))
-        db.execute("""UPDATE today_preparation SET projects='[{"title":"Old"}]'""")
     choose(path, note, "edit", text="I am restoring a dinghy")
-    with daily.connect(path) as db:
-        assert daily.read(db)["projects"] == "[]"
     [known] = owner.context(path)
     assert (known["kind"], known["text"]) == ("mind", "I am restoring a dinghy")
     with pytest.raises(LookupError):

@@ -4172,7 +4172,7 @@ async function handle(req, res) {
     return res.end()
   }
   if (collection === 'preparation' && !id && method === 'GET') {
-    return json(res, 200, { enabled: false, knowledge: false, hour: 3, state: 'off', topics: [], checked_at: null, count: 0, projects: [] })
+    return json(res, 200, { hour: 3, topics: [], epoch: 0, state: 'off', checked_at: null })
   }
   if (collection === 'settings' && !id && method === 'GET') return json(res, 200, settings)
   if (collection === 'settings' && !id && method === 'PUT') {

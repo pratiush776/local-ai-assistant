@@ -65,8 +65,7 @@ def section(key: str, name: str) -> dict:
 def seed_chat(db):
     """Publish one completed sample conversation in the first setup transaction.
 
-    The chat is the only copy of the commitment available to Today. Deleting
-    it removes the project. Its replies never enter the memory harvest.
+    Its replies never enter the memory harvest.
     """
     from datetime import UTC, datetime, timedelta
     from uuid import uuid4

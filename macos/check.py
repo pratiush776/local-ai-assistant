@@ -87,7 +87,7 @@ def check(resources, folder=None, *, restart=False):
             assert get("profile") == {"name": "Jo", "meeting": unmet}
             assert not get("connections")["connections"]
             assert not get("threads")["threads"]
-            assert not get("preparation")["enabled"]
+            assert get("preparation")["state"] == "off"
             assert not get("apps/knowledge/items")["rows"]
             (name,) = get("owner")["notes"]
             assert name["kind"] == "name" and name["text"] == "Jo"

@@ -31,10 +31,9 @@ always groups activity by the device's local date, even during a demo.
 | `GET /v0/day?offset=0&overview=true` | Read Today with its brief and schedule. | A [Day](#today) with `morning` |
 | `POST /v0/day/schedule` | Edit an entry or schedule a proposed activity in either profile. | Updated Day and morning, 409 for a stale entry, 422 for invalid input |
 | `POST /v0/day` | Preview or change one local plan. | The updated [Day](#today) |
-| `GET /v0/preparation` | Read permissions, check status and projects. | [Daily preparation](#daily-preparation) |
-| `PUT /v0/preparation` | Save the complete set of permissions and the check hour. | Updated preparation status |
+| `GET /v0/preparation` | Read the approved topics, the check hour and its status. | [Daily preparation](#daily-preparation) |
+| `PUT /v0/preparation` | Save the approved topics and the check hour. | Updated preparation status |
 | `POST /v0/preparation/run` | Request a background check now. | Current preparation status |
-| `POST /v0/preparation/project` | Save a next step, mark a project done or undo the update. | Updated preparation status |
 | `GET /v0/status` | Is the model ready (else why it can not start: `in_use` by another Splash on this Mac, `missing` from it, `unreachable` for any other reason), and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "in_use" \| "missing" \| "unreachable", "model_label": "Qwen 4", "version": "<backend version>", "reminder_alerts": boolean, "away": null \| {"job_id", "thread_id", "kind": "video" \| "picture"}}` |
 | `GET /v0/threads` | All chats with a user message, pinned first and then by most recent activity. Excludes background jobs. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
 | `POST /v0/threads` | A fresh, empty chat. | `201` `{"thread_id"}` |
@@ -257,46 +256,33 @@ answer and known in the next chat. Nothing is noted in a private chat.
 
 ## Daily preparation
 
-Both profiles use the same worker and routes. Private sessions cannot
+Once a day Splash looks up the public topics the person approved. The topics are the
+permission: with at least one the look-up runs at the chosen hour, with none it does
+nothing. Both profiles use the same worker and routes. Private sessions cannot
 access them. Successful calls return `Cache-Control: no-store` and the same
 JSON shape. A new personal profile starts with these values.
 
 ```json
-{
-  "enabled": false, "knowledge": false, "hour": 3, "topics": [],
-  "epoch": 0, "state": "off", "checked_at": null, "count": 0, "projects": []
-}
+{"hour": 3, "topics": [], "epoch": 0, "state": "off", "checked_at": null}
 ```
 
-- `PUT /v0/preparation` accepts only `enabled`, `knowledge`, `hour` and `topics`.
-  Use whole hours from 0 through 23 on the profile clock. The demo starts
-  with local preparation and Knowledge enabled on fictional data. Both
-  profiles require explicit public topics. Save at most three public search
-  phrases of 3–100 characters each. Use `[]` to revoke web access. Validation
-  rejects personal or invalid phrases with 422. Disabling preparation clears
-  the stored results, project updates, Knowledge permission and topics.
+- `PUT /v0/preparation` accepts only `hour` and `topics`. Use whole hours from 0
+  through 23 on the profile clock. Save at most three public search phrases of
+  3–100 characters each. Validation rejects personal or invalid phrases with 422.
+  A topic taken away takes what was found for it away, and `[]` stops the look-up.
 - Send the latest `epoch` as `If-Match` on the PUT and on the bodyless
   `POST /v0/preparation/run`. A stale value returns 409. Read the current
-  status before reconsidering a change. A disabled or busy worker can also
-  return 409 on a manual run. A successful run request starts asynchronous
+  status before reconsidering a change. A manual run also returns 409 while there is
+  no topic or the worker is busy. A successful run request starts asynchronous
   work. Poll GET while `state` is `running`, then refresh the Today overview.
-- `state` is `off`, `idle`, `running`, `ready`, `partial` or `failed`.
-  `checked_at` is a UTC timestamp or null. `count` includes open projects
-  and current public findings. Each project has `key`, `action`, `done`
-  and nullable `next_step`.
-- `POST /v0/preparation/project` takes the returned `key` and a boolean
-  `done`. For partial progress send `done: false` with a nonblank
-  `next_step` of up to 200 characters. Omit the step with `done: false` to
-  restore the prior next step or the original project. An unavailable project returns 409.
-  This does not change Calendar or complete a reminder.
+- `state` is `off` (no topic), `idle`, `running`, `ready`, `partial` or `failed`.
+  `checked_at` is a UTC timestamp or null.
 
 The scheduler checks at startup and every five minutes for a due daily
 run. It can catch up after the chosen hour when the model becomes available.
-Incomplete runs can retry after 15 and then 30 minutes. The worker uses
-up to 48 recent ordinary user messages and optional visible Knowledge.
-External research uses only approved public search terms. The overview's
-`morning.findings` carries project activities, progress checks and cited
-public results. Reading the overview performs no search.
+Incomplete runs can retry after 15 and then 30 minutes, for the topics still missing.
+Only the approved phrases are searched for. The overview's `morning.findings` carries
+what was found today, cited. Reading the overview performs no search.
 
 ## Today
 

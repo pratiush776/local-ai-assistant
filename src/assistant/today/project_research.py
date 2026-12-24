@@ -33,9 +33,7 @@ _PRIVATE = re.compile(
     re.IGNORECASE,
 )
 _PAGE = re.compile(r"https://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9./_%~-]*)?")
-_LIMIT = (
-    "These public sources cover the topic you chose. They haven’t seen your project."
-)
+_LIMIT = "These public pages are about the topic you chose, not about you."
 
 
 def valid_topic(topic: str) -> bool:

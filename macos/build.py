@@ -93,8 +93,8 @@ def runtime(resources, scratch):
 
 
 def sample(resources, scratch):
-    # Generate with the real installed model, then bundle only the new
-    # disconnected profile. Never package a session that has been served.
+    # Bundle only the new disconnected profile. Never package a session that has
+    # been served.
     profile = scratch / "profile"
     cmd = [
         str(resources / "runtime/bin/python3.13"),
@@ -119,15 +119,11 @@ def sample(resources, scratch):
     (root / "data").mkdir(parents=True)
     (root / ".splash-mira").touch()
     with closing(sqlite3.connect(profile / "data/assistant.db")) as db:
-        prefs, state, projects = db.execute(
-            "SELECT preferences,state,projects FROM today_preparation WHERE id=1"
+        (prefs,) = db.execute(
+            "SELECT preferences FROM today_preparation WHERE id=1"
         ).fetchone()
-        if (
-            state != "ready"
-            or json.loads(prefs)["topics"]
-            or sorted(p["minutes"] for p in json.loads(projects)) != [7, 24]
-        ):
-            raise RuntimeError("The model did not prepare both activities. Try again.")
+        if json.loads(prefs)["topics"]:
+            raise RuntimeError("Expected a sample with no approved searches")
         with closing(sqlite3.connect(root / "data/assistant.db")) as dest:
             db.backup(dest)
 

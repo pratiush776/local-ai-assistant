@@ -176,7 +176,7 @@ stops the video. When the video finishes, both files are in the same turn.
 
 **Sample data.** [Start Splash Demo.command](Start%20Splash%20Demo.command) opens the same app
 on port 8091 with a stepped clock, a temporary profile and a sample mailbox.
-Its prepared projects and overnight research use approved fictional sources.
+Its calendar, reminders, notes and mail are fictional.
 The personal brief never assumes access to Mail or permission to research
 your conversations. Ordinary mail tools still use the account you connect.
 See the [demo walkthrough](docs/branches.md) for the complete flow.

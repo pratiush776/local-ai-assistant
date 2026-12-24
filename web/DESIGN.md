@@ -455,6 +455,16 @@ Before the chat's first answer the ring is empty and Context reads "Nothing yet"
 A 2.75rem ghost circle at the foot of the chats panel: a moon in the light theme ("Switch to
 dark theme"), a sun in the dark theme ("Switch to light theme").
 
+### Settings: Today
+One thing, always open, with no switch: **Topics to look up** (`row`, weight 500), at its
+right `Off` or "2 approved" (`meta`, `ink-muted`), one muted line on what is sent and kept,
+and the field, one phrase per line. **Approve searches** and **Cancel** stand under a field
+that was changed, **Stop searches** under one that was not.
+While a topic is approved, a `rule` hairline and under it **Daily check** with its hour, one
+muted line, the state ("No check yet.", "Looking them up…", "Up to date.", "Some searches
+failed. Splash will try again.", "The searches failed. Splash will try again.") with the time
+of the last check, and **Run now**. A change of the hour never sends what is typed in the field.
+
 ### Settings: a switch row
 One row for a feature switched on and off: its name (`row`, weight 500), one muted line
 under it (`meta`, `ink-muted`), and the switch at the row's end, named by the row's name.

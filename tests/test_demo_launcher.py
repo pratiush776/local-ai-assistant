@@ -47,19 +47,15 @@ def morning():
         "name": "Maya",
         "night_status": "ready",
         "minutes_free": 97,
-        "ideas": [{"id": "a", "minutes": 24}, {"id": "b", "minutes": 7}],
-        "suggested_id": "a",
     }
 
 
-def test_two_items_do_not_guarantee_a_ready_demo(demo, morning):
+def test_a_ready_demo_opens_on_its_first_morning(demo, morning):
     assert demo.ready(morning)
     for key, value in (
         ("night_status", "partial"),
         ("minutes_free", 14),
-        ("suggested_id", "b"),
         ("nudge", {"title": "uninvited"}),
-        ("ideas", None),
     ):
         assert not demo.ready({**morning, key: value})
 
@@ -79,16 +75,14 @@ def test_the_demo_needs_its_model_on_this_mac(demo, monkeypatch):
     demo.subprocess.Popen.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("count", "port"), [(0, 8091), (1, 8091), (2, 8091), (2, 8094)]
-)
-def test_disposable_session_opens_only_when_both_suggestions_are_ready(
-    demo, monkeypatch, count, port, morning
+@pytest.mark.parametrize(("free", "port"), [(14, 8091), (97, 8091), (97, 8094)])
+def test_disposable_session_opens_only_on_its_first_morning(
+    demo, monkeypatch, free, port, morning
 ):
     extra = ["--port", str(port)] if port != 8091 else []
     monkeypatch.setattr(sys, "argv", ["demo", *extra])
     monkeypatch.setenv("ASSISTANT_DB_PATH", "unused")
-    morning["ideas"] = morning["ideas"][:count]
+    morning["minutes_free"] = free
     demo.local_json.side_effect = [
         {"morning": morning},
         {"model": "ready", "demo_at": "2026-12-16T08:48:00"},
@@ -98,13 +92,13 @@ def test_disposable_session_opens_only_when_both_suggestions_are_ready(
     server = Mock()
     server.poll.return_value = None
     demo.subprocess.Popen.side_effect = [prep, server]
-    if count == 2:
+    if free == 97:
         demo.main()
         demo.subprocess.run.assert_called_once_with(
             ["/usr/bin/open", f"http://127.0.0.1:{port}/today"], check=False
         )
     else:
-        with pytest.raises(SystemExit, match="both demo activities"):
+        with pytest.raises(SystemExit, match="sample day"):
             demo.main()
         demo.subprocess.run.assert_not_called()
         server.terminate.assert_called_once()

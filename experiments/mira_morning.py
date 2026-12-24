@@ -17,7 +17,7 @@ From the checkout (using its Python environment), build web/ first. Then run
     python experiments/mira_morning.py /tmp/new-ren --persona ren --local-project
     python experiments/mira_morning.py /tmp/new-maya --persona maya --local-project --product --prepare
     python experiments/mira_morning.py /tmp/new-maya --persona maya --local-project --product
-Preparation uses Splash's own model. Serving the cached exercise needs none.
+Preparation uses Splash's own model, except with --product. Serving the cached exercise needs none.
 Stop with Control-C.
 """
 
@@ -220,8 +220,7 @@ def main():
                 parser.error("Use a fresh profile or the original profile’s mode.")
 
     def sample_preparation():
-        # Seed only the offline inputs. The same worker reads ordinary
-        # conversations and the sample evidence, including on resumed demos.
+        # Seed only the offline inputs. No topic is approved, so nothing is searched.
         with conversations.connect(db) as conn:
             conn.execute("BEGIN IMMEDIATE")
             if daily.read(conn):
@@ -231,8 +230,7 @@ def main():
             if args.persona == "maya":
                 demo_profiles.seed_chat(conn)
             investigation.seed(conn, morning.sample_now(conn))
-            daily.configure(conn, daily.Preferences(enabled=True, knowledge=True))
-        daily.Worker(db).run()
+            daily.configure(conn, daily.Preferences())
 
     if args.prepare:
         if not db.exists():

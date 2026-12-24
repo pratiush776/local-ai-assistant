@@ -1,6 +1,4 @@
 export interface PreparationChoices {
-  enabled: boolean
-  knowledge: boolean
   topics: string[]
   hour: number
 }
@@ -9,15 +7,13 @@ export interface Preparation extends PreparationChoices {
   epoch?: number
   state: 'off' | 'idle' | 'running' | 'ready' | 'partial' | 'failed'
   checked_at: string | null
-  count: number
-  projects: { key: string; action: string; done: boolean; next_step: string | null }[]
 }
 
-/** Only explicit topic saves may include unsaved text. Switches and time
- * changes must never inadvertently grant a new search. */
+/** Only explicit topic saves may include unsaved text. A change of the hour
+ * must never inadvertently grant a new search. */
 export function choices(value: Preparation, edits: Partial<PreparationChoices>): PreparationChoices {
-  const { enabled, knowledge, topics, hour } = value
-  return { enabled, knowledge, topics, hour, ...edits }
+  const { topics, hour } = value
+  return { topics, hour, ...edits }
 }
 
 export function parseTopics(raw: string): string[] | undefined {

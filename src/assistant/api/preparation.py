@@ -35,15 +35,8 @@ def install(app: FastAPI, prefix: str, worker: daily.Worker):
     def prepare(request: Request):
         state = worker.state()
         _require_current(request, state["epoch"])
-        if not state["enabled"] or not worker.start(state["epoch"]):
+        if state["state"] == "off" or not worker.start(state["epoch"]):
             raise HTTPException(
                 409, "Check your permissions or wait for the current task to finish."
             )
-        return _result(worker.state())
-
-    @app.post(path + "/project")
-    def update(body: daily.Update):
-        with daily.connect(worker.path, write=True) as db:
-            if not daily.update(db, body):
-                raise HTTPException(409, "That project changed. Check Today again.")
         return _result(worker.state())

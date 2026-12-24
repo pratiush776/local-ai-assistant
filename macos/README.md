@@ -5,11 +5,11 @@
 Open **Splash.app** from Applications. On first use it opens on Today.
 
 - Splash’s notes about you are in **Knowledge → About me**: edit, forget or link them to a Space there. Deleting a chat keeps the notes that came from it.
-- Change the name in **Settings → General** or in **About me**. Use **Settings → Today** to change preparation, Knowledge access and search permissions. On a fresh personal workspace, installed voice engines load from the start. Tap the microphone to talk or hold it for one message. The microphone stays closed until you ask. Pictures start off.
+- Change the name in **Settings → General** or in **About me**. Use **Settings → Today** to approve topics to look up once a day. On a fresh personal workspace, installed voice engines load from the start. Tap the microphone to talk or hold it for one message. The microphone stays closed until you ask. Pictures start off.
 - Chats, saved memories, plans, files and settings live in `~/Library/Application Support/Splash/Personal/data`. The desktop profile starts without data from the browser launcher or demo. Machine configuration and installed model weights remain shared. Calendar and Reminders use Splash’s local data.
 - Open **Mail → Connect Gmail** or **Settings → Connections** for Gmail. If you previously set up Gmail on this Mac, choose Use saved setup to reuse only the OAuth client and sign in again. Otherwise follow Google’s personal setup link, create a Desktop app for an AI agent, then paste its client ID and secret or import its JSON in Splash. Choose Save and sign in. Google handles account consent in your default browser. Splash keeps the client and tokens in this profile’s macOS Keychain entry. Sign out to clear tokens and the local mail copy. The client stays available for the next sign-in.
 - Regular chats can expire after 30 days of inactivity. Pin a chat to keep it. Saved memories can outlive chats and are managed in Knowledge. For a temporary session, choose **Private chat** in the sidebar.
-- Closing the window keeps Splash running. Quitting stops the local assistant and its scheduled checks. Due preparation can run when you next open Splash. Quitting keeps your normal workspace.
+- Closing the window keeps Splash running. Quitting stops the local assistant and its scheduled checks. A missed look-up can run when you next open Splash. Quitting keeps your normal workspace.
 - To begin again, open **Settings → General → Reset Splash…**. Choose **Cancel** to keep everything, or **Erase & Restart** to permanently remove this Mac’s personal Splash data, including chats, memories, Spaces, files kept in Splash, settings and local account connections. Splash reopens on Today, as on first use. You’ll need to reconnect accounts. The reset leaves exported files, external accounts, shared model downloads and the demo alone.
 - If a reset is interrupted, **Retry Reset…** asks for confirmation again before completing removal. Splash won’t load a partially erased workspace.
 
@@ -17,15 +17,14 @@ The bundled API listens on a new loopback port with a per-launch HttpOnly cookie
 
 ## Sample build
 
-The sample build opens Maya’s fictional workspace in a native macOS window. The app contains the web build, Python, its runtime dependencies, the local API, and a sample prepared with the installed model. A fresh session copies only a new sample database into temporary storage. No account setup is required. The working project and Terminal can stay closed. The sample and personal apps have separate bundle identifiers.
+The sample build opens Maya’s fictional workspace in a native macOS window. The app contains the web build, Python, its runtime dependencies, the local API, and a prepared sample. A fresh session copies only a new sample database into temporary storage. No account setup is required. The working project and Terminal can stay closed. The sample and personal apps have separate bundle identifiers.
 
 ### Sample session
 
 Open **Splash Demo.app** and allow time for the local engines to load. For the first launch after a build, do this before presenting. Close the window to keep the session alive. Reopen from the Dock. **Splash → Start Fresh** discards sample changes after confirmation and reloads the original morning. **Quit Splash** stops this session and deletes its temporary data. Use only sample information. Web tools can make real requests. Files explicitly exported outside the sample survive a reset.
 
-- Open **Elm Clinic pilot** to see the customer's problem. A moved appointment appears twice. Check the import guide and pilot call in Today.
-- Advance to 9:18 AM. The client moved the call up, leaving 14 minutes. The seven-minute laptop check now fits.
-- On the import task save **Check that cancellation frees the 11 AM slot**. Advance one day. Ask a fresh chat “Check Today. What is my next step for Elm Clinic?”.
+- Open **Elm Clinic pilot** to see the customer's problem. A moved appointment appears twice. Check the pilot call in Today.
+- Advance to 9:18 AM. The client moved the call up, leaving 14 minutes.
 - For a repeatable session use **Start Fresh** before the next rehearsal. Display timing from the schedule and allow the assistant to consult Today when chatting.
 
 ## Voice
@@ -46,7 +45,7 @@ For troubleshooting, quit Splash and launch its executable with any one of `SPLA
 
 ## Rebuild
 
-Use the prepared Apple silicon checkout with macOS 14 or later, the Command Line Tools, uv, Python 3.13, Node and the cached production dependencies. The script expects an unused output path. The model's two files have to be on this Mac; [Run it](../README.md#run-it) says where they go. Quit Splash before building the sample or using `--check`: both use the model, and one Splash at a time can. The sample build starts from a new sample with no connected accounts.
+Use the prepared Apple silicon checkout with macOS 14 or later, the Command Line Tools, uv, Python 3.13, Node and the cached production dependencies. The script expects an unused output path. The model's two files have to be on this Mac; [Run it](../README.md#run-it) says where they go. Quit Splash before using `--check`: it uses the model, and one Splash at a time can. The sample build starts from a new sample with no connected accounts.
 
 ```sh
 uv sync --locked --extra voice

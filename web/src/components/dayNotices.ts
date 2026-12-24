@@ -28,16 +28,11 @@ export interface DayReceipt {
   revision: number
   message: string
   undo?: string
-  undoProject?: string
 }
 
 export function receiptFor(action: MorningAction, day: Morning): DayReceipt | null {
   const revision = day.revision
   if (typeof action !== 'string') {
-    if (action.action === 'project') {
-      if (!action.done && !action.next_step) return { revision, message: 'Previous progress restored.' }
-      return { revision, message: action.done ? 'Project marked done.' : 'Next step saved.', undoProject: action.key }
-    }
     if (action.action === 'keep_update' || action.action === 'undo_update') {
       const finding = day.findings?.find(f => f.id === action.finding_id)
       if (!finding?.record || finding.version === action.version) return null

@@ -100,13 +100,6 @@ export function Today({ screen }: { screen: RefObject<(() => Screen | null) | nu
     setIssue(null)
     try {
       await client.cancelQueries({ queryKey })
-      if (typeof action !== 'string' && action.action === 'project') {
-        await api.preparation.project(action.key, action.done, action.next_step)
-        void client.invalidateQueries({ queryKey: ['preparation'] })
-        const result = await refetch()
-        if (result.data?.morning) setReceipt(receiptFor(action, result.data.morning))
-        return
-      }
       if (typeof action === 'string' || 'idea_id' in action || 'finding_id' in action || 'item_id' in action) {
         if (!morning) return
         const result = await api.changeMorning(morning.revision, action, morning.live)

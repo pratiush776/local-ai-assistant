@@ -1,5 +1,6 @@
 """The personal Mac profile: the name Splash greets the person with."""
 
+import json
 import logging
 import sqlite3
 from pathlib import Path
@@ -17,10 +18,12 @@ from assistant.today.live import desktop_name
 
 log = logging.getLogger(__name__)
 
-# What the four-question introduction of an older version left in a personal database.
-# The tables hold copies of what the person said, and its triggers write to them.
+# What older versions left in a personal database: the four-question introduction, and
+# the projects read from the chats at night. The tables hold copies of what the person
+# said, and their triggers write to them.
 _OLD_TRIGGERS = (
     "type='trigger' AND (name='remove_today_request' "
+    "OR name GLOB 'today_invalidate_*' "
     "OR (tbl_name='owner_notes' AND name GLOB 'portrait_*'))"
 )
 _OLD_TABLES = (
@@ -35,6 +38,7 @@ _OLD_TABLES = (
     "intro_skipped",
     "desktop_onboarding",
     "today_requests",
+    "today_project_updates",
 )
 
 
@@ -55,11 +59,37 @@ class ProfileChange(BaseModel):
         return value.strip()
 
 
+def _leave_projects(db: sqlite3.Connection, tables: set[str]) -> None:
+    """Keep the hour, the approved topics and what was found for them from a table that
+    holds projects too. A calendar entry made for a project stays as an ordinary one."""
+    if "today_preparation" not in tables or "projects" not in {
+        column["name"] for column in db.execute("PRAGMA table_info(today_preparation)")
+    }:
+        return
+    row = daily.read(db)
+    db.execute("DROP TABLE today_preparation")
+    daily._ensure(db)
+    if row:
+        prefs = json.loads(row["preferences"])
+        kept = daily.Preferences(hour=prefs["hour"], topics=prefs["topics"])
+        db.execute(
+            """INSERT INTO today_preparation(id,preferences,epoch,state,checked_at,
+                   checked_day,studies,retry_at,attempts) VALUES(1,?,?,?,?,?,?,?,?)""",
+            (kept.model_dump_json(), row["epoch"], row["state"], row["checked_at"])
+            + (row["checked_day"], row["studies"], row["retry_at"], row["attempts"]),
+        )
+    if "morning_placements" in tables:
+        db.execute("DELETE FROM morning_placements WHERE idea_id GLOB '*/project-*'")
+    if "today_sessions" in tables:
+        db.execute("DELETE FROM today_sessions WHERE idea_id GLOB 'project-*'")
+
+
 def prepare(path: Path) -> None:
     """Make a personal database ready as the app starts, in one transaction: the
     profile and the first meeting are there (`meeting.prepare`), how far the chats were
     read for notes is known (`notebook.prepare`), and nothing of the old introduction
-    is, nor of the old meeting's paper (`meeting.leave_unread`). The triggers go before
+    is, nor of the old meeting's paper (`meeting.leave_unread`), nor of the projects
+    read from the chats (`_leave_projects`). The triggers go before
     the tables they write to, so an edit of a note never meets a missing table. What the
     notes about the person say, their name and their chats are not touched. Then a
     meeting nobody spoke in is undone (`meeting.undo_unspoken`)."""
@@ -83,6 +113,7 @@ def prepare(path: Path) -> None:
         old = [t for t in (*_OLD_TABLES, *meeting.OLD_TABLES) if t in tables]
         for table in old:
             db.execute(f"DROP TABLE {table}")
+        _leave_projects(db, tables)
         meeting.prepare(db, known=not made)
         notebook.prepare(db)
     if old:

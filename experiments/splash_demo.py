@@ -110,20 +110,11 @@ def child(args, scratch, *, silent=False):
 
 
 def ready(morning):
-    """A completed model call can still leave a partial or empty demo."""
-    ideas = morning.get("ideas") or []
+    """The sample opens on its first morning, with nothing left over from another."""
     return (
         morning.get("night_status") == "ready"
         and morning.get("minutes_free") == 97
         and not morning.get("nudge")
-        and len(ideas) == 2
-        and {i.get("minutes") for i in ideas} == {7, 24}
-        and any(
-            i.get("id")
-            and i["id"] == morning.get("suggested_id")
-            and i["minutes"] == 24
-            for i in ideas
-        )
     )
 
 
@@ -151,7 +142,7 @@ def wait_ready(server, port=PORT):
             raise SystemExit("The model did not start. Check the messages above.")
         if not ready(morning):
             raise SystemExit(
-                "The model did not prepare both demo activities. Start the demo again."
+                "The sample day is not as it should be. Start the demo again."
             )
         return
     raise SystemExit("The local demo failed to start. Check the server messages above.")

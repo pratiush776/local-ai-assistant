@@ -142,7 +142,7 @@ function Brief({ morning, remaining, insights, open }: {
           </button>
           <p id={sources} popover="auto"
             className="fixed m-auto h-fit w-[min(18rem,100vw-1.5rem)] rounded-row border border-rule bg-paper px-4 py-3 text-row text-ink [position-try-fallbacks:flip-block] supports-[position-area:bottom]:inset-auto supports-[position-area:bottom]:[position-area:bottom]">
-            {morning.live || morning.preparation_state ? 'This brief uses your local calendar, reminders, suggestions you saved for today, accepted plan and check-in. Settings → Today lets you include chat projects, Knowledge and approved web searches. Mail stays separate.'
+            {morning.live || morning.preparation_state ? 'This brief uses your calendar, reminders, accepted plan and check-in. Settings → Today lets you add topics to look up. Mail stays separate.'
               : 'I didn’t check Mail overnight. This brief doesn’t include email updates.'}
             {(morning.preparation_state === 'partial' || morning.preparation_state === 'failed') &&
               ' Some checks couldn’t finish. Retry in Settings → Today.'}

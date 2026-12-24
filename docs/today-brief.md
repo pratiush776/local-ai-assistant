@@ -39,7 +39,9 @@ While background jobs are enabled, Splash checks the local calendar at launch an
 
 Yesterday’s explicit next step can supply a short starter until the user makes or dismisses a plan. Reminders due today without a time can offer a five-minute start. Show at most three unscheduled starters. Check slots against commitments and plan blocks again when scheduling. Completing one of these sessions leaves the reminder and the plan intact. If no next commitment bounds the opening, omit finish and spare-time estimates.
 
-The prepared sample records include fictional evidence and permissions for additional activities. Personal profiles never inherit those permissions. They do not read Mail, mine chat history or launch public searches for the brief.
+The prepared sample records include fictional evidence and permissions for additional activities. Personal profiles never inherit those permissions. They do not read Mail or chat history for the brief.
+
+Once a day Splash looks up the public topics the person approved in **Settings → Today** ([contract](../web/API.md#daily-preparation)). What it found leads the brief that day with its sources and limits. With no topic approved, nothing is searched. Opening the brief never starts a search.
 
 ## Overview notifications
 
