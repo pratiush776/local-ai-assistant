@@ -7,8 +7,10 @@ chat (`assistant.notebook`), and the paper beside it shows those notes (`paper`)
 model leads the talk, and code gives the pace: a line in front of each of their messages
 says how to take this turn (`notepad`), chosen by how many questions Splash has asked in
 a row and how much they said. The last of these lines has it say goodbye, after ten
-messages or when they do. Once that answer is out the meeting is done, and the chat goes
-on, if it does, without the lines.
+messages. When they say goodbye before that, they are answered as ever: Splash answers a
+goodbye well by itself, so only then it is asked whether it was one (`leaves`), while
+nobody waits for it. Either way the meeting is done once the answer is out, and the chat
+goes on, if it does, without the lines.
 
 The row of `meeting_openings` says that a chat is a meeting's. Where the meeting stands
 (`State`) is a row that only a personal database has (`prepare`): elsewhere there is
@@ -16,10 +18,11 @@ none, and every function here finds nothing."""
 
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
-from assistant import by_example
+from assistant import clock
+from assistant.agent import goodbye, notes
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.conversations import store as conversations
@@ -54,23 +57,29 @@ ASKED_NAME = "what to call them"
 ASKED_DAY = "how their day is going"
 
 # The lines in front of their words (`notepad`). How long to talk stands in each: said in
-# the section, it does nothing.
-FIRST = "Greet them by name, and ask one light thing about today"
+# the section, it does nothing. What it must not do stands at the end of a line, and names
+# what goes wrong: "without a question this time" in the middle of one was passed over.
+# The day is named, since left to look it up in the same brackets it said a wrong one.
+FIRST = "Greet them by name, and ask one light thing about their {weekday}"
 ASK = (
     "In one or two short sentences: take up what they said. You may ask one thing they "
     "have not told you yet"
 )
 TELL = (
-    "In one or two short sentences, without a question this time: say what you make of "
-    "it, or tell something of your own. The talk goes on"
+    "Only a remark this time, in one or two short sentences: what you make of it, or "
+    "something of your own. No question after it"
+)
+OWN = (
+    "Only a remark this time, in one or two short sentences: tell them something of your "
+    "own. No question after it"
 )
 DEEPER = (
-    "In two short sentences, without a question this time: say what you hear in it. This "
-    "matters to them, so stay with it and leave them room"
+    "This matters to them, so stay with it and leave them room. Only a remark this time, "
+    "in two short sentences: what you hear in it. No question after it"
 )
 NEW_MATTER = (
-    "In one or two short sentences: that one is through, start something light and "
-    "different"
+    "In one or two short sentences: leave that matter and start another one, light and "
+    "different. The talk goes on"
 )
 CLOSE = (
     "In two short sentences, without a question, bring this first talk to its end, "
@@ -82,39 +91,7 @@ MUCH = 30  # words of a message: from this many on they open up
 LITTLE = 6  # up to this many they do not
 MOST_QUESTIONS = 2  # of Splash's in a row
 
-# What somebody says who ends the talk, and what somebody says who goes on. A goodbye not
-# noticed is answered as in any chat; one noticed where there is none ends the talk, so
-# the lead leans that way.
-BYE = (
-    "Bye.",
-    "I have to go now.",
-    "Good night, Splash.",
-    "Let's stop here for today.",
-    "Talk to you later.",
-    "That's enough for now.",
-    "Thanks, see you tomorrow.",
-    "I need to get back to work, bye.",
-)
-STAY = (
-    "I work nights at the hospital.",
-    "I stopped drawing years ago.",
-    "I have to leave the house at six every morning.",
-    "My dad died last year.",
-    "I want to quit my job.",
-    "I don't know.",
-    "Yes.",
-    "Not really.",
-    "What can you do?",
-    "I go to bed at ten.",
-    "My sister is coming over tonight.",
-    "I had enough of that job.",
-    "Tell me more about yourself.",
-    "I'd like to run again.",
-    "It's late here.",
-    "I miss my friends back home.",
-)
-LEAD = 0.05
-_GOODBYE = by_example.Kind("whether they say goodbye", BYE, STAY, LEAD)
+GOODBYE = "goodbye"  # the note of a turn whose message was their goodbye
 
 # What Splash may call the person it talks with when it does not use their name.
 _THEM = frozenset(
@@ -212,17 +189,17 @@ def _state(db: sqlite3.Connection) -> State:
 
 
 def _said_goodbye(db: sqlite3.Connection, thread_id: str) -> bool:
-    """Whether a message of the chat had `CLOSE` in front of it, and the turn it began
-    has ended."""
+    """Whether a turn of the chat that has ended was the last of the talk: they said
+    goodbye with its message (`end`), or `CLOSE` stood in front of it."""
     turn_ids = (
         "SELECT turn_id FROM thread_entries WHERE thread_id = :chat AND kind = 'note' "
         "AND json_extract(payload, '$.what') = "
     )
     return bool(
         db.execute(
-            f"SELECT EXISTS ({turn_ids}'{builder.NOTEPAD}' "
-            "AND json_extract(payload, '$.data.closing') "
-            f"AND turn_id IN ({turn_ids}'cleared'))",
+            f"SELECT EXISTS ({turn_ids}'cleared' AND turn_id IN ("
+            f"{turn_ids}'{GOODBYE}' UNION {turn_ids}'{builder.NOTEPAD}' "
+            "AND json_extract(payload, '$.data.closing')))",
             {"chat": thread_id},
         ).fetchone()[0]
     )
@@ -400,20 +377,20 @@ def notepad(
         entries = record.entries_in(db, thread_id, after=0)
     turn_ids = [entry.turn_id for entry in entries if entry.kind == record.USER]
     if not turn_ids and not begun.name:
-        return {"text": FIRST, "closing": False}
-    if len(turn_ids) + 1 >= MOST_MESSAGES or (
-        turn_ids and said.strip() and _GOODBYE.has(said)
-    ):
+        weekday = f"{date.fromisoformat(clock.today()):%A}"
+        return {"text": FIRST.format(weekday=weekday), "closing": False}
+    if len(turn_ids) + 1 >= MOST_MESSAGES:
         return {"text": CLOSE, "closing": True}
     asked = _asked_in_a_row(
         [begun.hello, *(answer(entries, turn_id) for turn_id in turn_ids)]
     )
     words = len(said.split())
+    little = whole and words <= LITTLE
     if words >= MUCH:
         text = DEEPER
     elif asked >= MOST_QUESTIONS:
-        text = TELL
-    elif whole and not asked and words <= LITTLE:
+        text = OWN if little else TELL
+    elif little and not asked:
         text = NEW_MATTER
     else:
         text = ASK
@@ -428,3 +405,26 @@ def _asked_in_a_row(answers: list[str]) -> int:
             break
         asked += 1
     return asked
+
+
+# ---------- their goodbye ----------
+
+
+def leaves(thread_id: str, *, db_path: Path) -> str | None:
+    """After an answer in the open meeting: the turn of the person's last message when
+    they say goodbye with it, else None. It asks the model (`goodbye.said`). Their first
+    message answers the greeting: somebody who leaves with it finds the talk open when
+    they come back."""
+    entries = record.entries(thread_id, db_path=db_path)
+    theirs = [entry for entry in entries if entry.kind == record.USER]
+    if len(theirs) < 2:
+        return None
+    last = theirs[-1]
+    said = notes.own_words(last.payload["text"], last.payload.get("pasted", ()))
+    return last.turn_id if said and goodbye.said(said) else None
+
+
+def end(thread_id: str, turn_id: str, *, db_path: Path) -> None:
+    """They said goodbye in this turn of the open meeting's chat: once the turn has
+    ended, a card in it answered too, the meeting is done."""
+    record.append_note(thread_id, turn_id, GOODBYE, db_path=db_path)

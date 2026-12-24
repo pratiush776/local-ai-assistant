@@ -142,8 +142,8 @@ def test_the_fixed_lines_of_what_splash_knows_tell_nothing():
         for first in (True, False)
         for name in ("", "Sam")
     ]
-    lines += [*led, meeting.FIRST, meeting.ASK, meeting.TELL, meeting.DEEPER]
-    lines += [meeting.NEW_MATTER, meeting.CLOSE]
+    lines += [*led, meeting.FIRST, meeting.ASK, meeting.TELL, meeting.OWN]
+    lines += [meeting.DEEPER, meeting.NEW_MATTER, meeting.CLOSE]
     assert plain_words.telling(" ".join(lines)) == {}
 
 

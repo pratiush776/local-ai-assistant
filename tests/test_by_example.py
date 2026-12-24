@@ -6,7 +6,7 @@ import threading
 import numpy as np
 import pytest
 
-from assistant import by_example, meeting, still_open
+from assistant import by_example, still_open
 
 SAID = "I am off."
 
@@ -77,12 +77,7 @@ def test_nobody_waits_for_a_model_that_hangs(kind, monkeypatch, caplog):
         late.set()
 
 
-def test_each_of_the_two_has_its_own_examples_and_number():
-    free, goodbye = still_open._FREE, meeting._GOODBYE
-    assert (free.examples, free.others, free.lead) == (
-        still_open.ROOM,
-        still_open.ELSE,
-        0.06,
-    )
-    assert (goodbye.examples, goodbye.others) == (meeting.BYE, meeting.STAY)
-    assert goodbye.lead == 0.05
+def test_what_it_tells_about_has_its_own_examples_and_number():
+    free = still_open._FREE
+    assert (free.examples, free.others) == (still_open.ROOM, still_open.ELSE)
+    assert free.lead == 0.06

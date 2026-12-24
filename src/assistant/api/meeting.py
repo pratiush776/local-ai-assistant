@@ -14,9 +14,15 @@ from assistant.agent import reading
 
 
 def install(
-    app: FastAPI, prefix: str, path: Path, say: Callable[[str | None], Response]
+    app: FastAPI,
+    prefix: str,
+    path: Path,
+    say: Callable[[str | None], Response],
+    wait_for_goodbye: Callable[[str | None], None],
 ) -> None:
-    """`say` reads a line aloud, or answers why it does not (None: there is none)."""
+    """`say` reads a line aloud, or answers why it does not (None: there is none).
+    `wait_for_goodbye` returns once it is told whether the last message of a chat was one
+    (`Runs.wait_for_goodbye`)."""
 
     def _result() -> JSONResponse:
         return JSONResponse(
@@ -25,6 +31,8 @@ def install(
 
     @app.get(f"{prefix}/meeting")
     def get_meeting():
+        """Where it stands. The page asks this as soon as an answer is out."""
+        wait_for_goodbye(meeting.state(path).thread_id)
         return _result()
 
     @app.post(f"{prefix}/meeting")

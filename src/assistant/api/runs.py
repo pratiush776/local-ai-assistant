@@ -28,6 +28,12 @@ turn's ``done`` until its notes are through. They never hold it up: a call that 
 model to a person's call is made again once the model is free, and once the chat is needed
 (`Run.needed`) the rest is left to the next turn's end.
 
+After an answer in the open first meeting it is asked, before the notes, whether the
+person said goodbye with their message, which ends the meeting (`Runs._ask_goodbye`).
+The page wants to know that while the answer is still being spoken: it asks where the
+meeting stands once the answer is out, and is answered when it is told
+(`Runs.wait_for_goodbye`).
+
 A run that gave its chat the first reply with text also gives the chat a written name
 (`titles`): the chat is `naming` from that turn's ``done`` until the name is written,
 after the notes and in a pause, once no person's call has had the model for a moment. The
@@ -96,6 +102,7 @@ OPEN_SECONDS = 1.5  # the age an open message reaches before anything is done fo
 FOLLOW_SECONDS = 4.0  # how long after an open run's `done` the work after it waits
 NAME_SECONDS = 60.0  # how long the naming of a chat is tried when it has to make way
 NOTES_SECONDS = 60.0  # ...and how long the notes of one message are
+TOLD_SECONDS = 10.0  # how long the page waits to be told that somebody said goodbye
 _TURN_SECONDS = 0.1  # how often a worker that waits to take notes looks at its chat
 TAKEN_BACK = {"stopped": "taken_back"}  # the ``done`` of a turn taken back
 
@@ -222,7 +229,8 @@ class Run:
     is how the chat stood before it (None for a run that is not open), and `owed` whether
     a name was owed to the chat then. `hurry` wakes what waits on an open run: it was
     taken back or stopped, or its chat is needed. `needed` is set only then: another run
-    begins there, the message is taken back, the chat is held, or the app ends."""
+    begins there, the message is taken back, the chat is held, or the app ends. `told` is
+    clear only while it is being asked whether they said goodbye with the message."""
 
     def __init__(
         self,
@@ -253,6 +261,8 @@ class Run:
         self.finished = threading.Event()
         self.drained = threading.Event()
         self.over = threading.Event()
+        self.told = threading.Event()
+        self.told.set()
         self._messages: list[Message] = []
         self._waiting: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
         self._lock = threading.Lock()
@@ -441,6 +451,13 @@ class Runs:
         """True while notes of what was said in the chat are on their way."""
         with self._lock:
             return thread_id in self._noting
+
+    def wait_for_goodbye(self, thread_id: str | None) -> None:
+        """Return once it is told whether the person said goodbye with the last message of
+        the chat (`_ask_goodbye`), after `TOLD_SECONDS` at most."""
+        run = None if thread_id is None else self.get(thread_id)
+        if run is not None:
+            run.told.wait(TOLD_SECONDS)
 
     def held(self, thread_id: str) -> str | None:
         """Why the chat is held (`hold`): ``"deleting"`` or ``"saving"``; None when it
@@ -761,15 +778,16 @@ class Runs:
                 log.warning("the turn in thread %s did not stop in time", run.thread_id)
 
     def _work(self, run: Run, stream: Iterator[Event]) -> None:
-        """The worker: read the run's events to the end of its generator, then take the
-        notes of what was said, and name the chat when this run gave it its first reply
-        with text; then the run is `over`. One taken back ends with nothing done
-        after its generator. A spoken run's speech hears each message as it is
-        published, the ``done`` that always ends the run included. A job a ``job``
-        message names is the run's from then on (`job_held`)."""
+        """The worker: read the run's events to the end of its generator, then ask whether
+        the first meeting is over, take the notes of what was said, and name the chat when
+        this run gave it its first reply with text; then the run is `over`. One taken back
+        ends with nothing done after its generator. A spoken run's speech hears each
+        message as it is published, the ``done`` that always ends the run included. A job a
+        ``job`` message names is the run's from then on (`job_held`)."""
         try:
             self._read(run, stream)
         finally:
+            run.told.set()
             self._notes_through(run)
             run.over.set()
 
@@ -780,7 +798,7 @@ class Runs:
         # or sending old answers to a title model.
         regular_chat = self.scoped_answer is None and volatile.current.get() is None
         answered = regular_chat and self._replied(run.thread_id, otherwise=True)
-        naming = changed = noting = False
+        naming = changed = noting = asking = False
         try:
             for event in stream:
                 if run.ended:
@@ -800,6 +818,7 @@ class Runs:
                             # already says a name is on its way
                             naming = self._begin_naming(run.thread_id)
                         noting = self._begin_notes(run)
+                        asking = self._begin_asking(run)
                     if message[0] == "done":
                         changed = self._turn_ended(run.thread_id)
                         if run.taken:
@@ -827,10 +846,12 @@ class Runs:
             changed = self._turn_ended(run.thread_id)
             noting = regular_chat and self._begin_notes(run)
             self._publish(run, "done", {"stopped": "model_error"})
-        if naming or changed or noting:
+        if naming or changed or noting or asking:
             # The model shares the same chip as speech generation.
             # A response is often still being synthesized after its last token.
             run.yield_to_synthesis()
+        if asking:
+            self._ask_goodbye(run)
         if changed:
             reading.ready(run.thread_id, db_path=self.db_path)
         if noting:
@@ -942,6 +963,40 @@ class Runs:
             with contextlib.suppress(gateway.Preempted):
                 return titles.name(run.thread_id, db_path=self.db_path)
         raise gateway.Preempted(titles.PURPOSE)
+
+    def _begin_asking(self, run: Run) -> bool:
+        """At the done of a turn: whether its chat is the open first meeting, so the
+        worker asks whether they said goodbye (`_ask_goodbye`); it is not `told` yet from
+        here."""
+        open_in = meeting.State(meeting.TALKING, run.thread_id)
+        try:
+            if meeting.state(self.db_path) != open_in:
+                return False
+        except Exception:
+            log.exception("where the first meeting stands could not be read")
+            return False
+        run.told.clear()
+        return True
+
+    def _ask_goodbye(self, run: Run) -> None:
+        """Ask whether they said goodbye with the message just answered (`meeting.leaves`),
+        and end the meeting when they did. Not once the chat is needed: they said more, or
+        took it back. When it can not be told the talk goes on, as after any message."""
+        try:
+            if run.needed.is_set():
+                return
+            turn_id = meeting.leaves(run.thread_id, db_path=self.db_path)
+            if turn_id is None:
+                return
+            with self._lock:
+                if not run.needed.is_set():
+                    meeting.end(run.thread_id, turn_id, db_path=self.db_path)
+        except gateway.Preempted:
+            log.info("the question about a goodbye gave the model to a person")
+        except Exception:
+            log.exception("whether they said goodbye could not be told")
+        finally:
+            run.told.set()
 
     def _begin_notes(self, run: Run) -> bool:
         """At the done of a turn: whether a message of its chat waits for its notes,

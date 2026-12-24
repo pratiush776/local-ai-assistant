@@ -2453,7 +2453,7 @@ def create_app(
         return _speech_stream(read_aloud(line))
 
     if desktop:
-        meeting_routes.install(app, API, db_path, say)
+        meeting_routes.install(app, API, db_path, say, live.wait_for_goodbye)
 
     @app.get(f"{API}/waiting")
     def get_waiting() -> dict:

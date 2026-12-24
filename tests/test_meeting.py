@@ -22,12 +22,13 @@ from fake_model_server import FakeModelServer, Stalled, final, piece, reply, too
 from test_api_app import read_thread, serving, until, whole_turn, workers
 from test_notes import answer
 
-from assistant import by_example, meeting, notebook
-from assistant.agent import notes, reading, snapshot, top
-from assistant.api import profile
+from assistant import meeting, notebook
+from assistant.agent import goodbye, notes, reading, snapshot, top
+from assistant.api import profile, runs
 from assistant.context import builder
 from assistant.conversations import harvest, record, retirement, titles
 from assistant.conversations import store as conversations
+from assistant.knowledge import rag
 from assistant.models import gateway
 from assistant.tools import menu
 from assistant.tools.tool import ToolResult
@@ -42,22 +43,20 @@ LEAVES = "I'm off now, see you."
 
 
 @pytest.fixture(autouse=True)
-def embedded(monkeypatch):
-    """The vectors: goodbyes lie one way, everything else another. The messages whose
-    kind was asked for."""
-    asked = []
+def asked_about(monkeypatch):
+    """The model says that `LEAVES` is a goodbye, and no other message. Those it was
+    asked about."""
+    asked_about = []
 
-    def embed(texts, task_prefix, **_):
-        if task_prefix != "classification":
-            return np.ones((len(texts), 768))
-        asked.extend(texts if len(texts) == 1 else ())
-        byes = (*meeting.BYE, LEAVES)
-        return np.array([[1.0, 0.0] if t in byes else [0.0, 1.0] for t in texts])
+    def said(text):
+        asked_about.append(text)
+        return text == LEAVES
 
-    monkeypatch.setattr(by_example.rag, "embed", embed)
-    meeting._GOODBYE.__dict__.pop("_sides", None)
-    yield asked
-    meeting._GOODBYE.__dict__.pop("_sides", None)
+    monkeypatch.setattr(goodbye, "said", said)
+    monkeypatch.setattr(
+        rag, "embed", lambda texts, *_, **__: np.ones((len(texts), 768))
+    )
+    return asked_about
 
 
 @pytest.fixture
@@ -546,6 +545,8 @@ def test_somebody_else_is_asked_about_as_in_any_chat(client, talk, model_server)
 # ---------- the line in front of their words ----------
 
 
+WEDNESDAY = "2026-12-09"
+GREETS = "Greet them by name, and ask one light thing about their Wednesday"
 SAYS, ASKS = "I like that.", "What did you do?"
 LONG = " ".join(["word"] * 30)
 
@@ -591,23 +592,24 @@ def line(begun, said, **how):
     ("answers", "said", "text"),
     [
         # their first message: the first line asked for the name
-        ((), "Kofi.", meeting.FIRST),
-        ((), LONG, meeting.FIRST),
-        ((), LEAVES, meeting.FIRST),
+        ((), "Kofi.", GREETS),
+        ((), LONG, GREETS),
         # the first line and one answer asked: two in a row
-        ((ASKS,), "Fine.", meeting.TELL),
-        ((ASKS,), "I drive a night bus here.", meeting.TELL),
+        ((ASKS,), "Fine.", meeting.OWN),
+        ((ASKS,), "I drive a night bus over here.", meeting.TELL),
         ((ASKS,), LONG, meeting.DEEPER),
         ((SAYS, ASKS), "I drive a night bus here.", meeting.ASK),
         ((SAYS, ASKS), "Fine.", meeting.ASK),
-        ((SAYS, ASKS, ASKS), "Fine.", meeting.TELL),
+        ((SAYS, ASKS, ASKS), "one two three four five six", meeting.OWN),
+        ((SAYS, ASKS, ASKS), "one two three four five six seven", meeting.TELL),
         ((SAYS, ASKS, ASKS, SAYS), "Fine.", meeting.NEW_MATTER),
         ((SAYS,), "one two three four five six", meeting.NEW_MATTER),
         ((SAYS,), "one two three four five six seven", meeting.ASK),
         ((SAYS,), " ".join(["word"] * 29), meeting.ASK),
         ((SAYS,), LONG, meeting.DEEPER),
-        ((SAYS,), LEAVES, meeting.CLOSE),
-        ((ASKS, ASKS), LEAVES, meeting.CLOSE),
+        # a goodbye is answered as any other message
+        ((SAYS,), LEAVES, meeting.NEW_MATTER),
+        ((ASKS, ASKS), LEAVES, meeting.OWN),
         ((None,), "Fine.", meeting.NEW_MATTER),  # nothing of it reached them
         # their ninth, and their tenth
         ((SAYS,) * 8, "one two three four five six seven", meeting.ASK),
@@ -616,16 +618,17 @@ def line(begun, said, **how):
         ((SAYS,) * 11, "Fine.", meeting.CLOSE),
     ],
 )
-def test_each_message_gets_the_first_line_that_fits(begun, answers, said, text):
+def test_each_message_gets_the_first_line_that_fits(
+    begun, answers, said, text, monkeypatch, asked_about
+):
+    monkeypatch.setenv("ASSISTANT_TODAY", WEDNESDAY)
     closing = text == meeting.CLOSE
     assert line(begun(*answers), said) == {"text": text, "closing": closing}
+    assert asked_about == []  # nobody waits for the model before the answer
 
 
-@pytest.mark.parametrize(
-    ("said", "text"), [("Good.", meeting.ASK), (LEAVES, meeting.ASK)]
-)
-def test_with_a_name_known_the_first_message_is_no_greeting(begun, said, text):
-    assert line(begun(name="Maya"), said) == {"text": text, "closing": False}
+def test_with_a_name_known_the_first_message_is_no_greeting(begun):
+    assert line(begun(name="Maya"), "Good.") == {"text": meeting.ASK, "closing": False}
 
 
 def test_what_did_not_reach_them_of_an_answer_does_not_count(begun):
@@ -643,39 +646,22 @@ def test_what_did_not_reach_them_of_an_answer_does_not_count(begun):
     assert line((thread_id, path), "Fine.")["text"] == meeting.NEW_MATTER
 
 
-def test_a_goodbye_is_looked_for_only_where_it_counts(begun, embedded):
-    line(begun(), LEAVES)
-    talk = begun(SAYS)
-    line(talk, "  ")
-    assert embedded == []
-    line(talk, LEAVES)
-    assert embedded == [LEAVES]
-    for _ in range(8):
-        add(talk[1], talk[0], SAYS)
-    line(talk, "Fine.")
-    assert embedded == [LEAVES]
-
-
-def test_when_it_can_not_be_told_it_is_no_goodbye(begun, monkeypatch, caplog):
-    monkeypatch.setattr(by_example.rag, "embed", lambda *_, **__: 1 / 0)
-    assert line(begun(SAYS), LEAVES)["text"] == meeting.NEW_MATTER
-    assert "goodbye could not be told" in caplog.text and LEAVES not in caplog.text
-
-
 @pytest.mark.parametrize(
     ("answers", "words", "spoken", "sent"),
     [
         ((SAYS,), 3, meeting.ASK, meeting.NEW_MATTER),
         ((SAYS,), 12, meeting.ASK, meeting.ASK),
         ((SAYS,), 40, meeting.DEEPER, meeting.DEEPER),
-        ((SAYS, ASKS, ASKS), 3, meeting.TELL, meeting.TELL),
-        ((), 3, meeting.FIRST, meeting.FIRST),
+        ((SAYS, ASKS, ASKS), 3, meeting.TELL, meeting.OWN),
+        ((SAYS, ASKS, ASKS), 12, meeting.TELL, meeting.TELL),
+        ((), 3, GREETS, GREETS),
         ((SAYS,) * 9, 0, meeting.CLOSE, meeting.CLOSE),
     ],
 )
 def test_while_they_speak_only_a_short_one_can_not_be_told(
-    begun, answers, words, spoken, sent
+    begun, answers, words, spoken, sent, monkeypatch
 ):
+    monkeypatch.setenv("ASSISTANT_TODAY", WEDNESDAY)
     talk, said = begun(*answers), " ".join(["word"] * words)
     assert line(talk, said, whole=False)["text"] == spoken
     assert line(talk, said)["text"] == sent
@@ -697,7 +683,8 @@ def in_front_of(model_server):
 
 def test_the_model_reads_it_in_front_of_the_message(client, talk, model_server):
     talk.say("Kofi.", says=SAYS)
-    assert in_front_of(model_server).endswith(f"typed. {meeting.FIRST}")
+    greets = f"typed. {meeting.FIRST.format(weekday=f'{datetime.now():%A}')}"
+    assert in_front_of(model_server).endswith(greets)
     talk.say("I drive a night bus, and that since May.", says=ASKS)
     assert in_front_of(model_server).endswith(f"typed. {meeting.ASK}")
     second = read_by_the_model(model_server)[-1]
@@ -718,12 +705,11 @@ def test_it_is_done_once_the_goodbye_is_out(client, talk, model_server):
     assert stands(client)["state"] == "talking"  # its answer is not there yet
     held.finish()
     ends.join(5)
-    noted(client)
-    assert in_front_of(model_server).endswith(meeting.CLOSE)
-
     now = stands(client)
+    assert in_front_of(model_server).endswith(meeting.OWN)  # as of any other
     assert (now["state"], now["thread_id"]) == ("done", talk.id)
     assert now["hello"] == HELLO
+    noted(client)
     assert paper(client) == [("name", "Kofi"), ("day", "Drives a bus")]
     told = client.get("/v0/profile").json()["meeting"]
     assert told == {"state": "done", "thread_id": talk.id}
@@ -746,13 +732,155 @@ def test_a_goodbye_taken_back_takes_the_end_back(client, talk, model_server, not
     assert stands(client)["state"] == "talking"
 
 
-def test_its_tenth_message_is_answered_with_the_goodbye(client, talk, model_server):
+def test_its_tenth_message_is_answered_with_the_goodbye(
+    client, talk, model_server, asked_about
+):
     for n in range(9):
         talk.say(f"Word {n}.")
         assert meeting.CLOSE not in in_front_of(model_server)
     talk.say("Word 9.")
     assert meeting.CLOSE in in_front_of(model_server)
     assert stands(client)["state"] == "done"
+    # neither the first nor the last
+    assert asked_about == [f"Word {n}." for n in range(1, 9)]
+
+
+def test_only_what_they_say_in_the_open_meeting_is_asked_about(
+    client, talk, asked_about
+):
+    whole_turn(client, web.new_thread(client), LEAVES, "elsewhere")
+    talk.say(LEAVES)  # it answers the greeting
+    assert asked_about == [] and stands(client)["state"] == "talking"
+    talk.say(LEAVES)
+    talk.say("One thing more.")  # it is done
+    assert asked_about == [LEAVES]
+
+
+def test_a_card_in_the_last_answer_is_answered_first(
+    client, talk, model_server, asked_about
+):
+    talk.say("Nora.", name="Nora")
+    model_server.script(saving("Ada", relation="daughter"))
+    talk.say(LEAVES, says=None)
+    assert stands(client)["state"] == "talking"
+    [card] = last_turn(client, talk.id)["parts"]
+    web.answered(client, talk.id, card["decision"]["request_id"], "no")
+    assert stands(client)["state"] == "done"
+    assert asked_about == [LEAVES]
+
+
+@pytest.mark.parametrize(
+    ("typed", "read"), [("Look: ", ["Look:\n(a text they pasted)"]), ("", [])]
+)
+def test_a_goodbye_in_a_text_they_pasted_is_not_theirs(begun, asked_about, typed, read):
+    thread_id, path = begun(SAYS)
+    letter = f"Dear Ada, {'x' * 80}. {LEAVES}"
+    record.append_user(
+        thread_id,
+        record.new_turn_id(),
+        typed + letter,
+        surface="web",
+        pasted=[letter],
+        db_path=path,
+    )
+    assert meeting.leaves(thread_id, db_path=path) is None
+    assert asked_about == read
+
+
+@pytest.fixture
+def slow(monkeypatch):
+    """The model takes its time over whether `LEAVES` is a goodbye, until `say` is called
+    with what it says; `asked` is set once it was asked."""
+    asked, told, answers = threading.Event(), threading.Event(), []
+
+    def said(text):
+        if text != LEAVES:
+            return False
+        asked.set()
+        assert told.wait(5)
+        if isinstance(answers[0], Exception):
+            raise answers[0]
+        return answers[0]
+
+    def say(answer):
+        answers.append(answer)
+        told.set()
+
+    monkeypatch.setattr(goodbye, "said", said)
+    yield SimpleNamespace(asked=asked, say=say)
+    answers.append(False)
+    told.set()
+
+
+def leave(client, talk, model_server, slow):
+    """Their second message, answered; the model is being asked about it."""
+    talk.say("Kofi.", name="Kofi")
+    model_server.script(reply("Sleep well."))
+    whole_turn(client, talk.id, LEAVES, "leaves")
+    assert slow.asked.wait(5)
+
+
+def test_the_page_is_told_before_the_notes_are_through(
+    client, talk, model_server, noter, slow
+):
+    held, answers = Stalled(before=piece("{")), []
+    leave(client, talk, model_server, slow)
+    noter.script(held)
+    reads = threading.Thread(target=lambda: answers.append(stands(client)))
+    reads.start()
+    reads.join(0.2)
+    assert answers == []  # it waits
+    slow.say(True)
+    reads.join(5)
+    assert [each["state"] for each in answers] == ["done"]
+    assert held.stalled.wait(5)
+    assert read_thread(client, talk.id)["noting"]
+    held.finish()
+
+
+def test_the_page_does_not_wait_for_long(client, talk, model_server, slow, monkeypatch):
+    monkeypatch.setattr(runs, "TOLD_SECONDS", 0.05)
+    leave(client, talk, model_server, slow)
+    assert stands(client)["state"] == "talking"
+    slow.say(True)
+    until(lambda: stands(client)["state"] == "done", "the end")
+
+
+@pytest.mark.parametrize("problem", [httpx.ConnectError("x"), "preempted"])
+def test_when_it_can_not_be_told_the_talk_goes_on(
+    client, talk, model_server, noter, slow, caplog, problem
+):
+    if problem == "preempted":
+        problem = gateway.Preempted(goodbye.PURPOSE)
+    noter.script(answer(name="Kofi"), answer(("day", "Drives a bus")))
+    leave(client, talk, model_server, slow)
+    slow.say(problem)
+    assert stands(client)["state"] == "talking"
+    noted(client)
+    assert LEAVES not in caplog.text
+    failed = "whether they said goodbye could not be told" in caplog.text
+    assert failed is not isinstance(problem, gateway.Preempted)
+
+
+def test_whoever_says_more_meanwhile_has_not_left(client, talk, model_server, slow):
+    leave(client, talk, model_server, slow)
+    model_server.script(reply("Oh, a cat?"))
+    whole_turn(client, talk.id, "Wait, my cat is on the desk.", "more")
+    slow.say(True)
+    assert stands(client)["state"] == "talking"
+    noted(client)
+    assert stands(client)["state"] == "talking"
+
+
+def test_one_taken_back_meanwhile_ends_nothing(client, talk, model_server, slow):
+    talk.say("Kofi.", name="Kofi")
+    model_server.script(reply("Sleep well."))
+    test_take_back.whole(client, talk.id, LEAVES, "t1")
+    assert slow.asked.wait(5)
+    assert test_take_back.taken(client, talk.id, "t1")
+    slow.say(True)
+    talk.say("I'm off to work each day at five, by bus.")
+    assert stands(client)["state"] == "talking"
 
 
 @pytest.mark.parametrize("how", ["done", "talking", "empty", "a later empty one"])

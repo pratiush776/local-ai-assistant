@@ -185,6 +185,9 @@ personal app has it. Every answer carries `Cache-Control: no-store`.
   to one in which they say goodbye themselves. The talk may go on after it. A message taken
   back takes that back too. `thread_id` is its chat in `talking` and in `done`, null
   without one. Somebody who had a profile before the meeting existed is `skipped`.
+- Whether they said goodbye themselves is found out once the answer is out. `GET
+  /v0/meeting` waits for it: a second or two after an answer in the open meeting, ten at
+  most. Read it when an answer is over.
 - `GET /v0/meeting` returns
 
   ```json

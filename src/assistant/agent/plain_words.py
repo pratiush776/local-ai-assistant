@@ -109,10 +109,10 @@ document documents downloaded draft drafts due email emails error failed forget
 forgotten gmail inbox invitation invitations invited knowledge label labels location mac
 mail mails marked memories memory message messages mode named note notes notification
 notifications opened organizer overdue participant participants passage passages pinned
-private promise received refer reminder reminders remove removed replies reply request
-row rows save saved screen select selected sender sent shown splash spoken starred
-started status subject tab tag talked thread today's typed undated unread unstarred
-untitled
+private promise received refer remark reminder reminders remove removed replies reply
+request row rows save saved screen select selected sender sent shown splash spoken
+starred started status subject tab tag talked thread today's typed undated unread
+unstarred untitled
 
 com htm html http https index net org php wiki wikipedia www
 """
