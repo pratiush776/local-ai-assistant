@@ -41,6 +41,14 @@ _SELF_CLAIM = re.compile(
     re.IGNORECASE,
 )
 
+# What is kept, named as such ("All I have saved is the reminder itself"): it tells what
+# Splash knows, not that something was just written.
+_KEPT = re.compile(
+    r"\b(?:all|what|everything|anything|the only thing)\s+(?:that\s+)?"
+    r"i(?:['’]ve| have)\s+(?:saved|noted|written down)\b",
+    re.IGNORECASE,
+)
+
 # A change claimed as made, passive or in the first person ("has been updated", "is now
 # set to", "was moved", "I have updated"). Read only in a turn that asked for a change
 # and made none, where "is set for 3pm" can only be the change that did not happen.
@@ -95,7 +103,7 @@ def claims_a_write(
     assistant says it did NOT go ahead. When the turn asked for a write, a claim of the
     change in the passive or the first person (`_CHANGE_CLAIM`, read by `claims_done`'s
     same rules) is one as well."""
-    answer = _QUOTE.sub("", answer)
+    answer = _KEPT.sub("", _QUOTE.sub("", answer))
     changing = any(writes(name) or name in menu.CHANGES for name in asked_for)
     if changing and claims_done(answer, claim=_CHANGE_CLAIM):
         return True
