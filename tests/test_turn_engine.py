@@ -3181,7 +3181,7 @@ def test_h5_a_first_turn_over_the_budget_is_cut_in_the_middle(
 
     turn(db, "one more", context=summary_settings(db))
 
-    first_call = next(s for s in model_server.chats if s.purpose == "summary")
+    first_call = next(s for s in model_server.replies if s.purpose == "summary")
     transcript = messages(first_call)[1]["content"]
     assert len(transcript) / engine.CHARS_PER_TOKEN <= 1_000
     keep = int(1_000 * engine.CHARS_PER_TOKEN * engine.SUMMARY_CUT_SHARE)
@@ -3247,7 +3247,7 @@ def test_h5_a_backlog_several_windows_long_converges_in_passes_that_fit(
     assert len(endings) > 1  # it took more than one turn end: the pass limit holds
     assert all(max(pair) <= engine.SUMMARY_PASSES for pair in per_turn)
     assert max(after for _, after in per_turn) == engine.SUMMARY_PASSES
-    calls = [s for s in model_server.chats if s.purpose == "summary"]
+    calls = [s for s in model_server.replies if s.purpose == "summary"]
     for call in calls:
         assert len(messages(call)[1]["content"]) / engine.CHARS_PER_TOKEN <= 3_000
     # one call, one note, one compaction event per pass
@@ -4812,7 +4812,7 @@ def test_a_scoped_background_turn_reads_only_its_tools_in_menu_order(
     model_server.script(reply("Hello."), reply("Hello."))
     turn(db, "hi", tools=("list_events", "calculate"), lane="background")
     turn(db, "hi", tools=(), lane="background")
-    some, none = model_server.chats
+    some, none = model_server.replies
     assert some.json["tools"] == registry.menu(("list_events", "calculate"))
     read = [s["function"]["name"] for s in some.json["tools"]]
     asked = {"list_events", "calculate"}
@@ -4897,7 +4897,7 @@ def test_a_background_turn_makes_its_answering_calls_on_the_background_lane(
         final(tool_calls=[tool_call("list_reminders", {})]), reply("None due.")
     )
     turn(db, "reminders?", lane="background")
-    assert [(s.purpose, s.lane) for s in model_server.chats] == [
+    assert [(s.purpose, s.lane) for s in model_server.replies] == [
         ("agent_step", "background")
     ] * 2
     with pytest.raises(ValueError, match="lane"):

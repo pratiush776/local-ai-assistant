@@ -8,11 +8,12 @@ rest of Splash speaks (`Seen.json`), which is what nearly every test asks about.
 It reads as the engine does: each of its places holds a text, and a request goes on from
 there only when it begins with all of it. Otherwise it goes on from the last bookmark
 the two share, and with none is read from its first character (`Read`). The rule of the
-bookmarks is in tests/test_bookmarks.py; here every text is a short one. A picture is a part of that text. In the text of a request it
-answers with (`wire.TEXT`), a mark of its own stands for each, another one every time;
-in what a place is sent to read (`wire.READ`), `MARK` does. Given a folder, it also
-keeps what a place holds in files there and loads them; a test that wants the gateway to
-ask for that says so (`keeping` in conftest.py), and the others see none of it.
+bookmarks is in tests/test_bookmarks.py; here every text is a short one, and a character
+is a token. A picture is a part of that text. In the text of a request it answers with
+(`wire.TEXT`), a mark of its own stands for each, another one every time; in what a
+place is sent to read (`wire.READ`), `MARK` does. Given a folder, it also keeps what a
+place holds in files there and loads them; a test that wants the gateway to ask for that
+says so (`keeping` in conftest.py), and the others see none of it.
 """
 
 import json
@@ -507,6 +508,8 @@ class FakeModelServer:
         if seen.path == wire.TEXT:
             assert body["add_generation_prompt"] is False
             return httpx.Response(200, json={"prompt": text_of(_marked(body))})
+        if seen.path == wire.TOKENS:
+            return httpx.Response(200, json={"tokens": [1] * len(body["content"])})
         if seen.path == wire.HEALTH:
             return httpx.Response(200, json={"status": "ok"})
         if seen.path == wire.EMBEDDINGS:

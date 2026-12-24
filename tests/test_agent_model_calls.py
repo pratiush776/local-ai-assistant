@@ -16,10 +16,10 @@ def test_a_headless_job_runs_in_the_background_lane(model_server, monkeypatch):
 
     runner.run_job(Job(id="j", title="J", prompt="say hi", tools=[]))
 
-    assert [sent.lane for sent in model_server.chats] == ["background"]
+    assert [sent.lane for sent in model_server.replies] == ["background"]
     [record] = written
     assert record["model_calls"][0]["lane"] == "background"
-    assert record["turn_id"] == model_server.chats[0].turn
+    assert record["turn_id"] == model_server.replies[0].turn
 
 
 # ---- both surfaces ignore the new event kind ----

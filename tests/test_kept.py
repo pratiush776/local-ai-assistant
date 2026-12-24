@@ -7,8 +7,10 @@ test's folder. No model, no network.
 """
 
 import json
+import re
 import threading
 from datetime import date
+from itertools import pairwise
 
 import drawn
 import httpx
@@ -17,6 +19,8 @@ from fake_model_server import (
     MARK,
     Stalled,
     final,
+    overflow,
+    read_text,
     reply,
     text_of,
     tool_call,
@@ -560,6 +564,98 @@ def test_each_job_in_the_side_place_begins_from_its_own_file(keeping, db, chat):
     gateway.clear_side()
     named()
     assert loads(keeping) == ["notes", "chat_title", "chat_title"]
+
+
+# ---------- a job nobody waits for ----------
+
+LONG = " ".join(f"line {n}" for n in range(900))  # read in three parts and a rest
+
+
+def job(text=LONG, lane="background", kept=()):
+    """A job of Splash's own that has `text` read in the side place."""
+    asked = [
+        {"role": "system", "content": "Say what it is about."},
+        {"role": "user", "content": text},
+    ]
+    said = gateway.chat(asked, purpose="distill", lane=lane, kept=kept)
+    return said.content
+
+
+def texts(fake):
+    """What a place was sent to read, request by request."""
+    return [
+        text_of(seen.body) if seen.path == wire.CHAT else read_text(seen.body["prompt"])
+        for seen in fake.chats
+    ]
+
+
+def test_a_job_nobody_waits_for_has_a_long_text_read_in_parts(keeping, model_calls):
+    keeping.script(reply("Lines."))
+
+    assert job() == "Lines."
+
+    *parts, whole = texts(keeping)
+    assert len(parts) == 3 and len(keeping.replies) == 1
+    for before, after in pairwise([*parts, whole]):
+        assert after.startswith(before)  # each goes on from the one before it
+    for part in parts:
+        assert re.search(r" line \d+$| line$", part)  # no word is cut
+    new = [read.new for read in keeping.reads]
+    assert max(new) < kept.PART * 1.5 and sum(new) == len(whole)
+    assert len(model_calls) == 1  # one job, one record
+
+
+@pytest.mark.parametrize("lane", ["foreground", "ahead", "alongside"])
+def test_what_somebody_waits_for_is_read_in_one_go(keeping, lane):
+    job(lane=lane)
+
+    assert len(keeping.chats) == 1
+
+
+def test_a_person_waits_for_the_part_that_is_read(keeping, db, chat):
+    silent, stopped = Stalled(), []
+    keeping.script_reading(silent)
+
+    def summed_up():
+        with pytest.raises(gateway.Preempted):
+            job()
+        stopped.append(True)
+
+    beside = threading.Thread(target=summed_up)
+    beside.start()
+    assert silent.stalled.wait(5)
+
+    turn(db, chat, "hi")
+    beside.join(5)
+
+    assert stopped and silent.closed.is_set()
+    assert [seen.purpose for seen in keeping.chats].count("distill") == 1
+    before = len(keeping.reads)
+    job()  # later: it goes on from what was read by then
+    again = keeping.reads[before:]
+    assert sum(read.new for read in again) < again[-1].whole
+
+
+def test_the_beginning_of_such_a_job_is_kept_and_its_words_are_not(keeping, db):
+    job(kept=(1,))
+    before = len(keeping.reads)
+    job("Something else. " + LONG, kept=(1,))
+
+    [own] = [name for name in names(keeping.folder) if name.startswith("distill-")]
+    beginning = (keeping.folder / own).read_text()
+    assert "Say what it is about." in beginning and "line" not in beginning
+    again = keeping.reads[before:]
+    assert max(read.new for read in again) < kept.PART * 1.5
+    assert sum(read.new for read in again) == again[-1].whole - len(beginning)
+
+
+def test_what_does_not_fit_the_window_is_refused_before_a_word_is_read(keeping):
+    keeping.script(overflow(30000, server.WINDOW))
+
+    with pytest.raises(gateway.ContextOverflow):
+        job(LONG * 3)
+
+    assert len(keeping.chats) == 1
 
 
 # ---------- something goes wrong ----------

@@ -21,6 +21,7 @@ CHAT = "/v1/chat/completions"
 EMBEDDINGS = "/v1/embeddings"
 HEALTH = "/health"
 TEXT = "/apply-template"  # a request's text as the model reads it
+TOKENS = "/tokenize"  # the tokens of a text; nothing is read for it
 READ = "/completion"  # that text, read by a place
 
 # What stands for a picture in the text of a request (`TEXT`): another one in each.

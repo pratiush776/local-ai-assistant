@@ -31,6 +31,9 @@ instructions, which would be read again after every other job there. The notes
 next words for two seconds at most. Such a file holds nothing of a person either. Its
 name begins with the job's own, so what becomes of the chat's files does not touch it.
 
+While the server reads it hears nothing. So a job of Splash's own has a long text read
+in parts (`PART`): somebody who speaks up meanwhile waits for one of them, not for all.
+
 Nothing here fails a reply. A file the server refuses is deleted; what can not be read
 ahead, loaded or written is logged, and the request is sent without it.
 
@@ -73,6 +76,9 @@ log.addFilter(volatile.public_record)
 # What a token is at most: a word, a number or a run of signs, with the space before it.
 _PIECE = re.compile(r" ?\w+| ?[^\w\s]+[\r\n]*|\s+")
 _BEFORE_END = 4  # how many tokens before the end of a request its bookmark is
+# How many characters are read at a time for a job nobody waits for: about 500 tokens,
+# under 4 seconds. All of `server.BATCH` takes 8.
+PART = 2000
 _MOST_WAYS = 1000  # with more of them (`_Way`), nothing is taken for known
 _SHARED = 1  # how many messages hold nothing of a person
 # How many files of them stay in the shared folder: with Gmail connected the menu is
@@ -660,15 +666,47 @@ class Place:
         stopped: Callable[[], bool],
         shared: Path | None = None,
         job: str = "",
+        part: int | None = None,
+        thread_id: str | None = None,
     ) -> Brought:
         """Bring the place as far as the beginnings `kept` of the request `body` go
-        (numbers of messages), by loading and by reading. Without a `folder` nothing is
-        done; `shared` is the folder of the files that are every profile's, and `job`
-        what the names of the files of a job in the side place begin with. A call that
-        was `stopped` raises; whatever else goes wrong is logged."""
+        (numbers of messages), by loading and by reading. Without a `folder` there are
+        none; `shared` is the folder of the files that are every profile's, and `job`
+        what the names of the files of a job in the side place begin with. With a
+        `part`, which is for a job nobody waits for, that many characters are read at a
+        time, and the rest of the request, which may hold words of the chat `thread_id`,
+        as well but for its last part. A call that was `stopped` raises; whatever else
+        goes wrong is logged."""
         done = Brought()
-        if folder is None or not kept or not folder.is_dir():
-            return done
+        try:
+            if folder is not None and kept and folder.is_dir():
+                self._begin(
+                    line, run, body, kept, folder, made_of, shared, job, part, done
+                )
+            if part is not None:
+                number = len(body["messages"])
+                self._read_most(line, run, body, number, thread_id, done, part)
+        except Exception:
+            if stopped():
+                raise
+            log.warning("the beginning of the chat was not read ahead", exc_info=True)
+        return done
+
+    def _begin(
+        self,
+        line: Line,
+        run: object,
+        body: dict,
+        kept: Collection[int],
+        folder: Path,
+        made_of: str,
+        shared: Path | None,
+        job: str,
+        part: int | None,
+        done: Brought,
+    ) -> None:
+        """The beginnings of `bring`: load the longest that has a file, and read and keep
+        those that have none."""
         whole = Reading.of(body)
         files = {
             number: folder / f"{job}{whole.first(number).file(made_of)}"
@@ -676,31 +714,25 @@ class Place:
             if number <= len(whole.messages)
         }
         everyones = files.get(_SHARED) if shared is not None else None
-        try:
-            if everyones is not None and self.files.wanted(everyones.name):
-                _link(shared / everyones.name, everyones)
-            at = self.reaches(run, whole)
-            # A beginning alone is not gone back to: the server can not go on from the
-            # very end of a request.
-            alone = len(whole.messages) if self.held(run) != whole else None
-            further = {n: file for n, file in files.items() if n > at or n == alone}
-            for refused in self._load(line, run, whole, further, done):
-                if refused == everyones:
-                    _delete(shared / refused.name)
-            at = self.reaches(run, whole)
-            for number, file in files.items():
-                if number < at or file.is_file() or not self.files.wanted(file.name):
-                    continue
-                self.read_on(line, run, body, number, None, done)
-                self._save(line, file)
-                if file == everyones:
-                    _share(file, shared)
-                at = number
-        except Exception:
-            if stopped():
-                raise
-            log.warning("the beginning of the chat was not read ahead", exc_info=True)
-        return done
+        if everyones is not None and self.files.wanted(everyones.name):
+            _link(shared / everyones.name, everyones)
+        at = self.reaches(run, whole)
+        # A beginning alone is not gone back to: the server can not go on from the very
+        # end of a request.
+        alone = len(whole.messages) if self.held(run) != whole else None
+        further = {n: file for n, file in files.items() if n > at or n == alone}
+        for refused in self._load(line, run, whole, further, done):
+            if refused == everyones:
+                _delete(shared / refused.name)
+        at = self.reaches(run, whole)
+        for number, file in files.items():
+            if number < at or file.is_file() or not self.files.wanted(file.name):
+                continue
+            self.read_on(line, run, body, number, None, done, part)
+            self._save(line, file)
+            if file == everyones:
+                _share(file, shared)
+            at = number
 
     def _load(
         self,
@@ -739,13 +771,47 @@ class Place:
         number: int,
         thread_id: str | None,
         done: Brought,
+        part: int | None = None,
     ) -> None:
         """Have the place read the first `number` messages of `body` to their end and
-        write nothing. They hold words of the chat `thread_id` (None: of no chat)."""
-        asked = wire.beginning(body, number)
-        text = line.ask(wire.TEXT, asked)["prompt"]
-        prompt = wire.prompt(text, body["messages"][:number], line.mark)
-        reading = Reading.of(body).first(number)
+        write nothing, `part` characters at a time. They hold words of the chat
+        `thread_id` (None: of no chat)."""
+        if part is not None:
+            self._read_most(line, run, body, number, thread_id, done, part)
+        whole = {**body, "messages": body["messages"][:number]}
+        self._read(line, run, whole, thread_id, done)
+
+    def _read_most(
+        self,
+        line: Line,
+        run: object,
+        body: dict,
+        number: int,
+        thread_id: str | None,
+        done: Brought,
+        part: int,
+    ) -> None:
+        """`read_on` in parts, but for the last of them. Nothing of what does not fit
+        the window: that the server refuses at once, and only when it gets it whole."""
+        at = self.reaches(run, Reading.of(body))
+        parts = list(_parts(body["messages"][:number], at, part))
+        if not parts or not _fits(line, wire.beginning(body, number)):
+            return
+        for begun in parts:
+            self._read(line, run, {**body, "messages": begun}, thread_id, done)
+
+    def _read(
+        self,
+        line: Line,
+        run: object,
+        body: dict,
+        thread_id: str | None,
+        done: Brought,
+    ) -> None:
+        messages = body["messages"]
+        text = line.ask(wire.TEXT, wire.beginning(body, len(messages)))["prompt"]
+        prompt = wire.prompt(text, messages, line.mark)
+        reading = Reading.of(body)
         self.sent(run, reading, thread_id)
         end = line.read(prompt, lambda: self.begun(reading, thread_id))
         self.read(end.new)
@@ -765,6 +831,38 @@ class Place:
             _delete(written)
             raise
         self.files.keep(written, file)
+
+
+def _fits(line: Line, asked: dict) -> bool:
+    """Whether the window holds the text of the request `asked`."""
+    text = line.ask(wire.TEXT, asked)["prompt"]
+    tokens = line.ask(wire.TOKENS, {"content": text})["tokens"]
+    return len(tokens) < server.WINDOW
+
+
+def _parts(messages: list[dict], read: int, part: int) -> Iterator[list[dict]]:
+    """What the server reads of `messages` before it reads them all, when it has the
+    first `read` of them: each time `part` characters more, up to the end of a word, of
+    a line or of a message. What is left then is half as much again at most. A reply is
+    not cut: the model's text does not hold it letter by letter."""
+    left, room = sum(len(wire.words(message)) for message in messages[read:]), part
+    for at, message in enumerate(messages[read:], read):
+        words, begin, whole = wire.words(message), 0, message["role"] == "assistant"
+        while not whole and len(words) - begin > room and left > room + part // 2:
+            end = begin + room
+            cut = max(words.rfind(" ", begin, end), words.rfind("\n", begin, end) + 1)
+            cut = cut if cut > begin else end
+            left -= cut - begin
+            begin, room = cut, part
+            yield [
+                *messages[:at],
+                {**message, "content": words[:begin], "unfinished": True},
+            ]
+        rest = len(words) - begin
+        left, room = left - rest, max(room - rest, 0)
+        if room == 0 and left > part // 2:
+            room = part
+            yield messages[: at + 1]
 
 
 def _size(asked: Reading, whole: int) -> int:

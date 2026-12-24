@@ -114,7 +114,7 @@ def test_the_brief_is_four_reads_and_one_model_call_with_no_menu(
         ("assistant", []),
         ("note", "cleared"),
     ]
-    [sent] = model_server.chats
+    [sent] = model_server.replies
     assert (sent.purpose, sent.lane) == ("agent_step", "background")
     assert "tools" not in sent.json
     assert [m["role"] for m in sent.json["messages"]].count("tool") == 4
@@ -170,7 +170,7 @@ def test_a_read_that_fails_reaches_the_model_as_an_error_result(
 
     run_job(morning_brief_job(), db_path=db)
 
-    [sent] = model_server.chats
+    [sent] = model_server.replies
     tool_texts = [m["content"] for m in sent.json["messages"] if m["role"] == "tool"]
     assert "Error: the reminders store is locked" in tool_texts[1]
 

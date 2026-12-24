@@ -389,7 +389,7 @@ def test_a_report_that_gave_the_model_to_a_person_writes_nothing_and_is_no_failu
         worker.join(5)
 
     assert type(box["error"]) is gateway.Preempted
-    assert [seen.purpose for seen in model_server.chats] == ["distill", "agent_step"]
+    assert [seen.purpose for seen in model_server.replies] == ["distill", "agent_step"]
     assert written == []
     assert caplog.records == []
 
@@ -488,7 +488,7 @@ def test_a_thread_too_long_for_the_window_is_a_failed_harvest_not_a_trimmed_one(
     model_server.script(overflow(30000, 16384))
     with pytest.raises(distiller.DistillationError, match="30000 tokens"):
         distiller.distill_thread(_thread(), _messages())
-    assert len(model_server.chats) == 1  # an oversized prompt is not retried
+    assert len(model_server.replies) == 1  # an oversized prompt is not retried
 
 
 @pytest.mark.parametrize(

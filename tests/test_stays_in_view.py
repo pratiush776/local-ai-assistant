@@ -661,7 +661,8 @@ def test_shortening_and_a_summary_come_in_order_with_one_read_ahead_after_both(
     assert short["through"] < kept and summary["through"] < kept
     order = [e.payload["what"] for e in chat.entries() if e.kind == "note"]
     assert order[-2:] == [builder.SHORTENED, "summary"]
-    assert purposes(chat)[before:] == ["agent_step", "summary", "read_ahead"]
+    answered, *summed_up, last = purposes(chat)[before:]
+    assert (answered, set(summed_up), last) == ("agent_step", {"summary"}, "read_ahead")
     ahead = json.dumps(chat.server.chats[-1].json["messages"])
     assert "Part 4." in ahead and "Part 0." not in ahead
     assert builder.SUMMARY_HEADING in ahead

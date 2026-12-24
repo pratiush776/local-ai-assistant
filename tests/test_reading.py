@@ -25,7 +25,7 @@ from assistant.agent import engine, reading, security
 from assistant.api import private_chat
 from assistant.conversations import attachments, record, store
 from assistant.mcp import keychain, signin
-from assistant.models import gateway, server
+from assistant.models import gateway, kept, server
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 
@@ -390,6 +390,26 @@ def test_once_nobody_talks_the_next_chat_is_made_ready_beside_this_one(
         turn(db, thread_id, "good morning")
         message = ahead.chats[-1].body["messages"][-1]
         assert ahead.reads[-1].new == len(written(message))  # that alone was read
+
+
+def test_the_next_chat_is_made_ready_in_parts(noted, ahead, db, monkeypatch):
+    monkeypatch.setattr(kept, "PART", 200)
+    monkeypatch.setattr(reading, "QUIET_SECONDS", 0.05)
+    before = len(ahead.chats)
+
+    reading.turn_ended(noted, db_path=db)
+
+    web.until(lambda: len(files(ahead)) == 2, "the file")
+    settled()
+    beside = [
+        read
+        for seen, read in zip(ahead.chats[before:], ahead.reads[before:], strict=True)
+        if seen.lane == "background"
+    ]
+    assert len(beside) > 3 and max(read.new for read in beside) < 500
+    turn(db, store.create_thread(db_path=db), "good morning")
+    message = ahead.chats[-1].body["messages"][-1]
+    assert ahead.reads[-1].new == len(written(message))  # that alone was read
 
 
 def test_they_begin_to_speak_while_the_next_chat_is_made_ready(

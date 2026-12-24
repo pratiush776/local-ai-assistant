@@ -31,7 +31,8 @@ Why one door:
   gets `Preempted` and does its work later. So Splash's own work makes way as soon as a
   person begins to speak and their chat is read ahead (`read`), not only when they are
   done. The server finishes the `server.BATCH` tokens it is reading before it turns to
-  the next request.
+  the next request: 8 seconds. So a call on the lane ``background`` has a long request
+  read in parts first (`kept.PART`).
 
 Transport failures are raised as the `httpx` errors the rest of the app already catches;
 `ContextOverflow` is deliberately NOT one, so it can never be mistaken for a busy model.
@@ -824,6 +825,8 @@ def _bring(
         job="" if chats else f"{call.purpose}-",
         made_of=server.chat.made_of() if call.kept else "",
         stopped=lambda: call.cancelled,
+        part=files.PART if call.lane == "background" else None,
+        thread_id=call.thread_id,
     )
     record.loaded_messages = done.loaded
     record.prepare_ms = _ms(time.perf_counter() - began)
