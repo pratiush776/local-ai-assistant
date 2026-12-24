@@ -224,7 +224,9 @@ def test_a_chat_with_pictures_is_read_ahead_like_any_other(keeping, db, chat):
     sent = [drawn.as_sent(drawn.picture(colour=c)) for c in ("red", "blue", "green")]
     assert ahead.body["prompt"]["multimodal_data"] == sent
     assert ahead.body["prompt"]["prompt_string"].count(MARK) == 3
-    assert loads(keeping) == []  # what every chat begins with is still there
+    # How many bookmarks pictures leave is not known, so what every chat begins with is
+    # loaded from its file, not taken for there. It is not read again.
+    assert loads(keeping) == ["2"]
 
     turn(db, chat, "thanks")
     new, message = last(keeping, 1)

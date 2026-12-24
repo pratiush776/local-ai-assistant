@@ -42,10 +42,12 @@ The bookmarks (llama.cpp b13597, `server-context.cpp`). With every request the s
 sets one where it goes on, or, when more than `server.BATCH` tokens are new, one that
 far before the end instead; one where the last message of the person starts, when it
 writes a reply and that lies in the new part; and one 4 tokens before the end. It keeps
-the newest `server.BOOKMARKS`. Going back to one deletes those after it. `Place` counts
-every one that may have been set, and knows what it is at only when that is certain: so
-it may take one for gone that is there, and never the other way, which would cost the
-person the reading of the whole chat, up to half a minute."""
+the newest `server.BOOKMARKS`. Going back to one deletes those after it. It does not say
+which ones it has, and a request that is stopped (the person speaks on, or stops the
+answer) may have come to any of these points or to none. So `Place` follows every way
+that may have gone (`_Way`), and takes a bookmark for there when it is in all of them. It
+never takes one for there that is gone, which would cost the person the reading of the
+whole chat, up to half a minute."""
 
 import hashlib
 import json
@@ -53,7 +55,7 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Protocol
@@ -71,6 +73,7 @@ log.addFilter(volatile.public_record)
 # What a token is at most: a word, a number or a run of signs, with the space before it.
 _PIECE = re.compile(r" ?\w+| ?[^\w\s]+[\r\n]*|\s+")
 _BEFORE_END = 4  # how many tokens before the end of a request its bookmark is
+_MOST_WAYS = 1000  # with more of them (`_Way`), nothing is taken for known
 _SHARED = 1  # how many messages hold nothing of a person
 # How many files of them stay in the shared folder: with Gmail connected the menu is
 # another one. Each is 290 MB, but the same file as a profile's own takes no more room.
@@ -167,6 +170,39 @@ class Reading:
             and self._says(whole, other.near)
         )
 
+    def cuts(self, other: "Reading") -> bool:
+        """Whether a word or sign of this one, which begins with the text of `other`, may
+        go on across the end of that: the model reads it as another one then."""
+        if other.said is None:
+            return False
+        words, end = wire.words(self.sent[other.whole]), other.said[0]
+        if end >= len(words):
+            return False
+        before, after = words[end - 1], words[end]
+        if before.isspace():
+            return after.isspace() or before not in "\r\n"
+        if before.isalnum():
+            return after.isalnum()
+        return not (after.isalnum() or after == " ")
+
+    def shares(self, other: "Reading", number: int) -> bool:
+        """Whether it has the first `number` messages of `other`, and one after them."""
+        return (
+            self.shape == other.shape
+            and self.messages[:number] == other.messages[:number]
+            and len(self.messages) > number
+        )
+
+    def last_from_person(self) -> int | None:
+        """The number of the message the server takes for the person's last one, None when
+        there is none: the first of the tools' results, when it ends with some."""
+        at = len(self.messages) - 1
+        while at >= 0 and self.role(at) not in ("user", "tool"):
+            at -= 1
+        while at > 0 and self.role(at) == self.role(at - 1) == "tool":
+            at -= 1
+        return at if at >= 0 else None
+
     def role(self, number: int) -> str | None:
         """Whose the message `number` is, None when there is none."""
         return self.sent[number]["role"] if number < len(self.sent) else None
@@ -221,23 +257,226 @@ class Brought:
 
 
 @dataclass(frozen=True)
-class _Set:
-    """The bookmarks the server sets with one request, None where it is not certain what
-    one is at: where it goes on (`went`), where the person's last message starts
-    (`start`, empty when none is set there), and its end. `short`: it is certain that no
-    more than `server.BATCH` tokens are new."""
+class _At:
+    """A point in what the server has read, told by the request that brought it there:
+    the `end` of `text`; `near` it, 4 tokens before; the `last` token of it, where the
+    server ended a reply it wrote itself; somewhere `inside` it, after its first `since`
+    messages; or behind it, at the end of the `reply` to it or in the `middle` of one.
+    `asks`: behind `text` the beginning of a reply was read, and counts as its end.
+    `maybe`: whether the server set a bookmark here can not be told."""
 
-    went: Reading | None
-    start: tuple[Reading | None, ...]
-    end: Reading | None
-    short: bool
+    text: Reading
+    where: Literal["end", "near", "last", "inside", "reply", "middle"]
+    since: int = 0
+    asks: bool = False
+    maybe: bool = False
 
-    def all(self, short: bool) -> tuple[Reading | None, ...]:
-        if short:
-            return (self.went, *self.start, self.end)
-        # One in the middle of the new part, which may be older than `start` or not:
-        # counted as the newer one, `start` is never thought to be there for too long.
-        return (*self.start, None, self.end)
+    @classmethod
+    def of(cls, text: Reading, where, since: int = 0) -> "_At":
+        return cls(text.digests(), where, since, text.asks)
+
+    @property
+    def there(self) -> "_At":
+        """The same point, there for certain."""
+        return replace(self, maybe=False)
+
+    @property
+    def reads(self) -> int:
+        """How many messages are read when the server is here, but for a few tokens."""
+        return self.since if self.where == "inside" else self.text.whole
+
+    @property
+    def between(self) -> tuple[int, int]:
+        """How many messages end before this point, at least and at most."""
+        whole = self.text.whole
+        open_ended = self.text.unfinished or self.asks
+        if self.where == "inside":
+            return self.since, max(self.since, whole - (not open_ended))
+        if self.where in ("near", "last") and not open_ended:
+            return whole - 1, whole - 1
+        return whole, whole
+
+    @property
+    def border(self) -> bool:
+        """Whether a message ends exactly here."""
+        return self.where == "end" and not self.text.unfinished and not self.asks
+
+    def begins(self, asked: Reading) -> bool | None:
+        """Whether the request `asked` has the same text up to here, and the point is
+        there. None: that can not be told."""
+        if self.maybe:
+            return None if self.there.begins(asked) is not False else False
+        text = self.text
+        if self.where in ("reply", "middle"):
+            wrote = asked.role(text.whole) == "assistant" and asked.begins_with(text)
+            return wrote if self.where == "reply" or not wrote else None
+        if asked.begins_with(text):
+            return None if self.where == "end" and asked.cuts(text) else True
+        if self.where == "end":
+            return False
+        if self.where == "near" and text.unfinished:
+            return None if asked.nears(text) else False
+        return None if asked.shares(text, self.between[0]) else False
+
+    def goes_on(self, asked: Reading) -> bool | None:
+        """Whether the server can go on from here with the request `asked`: it has the
+        same text up to here, and more."""
+        ends = asked == self.text and (self.asks or not asked.asks)
+        return False if self.where == "end" and ends else self.begins(asked)
+
+    def named(self, asked: Reading) -> "_At":
+        """The same point, told by the request `asked` that goes on from it, which knows
+        the reply that was written."""
+        if self.where not in ("reply", "middle"):
+            return self
+        whole = self.text.whole
+        where = "last" if self.where == "reply" else "inside"
+        said = replace(asked.first(whole + 1), asks=False)
+        return _At.of(said, where, since=0 if where == "last" else whole)
+
+
+@dataclass(frozen=True)
+class _Way:
+    """One way the place may stand: where what it holds ends (None: that is not known),
+    and the server's bookmarks, the oldest first. The server may have older ones too."""
+
+    held: _At | None = None
+    marks: tuple[_At, ...] = ()
+
+    def reaches(self, asked: Reading) -> int:
+        """How many messages of `asked` are not read again."""
+        known = (at for at in (*self.marks, self.held) if at and at.begins(asked))
+        return max((at.reads for at in known), default=0)
+
+    def goes_on(self, asked: Reading) -> Iterator[tuple[_At | None, tuple[_At, ...]]]:
+        """Where the server may go on with the request `asked`, and the bookmarks that
+        stay then."""
+        points = [(m, (*self.marks[:n], m.there)) for n, m in enumerate(self.marks)]
+        if self.held is not None:
+            points.append((self.held, self.marks))
+        for at, stay in reversed(points):
+            can = at.goes_on(asked)
+            if can is not False:
+                yield at.there.named(asked), stay
+            if can:
+                return
+        yield None, ()
+
+
+@dataclass(frozen=True)
+class _Road:
+    """How the server may read a request from where it goes on to the end: the points at
+    which it can be stopped, the first being where it goes on (None: not known), each
+    with whether it sets a bookmark there (None: maybe); and how many tokens are new then,
+    at least and at most (None: any number)."""
+
+    points: tuple[tuple[_At | None, bool | None], ...]
+    least: int
+    most: int | None
+
+
+def _roads(asked: Reading, went: _At | None) -> Iterator[_Road]:
+    """The roads from `went` through `asked`."""
+    low, high = went.between if went else (0, len(asked.messages))
+    border = went is not None and went.border
+    size = _size(asked, low) if went and low else None
+    # Far more than there can be: a road that is this long was not the one.
+    most = None if size is None else 2 * size + 100
+    whole = replace(asked, asks=False)
+    if asked.unfinished and asked.said is None:
+        near = _At.of(whole, "inside", asked.whole)  # by its last picture
+    else:
+        near = _At.of(asked, "near")
+
+    starts: list[_At | None] = [None]
+    number = asked.last_from_person() if asked.asks else None
+    if number is not None and (number > low or (border and number == low)):
+        starts = [_At.of(asked.first(number), "end")]
+        # Not new, when it lies before the point; and a model's text may not write a
+        # tool's result as a message of the person's.
+        if number <= high - border or asked.role(number) == "tool":
+            starts.append(None)
+
+    for start in starts:
+        between = [start] if start and start != went else []
+        if any(asked.pictures[low:]):
+            # The server stops at each picture, and sets no bookmark where it reads one.
+            # Behind the last one there are more than those 4 tokens, once words follow.
+            inside = _At.of(whole, "inside", low)
+            sure = [start, near if asked.asks or not asked.pictures[-1] else None]
+            stops = (went, inside, *between, inside, near)
+            yield _Road(tuple((at, at in sure or None) for at in stops), 0, None)
+            continue
+        if not between and asked.whole <= high + (not border):
+            yield _Road(((went, True),), 0, _BEFORE_END)
+        points = tuple((at, True) for at in (went, *between, near))
+        yield _Road(points, _BEFORE_END + 1, _least(most, server.BATCH))
+        if size is None or size > server.BATCH:
+            for road in _long(asked, whole, low, went, start, near):
+                yield _Road(road, server.BATCH + 1, most)
+
+
+def _long(
+    asked: Reading,
+    whole: Reading,
+    low: int,
+    went: _At | None,
+    start: _At | None,
+    near: _At,
+) -> Iterator[tuple[tuple[_At | None, bool], ...]]:
+    """The points of a road of more than `server.BATCH` new tokens. The bookmark that far
+    before the end may come before the person's message starts, or after."""
+    if start is None or start == went:
+        inside = _At.of(whole, "inside", low)
+        yield (went, start is not None), (inside, False), (inside, True), (near, True)
+        return
+    before = _At.of(asked.first(start.text.whole), "inside", low)
+    after = _At.of(whole, "inside", start.text.whole)
+    yield (
+        (went, False),
+        (before, False),
+        (start, True),
+        (after, False),
+        (after, True),
+        (near, True),
+    )
+    yield (went, False), (before, False), (before, True), (start, True), (near, True)
+
+
+def _least(one: int | None, other: int) -> int:
+    return other if one is None else min(one, other)
+
+
+def _with(marks: tuple[_At, ...], at: _At) -> tuple[_At, ...]:
+    """The bookmarks `marks` and one more, as the server sets it: when it has as many as
+    it keeps, the oldest goes; then one at the same place."""
+    if len(marks) == server.BOOKMARKS:
+        marks = marks[1:]
+    if marks[-1:] == (at,):
+        marks = marks[:-1]
+    elif at.where != "inside" and not at.maybe:
+        marks = tuple(mark for mark in marks if mark.there != at)
+    return (*marks, at)
+
+
+def _after(
+    ways: Iterable[_Way], asked: Reading
+) -> tuple[frozenset[_Way], frozenset[tuple[_Way, int, int | None]]]:
+    """How a place that stood in one of these `ways` may stand once the server has begun
+    on the request `asked`, wherever it is stopped; and how when it has read it to its
+    end, each with how many tokens were new then (`_Road`)."""
+    begun, done = set(), set()
+    end = _At.of(asked, "middle" if asked.asks else "end")
+    for went, stay in {on for way in ways for on in way.goes_on(asked)}:
+        for road in _roads(asked, went):
+            marks = stay
+            ends = (*(at for at, _ in road.points[1:]), end)
+            for (at, sets), held in zip(road.points, ends):
+                if at is not None and sets is not False:
+                    marks = _with(marks, replace(at, maybe=sets is None))
+                begun.add(_Way(held, marks))
+            done.add((_Way(end, marks), road.least, road.most))
+    return frozenset(begun), frozenset(done)
 
 
 class Place:
@@ -249,14 +488,16 @@ class Place:
         self.number = number
         self._lock = threading.Lock()
         self._run: object = None
-        self._held: Reading | None = None  # None: nothing, or it is not known
+        # What the last request it began on has it read; None: nothing, or not known.
+        self._held: Reading | None = None
         self._whole = False  # it was read to its end
-        # What the server wrote after it: a reply, whole or a part of one.
-        self._reply: Literal["", "part", "whole"] = ""
-        # The server's bookmarks, the oldest first: each a beginning of what it holds,
-        # None for one that may be there, or that it is not certain what it is at.
-        self._marks: tuple[Reading | None, ...] = ()
-        self._set: _Set | None = None  # the newest of them, set by the last request
+        self._ways: frozenset[_Way] = frozenset(
+            {_Way()}
+        )  # one of them is how it stands
+        # How it may stand once the server has begun on the last request sent, and when
+        # it has read that to its end (`_after`).
+        self._begun: frozenset[_Way] = frozenset()
+        self._done: frozenset[tuple[_Way, int, int | None]] = frozenset()
         self._chats: frozenset[str] = frozenset()  # whose words may be in it
         self._names: frozenset[str] | None = None  # the files to keep (`only`)
 
@@ -282,37 +523,30 @@ class Place:
             return run is not None and run == self._run and thread_id in self._chats
 
     def reaches(self, run: object, reading: Reading) -> int:
-        """How many messages of `reading` the server does not read again: it goes on from
-        what the place holds, or from a bookmark."""
+        """How many messages of `reading` the server does not read again for certain: it
+        goes on from what the place holds, or from a bookmark."""
         with self._lock:
             if run is None or run != self._run:
                 return 0
-            return max(
-                (
-                    known.whole
-                    for known in (*self._marks, self._held)
-                    if known is not None and reading.begins_with(known)
-                ),
-                default=0,
-            )
+            return min(way.reaches(reading) for way in self._ways)
 
     def sent(self, run: object, reading: Reading, thread_id: str | None) -> None:
         """The request of `reading`, which holds words of the chat `thread_id` (None: of
-        no chat), is on its way. What the place holds is not known until the server has
-        begun on it. The bookmarks it may set are counted."""
+        no chat), is on its way. Whether the server begins on it is not known yet."""
         with self._lock:
             before = self._chats
             if run != self._run:
-                before, self._held, self._marks = frozenset(), None, ()
-            stay, self._set = self._goes_on(reading)
-            self._mark(stay, short=False, known=False)
-            self._run, self._held, self._whole, self._reply = run, None, False, ""
+                before, self._ways = frozenset(), frozenset({_Way()})
+            self._begun, self._done = _after(self._ways, reading)
+            self._stands(self._ways | self._begun)
+            self._run, self._held, self._whole = run, None, False
             self._chats = before | ({thread_id} if thread_id else frozenset())
 
     def begun(self, reading: Reading, thread_id: str | None) -> None:
         """The server has begun on `reading`: what the place held besides is gone."""
         with self._lock:
             self._held, self._whole = reading.digests(), False
+            self._stands(self._begun)
             self._chats = frozenset({thread_id} if thread_id else ())
 
     def read(self, new: int | None = None) -> None:
@@ -320,17 +554,24 @@ class Place:
         (None: not known)."""
         with self._lock:
             self._whole = True
-            if self._held is not None and self._held.asks and not self._reply:
-                self._reply = "part"
-            if self._set is not None:
-                short = self._set.short if new is None else new <= server.BATCH
-                stay = self._marks[: -len(self._set.all(short))]
-                self._mark(stay, short=short, known=True)
+            fits = {
+                way
+                for way, least, most in self._done
+                if new is None or (least <= new and (most is None or new <= most))
+            }
+            if not fits:
+                log.warning("the model read %s tokens anew, more than it should", new)
+            self._stands(fits)
 
     def replied(self) -> None:
         """The reply after what it holds is whole, as the chat goes on with it."""
         with self._lock:
-            self._reply = "whole"
+            self._stands(
+                replace(way, held=replace(way.held, where="reply"))
+                if way.held is not None and way.held.where == "middle"
+                else way
+                for way in self._ways
+            )
 
     def emptied(self) -> None:
         """The server was told to forget what the place held."""
@@ -342,85 +583,21 @@ class Place:
         with self._lock:
             if run != self._run:
                 self._chats = frozenset()
-            self._run, self._marks, self._set, self._reply = run, (), None, ""
+            self._run = run
             self._held = None if reading is None else reading.digests()
             self._whole = reading is not None
+            held = None if reading is None else _At.of(reading, "end")
+            self._begun, self._done = frozenset(), frozenset()
+            self._stands({_Way(held)})
             if reading is not None:
                 self._chats = frozenset()
 
-    # ---------- its bookmarks (under `_lock`) ----------
-
-    def _mark(
-        self, stay: tuple[Reading | None, ...], *, short: bool, known: bool
-    ) -> None:
-        """The bookmarks that `stay`, then those of the last request, or as many that
-        are not `known`."""
-        new = self._set.all(short)
-        self._marks = (*stay, *(new if known else (None,) * len(new)))[
-            -server.BOOKMARKS :
-        ]
-
-    def _goes_on(self, asked: Reading) -> tuple[tuple[Reading | None, ...], _Set]:
-        """The bookmarks that stay when the server goes on with the request `asked`, and
-        those it sets."""
-        marks, held = self._marks, self._held
-        # From the end of what it holds, with the reply after that.
-        on = held is not None and asked.begins_with(held)
-        if on and self._reply:
-            on = asked.role(len(held.messages)) == "assistant"
-        found = None
-        if on:
-            stay, found = marks, held
-            went: Reading | None = held
-            if self._reply == "whole":
-                went = found = asked.first(len(held.messages) + 1)
-            elif self._reply or not self._whole:
-                went = None  # inside what it was reading, or inside the reply
-            certain = self._whole or not held.asks
-        else:
-            at = next(
-                (
-                    n
-                    for n in reversed(range(len(marks)))
-                    if marks[n] is not None and asked.begins_with(marks[n])
-                ),
-                -1,
-            )
-            stay, after = marks[: at + 1], marks[at + 1 :]
-            found = marks[at] if at >= 0 else None
-            # Those after it are deleted, but for one that the request may reach all the
-            # same.
-            left = [known for known in after if known is None or asked.nears(known)]
-            stay += (None,) * len(left)
-            certain = found is not None and not left
-            went = found if certain else None
-        end = None if asked.unfinished and asked.said is None else asked.digests()
-        return stay, _Set(
-            None if went is None else went.digests(),
-            self._start(asked, found, certain, on) if asked.asks else (),
-            end,
-            found is not None and _size(asked, found.whole) <= server.BATCH,
-        )
-
-    def _start(
-        self, asked: Reading, found: Reading | None, certain: bool, on: bool
-    ) -> tuple[Reading | None, ...]:
-        """The bookmark where the last message of the person starts in `asked`, when the
-        server goes on from `found`: the tools' results count as such a message, since a
-        model's text may write them as one."""
-        at = len(asked.messages) - 1
-        while at >= 0 and asked.role(at) not in ("user", "tool"):
-            at -= 1
-        while at > 0 and asked.role(at) == asked.role(at - 1) == "tool":
-            at -= 1
-        if at < 0:
-            return ()
-        if found is not None and at < len(found.messages):
-            # The server goes on after it, unless that was not read to its end.
-            return (None,) if on and not self._whole else ()
-        if found is None or not certain or asked.role(at) == "tool":
-            return (None,)
-        return (asked.first(at).digests(),)
+    def _stands(self, ways: Iterable[_Way]) -> None:
+        """It stands in one of these `ways` (under `_lock`). None of them, or too many:
+        nothing is known."""
+        ways = frozenset(ways)
+        known = 0 < len(ways) <= _MOST_WAYS
+        self._ways = ways if known else frozenset({_Way()})
 
     # ---------- its files ----------
 

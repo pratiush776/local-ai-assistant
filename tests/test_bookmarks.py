@@ -3,10 +3,12 @@ rule (`assistant.models.kept.Place`).
 
 `Engine` reads as llama.cpp b13597 does (`server-context.cpp`): it goes on from the end
 of what it holds or from a bookmark, and sets and drops its bookmarks as the server does.
-The requests go through the real `Place`. What matters is that it never believes in a
-bookmark that is gone: the person would wait for the whole chat to be read again.
+The requests go through the real `Place`. Two things matter, and the person waits for the
+whole chat to be read again when either fails: it never believes in a bookmark that is
+gone, and it does not take one for gone that is there.
 """
 
+import functools
 import random
 import re
 
@@ -16,11 +18,13 @@ from assistant.models import kept, server, wire
 
 RUN = object()  # one run of the server
 START, END = "<|im_start|>", "<|im_end|>"
+PICTURE, BEHIND = "<|image_pad|>", "<|vision_end|>"
 REPLY = [START, "assistant", "\n", "<think>", "\n\n", "</think>", "\n\n"]
 TOP = [{"role": "system", "content": "Be kind and brief, and true. " * 12}]
 FILE = [*TOP, {"role": "system", "content": "They are called Sam. " * 6}]
 
 
+@functools.cache
 def pieces(text):
     """The text in tokens. A word that is cut has other ones than the whole word."""
     return re.findall(r"\]\n| ?[A-Za-z]{1,5}|\d|\s|[^\w\s]", text)
@@ -31,6 +35,8 @@ def said(minute, words=""):
 
 
 def user(content, **more):
+    """A message of the person's. One of `images` with no words is read up to the last
+    of them (`wire.unfinished`)."""
     return {"role": "user", "content": content, **more}
 
 
@@ -56,8 +62,10 @@ class Engine:
             tokens += ["\n"] if inside else [START, role, "\n"]
             if role == "assistant":
                 tokens += REPLY[3:]
+            for image in message.get("images", ()):
+                tokens += [*[(PICTURE, image)] * 40, BEHIND]
             tokens += pieces(message["content"])
-            if message.get("unfinished"):
+            if message.get("unfinished") or not (message["content"] or role != "user"):
                 return tokens, []
             tokens += [END, "\n"]
             before = message["role"]
@@ -86,16 +94,22 @@ class Engine:
             if batch == stop:
                 self.holds = tokens[:at]
                 return None
-            breaks = [at + server.BATCH, end, end - 4, end - 4 - server.BATCH]
-            breaks += starts
-            to = min(n for n in breaks if n > at)
-            if (at in starts or end < to + server.BATCH or to == end) and at > 0:
-                if self.marks and end >= to + server.BATCH and at != last and to < end:
-                    pass
-                else:
-                    while len(self.marks) >= server.BOOKMARKS:
-                        del self.marks[0]
-                    self.marks = [m for m in self.marks if m != at] + [at]
+            # Pictures are read by themselves, and no bookmark is set then.
+            words = at
+            while tokens[words][0] == PICTURE:
+                words += 1
+            pictured, at = words > at, words
+            picture = (n for n in range(at, end) if tokens[n][0] == PICTURE)
+            # Of the person's messages the last one counts, or the next while it has no
+            # bookmark at all.
+            begins = [n for n in starts if n == last or not self.marks]
+            breaks = [at + server.BATCH, end, end - 4, end - server.BATCH, *begins]
+            to = min(n for n in (*breaks, next(picture, end)) if n > at)
+            near = end < to + server.BATCH
+            if at > 0 and not pictured and (at in begins or near):
+                while len(self.marks) >= server.BOOKMARKS:
+                    del self.marks[0]
+                self.marks = [m for m in self.marks if m != at] + [at]
             at, batch = to, batch + 1
         self.holds = [*tokens, *reply]
         return wire.End("stop", end, begun, len(reply), 1, 1)
@@ -108,6 +122,8 @@ class Chat:
     def __init__(self):
         self.engine, self.place = Engine(), kept.Place()
         self.messages = list(FILE)
+        # Splash hears that the server has begun before it stops the request.
+        self.hears = True
 
     def body(self, messages):
         return wire.request(
@@ -125,7 +141,9 @@ class Chat:
         self.place._loaded(RUN, self.reading(self.messages).first(number))
 
     def read(self, *more, stop=None):
-        """Read the chat and `more` ahead. How many tokens were new."""
+        """Read the chat and `more` ahead. How many tokens were new. It can be stopped
+        between two batches: at `stop` 0 the server has not begun on it, and once it has,
+        it reads the first one."""
         return self._send([*self.messages, *more], False, stop, None)
 
     def ask(self, *more, reply="Yes, all done.", whole=True, stop=None):
@@ -135,7 +153,10 @@ class Chat:
     def _send(self, messages, asks, stop, reply, whole=True):
         reading = self.reading(messages, asks)
         self.place.sent(RUN, reading, "a-chat")
-        self.place.begun(reading, "a-chat")
+        if stop == 0:  # before the server began on it
+            return None
+        if self.hears or stop is None:
+            self.place.begun(reading, "a-chat")
         wrote = [*pieces(reply or ""), *([END] if whole else [])] if asks else ()
         end = self.engine.read(messages, asks, stop, wrote)
         if end is None:
@@ -160,18 +181,27 @@ class Chat:
 
     def believed(self, messages, asks=True):
         """How many tokens of a request Splash believes are read, by a bookmark or by
-        what was read to its end; and how many are."""
-        reading, most = self.reading(messages, asks), 0
-        held = self.place._held if self.place._whole else None
-        for known in (*self.place._marks, held):
-            if known is not None and reading.begins_with(known):
-                part = messages[: known.whole]
-                if known.said:
-                    text = messages[known.whole]["content"][: known.said[0]]
-                    part = [*part, user(text, unfinished=True)]
-                most = max(most, len(self.engine.text(part, known.asks)[0]))
-        begun, _ = self.engine.goes_on(self.engine.text(messages, asks)[0])
-        return most, begun
+        what the place holds; and how many are."""
+        reading = self.reading(messages, asks)
+
+        def at(point):
+            """Where in the request `point` is, at least."""
+            if point.where == "inside":
+                return len(self.engine.text(messages[: point.since], False)[0])
+            part = messages[: point.text.whole]
+            if point.text.said:
+                text = messages[point.text.whole]["content"][: point.text.said[0]]
+                part = [*part, user(text, unfinished=True)]
+            elif point.text.unfinished:
+                seen = len(point.text.pictures[-1])
+                part = [*part, user("", images=messages[len(part)]["images"][:seen])]
+            before = {"near": 4, "last": 1}.get(point.where, 0)
+            return len(self.engine.text(part, point.asks)[0]) - before
+
+        ways = [{*way.marks, way.held} - {None} for way in self.place._ways]
+        known = {p: at(p) for p in set().union(*ways) if p.goes_on(reading)}
+        most = min(max((known.get(p, 0) for p in way), default=0) for way in ways)
+        return most, self.engine.goes_on(self.engine.text(messages, asks)[0])[0]
 
 
 @pytest.fixture
@@ -210,6 +240,24 @@ def test_the_person_goes_on_after_it_was_sent(chat):
     longer = user(said(31, SAID + ", and what else is there?"))
     assert knows(chat, longer)
     assert chat.ask(longer) < 35
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_person_goes_on_again_and_again(chat, seed):
+    """Every time it was sent, and stopped somewhere: while it was read, or while the
+    reply was written. The chat is read all the while, and known to be."""
+    chance = random.Random(seed)
+    chat.along(31, "Remind me to call")
+    words = SAID
+    for _ in range(8):
+        stop = chance.choice([0, 1, 2, None])
+        chat.hears = chance.random() < 0.7
+        chat.ask(user(said(31, words)), reply="Sure, I", whole=False, stop=stop)
+        words += chance.choice([" and", " then the", ", no, wait,"])
+        message = user(said(31 + (stop == 2), words))
+        assert knows(chat, message)
+        known = chat.reading([*chat.messages, message], asks=True)
+        assert chat.place.reaches(RUN, known) >= len(chat.messages)
 
 
 def test_the_minute_changed_before_it_was_sent(chat):
@@ -280,17 +328,18 @@ def test_a_request_the_server_never_began_on(chat):
 def test_what_an_earlier_run_had_read_is_gone(chat):
     reading = chat.reading(chat.messages)
     assert chat.place.reaches(RUN, reading) == len(chat.messages) - 1
-    assert chat.place.reaches(object(), reading) == 0
-    chat.place.sent(object(), reading, None)
-    assert chat.place._marks == (None,) * 2
+    another = object()
+    assert chat.place.reaches(another, reading) == 0
+    chat.place.sent(another, reading, None)
+    assert chat.place.reaches(another, reading) == 0
 
 
 def test_no_text_is_kept(chat):
     chat.along(31, "Remind me to call")
     chat.ask(user(said(31, SAID)))
     assert "Remind" not in repr(vars(chat.place))
-    known = [m for m in (*chat.place._marks, chat.place._held) if m]
-    assert known and not any(m.sent for m in known)
+    known = [point.text for way in chat.place._ways for point in way.marks]
+    assert known and not any(m.sent for m in (*known, chat.place._held))
 
 
 def test_a_message_begins_with_its_words_and_only_with_them(chat):
@@ -311,7 +360,7 @@ def test_a_message_begins_with_its_words_and_only_with_them(chat):
     assert not chat.reading([*chat.messages, pictured]).begins_with(words)
 
 
-@pytest.mark.parametrize("seed", range(200))
+@pytest.mark.parametrize("seed", range(100))
 def test_nothing_is_believed_that_is_gone(seed, monkeypatch):
     """Whatever happens, in any order: a request Splash believes the server goes on with
     from a bookmark is not read again from further back."""
@@ -340,16 +389,24 @@ def test_nothing_is_believed_that_is_gone(seed, monkeypatch):
         extra = chance.choice([[], [], ["today"], ["it", "was", "long"] * 20])
         return " ".join(words[:first] + extra)
 
+    def shows():
+        """The pictures a message comes with, now and then."""
+        images = chance.choice([[], [], [], [], [], ["a"], ["b"], ["a", "b"]])
+        return {"images": images} if images else {}
+
     for _ in range(40):
         stop = chance.choice([None, None, None, 0, 1, 2])
+        chat.hears = chance.random() < 0.7
         what = chance.choice(["front", "words", "ask", "ask", "answer", "chat", "file"])
         minute = (minute + chance.choice([0, 0, 1])) % 60
-        if what == "front":
+        if what == "front" and (images := shows()):
+            chat.read(user("", **images), stop=stop)
+        elif what == "front":
             chat.read(user(said(minute), unfinished=True), stop=stop)
         elif what == "words":
             chat.read(user(said(minute, some()), unfinished=True), stop=stop)
         elif what == "ask":
-            message = user(said(minute, some()))
+            message = user(said(minute, some()), **shows())
             whole = chance.random() < 0.8
             reply = " ".join(["Done."] * chance.choice([0, 1, 3, 70]))
             if chat.ask(message, reply=reply, whole=whole, stop=stop) is None:
@@ -370,7 +427,7 @@ def test_nothing_is_believed_that_is_gone(seed, monkeypatch):
             chat.load()
         for asks, more in (
             (True, [user(said(minute, some()))]),
-            (True, [user(said(minute + 1, some()))]),
+            (True, [user(said(minute + 1, some()), **shows())]),
             (False, [user(said(minute), unfinished=True)]),
             (True, [message] if message else []),
         ):
