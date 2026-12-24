@@ -683,8 +683,9 @@ def in_front_of(model_server):
 
 def test_the_model_reads_it_in_front_of_the_message(client, talk, model_server):
     talk.say("Kofi.", says=SAYS)
-    greets = f"typed. {meeting.FIRST.format(weekday=f'{datetime.now():%A}')}"
-    assert in_front_of(model_server).endswith(greets)
+    line = in_front_of(model_server)
+    day = line.removeprefix("[").partition(",")[0]  # the app's clock, not the machine's
+    assert line.endswith(f"typed. {meeting.FIRST.format(weekday=day)}")
     talk.say("I drive a night bus, and that since May.", says=ASKS)
     assert in_front_of(model_server).endswith(f"typed. {meeting.ASK}")
     second = read_by_the_model(model_server)[-1]
