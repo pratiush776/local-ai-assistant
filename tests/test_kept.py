@@ -534,10 +534,10 @@ def test_a_jobs_instructions_are_read_before_its_first_request_and_shared(
     assert max(read.new for read in keeping.reads) < kept.PART * 1.5  # in parts
     (file,) = names(shared)
     assert file.startswith("distill-1-") and names(keeping.folder) == [file]
-    calls = len(keeping.chats)
-    gateway.read_instructions("distill", first)
-    assert len(keeping.chats) == calls  # it is there
     request(first)
+    calls = len(keeping.requests)
+    gateway.read_instructions("distill", first)
+    assert len(keeping.requests) == calls  # it is there
 
     new_profile(keeping, monkeypatch, tmp_path / "new")
     request(first)

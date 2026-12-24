@@ -18,13 +18,14 @@ class MadeUp(types.ModuleType):
     def __init__(self):
         super().__init__("mlx.core")
         self.held, self.limits, self.sums, self.threads = 1700 * MB, [], 0, set()
-        self.refuses = False
+        self.refuses, self.tries = False, 0
 
     def get_active_memory(self):
         return self.held
 
     def set_wired_limit(self, limit):
         self.threads.add(threading.current_thread().name)
+        self.tries += 1
         if self.refuses:
             raise ValueError("[set_wired_limit] not on this macOS")
         self.limits.append(limit)
@@ -74,16 +75,16 @@ def test_a_second_engine_gets_its_room_too(mlx):
 
 def test_no_sums_pile_up_behind_a_long_piece_of_work(mlx):
     runtime.run(int)
-    runtime.run(time.sleep, 0.2)
     sums = mlx.sums
+    runtime.run(time.sleep, 0.2)
     runtime.run(int)
-    assert mlx.sums <= sums + 2
+    assert mlx.sums <= sums + 3
 
 
 def test_a_mac_that_refuses_goes_without(mlx):
     mlx.refuses = True
     assert [runtime.run(int, n) for n in range(3)] == [0, 1, 2]
-    assert mlx.limits == [] and mlx.sums == 0
+    assert mlx.tries == 1 and mlx.sums == 0
     assert runtime._stay._clock is None
 
 

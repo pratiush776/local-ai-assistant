@@ -721,6 +721,31 @@ def test_it_is_done_once_the_goodbye_is_out(client, talk, model_server):
     assert paper(client)[-1] == ("also", "Plays chess")
 
 
+@pytest.fixture
+def made_ready(client, monkeypatch):
+    """What was known of them each time the next chat was made ready."""
+    known = []
+    monkeypatch.setattr(reading, "over", lambda *_, **__: known.append(about(client)))
+    return known
+
+
+def test_once_it_is_over_the_next_chat_is_made_ready(talk, made_ready):
+    talk.say("Kofi.", name="Kofi")
+    assert made_ready == []
+    talk.say(LEAVES, ("mind", "Sleeps badly"))
+    until(lambda: made_ready, "the next chat")
+    assert made_ready == [[("name", "Kofi"), ("mind", "Sleeps badly")]]
+
+
+def test_so_it_is_when_its_tenth_message_ends_it(talk, made_ready):
+    for n in range(9):
+        talk.say(f"Word {n}.")
+    assert made_ready == []
+    talk.say("Word 9.", ("mind", "Sleeps badly"))
+    until(lambda: made_ready, "the next chat")
+    assert made_ready == [[("mind", "Sleeps badly")]]
+
+
 def test_a_goodbye_taken_back_takes_the_end_back(client, talk, model_server, noter):
     talk.say("Kofi.", name="Kofi")
     model_server.script(reply("It was good to meet you."))

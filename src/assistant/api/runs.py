@@ -871,7 +871,7 @@ class Runs:
         if noting:
             self._take_notes(run)
             self._notes_through(run)
-        if asking and self._ended(run):
+        if regular_chat and self._ended(run):
             reading.over(run.thread_id, db_path=self.db_path)
         if naming and not run.taken:
             self._name(run)
@@ -1020,7 +1020,8 @@ class Runs:
             run.told.set()
 
     def _ended(self, run: Run) -> bool:
-        """Whether the first meeting ended in the run's chat, and nobody said more."""
+        """Whether the first meeting is over, it was the run's chat, and nobody has said
+        more there."""
         try:
             stands = meeting.state(self.db_path)
         except Exception:
