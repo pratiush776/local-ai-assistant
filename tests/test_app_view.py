@@ -284,7 +284,9 @@ def test_the_next_turn_reads_the_list_beside_its_message_as_the_store_has_it_now
     model_server.script(reply("Ok."))
     turn(thread, db, "and now?")
     newest = user_contents(model_server)[-1]
-    assert newest.startswith(f"[On the user's screen, by hand: {line}]\n\n")
+    assert newest.startswith(
+        '[By hand in the app, not by you: the person marked "Pay rent" done.]\n\n'
+    )
     assert "\n2. Pay rent | Friday, December 4 at 9:00 AM | done\n" in newest
     assert newest.endswith("\n\nand now?")
 

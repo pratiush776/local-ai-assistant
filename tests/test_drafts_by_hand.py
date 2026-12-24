@@ -409,8 +409,9 @@ def test_an_edit_and_a_delete_by_hand_write_their_quiet_lines(client, db):
     entries = record.entries(thread_id, db_path=db)
     beside = snapshot.texts(thread_id, entries, engine.context_settings(), running=None)
     assert beside[entries[-1].id].text == (
-        "[On the user's screen, by hand: You edited the draft to sam@example.org.]\n\n"
-        "[On the user's screen, by hand: You deleted the draft to "
+        "[By hand in the app, not by you: the person edited the draft to "
+        "sam@example.org.]\n\n"
+        "[By hand in the app, not by you: the person deleted the draft to "
         "person1@example.org.]"
     )
 

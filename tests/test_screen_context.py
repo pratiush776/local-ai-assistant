@@ -448,6 +448,22 @@ def test_a_change_by_hand_leaves_a_quiet_line_read_back_and_read_by_the_model(
     }
     turn(db, "and now?")
     newest = untimed(model_server.chats[-1].json["messages"])
-    assert (
-        newest[-1]["content"] == f"[On the user's screen, by hand: {line}]\n\nand now?"
+    # the chat's line says "You …" to the person; for the model it was they who did it
+    did = line.removeprefix("You ")
+    assert did != line
+    assert newest[-1]["content"] == (
+        f"[By hand in the app, not by you: the person {did}]\n\nand now?"
     )
+
+
+def test_every_line_of_a_change_by_hand_says_you_to_the_person():
+    # what the model reads is made from it: "the person …" (`snapshot.HAND_SEEN`)
+    lines = [
+        *snapshot.HAND_LINES.values(),
+        *snapshot.HAND_EDITS.values(),
+        *snapshot.HAND_RENAMED.values(),
+        *snapshot.HAND_UNNAMED.values(),
+        snapshot.HAND_OTHER,
+    ]
+
+    assert [line for line in lines if not line.startswith("You ")] == []

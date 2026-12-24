@@ -99,7 +99,10 @@ SAME_OPEN = "[The same {noun} is still open on the screen.]"
 LINE = "[A list of {count} was shown here{what}. Its numbers no longer apply.]"
 LINE_OPEN = "[One {noun} was shown here. Its number no longer applies.]"
 LINE_EMPTY = "[An empty list of {nouns} was shown here{what}.]"
-HAND_SEEN = "[On the user's screen, by hand: {line}]"
+# A change by hand, as the model reads it. The line in the chat speaks to the person
+# ("You deleted …"); read by the model, that "you" was itself, and it took the change for
+# its own doing.
+HAND_SEEN = "[By hand in the app, not by you: the person {did}]"
 # What a tool is told when a number names nothing (`number`): no such row, or no list in
 # view, about which the model asks.
 NO_SUCH_ROW = (
@@ -1060,7 +1063,8 @@ def texts(
         if _is(e, HAND):
             after = next((u for u in users if u > e.id), None)
             if after is not None:
-                seen = HAND_SEEN.format(line=e.payload["data"]["line"])
+                did = e.payload["data"]["line"].removeprefix("You ")
+                seen = HAND_SEEN.format(did=did)
                 beside.setdefault(after, _Laid()).add([seen], [seen])
             continue
         if not _is(e, NOTE):

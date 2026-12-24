@@ -329,7 +329,7 @@ def test_over_ten_turns_every_request_begins_with_the_one_before_it(
     assert_each_begins_with_the_one_before(chat.sent)
     text = json.dumps(chat.last)
     assert chat.notes(builder.SHORTENED) == []
-    for read in (MARK, SARAH, "red key", "You marked", "2. Sarah Chen"):
+    for read in (MARK, SARAH, "red key", "the person marked", "2. Sarah Chen"):
         assert read in text
     assert "Never seen" not in text and builder.STUB_OPENING not in text
 

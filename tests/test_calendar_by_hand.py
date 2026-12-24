@@ -304,9 +304,10 @@ def test_an_edit_and_a_delete_by_hand_write_their_quiet_lines(client, db):
         'You deleted the event "Lunch with Sam".',
     ]
     assert beside == (
-        "[On the user's screen, by hand: You changed the event "
+        "[By hand in the app, not by you: the person changed the event "
         '"Dentist, cleaning".]\n\n'
-        '[On the user\'s screen, by hand: You deleted the event "Lunch with Sam".]'
+        "[By hand in the app, not by you: the person deleted the event "
+        '"Lunch with Sam".]'
     )
 
 

@@ -232,9 +232,10 @@ def test_an_edit_and_a_delete_by_hand_write_their_quiet_lines(client, db):
     entries = record.entries(thread_id, db_path=db)
     beside = snapshot.texts(thread_id, entries, engine.context_settings(), running=None)
     assert beside[entries[-1].id].text == (
-        "[On the user's screen, by hand: You changed the reminder "
+        "[By hand in the app, not by you: the person changed the reminder "
         '"Call the bank about the card".]\n\n'
-        '[On the user\'s screen, by hand: You deleted the reminder "Pay rent".]'
+        "[By hand in the app, not by you: the person deleted the reminder "
+        '"Pay rent".]'
     )
     turn = read_thread(client, thread_id)["turns"][0]
     assert [part["line"] for part in turn["parts"] if part["type"] == "hand"] == [
