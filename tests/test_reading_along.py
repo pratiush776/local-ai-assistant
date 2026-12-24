@@ -19,7 +19,7 @@ from test_notes import answer
 
 from assistant import by_example, meeting
 from assistant.agent import engine, reading, security, snapshot
-from assistant.api import private_chat, profile
+from assistant.api import private_chat, profile, runs
 from assistant.conversations import record, store
 
 web, chat_with, files, settled = (
@@ -379,8 +379,11 @@ def test_the_route_reads_nothing_while_something_runs(splash, keeping, monkeypat
     assert asked == [(thread_id, SAID, None)]
 
 
-def test_their_words_are_read_while_the_chat_gets_its_name(splash, keeping, names):
+def test_their_words_are_read_while_the_chat_gets_its_name(
+    splash, keeping, names, monkeypatch
+):
     """The naming makes way for them, and is done once they are quiet."""
+    monkeypatch.setattr(runs, "PAUSE_SECONDS", 0.2)
     thread_id, writing = web.new_thread(splash), Stalled()
     keeping.script(reply("On Tuesday."))
     names.script(writing, web.named("Boiler service"))

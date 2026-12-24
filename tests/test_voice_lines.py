@@ -323,6 +323,19 @@ def test_three_seconds_without_a_word_or_a_tool_are_filled_once(stage):
     assert said(heard) == [(3, "Let me think."), (8, "Here it is.")]
 
 
+def test_a_first_sentence_that_is_being_written_gets_more_time(stage):
+    """It is said once it is whole: a line would only hold it up."""
+    heard = stage.play(
+        words(2, "The longest of them"), words(4.5, " is at sea."), done(4.5)
+    )
+    assert said(heard) == [(4.5, "The longest of them is at sea.")]
+
+
+def test_but_not_for_ever(stage):
+    heard = stage.play(words(2, "The longest"), words(9, " is at sea."), done(9))
+    assert said(heard) == [(5, "Let me think."), (9, "The longest is at sea.")]
+
+
 def test_after_that_a_line_waits_its_three_seconds(stage):
     heard = stage.play(named(3.5, *CALENDAR), done(9))
     assert said(heard) == [(3, "Let me think."), (7, FIRST)]
@@ -341,6 +354,17 @@ def test_while_the_model_starts_the_voice_says_so(stage):
 def test_a_reader_that_comes_late_is_told_at_once(stage):
     heard = stage.play(done(9), read_from=5)
     assert said(heard) == [(5, "Let me think.")]
+
+
+def test_it_is_heard_until_its_last_sound_or_until_they_stop_it(stage):
+    stage.play(words(1, "Good morning."), done(1))
+    assert stage.spoken.heard_until() == 1 + SOUNDS
+
+    stage.now = 1.4
+    stage.spoken.played()
+    stage.now = 60.0
+    stage.spoken.played()  # the page may say it twice
+    assert stage.spoken.heard_until() == 1.4
 
 
 # ---------- when nothing more is said ----------

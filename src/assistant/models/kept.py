@@ -28,8 +28,9 @@ was reset, does not begin with those 15 seconds.
 A job in the side place can keep what its requests always begin with the same way: its
 instructions, which would be read again after every other job there. The notes
 (`agent.notes`) come four seconds sooner for it, and a chat's name holds up the person's
-next words for two seconds at most. Such a file holds nothing of a person either. Its
-name begins with the job's own, so what becomes of the chat's files does not touch it.
+next words for two seconds at most. Such a file holds nothing of a person either, and is
+shared the same way. Its name begins with the job's own, so what becomes of the chat's
+files does not touch it.
 
 While the server reads it hears nothing. So a job of Splash's own has a long text read
 in parts (`PART`): somebody who speaks up meanwhile waits for one of them, not for all.
@@ -83,6 +84,7 @@ _MOST_WAYS = 1000  # with more of them (`_Way`), nothing is taken for known
 _SHARED = 1  # how many messages hold nothing of a person
 # How many files of them stay in the shared folder: with Gmail connected the menu is
 # another one. Each is 290 MB, but the same file as a profile's own takes no more room.
+# A job has one text, so one file.
 _SHARED_FILES = 2
 
 
@@ -731,7 +733,7 @@ class Place:
             self.read_on(line, run, body, number, None, done, part)
             self._save(line, file)
             if file == everyones:
-                _share(file, shared)
+                _share(file, shared, 1 if job else _SHARED_FILES)
             at = number
 
     def _load(
@@ -881,15 +883,17 @@ def _link(there: Path, file: Path) -> None:
         pass  # none was read yet, or it is on another disk: it is read then
 
 
-def _share(file: Path, shared: Path) -> None:
-    """Keep `file` in the folder `shared` as well, and no more there than the newest."""
+def _share(file: Path, shared: Path, newest: int) -> None:
+    """Keep `file` in the folder `shared` as well, and there no more of its kind than the
+    `newest`."""
+    same = file.name.rpartition("-")[0]
     try:
         os.link(file, shared / file.name)
-        files = sorted(shared.glob(f"{_SHARED}-*.bin"), key=lambda f: f.stat().st_mtime)
+        files = sorted(shared.glob(f"{same}-*.bin"), key=lambda f: f.stat().st_mtime)
     except OSError as error:
         log.info("what the model read is not shared: %s", error)
         return
-    for old in files[:-_SHARED_FILES]:
+    for old in files[:-newest]:
         _delete(old)
 
 

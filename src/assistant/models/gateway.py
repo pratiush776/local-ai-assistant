@@ -103,6 +103,7 @@ _OWN = "http://splash"  # a name only: the server is reached by its socket file
 # of Splash's own. The server keeps one of each at a time.
 Place = Literal["chat", "side"]
 PLACES: tuple[Place, ...] = ("chat", "side")
+READ_AHEAD = "read_ahead"  # the purpose of a call that reads for a chat (`read`)
 
 # What a caller may choose per request: sampling, how likely single words are
 # (``logit_bias``: pairs of a text and what is added to its odds), and length.
@@ -814,14 +815,14 @@ def _bring(
     in the record what that took."""
     began = time.perf_counter()
     # A chat's beginning, whichever place reads it, or a job's own instructions.
-    chats = call.place == "chat" or call.only_reads
+    chats = call.place == "chat" or call.purpose == READ_AHEAD
     done = _places[call.place].bring(
         _Line(call, client),
         run=run,
         body=call.body,
         kept=call.kept,
         folder=_folder(),
-        shared=server.chat.shared if chats else None,
+        shared=server.chat.shared,
         job="" if chats else f"{call.purpose}-",
         made_of=server.chat.made_of() if call.kept else "",
         stopped=lambda: call.cancelled,
@@ -1150,7 +1151,7 @@ def read(
     `thread_id` and `timeout` as in `stream_chat`."""
     return _start(
         messages,
-        purpose="read_ahead",
+        purpose=READ_AHEAD,
         place="side" if aside else "chat",
         lane="background" if aside else "ahead",
         turn_id=None,
@@ -1164,6 +1165,38 @@ def read(
         thread_id=thread_id,
         only_reads=True,
     )
+
+
+def read_instructions(
+    purpose: str, instructions: str, *, timeout: float = 120.0
+) -> None:
+    """Have the `instructions` every request of the job `purpose` begins with in the
+    job's file (`kept`, a job that does not think), so that its first request does not
+    wait for them, and nobody for it: they take up to eight seconds. Nothing when the
+    file is there. A job of Splash's own (the lane ``background``), read in parts; one
+    that gave the model to a person's call raises `Preempted`."""
+    messages, folder = [{"role": "system", "content": instructions}], _folder()
+    if folder is None:
+        return
+    name = _reading(messages, None, False).file(server.chat.made_of())
+    if (folder / f"{purpose}-{name}").is_file():
+        return
+    for _ in _start(
+        messages,
+        purpose=purpose,
+        place="side",
+        lane="background",
+        turn_id=None,
+        tools=None,
+        think=False,
+        options=None,
+        format_schema=None,
+        timeout=timeout,
+        total_timeout=None,
+        kept=(1,),
+        only_reads=True,
+    ):
+        pass
 
 
 def _reading(

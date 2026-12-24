@@ -28,6 +28,12 @@ turn's ``done`` until its notes are through. They never hold it up: a call that 
 model to a person's call is made again once the model is free, and once the chat is needed
 (`Run.needed`) the rest is left to the next turn's end.
 
+A call that has just begun can not make way, though: the model hears nothing for the three
+seconds it reads. In a spoken talk that is as long as the person's next words, and their
+answer would wait for it. So a turn's first call is made at once, while its answer is
+being spoken; any further one, and the chat's name, only when it is not the person's turn
+to speak (`Runs._theirs`).
+
 After an answer in the open first meeting it is asked, before the notes, whether the
 person said goodbye with their message, which ends the meeting (`Runs._ask_goodbye`).
 The page wants to know that while the answer is still being spoken: it asks where the
@@ -73,6 +79,7 @@ worker is still at work (the turn, the work after its answer and the chat's nami
 import asyncio
 import contextlib
 import logging
+import math
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
@@ -81,7 +88,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from assistant import meeting, notebook, surface, volatile
-from assistant.agent import engine, notes, reading, security, snapshot
+from assistant.agent import engine, goodbye, notes, reading, security, snapshot
 from assistant.api import labels, narration
 from assistant.api.speech import Speech
 from assistant.conversations import record, take_back, titles
@@ -102,8 +109,10 @@ OPEN_SECONDS = 1.5  # the age an open message reaches before anything is done fo
 FOLLOW_SECONDS = 4.0  # how long after an open run's `done` the work after it waits
 NAME_SECONDS = 60.0  # how long the naming of a chat is tried when it has to make way
 NOTES_SECONDS = 60.0  # ...and how long the notes of one message are
+PAUSE_SECONDS = 8.0  # how long nobody talks before it is not the person's turn any more
+SPEAKS_ON_SECONDS = 1.0  # how long Splash is still heard when a call may begin
 TOLD_SECONDS = 10.0  # how long the page waits to be told that somebody said goodbye
-_TURN_SECONDS = 0.1  # how often a worker that waits to take notes looks at its chat
+_TURN_SECONDS = 0.1  # how often a worker that waits for its moment looks again
 TAKEN_BACK = {"stopped": "taken_back"}  # the ``done`` of a turn taken back
 
 
@@ -364,6 +373,7 @@ class Runs:
         # chats whose notes are on their way, each with the run whose worker takes them
         self._noting: dict[str, Run] = {}
         self._pen = threading.Lock()  # one worker takes notes at a time
+        self._heard_at = -math.inf  # when a next message was last heard to begin
         self._ending = threading.Event()  # the app ends
         # chats held for a delete or a save under way, with why: "deleting" or "saving"
         self._held: dict[str, str] = {}
@@ -446,6 +456,10 @@ class Runs:
         """True while the chat's written name is on its way."""
         with self._lock:
             return thread_id in self._naming
+
+    def begins(self) -> None:
+        """The person has begun to say their next message, in this chat or a new one."""
+        self._heard_at = time.monotonic()
 
     def noting(self, thread_id: str) -> bool:
         """True while notes of what was said in the chat are on their way."""
@@ -857,6 +871,8 @@ class Runs:
         if noting:
             self._take_notes(run)
             self._notes_through(run)
+        if asking and self._ended(run):
+            reading.over(run.thread_id, db_path=self.db_path)
         if naming and not run.taken:
             self._name(run)
 
@@ -925,14 +941,18 @@ class Runs:
             return thread_id in self._owed_names
 
     def _name(self, run: Run) -> None:
-        """Write the chat's name (`_written_name`) and end `naming`. A failure is
+        """Write the chat's name (`titles.name`) and end `naming`. A failure is
         logged: the title it has stays, and the turn and its record are as they were.
         To have made way until the next message (`gateway.Preempted`) is no failure:
         nothing is written, and the name is owed to the chat's next turn
         (`_owes_name`). Nothing is written either once the run was taken back."""
         thread_id, owed = run.thread_id, False
         try:
-            title = self._written_name(run)
+            title = self._in_a_pause(
+                lambda: titles.name(thread_id, db_path=self.db_path),
+                NAME_SECONDS,
+                run.needed,
+            )
             if title is not None:
                 with self._lock:
                     if not run.taken:
@@ -952,17 +972,18 @@ class Runs:
                     else:
                         self._owed_names.discard(thread_id)
 
-    def _written_name(self, run: Run) -> str | None:
-        """The name the model gives the chat (`titles.name`), asked for in a pause
-        (`gateway.wait_unwanted`), since a call that has begun holds up the person's next
-        words for a moment. One that gave the model to a person's call is made again in
-        the next. `gateway.Preempted` is raised `NAME_SECONDS` from now, or once the chat
-        is needed (`Run.needed`)."""
-        until = time.monotonic() + NAME_SECONDS
-        while gateway.wait_unwanted(until, run.needed):
+    def _in_a_pause[T](
+        self, job: Callable[[], T], seconds: float, needed: threading.Event
+    ) -> T:
+        """What a `job` of Splash's own returns, done in a pause (`gateway.wait_unwanted`)
+        that is not the person's turn, since a call that has begun holds up their next
+        words for a moment. One that gave the model to a person's call is done again in
+        the next. `gateway.Preempted` is raised `seconds` from now, or once `needed`."""
+        until = time.monotonic() + seconds
+        while self._wait_for_a_moment(needed) and gateway.wait_unwanted(until, needed):
             with contextlib.suppress(gateway.Preempted):
-                return titles.name(run.thread_id, db_path=self.db_path)
-        raise gateway.Preempted(titles.PURPOSE)
+                return job()
+        raise gateway.Preempted("a job of Splash's own")
 
     def _begin_asking(self, run: Run) -> bool:
         """At the done of a turn: whether its chat is the open first meeting, so the
@@ -998,6 +1019,41 @@ class Runs:
         finally:
             run.told.set()
 
+    def _ended(self, run: Run) -> bool:
+        """Whether the first meeting ended in the run's chat, and nobody said more."""
+        try:
+            stands = meeting.state(self.db_path)
+        except Exception:
+            log.exception("where the first meeting stands could not be read")
+            return False
+        done = meeting.State(meeting.DONE, run.thread_id)
+        return stands == done and not run.needed.is_set()
+
+    def _theirs(self) -> bool:
+        """Whether it is the person's turn to speak, or their answer is under way: a call
+        that begins now would hold them up. In a spoken talk it is their turn from just
+        before Splash's last sound until nobody has said anything for `PAUSE_SECONDS`.
+        What they type is not known before they send it."""
+        with self._lock:
+            runs = list(self._runs.values())
+        if any(not run.ended for run in runs):
+            return True
+        now, spoken = time.monotonic(), [run for run in runs if run.speech is not None]
+        last = max(spoken, key=lambda run: run.started, default=None)
+        if last is None:
+            return now - self._heard_at < PAUSE_SECONDS
+        until = last.speech.heard_until()
+        if until >= now + SPEAKS_ON_SECONDS and self._heard_at < last.started:
+            return False
+        return now - max(until, self._heard_at) < PAUSE_SECONDS
+
+    def _wait_for_a_moment(self, needed: threading.Event) -> bool:
+        """Wait until it is not the person's turn (`_theirs`). False once `needed`."""
+        while self._theirs():
+            if needed.wait(_TURN_SECONDS):
+                return False
+        return not needed.is_set()
+
     def _begin_notes(self, run: Run) -> bool:
         """At the done of a turn: whether a message of its chat waits for its notes,
         which the worker then takes; the chat is `noting` from here."""
@@ -1018,16 +1074,34 @@ class Runs:
                 del self._noting[run.thread_id]
 
     def _take_notes(self, run: Run) -> None:
-        """Take the notes of every message of the chat that waits for them, oldest first,
-        until none does or the chat is needed, also while another chat's are taken. A
-        failure is logged; the messages not come to are read after the next turn."""
+        """Take the notes of every message of the chat that waits for them, until it is
+        needed, also while another chat's are taken. A failure is logged; the messages
+        not come to are read after the next turn."""
         try:
-            while self._note_next(run.thread_id, run.needed, lambda: run.taken):
-                pass
+            self._note_all(run.thread_id, run.needed, lambda: run.taken)
         except gateway.Preempted:
             log.info("the notes of a talk gave the model to a person; taken later")
         except Exception:
             log.exception("the notes of a talk were not taken")
+
+    def read_instructions(self) -> None:
+        """Have the model read what the small jobs after an answer begin with, unless it
+        is kept (`gateway.read_instructions`): on a new Mac, and after an update of the
+        app, the first of each would do that in the middle of a talk. For a thread of its
+        own, as the app starts. One that finds no pause, or fails, does it then."""
+        for job in (goodbye, notes, titles):
+            try:
+                self._in_a_pause(
+                    lambda job=job: gateway.read_instructions(
+                        job.PURPOSE, job.INSTRUCTIONS
+                    ),
+                    NOTES_SECONDS,
+                    self._ending,
+                )
+            except gateway.Preempted:
+                log.info("what the %s begin with is read with the first", job.PURPOSE)
+            except Exception:
+                log.exception("what the %s begin with was not read", job.PURPOSE)
 
     def catch_up(self) -> None:
         """Take the notes that wait in the chats of the last days: people say the last
@@ -1040,22 +1114,39 @@ class Runs:
             log.exception("the chats with notes to take could not be read")
             return
         for thread_id in chats:
-            going_on = True
-            while going_on and not self._ending.is_set():
+            while self._wait_for_a_moment(self._ending):
                 try:
-                    going_on = self._note_next(thread_id, self._ending, lambda: False)
+                    self._note_all(thread_id, self._ending, lambda: False)
                 except gateway.Preempted:
                     continue
                 except Exception:
                     log.exception("the notes of an earlier talk were not taken")
-                    break
+                break
+
+    def _note_all(
+        self, thread_id: str, needed: threading.Event, taken: Callable[[], bool]
+    ) -> None:
+        """Take the notes of the chat's messages that wait for them, oldest first, until
+        none does or `needed` is set: the first at once, any other when it holds nobody
+        up. One that gave the model to a person's call is taken again, as any job is
+        (`_in_a_pause`), for `NOTES_SECONDS`; then it raises `gateway.Preempted`."""
+        more, until = True, time.monotonic() + NOTES_SECONDS
+        while more:
+            try:
+                more = self._note_next(thread_id, needed, taken)
+            except gateway.Preempted:
+                if not gateway.wait_unwanted(until, needed, lane="alongside"):
+                    raise
+            else:
+                until = time.monotonic() + NOTES_SECONDS
+            more = more and self._wait_for_a_moment(needed)
 
     def _note_next(
         self, thread_id: str, needed: threading.Event, taken: Callable[[], bool]
     ) -> bool:
-        """Take the notes of the chat's next message, once no other worker takes any;
-        whether there may be more. Nothing once `needed` is set while it waits, and
-        nothing is kept of a message that was `taken` back meanwhile."""
+        """Take the notes of the chat's next message (`notes.take`), once no other worker
+        takes any; whether another one waits. Nothing once `needed` is set while it waits,
+        and nothing is kept of a message that was `taken` back meanwhile."""
         while not self._pen.acquire(timeout=_TURN_SECONDS):
             if needed.is_set():
                 return False
@@ -1065,27 +1156,13 @@ class Runs:
             message = notebook.next_message(thread_id, db_path=self.db_path)
             if message is None:
                 return False
-            found = self._found(message, needed)
+            found = notes.take(message.lines, message.before, message.said, message.day)
             if taken():
                 return False
             notebook.keep(message, found, db_path=self.db_path)
-            return True
+            return notebook.waits(thread_id, db_path=self.db_path)
         finally:
             self._pen.release()
-
-    @staticmethod
-    def _found(message: notebook.Message, needed: threading.Event) -> notes.Found:
-        """What the message changes in the notes (`notes.take`), asked again, as a name
-        is (`_written_name`), when a call gave the model to a person's call."""
-        until = time.monotonic() + NOTES_SECONDS
-        while True:
-            try:
-                return notes.take(
-                    message.lines, message.before, message.said, message.day
-                )
-            except gateway.Preempted:
-                if not gateway.wait_unwanted(until, needed, lane="alongside"):
-                    raise
 
     @staticmethod
     def _trace(run: Run, events: list[Event]) -> None:

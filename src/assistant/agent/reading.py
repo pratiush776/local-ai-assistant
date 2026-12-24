@@ -26,6 +26,7 @@ when the files no longer hold what a new chat begins with. A surface says what h
   with is read then too, beside the chat, if its file is missing (`engine.read_the_top`):
   a note taken of what they said has changed it, and the first answer of the next chat
   would wait for it, up to ten seconds.
+* `over`: the talk in the chat is over: they said goodbye. All that is done now.
 * `gone`: a chat was deleted, or a private one has ended, and its words leave the
   server's memory. If the chat's place holds some, it reads what a new chat begins with;
   the side place, where its name or a summary was written, is emptied.
@@ -192,6 +193,14 @@ class _Reader:
             self._last = chat
             if self._soon() is None:
                 self._wish = _Wish(chat, 0.0, engine.parts_started()).once_quiet()
+                self._changed.notify_all()
+
+    def over(self, thread_id: str, db_path: Path | None) -> None:
+        chat = self._chat(thread_id, db_path)
+        with self._changed:
+            if self._soon() is None:
+                wish = _Wish(chat, 0.0, engine.parts_started()).once_quiet()
+                self._wish = replace(wish, due=time.monotonic())
                 self._changed.notify_all()
 
     def gone(self, thread_id: str) -> None:
@@ -413,6 +422,14 @@ def turn_ended(thread_id: str, *, db_path: Path | None = None) -> bool:
         return False
     reader.served(thread_id, db_path)
     return reader.refresh(read=False)
+
+
+def over(thread_id: str, *, db_path: Path | None = None) -> None:
+    """The talk in the chat `thread_id` is over, so the next thing they say is said in a
+    new chat: what that begins with is read now, not once nobody has talked for
+    `QUIET_SECONDS`."""
+    if (reader := _reader) is not None:
+        reader.over(thread_id, db_path)
 
 
 def gone(thread_id: str) -> None:

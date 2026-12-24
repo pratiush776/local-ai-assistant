@@ -392,6 +392,30 @@ def test_once_nobody_talks_the_next_chat_is_made_ready_beside_this_one(
         assert ahead.reads[-1].new == len(written(message))  # that alone was read
 
 
+def test_after_a_goodbye_the_next_chat_is_made_ready_at_once(noted, ahead, db):
+    assert reading.QUIET_SECONDS == 60
+    reading.over(noted, db_path=db)
+
+    web.until(lambda: len(files(ahead)) == 2, "the file", 3)
+    settled()
+    turn(db, store.create_thread(db_path=db), "good morning")
+    message = ahead.chats[-1].body["messages"][-1]
+    assert ahead.reads[-1].new == len(written(message))  # that alone was read
+
+
+def test_a_goodbye_stops_no_reading_of_another_chat(ahead, db):
+    other = chat_with(db, "I went to the lake")
+    silent = Stalled()
+    ahead.script_reading(silent)
+    reading.ready(other, db_path=db)
+    assert silent.stalled.wait(5)
+
+    reading.over(chat_with(db, "bye"), db_path=db)
+
+    assert not silent.closed.wait(0.1)
+    silent.finish()
+
+
 def test_the_next_chat_is_made_ready_in_parts(noted, ahead, db, monkeypatch):
     monkeypatch.setattr(kept, "PART", 200)
     monkeypatch.setattr(reading, "QUIET_SECONDS", 0.05)

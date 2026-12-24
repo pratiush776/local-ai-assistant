@@ -609,7 +609,7 @@ def test_the_chats_that_were_there_before_are_not_gone_through(
         with serving(db, desktop=True):
             behind.run()
         assert rows(db, "notes_read") == [(old, said)]
-    assert noter.chats == []
+    assert noter.replies == []
 
 
 def test_a_start_reads_what_was_said_last_before_the_app_was_closed(

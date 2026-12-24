@@ -17,7 +17,8 @@ and are the line for it; without any, code has a line of its own (`aloud`). The 
 line of a turn is said right away. Once anything was said, a line waits until the voice
 has been silent for `QUIET_SECONDS`, and is dropped when other words come first or a
 newer line takes its place. A turn that has said nothing and named no tool for as long
-says that it is thinking, or that the model is still starting. What a look-up on the web
+says that it is thinking, or that the model is still starting; one whose first sentence
+is being written is given until `STILL_SECONDS`. What a look-up on the web
 brought is long to read, and has a line too. When the same work goes on after its line,
 the voice says so after `STILL_SECONDS` of silence. No line comes twice in a turn, or
 after a question was asked, the turn's end or a stop. The change made after a yes is
@@ -34,6 +35,7 @@ reading under way is never over, however long its next piece takes.
 
 import asyncio
 import base64
+import math
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -219,7 +221,10 @@ class _TimedSpeaker(voice.Speaker):
         row = self._waiting
         if row is None and (self._named or self.released()):
             return None
-        silence = STILL_SECONDS if row == aloud.STILL else QUIET_SECONDS
+        # The words of an answer that has begun come within a second or two: a line now
+        # would only hold them up.
+        patient = row == aloud.STILL or (row is None and bool(self._raw.strip()))
+        silence = STILL_SECONDS if patient else QUIET_SECONDS
         left = self.quiet_since + silence - time.monotonic()
         if left > 0:
             return left
@@ -268,6 +273,7 @@ class Speech:
         self._lock = threading.Lock()
         self._claimed = False
         self._played = False
+        self._played_at = math.inf  # when the page said so (`time.monotonic`)
         self._audio_s = 0.0  # the audio read so far
         self._read_end: float | None = None  # when its reading ended (`time.monotonic`)
         self._claimed_at = 0.0  # when a reader took it (`time.monotonic`)
@@ -281,6 +287,14 @@ class Speech:
         """The page finished playing the speech, or stopped it."""
         with self._lock:
             self._played = True
+            self._played_at = min(self._played_at, time.monotonic())
+
+    def heard_until(self) -> float:
+        """When its last sound so far has been played, or was stopped, by the monotonic
+        clock."""
+        with self._lock:
+            stopped = self._played_at
+        return min(self.speaker.quiet_since, stopped)
 
     def over(self) -> bool:
         """Whether the speech is over on the page (the module's rule)."""

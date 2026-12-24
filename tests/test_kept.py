@@ -514,6 +514,39 @@ def test_of_everyones_files_the_two_used_last_stay(
     assert first in names(shared) and second not in names(shared)
 
 
+def test_a_jobs_instructions_are_read_before_its_first_request_and_shared(
+    keeping, shared, monkeypatch, tmp_path
+):
+    first, second = "Say one word. " + LONG, "Say two words."
+
+    def request(text):
+        keeping.script(reply("Lines."))
+        asked = [
+            {"role": "system", "content": text},
+            {"role": "user", "content": "Hi."},
+        ]
+        gateway.chat(asked, purpose="distill", kept=(1,))
+        message = keeping.chats[-1].body["messages"][-1]
+        assert keeping.reads[-1].new == len(written(message))  # that alone was read
+
+    gateway.read_instructions("distill", first)
+    assert [call.lane for call in keeping.chats] == ["background"] * len(keeping.chats)
+    assert max(read.new for read in keeping.reads) < kept.PART * 1.5  # in parts
+    (file,) = names(shared)
+    assert file.startswith("distill-1-") and names(keeping.folder) == [file]
+    calls = len(keeping.chats)
+    gateway.read_instructions("distill", first)
+    assert len(keeping.chats) == calls  # it is there
+    request(first)
+
+    new_profile(keeping, monkeypatch, tmp_path / "new")
+    request(first)
+    assert names(keeping.folder) == [file]
+
+    gateway.read_instructions("distill", second)  # an update of the app
+    assert len(names(shared)) == 1 and names(shared) == names(keeping.folder) != [file]
+
+
 def test_a_folder_on_another_disk_shares_nothing(
     keeping, db, chat, shared, monkeypatch
 ):

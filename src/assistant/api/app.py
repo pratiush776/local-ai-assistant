@@ -1552,6 +1552,7 @@ def create_app(
             owner.find_all(db_path)
         except Exception:
             log.exception("notes with no vector are found by none")
+        live.read_instructions()
         live.catch_up()
 
     def runtime():
@@ -2208,6 +2209,7 @@ def create_app(
         (`engine.read_ahead`)."""
         db_path, live = runtime()
         thread_id = message.thread_id
+        live.begins()
         if scoped_chat or private_chat.current() is not None:
             return
         if thread_id is not None:
