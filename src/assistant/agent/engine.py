@@ -104,6 +104,7 @@ import httpx
 from assistant import app_view, meeting, still_open, volatile
 from assistant.agent import (
     between_turns,
+    days,
     honesty,
     picture_request,
     security,
@@ -2160,11 +2161,12 @@ def _stream(
     turn.running.attach(stream)
     naming = _Naming(turn, request, own)
     shown: list[str] = []  # the visible text handed to the surface so far
+    saying = days.Saying()  # how far off a day is, as the calendar has it
     said = False  # the reply has written visible text, handed out or held back
     thought, asked, over_budget = 0, False, False
     failed = error = None
     try:
-        for chunk in stream:
+        for chunk in saying.over(stream):
             if chunk.content:
                 said = True
                 ready = chunk.content
@@ -2266,7 +2268,7 @@ def _stream(
         yield Event("model_call", data=call)
         return _Reply(failed=failed, error=error, cut_by=cut_by, held=hold)
 
-    text = result.content
+    text = saying.text
     calls = result.message.get("tool_calls", [])
     waiting, written = _settling(turn) if calls else (None, None)
     with snapshot.settling(written, (turn.thread_id, turn.db_path)):

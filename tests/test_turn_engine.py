@@ -5263,6 +5263,42 @@ def test_an_approved_request_with_no_result_is_settled_as_uncertain(
 # ---------- the honesty floor: no claiming a write that did not happen ----------
 
 
+def test_how_far_off_a_day_is_comes_from_the_calendar(model_server, db, monkeypatch):
+    monkeypatch.setenv("ASSISTANT_TODAY", "2026-12-21")  # a Monday
+    wrong = ["Wednesday", " at noon", " — that's", " tomorrow", "."]
+    true = "Wednesday at noon — that's the day after tomorrow."
+    model_server.script(reply(pieces=wrong), reply("Sure."))
+
+    events = turn(db, "by when do I have to answer?")
+    turn(db, "thanks")
+
+    # shown, told at the end, recorded and read again by the model: one text
+    assert said(events) == done(events).text == true
+    assert recorded_replies(db) == [true, "Sure."]
+    assert true in [m["content"] for m in model_server.replies[-1].json["messages"]]
+
+
+def test_the_words_still_waiting_reach_the_user_when_a_reply_is_stopped(
+    model_server, db
+):
+    stalled = Stalled(before=piece("The boiler is on Friday, that's in"))
+    model_server.script(stalled)
+
+    def press_stop():
+        stalled.stalled.wait(5)
+        assert engine.cancel(THREAD)
+
+    stopper = threading.Thread(target=press_stop)
+    stopper.start()
+    events = turn(db, "when was it?")
+    stopper.join(5)
+
+    assert said(events) == "The boiler is on Friday, that's in"
+    [cut] = [e.payload for e in entries(db) if e.kind == "assistant"]
+    assert cut["text"] == "The boiler is on Friday, that's in"
+    assert cut["interrupted_after"] == len(cut["text"])
+
+
 def test_honesty_floor_corrects_a_claimed_write_that_did_not_happen(
     model_server, db, ran
 ):
