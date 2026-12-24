@@ -31,8 +31,8 @@ model to a person's call is made again once the model is free, and once the chat
 A call that has just begun can not make way, though: the model hears nothing for the three
 seconds it reads. In a spoken talk that is as long as the person's next words, and their
 answer would wait for it. So a turn's first call is made at once, while its answer is
-being spoken; any further one, and the chat's name, only when it is not the person's turn
-to speak (`Runs._theirs`).
+being spoken, unless they already say more (`Runs._saying_more`); any further one, and the
+chat's name, only when it is not the person's turn to speak (`Runs._theirs`).
 
 After an answer in the open first meeting it is asked, before the notes, whether the
 person said goodbye with their message, which ends the meeting (`Runs._ask_goodbye`).
@@ -1048,6 +1048,12 @@ class Runs:
             return False
         return now - max(until, self._heard_at) < PAUSE_SECONDS
 
+    def _saying_more(self) -> bool:
+        """Whether they have begun their next message since they sent the last one."""
+        with self._lock:
+            sent = [run.started for run in self._runs.values()]
+        return self._heard_at > max(sent, default=-math.inf)
+
     def _wait_for_a_moment(self, needed: threading.Event) -> bool:
         """Wait until it is not the person's turn (`_theirs`). False once `needed`."""
         while self._theirs():
@@ -1128,10 +1134,12 @@ class Runs:
         self, thread_id: str, needed: threading.Event, taken: Callable[[], bool]
     ) -> None:
         """Take the notes of the chat's messages that wait for them, oldest first, until
-        none does or `needed` is set: the first at once, any other when it holds nobody
-        up. One that gave the model to a person's call is taken again, as any job is
-        (`_in_a_pause`), for `NOTES_SECONDS`; then it raises `gateway.Preempted`."""
-        more, until = True, time.monotonic() + NOTES_SECONDS
+        none does or `needed` is set: the first at once, unless they already say more,
+        any other when it holds nobody up. One that gave the model to a person's call is
+        taken again, as any job is (`_in_a_pause`), for `NOTES_SECONDS`; then it raises
+        `gateway.Preempted`."""
+        more = not self._saying_more() or self._wait_for_a_moment(needed)
+        until = time.monotonic() + NOTES_SECONDS
         while more:
             try:
                 more = self._note_next(thread_id, needed, taken)

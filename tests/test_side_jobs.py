@@ -119,6 +119,24 @@ def test_a_turns_first_notes_come_at_once_and_older_ones_when_nobody_talks(
     assert set(noted.about(client)) == {noted.RUNNING, noted.VEGETARIAN}
 
 
+@pytest.mark.parametrize(("spoke", "waits"), [(1, True), (20, False), (None, False)])
+def test_a_turns_first_notes_wait_for_who_already_says_more(
+    tmp_path, monkeypatch, spoke, waits
+):
+    """They talk over the end of the answer: the model would not hear them."""
+    order = []
+    monkeypatch.setattr(
+        Runs, "_wait_for_a_moment", lambda *_: order.append("waits") or True
+    )
+    monkeypatch.setattr(Runs, "_note_next", lambda *_: order.append("notes"))
+    live = Runs(tmp_path / "app.db")
+    live._runs = {"1": answered(12, heard=4)}
+    if spoke is not None:
+        live._heard_at = time.monotonic() - spoke
+    live._note_all("thread", threading.Event(), lambda: False)
+    assert order == (["waits", "notes"] if waits else ["notes"])
+
+
 def test_one_message_alone_is_through_with_its_notes(
     client, model_server, noter, turn_to_speak
 ):
