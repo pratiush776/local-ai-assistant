@@ -22,7 +22,10 @@ when the files no longer hold what a new chat begins with. A surface says what h
 * `turn_ended`: as `refresh`, after a turn. Once nobody has talked for `QUIET_SECONDS`,
   room is made in the chat when it has grown long (`engine.read_ahead`), as in one that
   was opened: the model writes a summary and reads most of the chat again, up to a
-  minute, and somebody who goes on talking would wait for that.
+  minute, and somebody who goes on talking would wait for that. What a new chat begins
+  with is read then too, beside the chat, if its file is missing (`engine.read_the_top`):
+  a note taken of what they said has changed it, and the first answer of the next chat
+  would wait for it, up to ten seconds.
 * `gone`: a chat was deleted, or a private one has ended, and its words leave the
   server's memory. If the chat's place holds some, it reads what a new chat begins with;
   the side place, where its name or a summary was written, is emptied.
@@ -279,7 +282,8 @@ class _Reader:
         return _Wish(self.new, self._leave_at, engine.parts_started())
 
     def _read(self, wish: _Wish, stop: engine.Stop) -> bool:
-        """Read it; whether the place has read it to the end. A failure is logged."""
+        """Read it, and once nobody talks what a new chat begins with as well; whether
+        the model has read all of that. A failure is logged."""
         chat = wish.chat
         with self._changed:
             uploaded = tuple(self._uploaded.get(chat.thread_id, ()))
@@ -300,14 +304,25 @@ class _Reader:
                 quiet=wish.quiet,
             )
 
-        def logged() -> bool:
+        def the_top() -> bool:
+            return engine.read_the_top(
+                settings=self.settings(),
+                db_path=self.new.db_path,
+                since=wish.since,
+                stop=stop,
+            )
+
+        def logged(read: Callable[[], bool]) -> bool:
             try:
                 return read()
             except Exception:
                 log.exception("reading ahead failed")
                 return False
 
-        return chat.context.run(logged)
+        done = chat.context.run(logged, read)
+        if done and wish.quiet:
+            done = self.new.context.run(logged, the_top)
+        return done
 
 
 def _clear_side() -> None:

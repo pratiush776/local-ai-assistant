@@ -624,17 +624,29 @@ def test_a_reading_that_fails_does_not_fail_the_reply(keeping, db, chat, caplog)
     assert "was not read ahead" in caplog.text
 
 
-def test_a_file_that_was_erased_while_it_is_written_is_not_kept(keeping, db, chat):
-    """The person erases something before the server is done with the file."""
+@pytest.fixture
+def erased_meanwhile(keeping):
+    """The person erases something before the server is done with a file."""
     asked = keeping._slot
 
-    def erased_meanwhile(seen, place):
+    def slot(seen, place):
         gateway.forget_files()
         return asked(seen, place)
 
-    keeping._slot = erased_meanwhile
+    keeping._slot = slot
+
+
+def test_a_file_that_was_erased_while_it_is_written_is_not_kept(
+    keeping, db, chat, erased_meanwhile
+):
     keeping.script(reply("Hello."))
     assert answers(turn(db, chat, "hi")) == "Hello."
+    assert names(keeping.folder) == []
+
+
+def test_nor_is_one_the_other_place_writes(keeping, db, erased_meanwhile):
+    engine.read_the_top(db_path=db)
+    assert "/slots/1" in [seen.path for seen in keeping.requests]  # it wrote one
     assert names(keeping.folder) == []
 
 

@@ -304,8 +304,10 @@ def _fresh_gateway(monkeypatch):
     monkeypatch.setattr(gateway, "_gate", gateway._Gate())
     monkeypatch.setattr(gateway, "_QUIET_SECONDS", 0.01)
     monkeypatch.setattr(gateway, "_away", False)
+    files = kept.Files()
+    monkeypatch.setattr(gateway, "_files", files)
     for number, place in enumerate(gateway.PLACES):
-        monkeypatch.setitem(gateway._places, place, kept.Place(number))
+        monkeypatch.setitem(gateway._places, place, kept.Place(number, files))
 
 
 @pytest.fixture(autouse=True)

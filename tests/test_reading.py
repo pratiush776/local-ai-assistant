@@ -359,6 +359,55 @@ def test_while_it_waits_a_deleted_chats_words_go(ahead, db):
     assert reading._reader._wish.chat.thread_id == stays  # and it still waits
 
 
+# ---------- what the next chat begins with ----------
+
+
+@pytest.fixture
+def noted(ahead, db):
+    """A chat in which they said something that was noted. It goes on with what it was
+    told; what a new one begins with is another text now, and its file is gone."""
+    thread_id = store.create_thread(db_path=db)
+    turn(db, thread_id, "I went to the lake")
+    keep(db, "Likes to draw")
+    reading.turn_ended(thread_id, db_path=db)
+    assert len(files(ahead)) == 1
+    return thread_id
+
+
+def test_once_nobody_talks_the_next_chat_is_made_ready_beside_this_one(
+    noted, ahead, db, monkeypatch
+):
+    monkeypatch.setattr(reading, "QUIET_SECONDS", 0.05)
+
+    reading.turn_ended(noted, db_path=db)
+
+    web.until(lambda: len(files(ahead)) == 2, "the file")
+    settled()
+    assert "Likes to draw" in files(ahead)[max(files(ahead))]
+    beside = ahead.chats[-1]
+    assert (beside.lane, beside.body["id_slot"]) == ("background", 1)
+    for thread_id in (noted, store.create_thread(db_path=db)):
+        turn(db, thread_id, "good morning")
+        message = ahead.chats[-1].body["messages"][-1]
+        assert ahead.reads[-1].new == len(written(message))  # that alone was read
+
+
+def test_they_begin_to_speak_while_the_next_chat_is_made_ready(
+    noted, ahead, db, monkeypatch
+):
+    silent = Stalled()
+    ahead.script_reading(silent)
+    monkeypatch.setattr(reading, "QUIET_SECONDS", 0.05)
+    reading.turn_ended(noted, db_path=db)
+    assert silent.stalled.wait(5)
+
+    reading.along(noted, "one more", None, db_path=db)
+
+    web.until(lambda: ahead.holds().endswith("one more"), "their words")
+    assert silent.closed.is_set()
+    web.until(lambda: len(files(ahead)) == 2, "the file, once they are quiet again")
+
+
 # ---------- a picture, while they write about it ----------
 
 

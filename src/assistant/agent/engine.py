@@ -3686,6 +3686,11 @@ def _read_ahead(
         thread_id=thread_id,
         timeout=MODEL_CALL_TIMEOUT,
     )
+    return _read_through(stream, slot)
+
+
+def _read_through(stream: gateway.ChatStream, slot: _Running) -> bool:
+    """Whether the model has read all of `stream` (`gateway.read`); `slot` stops it."""
     slot.attach(stream)
     try:
         for _ in stream:
@@ -3697,6 +3702,40 @@ def _read_ahead(
         stream.close()
     result = stream.result
     return result is not None and result.stop_reason != "cancelled"
+
+
+def read_the_top(
+    *,
+    settings: Settings = DEFAULTS,
+    db_path: Path = APP_DB_PATH,
+    since: int | None = None,
+    stop: Stop | None = None,
+) -> bool:
+    """Have what a chat that begins now with `settings` begins with in its files, while
+    nobody waits, so that the first message of the next chat does not wait for it. The
+    model reads it beside the chat the person is in, which stays read. What stops it, and
+    what it returns, as in `read_ahead`."""
+    if since is None:
+        since = parts_started()
+    with _background_slot(None, since, stop) as slot:
+        first = _next_message_of(None, settings, db_path)
+        if not first.fits or slot.interruption():
+            return False
+        kept = _kept(first.tools)
+        missing = gateway.keep_only(
+            first.messages, first.tools, think=settings.think, kept=kept
+        )
+        if not missing:
+            return True
+        stream = gateway.read(
+            first.messages,
+            first.tools,
+            think=settings.think,
+            kept=kept,
+            aside=True,
+            timeout=MODEL_CALL_TIMEOUT,
+        )
+        return _read_through(stream, slot)
 
 
 def _next_message_of(

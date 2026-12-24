@@ -18,7 +18,7 @@ when another chat was there last, or after a start.
 A beginning is the menu, the settings the text is written with, and the first messages.
 Its file is named by all of that and by what the server reads with
 (`server.Server.made_of`), so a file whose name fits is the right one, and there is one
-file for each number of messages. `Place.only` deletes the others: what the person
+file for each number of messages. `Files.only` deletes the others: what the person
 erased must not stay in one.
 
 The first message alone holds nothing of a person or a chat (`agent.top`). Its file is
@@ -479,13 +479,61 @@ def _after(
     return frozenset(begun), frozenset(done)
 
 
-class Place:
-    """A place at the server, number `number` there. One call at a time changes it (the
-    one that has the gate); any thread may ask. `run` stands for one run of the server,
-    from its start to its end: what an earlier run had read is gone."""
+class Files:
+    """Which files of what a chat begins with are to be there. Every place writes them,
+    and none writes one back that was let go meanwhile."""
 
-    def __init__(self, number: int = 0) -> None:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._names: frozenset[str] | None = None  # None: every one that is written
+
+    def only(self, folder: Path, names: Collection[str]) -> tuple[str, ...]:
+        """Keep the files `names` in `folder` and no other of a chat's beginning: the
+        rest are deleted when this returns, and one being written under another name is
+        not kept. Returns those of `names` that are not there yet."""
+        with self._lock:
+            self._names = frozenset(names)
+            theirs = {name.replace(".bin", ".part") for name in names}
+            for file in folder.glob("[0-9]*-*"):
+                if file.name not in self._names and file.name not in theirs:
+                    _delete(file)
+            return tuple(name for name in names if not (folder / name).is_file())
+
+    def wanted(self, name: str) -> bool:
+        with self._lock:
+            return self._wants(name)
+
+    def _wants(self, name: str) -> bool:
+        """A job's own file (`Place.bring`) always is; its name begins with a letter."""
+        return self._names is None or name in self._names or not name[0].isdigit()
+
+    def keep(self, written: Path, file: Path) -> None:
+        """The server has written `written`: it is `file` from now on, and the one
+        file of its number."""
+        with self._lock:
+            if not self._wants(file.name):
+                _delete(written)
+                return
+            try:
+                written.replace(file)
+            except OSError as error:
+                log.warning("what the model read was not kept: %s", error)
+                return
+            same = file.name.rpartition("-")[0]
+            for other in file.parent.glob(f"{same}-*"):
+                if other != file:
+                    _delete(other)
+
+
+class Place:
+    """A place at the server, number `number` there, and the `files` it shares with the
+    others. One call at a time changes it (the one that has the gate); any thread may ask.
+    `run` stands for one run of the server, from its start to its end: what an earlier run
+    had read is gone."""
+
+    def __init__(self, number: int = 0, files: Files | None = None) -> None:
         self.number = number
+        self.files = files or Files()
         self._lock = threading.Lock()
         self._run: object = None
         # What the last request it began on has it read; None: nothing, or not known.
@@ -499,7 +547,6 @@ class Place:
         self._begun: frozenset[_Way] = frozenset()
         self._done: frozenset[tuple[_Way, int, int | None]] = frozenset()
         self._chats: frozenset[str] = frozenset()  # whose words may be in it
-        self._names: frozenset[str] | None = None  # the files to keep (`only`)
 
     # ---------- what it holds ----------
 
@@ -599,41 +646,6 @@ class Place:
         known = 0 < len(ways) <= _MOST_WAYS
         self._ways = ways if known else frozenset({_Way()})
 
-    # ---------- its files ----------
-
-    def only(self, folder: Path, names: Collection[str]) -> tuple[str, ...]:
-        """Keep the files `names` in `folder` and no other of a chat's beginning: the
-        rest are deleted when this returns, and one being written under another name is
-        not kept. Returns those of `names` that are not there yet."""
-        with self._lock:
-            self._names = frozenset(names)
-            theirs = {name.replace(".bin", ".part") for name in names}
-            for file in folder.glob("[0-9]*-*"):
-                if file.name not in self._names and file.name not in theirs:
-                    _delete(file)
-            return tuple(name for name in names if not (folder / name).is_file())
-
-    def _wanted(self, name: str) -> bool:
-        with self._lock:
-            return self._names is None or name in self._names
-
-    def _keep(self, written: Path, file: Path) -> None:
-        """The server has written `written`: it is `file` from now on, and the one
-        file of its number."""
-        with self._lock:
-            if self._names is not None and file.name not in self._names:
-                _delete(written)
-                return
-            try:
-                written.replace(file)
-            except OSError as error:
-                log.warning("what the model read was not kept: %s", error)
-                return
-            same = file.name.rpartition("-")[0]
-            for other in file.parent.glob(f"{same}-*"):
-                if other != file:
-                    _delete(other)
-
     # ---------- before a request ----------
 
     def bring(
@@ -665,7 +677,7 @@ class Place:
         }
         everyones = files.get(_SHARED) if shared is not None else None
         try:
-            if everyones is not None and self._wanted(everyones.name):
+            if everyones is not None and self.files.wanted(everyones.name):
                 _link(shared / everyones.name, everyones)
             at = self.reaches(run, whole)
             # A beginning alone is not gone back to: the server can not go on from the
@@ -677,7 +689,7 @@ class Place:
                     _delete(shared / refused.name)
             at = self.reaches(run, whole)
             for number, file in files.items():
-                if number < at or file.is_file() or not self._wanted(file.name):
+                if number < at or file.is_file() or not self.files.wanted(file.name):
                     continue
                 self.read_on(line, run, body, number, None, done)
                 self._save(line, file)
@@ -752,7 +764,7 @@ class Place:
         except BaseException:
             _delete(written)
             raise
-        self._keep(written, file)
+        self.files.keep(written, file)
 
 
 def _size(asked: Reading, whole: int) -> int:

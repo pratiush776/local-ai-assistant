@@ -147,9 +147,10 @@ def takes() -> tuple[str, ...]:
     return server.TAKES
 
 
-# What each place holds, and the files of what its requests begin with.
+# What each place holds, and the files of what a chat begins with.
+_files = files.Files()
 _places: dict[Place, files.Place] = {
-    place: files.Place(number) for number, place in enumerate(PLACES)
+    place: files.Place(number, _files) for number, place in enumerate(PLACES)
 }
 
 
@@ -811,14 +812,16 @@ def _bring(
     """Bring the call's place to where its request goes on (`kept.Place.bring`), and say
     in the record what that took."""
     began = time.perf_counter()
+    # A chat's beginning, whichever place reads it, or a job's own instructions.
+    chats = call.place == "chat" or call.only_reads
     done = _places[call.place].bring(
         _Line(call, client),
         run=run,
         body=call.body,
         kept=call.kept,
         folder=_folder(),
-        shared=server.chat.shared if call.place == "chat" else None,
-        job="" if call.place == "chat" else f"{call.purpose}-",
+        shared=server.chat.shared if chats else None,
+        job="" if chats else f"{call.purpose}-",
         made_of=server.chat.made_of() if call.kept else "",
         stopped=lambda: call.cancelled,
     )
@@ -832,11 +835,11 @@ def _read_on(
 ) -> wire.End:
     """The rest of a `read`: the messages the place has not read yet. Its end counts
     what was read for the call as a whole."""
-    reading = files.Reading.of(call.body)
-    if not _places["chat"].holds(run, reading):
+    reading, place = files.Reading.of(call.body), _places[call.place]
+    if not place.holds(run, reading):
         number = len(reading.messages)
         line = _Line(call, client)
-        _places["chat"].read_on(line, run, call.body, number, call.thread_id, done)
+        place.read_on(line, run, call.body, number, call.thread_id, done)
     known = None if done.tokens is None else done.tokens - done.read
     return wire.End("stop", done.tokens, known, 0, done.read_ms, 0)
 
@@ -1128,6 +1131,7 @@ def read(
     think: bool | str,
     kept: Collection[int],
     thread_id: str | None = None,
+    aside: bool = False,
     timeout: float = 120.0,
 ) -> ChatStream:
     """Have the chat's place read a request to the end of `messages`, ahead of the
@@ -1137,12 +1141,15 @@ def read(
     says what was read. On a lane of its own (``ahead``): a job of Splash's own makes way
     for it, and a person's call stops it (`Preempted`); what was read up to there still
     serves.
-    `kept`, `thread_id` and `timeout` as in `stream_chat`."""
+
+    `aside`: it is read for its files alone (`kept`), in the side place, and the chat's
+    goes on holding its chat. That is a job of Splash's own (the lane ``background``).
+    `thread_id` and `timeout` as in `stream_chat`."""
     return _start(
         messages,
         purpose="read_ahead",
-        place="chat",
-        lane="ahead",
+        place="side" if aside else "chat",
+        lane="background" if aside else "ahead",
         turn_id=None,
         tools=tools,
         think=think,
@@ -1214,7 +1221,7 @@ def keep_only(
         return ()
     whole, made_of = _reading(messages, tools, think), server.chat.made_of()
     names = [whole.first(number).file(made_of) for number in kept]
-    return _places["chat"].only(folder, names)
+    return _files.only(folder, names)
 
 
 def clear_side() -> None:
@@ -1239,7 +1246,7 @@ def forget_files() -> None:
     """Delete every file of what a chat begins with, and keep none that is being
     written: it could not be worked out (`keep_only`)."""
     if (folder := _folder()) is not None:
-        _places["chat"].only(folder, ())
+        _files.only(folder, ())
 
 
 def chat(
