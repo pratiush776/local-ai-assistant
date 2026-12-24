@@ -94,12 +94,12 @@ def offer(thread_id: str | None, said: str, *, db_path: Path) -> dict | None:
     if note is None:
         return None
     if picked:
-        return {"text": PICKED, "closing": False, "offered": note["id"]}
+        return {"text": PICKED, "offered": note["id"]}
     if not _FREE.has(said):  # last: only this costs anything
         return None
     told = _when(local_time(note["observed_at"]).date())
     line = LINE.format(when=told, text=_words(note["text"]))
-    return {"text": line, "closing": False, "offered": note["id"]}
+    return {"text": line, "offered": note["id"]}
 
 
 def _begins(db: sqlite3.Connection, thread_id: str | None) -> bool:

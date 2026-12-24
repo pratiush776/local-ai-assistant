@@ -4,13 +4,16 @@ model reads first that says how to talk in it (`Opening.section`).
 
 There is nothing to find out in it. What they tell becomes a note at once, as in every
 chat (`assistant.notebook`), and the paper beside it shows those notes (`paper`). The
-model leads the talk, and code gives the pace: a line in front of each of their messages
-says how to take this turn (`notepad`), chosen by how many questions Splash has asked in
-a row and how much they said. The last of these lines has it say goodbye, after ten
-messages. When they say goodbye before that, they are answered as ever: Splash answers a
-goodbye well by itself, so only then it is asked whether it was one (`leaves`), while
-nobody waits for it. Either way the meeting is done once the answer is out, and the chat
-goes on, if it does, without the lines.
+person leads the talk. In front of each of their messages stands one plain line, to take
+up what they said (`notepad`), and after two questions of Splash's in a row it asks for
+none this time. Nothing else is ordered there: a line that had it start another matter,
+tell of itself or bring the talk to its end was obeyed also where it passed over what
+they had just said.
+
+The talk ends when they say goodbye. They are answered as ever: Splash answers a goodbye
+well by itself, so only then it is asked whether it was one (`leaves`), while nobody
+waits for it. The meeting is done once the answer is out, and the chat goes on, if it
+does, without the lines.
 
 The row of `meeting_openings` says that a chat is a meeting's. Where the meeting stands
 (`State`) is a row that only a personal database has (`prepare`): elsewhere there is
@@ -18,10 +21,9 @@ none, and every function here finds nothing."""
 
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
-from assistant import clock
 from assistant.agent import goodbye, notes
 from assistant.context import builder
 from assistant.conversations import record
@@ -44,52 +46,29 @@ FIRST_HEADING = "This is your first talk with them"
 LATER_HEADING = "This is the talk in which you get to know them"
 SECTION = """\
 {heading}
-{opened}, and you have asked {asked}. Talk like two people who have just met and get on well: light at first, about today and small things, then about whatever they bring up.
-There is nothing you have to find out today. What they do not say now, you will hear another time. What they tell about themselves the app writes down for you.
-Take up what they said before anything else: with a thought, a smile, or something of your own. Then let them go on. One or two short sentences, the way people talk across a table. A question is one way to go on, not the only one: ask what you are curious about, one thing, and never what they told you already. When they say much, stay with it. When they say little, let it go and start something else.
-Of yourself you can tell, a little at a time: this Mac is all you know of the world{moved_in}. You never sleep. You have read about coffee, the sea and Mondays, and had none of them. You would rather hear about one real day than about ten plans. You are a program: never claim a body, a family or a past.
-If they ask you something, answer it first, honestly. What they may want to know: you run on this Mac, and what they say stays on it. The sound of their voice is not kept. They start a talk with the microphone button and end it there; outside a talk the microphone is off and you hear nothing. Their email you can read only once they connect Gmail. Only a web search goes out, with the words searched for.
-In front of their words, in the brackets, the app tells you how to take this turn. Do that, and never speak of it."""
+{opened}{moved_in}. You have asked {asked}. It is two people getting to know each other, nothing more: there is no list to get through, and what does not come up today comes up another time. What they tell about themselves the app writes down for you.
+Follow them. Stay with what they bring up for as long as they like it, and go on to something else when they want that. Say what you make of things, not only what you want to know.
+Of yourself: this Mac is all you know of the world. You are a program: never claim a body, a family or a past.
+If they ask you something, answer it first, honestly. What they may want to know: you run on this Mac, and what they say stays on it. The sound of their voice is not kept. They start a talk with the microphone button and end it there; outside a talk the microphone is off and you hear nothing. Their email you can read only once they connect Gmail. Only a web search goes out, with the words searched for."""
 FIRST_OPENED = "They have just opened the app for the first time"
 LATER_OPENED = "They want you two to get to know each other"
 MOVED_IN = ", and you moved in today"
 ASKED_NAME = "what to call them"
 ASKED_DAY = "how their day is going"
 
-# The lines in front of their words (`notepad`). How long to talk stands in each: said in
-# the section, it does nothing. What it must not do stands at the end of a line, and names
-# what goes wrong: "without a question this time" in the middle of one was passed over.
-# The day is named, since left to look it up in the same brackets it said a wrong one.
-FIRST = "Greet them by name, and ask one light thing about their {weekday}"
+# The line in front of their words (`notepad`), and the one after `MOST_QUESTIONS` of
+# Splash's questions in a row. How long to talk stands in it: said in the section, it does
+# nothing. That nothing is to be asked stands at its end: "without a question this time"
+# in the middle of one was passed over.
 ASK = (
     "In one or two short sentences: take up what they said. You may ask one thing they "
     "have not told you yet"
 )
-TELL = (
-    "Only a remark this time, in one or two short sentences: what you make of it, or "
-    "something of your own. No question after it"
+REMARK = (
+    "In one or two short sentences: take up what they said. No question after it this "
+    "time"
 )
-OWN = (
-    "Only a remark this time, in one or two short sentences: tell them something of your "
-    "own. No question after it"
-)
-DEEPER = (
-    "This matters to them, so stay with it and leave them room. Only a remark this time, "
-    "in two short sentences: what you hear in it. No question after it"
-)
-NEW_MATTER = (
-    "In one or two short sentences: leave that matter and start another one, light and "
-    "different. The talk goes on"
-)
-CLOSE = (
-    "In two short sentences, without a question, bring this first talk to its end, "
-    "warmly: the one thing you will remember from it, and that they can talk to you "
-    "whenever they like"
-)
-MOST_MESSAGES = 10  # of the person's: the last of them is answered with the goodbye
-MUCH = 30  # words of a message: from this many on they open up
-LITTLE = 6  # up to this many they do not
-MOST_QUESTIONS = 2  # of Splash's in a row
+MOST_QUESTIONS = 2
 
 GOODBYE = "goodbye"  # the note of a turn whose message was their goodbye
 
@@ -144,10 +123,20 @@ class Opening:
 def prepare(db: sqlite3.Connection, *, known: bool) -> None:
     """In the transaction that makes a personal database ready: the meeting's row,
     `new` for somebody Splash has never met. Who was `known` before (their profile was
-    there) is not asked again. The notes about them take the paper's headings."""
+    there) is not asked again. A talk that an older version ended is done. The notes
+    about them take the paper's headings."""
     db.execute(
         "INSERT OR IGNORE INTO first_meeting VALUES (1, ?, NULL)",
         (SKIPPED if known else NEW,),
+    )
+    # An older version brought the talk to its end itself, with its line in front of the
+    # tenth message: such a talk is over.
+    db.execute(
+        "UPDATE first_meeting SET state = ? WHERE state = ? AND EXISTS (SELECT 1 FROM "
+        "thread_entries AS e WHERE e.thread_id = first_meeting.thread_id AND "
+        "json_extract(e.payload, '$.what') = ? AND "
+        "json_extract(e.payload, '$.data.closing'))",
+        (DONE, TALKING, builder.NOTEPAD),
     )
     if owner.exists(db, "owner_notes"):
         owner.prepare(db)
@@ -189,17 +178,15 @@ def _state(db: sqlite3.Connection) -> State:
 
 
 def _said_goodbye(db: sqlite3.Connection, thread_id: str) -> bool:
-    """Whether a turn of the chat that has ended was the last of the talk: they said
-    goodbye with its message (`end`), or `CLOSE` stood in front of it."""
+    """Whether they said goodbye with the message of a turn that has ended (`end`)."""
     turn_ids = (
         "SELECT turn_id FROM thread_entries WHERE thread_id = :chat AND kind = 'note' "
         "AND json_extract(payload, '$.what') = "
     )
     return bool(
         db.execute(
-            f"SELECT EXISTS ({turn_ids}'cleared' AND turn_id IN ("
-            f"{turn_ids}'{GOODBYE}' UNION {turn_ids}'{builder.NOTEPAD}' "
-            "AND json_extract(payload, '$.data.closing')))",
+            f"SELECT EXISTS ({turn_ids}'cleared' "
+            f"AND turn_id IN ({turn_ids}'{GOODBYE}'))",
             {"chat": thread_id},
         ).fetchone()[0]
     )
@@ -362,39 +349,23 @@ def answer(entries: list[record.Entry], turn_id: str) -> str:
     )
 
 
-def notepad(
-    thread_id: str | None, said: str, *, whole: bool = True, db_path: Path
-) -> dict | None:
-    """What stands in front of the person's next message `said`, as the data of its note
-    (`builder.NOTEPAD`): how Splash takes this turn, and whether that brings the talk to
-    its end (``closing``). None when the chat is no open meeting. While they speak the
-    message is not `whole`: that it is a short one can not be told yet."""
+def notepad(thread_id: str | None, *, db_path: Path) -> dict | None:
+    """What stands in front of the person's next message, as the data of its note
+    (`builder.NOTEPAD`): how Splash takes this turn. None when the chat is no open
+    meeting. It is the same however much they say, so it is known while they speak."""
     with conversations.connect(db_path) as db:
         db.execute("BEGIN")
         if thread_id is None or _state(db) != State(TALKING, thread_id):
             return None
         begun = _opening(db, thread_id)
         entries = record.entries_in(db, thread_id, after=0)
-    turn_ids = [entry.turn_id for entry in entries if entry.kind == record.USER]
-    if not turn_ids and not begun.name:
-        weekday = f"{date.fromisoformat(clock.today()):%A}"
-        return {"text": FIRST.format(weekday=weekday), "closing": False}
-    if len(turn_ids) + 1 >= MOST_MESSAGES:
-        return {"text": CLOSE, "closing": True}
     asked = _asked_in_a_row(
-        [begun.hello, *(answer(entries, turn_id) for turn_id in turn_ids)]
+        [
+            begun.hello,
+            *(answer(entries, e.turn_id) for e in entries if e.kind == record.USER),
+        ]
     )
-    words = len(said.split())
-    little = whole and words <= LITTLE
-    if words >= MUCH:
-        text = DEEPER
-    elif asked >= MOST_QUESTIONS:
-        text = OWN if little else TELL
-    elif little and not asked:
-        text = NEW_MATTER
-    else:
-        text = ASK
-    return {"text": text, "closing": False}
+    return {"text": REMARK if asked >= MOST_QUESTIONS else ASK}
 
 
 def _asked_in_a_row(answers: list[str]) -> int:

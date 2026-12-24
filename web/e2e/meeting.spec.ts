@@ -28,6 +28,11 @@ const day = (page: Page) => button(page, 'See your day')
 const rows = (page: Page) => page.getByRole('button', { name: /^Undo/ })
 const talk = (page: Page) => chats(page).getByRole('link', { name: /^Getting to know you/ })
 const state = async (page: Page) => (await (await page.request.get('/v0/meeting')).json()).state
+/** "See your day" is quiet while they talk, and the filled button once it is over. */
+const QUIET = 'rgb(239, 236, 230)', FILLED = 'rgb(26, 26, 26)'
+/** The page reads that the talk is over. Asked for before what ends it. */
+const ends = (page: Page) => page.waitForResponse(async (response) => response.request().method() === 'GET'
+  && new URL(response.url()).pathname === '/v0/meeting' && (await response.json()).state === 'done', { timeout: 25_000 })
 
 /** Opens the personal app; `sent` holds what the page asked of the meeting and changed in the notes, in order. */
 async function open(page: Page, path = '/today') {
@@ -174,11 +179,12 @@ test('by voice from the hello to Today: the paper fills, the goodbye is spoken, 
     await mic.listens()
   }
   await expect(paper(page).getByRole('heading')).toHaveText(['About you', 'Also', 'Still open'])
-  await expect(day(page).or(rows(page))).toHaveCount(0)
+  await expect(rows(page)).toHaveCount(0)
+  await expect(day(page)).toHaveCSS('background-color', QUIET)
 
   await longAnswer(page)
   await mic.say('Good night, Splash')
-  await expect(day(page)).toBeVisible({ timeout: 15_000 })
+  await expect(day(page)).toHaveCSS('background-color', FILLED, { timeout: 15_000 })
   await expect(mic.dock, 'on while the goodbye is spoken').toHaveAttribute('data-voice-state', 'speaking')
   await expect(mic.dock).toHaveCount(0, { timeout: 10_000 })
   await expect(field(page)).toBeVisible()
@@ -195,15 +201,15 @@ test('the person who speaks over the goodbye keeps the microphone, also after th
   const mic = await listener(page)
   const { messages } = await spoken(page, mic)
   await longAnswer(page)
+  const over = ends(page)
   await mic.say('Good night')
-  await expect(day(page)).toBeVisible({ timeout: 15_000 })
+  await over
   await expect(mic.dock).toHaveAttribute('data-voice-state', 'speaking')
   await page.unroute(SPEECH)
   await mic.say('I got one more thing')
   await expect.poll(() => messages.at(-1)).toBe('I got one more thing')
   await staysOn(page, mic, 'I got a bike')
   await expect(lines(page), 'lines go on coming').toHaveText([...LINES.slice(0, 2), 'Got one more thing', 'Got a bike'], { timeout: 15_000 })
-  await expect(day(page)).toBeVisible()
 })
 
 test('the person who speaks first, just after the goodbye, keeps the microphone', async ({ page }) => {
@@ -214,11 +220,12 @@ test('the person who speaks first, just after the goodbye, keeps the microphone'
     if (json.state === 'done') await page.waitForTimeout(1500)
     await route.fulfill({ json })
   })
+  const over = ends(page)
   await mic.say('Good night')
   await expect.poll(() => state(page), { timeout: 15_000 }).toBe('done')
   await mic.listens()
   await mic.begin('One more')
-  await expect(day(page)).toBeVisible()
+  await over
   await page.waitForTimeout(500)
   await expect(mic.dock).toHaveAttribute('data-voice-state', 'hearing')
   await mic.end('One more thing')
@@ -230,24 +237,39 @@ test('answers not spoken: the microphone goes off once the goodbye is there', as
   await page.request.put('/v0/settings', { data: { spoken_replies: 'never' } })
   const mic = await listener(page)
   await spoken(page, mic)
+  const over = ends(page)
   await mic.say('Good night')
-  await expect(day(page)).toBeVisible({ timeout: 15_000 })
+  await over
   await expect(mic.dock).toHaveCount(0)
+})
+
+test('the paper leads to Today at any time: the microphone goes off, and the talk stays open', async ({ page }) => {
+  const mic = await listener(page)
+  await spoken(page, mic)
+  await day(page).click()
+  await expect(today(page)).toBeVisible()
+  await expect(mic.dock.or(paper(page))).toHaveCount(0)
+  expect(await state(page)).toBe('talking')
+  await talk(page).click()
+  await expect(lines(page)).toHaveText(LINES.slice(0, 2))
 })
 
 test('a goodbye taken back takes the end back; the next one ends the talk', async ({ page }) => {
   const mic = await listener(page)
   const { messages } = await spoken(page, mic)
+  const over = ends(page)
   await mic.say('Late voice, good night')
   await expect.poll(() => state(page), { timeout: 15_000, intervals: [100] }).toBe('done')
   await button(page, `Remove: ${LINES[1]}`).click() // the meeting is read with the notes
-  await expect(day(page)).toBeVisible()
+  await over
+  await expect(day(page)).toHaveCSS('background-color', FILLED)
   await mic.begin('and one')
-  await expect(day(page)).toHaveCount(0)
+  await expect(day(page)).toHaveCSS('background-color', QUIET)
   expect(await state(page)).toBe('talking')
+  const overAgain = ends(page)
   await mic.end('and one more thing')
   await expect.poll(() => messages.at(-1)).toBe('Late voice, good night and one more thing')
-  await expect(day(page)).toBeVisible({ timeout: 15_000 })
+  await overAgain
   await expect(mic.dock).toHaveCount(0, { timeout: 10_000 })
 })
 
@@ -332,7 +354,9 @@ test('typed too, what was saved opens by itself: the tour; it is gone when the t
   const reminders = page.getByRole('region', { name: 'Reminders' })
   await expect(reminders.locator('[data-lit]')).toContainText(rows[0].text)
   await expect(button(page, 'Copy answer')).toHaveCount(2)
+  const over = ends(page)
   await type(page, 'Good night')
+  await over
   await day(page).click()
   await expect(page).toHaveURL(/\/today$/)
   await page.goBack()
@@ -351,6 +375,7 @@ for (const width of [390, 756]) {
     await expect(sheet.locator('[data-line] p')).toHaveText(LINES.slice(0, 3))
     await sheet.getByRole('button', { name: `Remove: ${LINES[1]}` }).click()
     await expect(sheet.locator('[data-line] p')).toHaveText([LINES[0], LINES[2]])
+    await expect(sheet.getByRole('button', { name: 'See your day' })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(sheet).toHaveCount(0)
     const chip = page.getByRole('button', { name: 'About you · 2' })
@@ -390,8 +415,9 @@ test('left halfway: the app opens on Today, and the talk is in the list with its
   await expect(rows(again)).toHaveCount(0)
   await again.getByRole('link', { name: 'Today' }).click()
   // The talk ends in the other window: here it is a chat like any other.
+  const over = ends(page)
   await type(page, 'Good night')
-  await expect(day(page)).toBeVisible()
+  await over
   await talk(again).click()
   await expect(rows(again)).toHaveCount(2)
   await expect(chats(again)).toBeVisible()
@@ -402,11 +428,14 @@ test('left halfway: the app opens on Today, and the talk is in the list with its
 test('it does not come up over the open sheet; finished and opened again it is a chat like any other', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await talked(page, 1)
+  const over = ends(page)
   await field(page).fill('Tell me something slow, good night')
   await field(page).press('Enter')
   await page.getByRole('button', { name: 'About you · 1' }).click()
   const sheet = page.getByRole('dialog', { name: 'About you' })
-  await expect(sheet.getByRole('button', { name: 'See your day' })).toBeVisible({ timeout: 25_000 })
+  await expect(sheet).toBeVisible()
+  await over
+  await page.waitForTimeout(500) // it would come up now
   await expect(page.locator('.paper-card')).toHaveCount(0)
   await sheet.getByRole('button', { name: 'Close' }).click()
   await expect(sheet.or(paper(page)).or(rows(page))).toHaveCount(0)

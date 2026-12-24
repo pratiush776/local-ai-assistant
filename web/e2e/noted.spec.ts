@@ -272,7 +272,7 @@ test('the first meeting shows no row beside its paper; on a later visit its chat
   const paper = page.getByRole('complementary', { name: 'About you' })
   await expect(paper.locator('[data-line]')).toHaveCount(2)
   await say(page, 'Good night')
-  await expect(button(page, 'See your day')).toBeVisible()
+  await expect.poll(async () => (await (await page.request.get('/v0/meeting')).json()).state).toBe('done')
   await expect(page.getByRole('button', { name: /^Undo/ })).toHaveCount(0)
   await page.reload()
   await expect(row(page, 'Noted: You go by June')).toBeVisible()

@@ -176,16 +176,16 @@ reading `GET /v0/profile` before rendering a workspace.
 
 ### The first meeting
 
-Two who have just met: a chat like any other, which opens with a fixed line and in which
-Splash gives the pace. What the person tells is a note at once, as in every chat. Only a
-personal app has it. Every answer carries `Cache-Control: no-store`.
+Two who have just met: a chat like any other, which opens with a fixed line. What the
+person tells is a note at once, as in every chat. Only a personal app has it. Every answer
+carries `Cache-Control: no-store`.
 
 - `state` is `new` (never begun), `talking` (open), `done` or `skipped`. It is `done` once
-  the answer in which Splash says goodbye is out: the one to the person's tenth message, or
-  to one in which they say goodbye themselves. The talk may go on after it. A message taken
-  back takes that back too. `thread_id` is its chat in `talking` and in `done`, null
-  without one. Somebody who had a profile before the meeting existed is `skipped`.
-- Whether they said goodbye themselves is found out once the answer is out. `GET
+  the answer to the message in which the person says goodbye is out: the talk has no length
+  of its own. It may go on after that. A message taken back takes that back too.
+  `thread_id` is its chat in `talking` and in `done`, null without one. Somebody who had a
+  profile before the meeting existed is `skipped`.
+- Whether they said goodbye is found out once the answer is out. `GET
   /v0/meeting` waits for it: a second or two after an answer in the open meeting, ten at
   most. Read it when an answer is over.
 - `GET /v0/meeting` returns

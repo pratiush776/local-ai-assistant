@@ -191,42 +191,35 @@ def test_only_the_end_of_its_second_text_is_its_own(client, talk, model_server):
 
 
 @pytest.mark.parametrize(
-    ("first", "name", "hello", "begins", "moved_in"),
+    ("first", "name", "hello", "begins"),
     [
         (
             True,
             "",
             HELLO,
             "This is your first talk with them\nThey have just opened the app for the "
-            + "first time, and you have asked what to call them. Talk like two people",
-            True,
+            + "first time, and you moved in today. You have asked what to call them. It",
         ),
         (
             False,
             "",
             HELLO_LATER,
             "This is the talk in which you get to know them\nThey want you two to get to "
-            + "know each other, and you have asked what to call them. Talk like",
-            False,
+            + "know each other. You have asked what to call them. It is two people",
         ),
         (
             False,
             "Maya",
             HELLO_MAYA,
             "This is the talk in which you get to know them\nThey want you two to get to "
-            + "know each other, and you have asked how their day is going. Talk like",
-            False,
+            + "know each other. You have asked how their day is going. It is two people",
         ),
     ],
 )
-def test_the_first_line_and_the_section_have_three_forms(
-    first, name, hello, begins, moved_in
-):
+def test_the_first_line_and_the_section_have_three_forms(first, name, hello, begins):
     opening = meeting.Opening(first, name)
     assert opening.hello == hello and opening.section.startswith(begins)
-    here = ", and you moved in today" if moved_in else ""
-    assert f"all you know of the world{here}. You never sleep." in opening.section
-    assert opening.section.endswith("Do that, and never speak of it.")
+    assert "{" not in opening.section
 
 
 def test_a_second_one_leaves_the_first_ones_line_and_text_as_they_were(
@@ -545,24 +538,20 @@ def test_somebody_else_is_asked_about_as_in_any_chat(client, talk, model_server)
 # ---------- the line in front of their words ----------
 
 
-WEDNESDAY = "2026-12-09"
-GREETS = "Greet them by name, and ask one light thing about their Wednesday"
 SAYS, ASKS = "I like that.", "What did you do?"
-LONG = " ".join(["word"] * 30)
 
 
-def add(db, thread_id, answered, text="Hm.", closing=False):
+def add(db, thread_id, answered, text="Hm.", ended=False):
     """A message of theirs and its answer (None: none reached them), as a turn records
-    them."""
+    them. `ended`: they said goodbye with it."""
     turn_id = record.new_turn_id()
     record.append_user(thread_id, turn_id, text, surface="web", db_path=db)
-    if closing:
-        data = {"text": meeting.CLOSE, "closing": True}
-        record.append_note(thread_id, turn_id, builder.NOTEPAD, data, db_path=db)
     if answered is not None:
         record.append_assistant(
             thread_id, turn_id, answered, stop_reason="stop", db_path=db
         )
+    if ended:
+        meeting.end(thread_id, turn_id, db_path=db)
     record.append_note(thread_id, turn_id, "cleared", {}, db_path=db)
 
 
@@ -583,56 +572,35 @@ def begun(tmp_path):
     return make
 
 
-def line(begun, said, **how):
+def line(begun):
     thread_id, path = begun
-    return meeting.notepad(thread_id, said, db_path=path, **how)
+    return meeting.notepad(thread_id, db_path=path)
 
 
 @pytest.mark.parametrize(
-    ("answers", "said", "text"),
+    ("answers", "text"),
     [
-        # their first message: the first line asked for the name
-        ((), "Kofi.", GREETS),
-        ((), LONG, GREETS),
-        # the first line and one answer asked: two in a row
-        ((ASKS,), "Fine.", meeting.OWN),
-        ((ASKS,), "I drive a night bus over here.", meeting.TELL),
-        ((ASKS,), LONG, meeting.DEEPER),
-        ((SAYS, ASKS), "I drive a night bus here.", meeting.ASK),
-        ((SAYS, ASKS), "Fine.", meeting.ASK),
-        ((SAYS, ASKS, ASKS), "one two three four five six", meeting.OWN),
-        ((SAYS, ASKS, ASKS), "one two three four five six seven", meeting.TELL),
-        ((SAYS, ASKS, ASKS, SAYS), "Fine.", meeting.NEW_MATTER),
-        ((SAYS,), "one two three four five six", meeting.NEW_MATTER),
-        ((SAYS,), "one two three four five six seven", meeting.ASK),
-        ((SAYS,), " ".join(["word"] * 29), meeting.ASK),
-        ((SAYS,), LONG, meeting.DEEPER),
-        # a goodbye is answered as any other message
-        ((SAYS,), LEAVES, meeting.NEW_MATTER),
-        ((ASKS, ASKS), LEAVES, meeting.OWN),
-        ((None,), "Fine.", meeting.NEW_MATTER),  # nothing of it reached them
-        # their ninth, and their tenth
-        ((SAYS,) * 8, "one two three four five six seven", meeting.ASK),
-        ((SAYS,) * 9, "Fine.", meeting.CLOSE),
-        ((ASKS,) * 9, LONG, meeting.CLOSE),
-        ((SAYS,) * 11, "Fine.", meeting.CLOSE),
+        ((), meeting.ASK),  # the first line asked: one
+        ((ASKS,), meeting.REMARK),  # two in a row
+        ((SAYS,), meeting.ASK),
+        ((SAYS, ASKS), meeting.ASK),
+        ((SAYS, ASKS, ASKS), meeting.REMARK),
+        ((ASKS, ASKS, ASKS), meeting.REMARK),
+        ((ASKS, ASKS, SAYS), meeting.ASK),
+        ((ASKS, None), meeting.ASK),  # nothing of it reached them
+        ((SAYS,) * 30, meeting.ASK),  # the talk has no length
     ],
 )
-def test_each_message_gets_the_first_line_that_fits(
-    begun, answers, said, text, monkeypatch, asked_about
+@pytest.mark.parametrize("name", ["", "Maya"])
+def test_it_takes_up_what_they_said_and_asks_twice_in_a_row_at_most(
+    begun, name, answers, text, asked_about
 ):
-    monkeypatch.setenv("ASSISTANT_TODAY", WEDNESDAY)
-    closing = text == meeting.CLOSE
-    assert line(begun(*answers), said) == {"text": text, "closing": closing}
+    assert line(begun(*answers, name=name)) == {"text": text}
     assert asked_about == []  # nobody waits for the model before the answer
 
 
-def test_with_a_name_known_the_first_message_is_no_greeting(begun):
-    assert line(begun(name="Maya"), "Good.") == {"text": meeting.ASK, "closing": False}
-
-
 def test_what_did_not_reach_them_of_an_answer_does_not_count(begun):
-    thread_id, path = begun(SAYS)
+    thread_id, path = begun(ASKS)
     turn_id = record.new_turn_id()
     record.append_user(thread_id, turn_id, "Hm.", surface="web", db_path=path)
     record.append_assistant(
@@ -643,37 +611,16 @@ def test_what_did_not_reach_them_of_an_answer_does_not_count(begun):
         interrupted_after=len(SAYS),
         db_path=path,
     )
-    assert line((thread_id, path), "Fine.")["text"] == meeting.NEW_MATTER
-
-
-@pytest.mark.parametrize(
-    ("answers", "words", "spoken", "sent"),
-    [
-        ((SAYS,), 3, meeting.ASK, meeting.NEW_MATTER),
-        ((SAYS,), 12, meeting.ASK, meeting.ASK),
-        ((SAYS,), 40, meeting.DEEPER, meeting.DEEPER),
-        ((SAYS, ASKS, ASKS), 3, meeting.TELL, meeting.OWN),
-        ((SAYS, ASKS, ASKS), 12, meeting.TELL, meeting.TELL),
-        ((), 3, GREETS, GREETS),
-        ((SAYS,) * 9, 0, meeting.CLOSE, meeting.CLOSE),
-    ],
-)
-def test_while_they_speak_only_a_short_one_can_not_be_told(
-    begun, answers, words, spoken, sent, monkeypatch
-):
-    monkeypatch.setenv("ASSISTANT_TODAY", WEDNESDAY)
-    talk, said = begun(*answers), " ".join(["word"] * words)
-    assert line(talk, said, whole=False)["text"] == spoken
-    assert line(talk, said)["text"] == sent
+    assert line((thread_id, path))["text"] == meeting.ASK
 
 
 def test_no_other_chat_has_one(begun):
     thread_id, path = begun(SAYS)
     other = conversations.create_thread(db_path=path)
-    assert meeting.notepad(other, "Fine.", db_path=path) is None
-    assert meeting.notepad(None, "Fine.", db_path=path) is None
-    add(path, thread_id, SAYS, closing=True)
-    assert meeting.notepad(thread_id, "Fine.", db_path=path) is None  # it is done
+    assert meeting.notepad(other, db_path=path) is None
+    assert meeting.notepad(None, db_path=path) is None
+    add(path, thread_id, SAYS, ended=True)
+    assert meeting.notepad(thread_id, db_path=path) is None  # it is done
 
 
 def in_front_of(model_server):
@@ -682,15 +629,12 @@ def in_front_of(model_server):
 
 
 def test_the_model_reads_it_in_front_of_the_message(client, talk, model_server):
-    talk.say("Kofi.", says=SAYS)
-    line = in_front_of(model_server)
-    day = line.removeprefix("[").partition(",")[0]  # the app's clock, not the machine's
-    assert line.endswith(f"typed. {meeting.FIRST.format(weekday=day)}")
-    talk.say("I drive a night bus, and that since May.", says=ASKS)
-    assert in_front_of(model_server).endswith(f"typed. {meeting.ASK}")
-    second = read_by_the_model(model_server)[-1]
-    talk.say("Hm.")
-    assert second in read_by_the_model(model_server)  # it reads the same later
+    talk.say("Kofi.", says=ASKS)
+    assert in_front_of(model_server).endswith(f", typed. {meeting.ASK}")
+    first = read_by_the_model(model_server)[-1]
+    talk.say("I drive a night bus, and that since May.")
+    assert in_front_of(model_server) == f"[typed. {meeting.REMARK}"
+    assert first in read_by_the_model(model_server)  # it reads the same later
 
 
 # ---------- how it ends ----------
@@ -707,7 +651,7 @@ def test_it_is_done_once_the_goodbye_is_out(client, talk, model_server):
     held.finish()
     ends.join(5)
     now = stands(client)
-    assert in_front_of(model_server).endswith(meeting.OWN)  # as of any other
+    assert in_front_of(model_server) == f"[typed. {meeting.REMARK}"  # as any other
     assert (now["state"], now["thread_id"]) == ("done", talk.id)
     assert now["hello"] == HELLO
     noted(client)
@@ -737,15 +681,6 @@ def test_once_it_is_over_the_next_chat_is_made_ready(talk, made_ready):
     assert made_ready == [[("name", "Kofi"), ("mind", "Sleeps badly")]]
 
 
-def test_so_it_is_when_its_tenth_message_ends_it(talk, made_ready):
-    for n in range(9):
-        talk.say(f"Word {n}.")
-    assert made_ready == []
-    talk.say("Word 9.", ("mind", "Sleeps badly"))
-    until(lambda: made_ready, "the next chat")
-    assert made_ready == [[("mind", "Sleeps badly")]]
-
-
 def test_a_goodbye_taken_back_takes_the_end_back(client, talk, model_server, noter):
     talk.say("Kofi.", name="Kofi")
     model_server.script(reply("It was good to meet you."))
@@ -758,17 +693,29 @@ def test_a_goodbye_taken_back_takes_the_end_back(client, talk, model_server, not
     assert stands(client)["state"] == "talking"
 
 
-def test_its_tenth_message_is_answered_with_the_goodbye(
-    client, talk, model_server, asked_about
-):
-    for n in range(9):
+def test_it_goes_on_for_as_long_as_they_like(client, talk, asked_about):
+    for n in range(12):
         talk.say(f"Word {n}.")
-        assert meeting.CLOSE not in in_front_of(model_server)
-    talk.say("Word 9.")
-    assert meeting.CLOSE in in_front_of(model_server)
-    assert stands(client)["state"] == "done"
-    # neither the first nor the last
-    assert asked_about == [f"Word {n}." for n in range(1, 9)]
+    assert stands(client)["state"] == "talking"
+    # the first answers the greeting
+    assert asked_about == [f"Word {n}." for n in range(1, 12)]
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_a_talk_an_older_version_ended_stays_done(db, data, noter, ran, ended):
+    """That one brought it to its end itself, with the line in front of a message."""
+    profile.prepare(db)
+    thread_id, _ = meeting.begin(db)
+    turn_id = record.new_turn_id()
+    record.append_user(thread_id, turn_id, "Hm.", surface="web", db_path=db)
+    of_then = {"text": "Take this turn so.", "closing": ended}
+    record.append_note(thread_id, turn_id, builder.NOTEPAD, of_then, db_path=db)
+    record.append_note(thread_id, turn_id, "cleared", {}, db_path=db)
+    for _ in "ab":  # each start says the same
+        with serving(db, desktop=True) as client:
+            now = stands(client)
+            assert now["state"] == ("done" if ended else "talking")
+            assert now["thread_id"] == thread_id
 
 
 def test_only_what_they_say_in_the_open_meeting_is_asked_about(

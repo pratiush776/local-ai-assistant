@@ -51,10 +51,10 @@ Four kinds of entry, the same four things a chat model's own conversation format
     (``through``), ``cleared`` (the end of a turn: ``stopped`` when it did not end
     normally), ``approval_requested`` / ``approval_granted`` / ``approval_denied``
     (``request_id``), ``cancelled``, ``scope`` (``tools``: the names the model may call
-    in its turn), ``notepad`` (``text``, ``closing``: what stands in front of the turn's
-    message, in the first conversation (`assistant.meeting`) or when it brings up something
-    that is still open (`assistant.still_open`); then with ``offered``, the id of the
-    note about the person it brings up) and ``people_harvest``
+    in its turn), ``notepad`` (``text``: what stands in front of the turn's message, in
+    the first conversation (`assistant.meeting`) or when it brings up something that is
+    still open (`assistant.still_open`); then with ``offered``, the id of the note about
+    the person it brings up) and ``people_harvest``
     (``source_thread``, ``subject``, ``note``, ``evidence``: where a harvest ask's fact
     came from, for the Inbox to show; never read by the model). A name this module has never heard of is stored as it is, so a new
     note needs no change here. Entries are checked when they are added, never when they
@@ -261,7 +261,7 @@ _NOTE_DATA: dict[str, dict[str, _Check]] = {
     "approval_denied": {"request_id": _NAME},
     "cancelled": {},
     "scope": {"tools": _LIST},
-    "notepad": {"text": _NAME, "closing": _FLAG},
+    "notepad": {"text": _NAME},
     # The origin cue of a harvested-note ask: which thread the fact came from, the person
     # it is about, the note proposed (the floor's own distilled words), and the user's
     # verbatim sentence it was grounded in (`evidence`). The model never reads it; the

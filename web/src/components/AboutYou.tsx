@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
-import { FILLED } from '../core/hand'
+import { FILLED, QUIET } from '../core/hand'
 import { HEADINGS, redrawn, underHeadings, type DrawnLine, type MeetingLine } from '../core/meeting'
 import type { Paper } from '../services'
 import { reducedMotion } from '../theme/motion'
@@ -14,8 +14,9 @@ const CLOSE = 'flex size-11 shrink-0 cursor-pointer items-center justify-center 
 
 /**
  * The first meeting's paper: the notes from its chat, under their headings, each with a ×
- * that takes it out. Once Splash has said goodbye its foot leads to Today. A press on it
- * keeps an open island open. `as`: docked beside the talk, or inside a sheet or a card of its own.
+ * that takes it out. Its foot leads to Today whenever they like: quiet while they talk, and
+ * the one filled button once they have said goodbye. A press on it keeps an open island
+ * open. `as`: docked beside the talk, or inside a sheet or a card of its own.
  */
 export function AboutYou({ paper, as, onClose }: { paper: Paper; as: 'panel' | 'sheet' | 'card'; onClose?: () => void }) {
   const box = useRef<HTMLElement>(null)
@@ -30,11 +31,9 @@ export function AboutYou({ paper, as, onClose }: { paper: Paper; as: 'panel' | '
       <div className={as === 'panel' ? 'min-h-0 flex-1 overflow-y-auto' : 'min-h-0 overflow-y-auto'}>
         <Lines lines={paper.lines} onTakeOut={(id) => { paper.takeOut(id); stay() }} />
       </div>
-      {paper.over && (
-        <div className="flex flex-col pt-3 pr-3 transition-opacity duration-(--motion-base) ease-out starting:opacity-0">
-          <button type="button" onClick={paper.seeDay} className={`${FILLED} justify-center`}>See your day</button>
-        </div>
-      )}
+      <div className="flex flex-col pt-3 pr-3">
+        <button type="button" onClick={paper.seeDay} className={`${paper.over ? FILLED : QUIET} justify-center`}>See your day</button>
+      </div>
     </>
   )
   const shared = { ref: box, tabIndex: -1, [TRANSCRIPT]: '' }

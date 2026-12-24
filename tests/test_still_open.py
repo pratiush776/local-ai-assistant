@@ -82,7 +82,7 @@ def was_offered(db, note, *, days):
     """A chat that began with it that many days ago."""
     thread_id = store.create_thread(db_path=db)
     at = (datetime.now(UTC) - timedelta(days=days)).isoformat()
-    data = {"text": f"… {note['text']} …", "closing": False, "offered": note["id"]}
+    data = {"text": f"… {note['text']} …", "offered": note["id"]}
     where = {"now": at, "db_path": db}
     turn_id = record.new_turn_id()
     record.append_user(thread_id, turn_id, "Hi.", surface="web", **where)
@@ -104,7 +104,6 @@ def test_it_is_offered_where_there_is_room_and_nowhere_else(db, open_note, asked
     assert still_open.offer(None, f" {FREE} ", db_path=db) == {
         "text": "They have time now. Earlier today they said this is still open: "
         "Redo the CV. Offer it in one sentence",
-        "closing": False,
         "offered": note["id"],
     }
     assert offered(db, BUSY) is None
@@ -212,7 +211,6 @@ def test_one_they_picked_is_begun_with_a_question(db, open_note, asked, words):
     said = f"Let's talk about this: {words.rstrip('.')}."
     assert still_open.offer(None, said, db_path=db) == {
         "text": still_open.PICKED,
-        "closing": False,
         "offered": note["id"],
     }
     assert asked == []

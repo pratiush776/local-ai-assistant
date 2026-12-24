@@ -164,27 +164,15 @@ def test_what_is_read_along_begins_what_the_turn_sends(
     assert (meeting.ASK in sent) == (case == "the first meeting")
 
 
-@pytest.mark.parametrize(
-    ("words", "read_as", "sent_as"),
-    [
-        (3, meeting.ASK, meeting.NEW_MATTER),
-        (12, meeting.ASK, meeting.ASK),
-        (40, meeting.DEEPER, meeting.DEEPER),
-    ],
-)
-def test_what_is_read_of_a_message_in_the_first_meeting(
-    ahead, db, words, read_as, sent_as
-):
-    """How to take the turn can not be told of a short one before it is sent."""
+@pytest.mark.parametrize("words", [3, 40])
+def test_in_the_first_meeting_the_line_is_known_while_they_speak(ahead, db, words):
     profile.prepare(db)
     thread_id, _ = meeting.begin(db)
     send(ahead, db, thread_id, "Kofi.")
     said = " ".join(["word"] * words)
     read = say(ahead, db, thread_id, said)
     sent, _ = send(ahead, db, thread_id, said)
-    assert read.endswith(f"{read_as}]\n{said}")
-    assert f"{sent_as}]\n{said}" in sent
-    assert sent.startswith(read) == (read_as == sent_as)
+    assert read.endswith(f"{meeting.ASK}]\n{said}") and sent.startswith(read)
 
 
 def test_words_that_come_out_otherwise_cost_the_message_alone(ahead, db, at):

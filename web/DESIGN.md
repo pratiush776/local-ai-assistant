@@ -362,7 +362,6 @@ and `opacity` move, and colours on hover.
 | What was noted, arriving | Opacity 0 to 1, `base`. What is being read stays where it is. A row read back with the chat does not animate. |
 | The first meeting's hello, leaving | Fades out and draws in to `scale(0.96)`, over the page already under it. |
 | Its paper, docked | Slides in as the chats panel does, over `base`; the panel that takes its place fades in, `base`. |
-| "See your day" at the paper's foot, arriving | Opacity 0 to 1, `base`. |
 | A line of the paper | Written in: a clip opens from left to right (680ms). Gone: it fades and moves 1rem to the left (400ms). |
 | The paper after the goodbye, in a narrow window | Rises 2rem and fades in (400ms). |
 | The working dot | Breathes (scale 1 to 1.5, 1.6s, ease-in-out, endless). |
@@ -599,9 +598,12 @@ always. Its words are labels only: no sentence explains it.
 - **In a narrow window** the paper is a chip at the top right, "About you · 4", in place of
   Chat details and Today; it ticks as its number changes. Pressed, it opens the paper as the
   sheet a source has.
-- **The end** is Splash's goodbye. The paper's foot then holds one button over its whole width,
-  **See your day** (ink): it closes what opened by itself, silences Splash, turns the microphone
-  off and shows Today. No question, no receipt. The talk may go on, and lines go on coming.
+- **The paper's foot** holds one button over its whole width, **See your day**: it closes what
+  opened by itself, silences Splash, turns the microphone off and shows Today. No question, no
+  receipt. It is there as long as the paper is: the talk has no length of its own, and they
+  leave when they like. While they talk it is quiet (`tint`).
+- **The end** is their goodbye, once Splash has answered it: then the button is filled (`ink`).
+  The talk may go on after it, and lines go on coming.
 - In a hands-free talk the microphone goes off by itself once the goodbye has been spoken to its
   end, or, where answers are not spoken, once it is there. In a narrow window the paper comes up
   over the message box at that moment, spoken or typed: no veil, the focus where it is, **Close**

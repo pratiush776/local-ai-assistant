@@ -118,7 +118,7 @@ export interface Opening {
 /** The first meeting's paper, "About you", as the page draws it, and what the person does with it. */
 export interface Paper {
   lines: MeetingLine[]
-  /** Splash has said goodbye. */
+  /** They have said goodbye, and Splash has answered it. */
   over: boolean
   /** The paper is open as a sheet, in a narrow window. */
   sheet: boolean
