@@ -4,10 +4,11 @@ What they want to do, decide or talk about some other time is a note about them 
 other, of the kind ``open`` (`agent.notes`, `assistant.owner`). `offer` says when one is
 brought up again: in front of the first message of a chat, when that message shows that
 they have nothing special in mind, stands one line that names the thing and asks the
-model to offer it. The line is a note of the turn (`builder.NOTEPAD`) whose ``offered``
-is the id of the note it brings up. That is also the only place where it stands which
-one was offered, and when: the line of a note the person erases or corrects goes with
-its words (`memory.store.forget_offers`).
+model to offer it. When they picked one themselves (`TALK_ABOUT`), the line says how to
+begin (`PICKED`). It is a note of the turn (`builder.NOTEPAD`) whose ``offered`` is the
+id of the note it is about. That is also the only place where it stands which one was
+brought up, and when: the line of a note the person erases or corrects goes with its
+words (`memory.store.forget_offers`).
 
 Whether there is room is told by examples: how much nearer a message is to those of
 somebody with nothing special in mind (`ROOM`) than to everything else people begin with
@@ -34,8 +35,14 @@ log = logging.getLogger(__name__)
 log.addFilter(volatile.public_record)
 
 MOST_CHARS = 200  # a longer message has something in mind
-# How a message begins that the page writes when they pick one of these things on Today.
+# How a message begins that the page writes when they pick one of these things on Today,
+# and the line in front of it. Without the line the model looked the thing up first and
+# then began with what it has no note of; with it none of sixteen answers did.
 TALK_ABOUT = "Let's talk about this:"
+PICKED = (
+    "They have time for this now. Ask them one short question about it, without looking "
+    "anything up"
+)
 QUIET_DAYS = timedelta(days=3)  # how long one is left alone after it was offered
 LINE = (
     "They have time now. {when} they said this is still open: {text}. Offer it in one "
@@ -84,19 +91,23 @@ def offer(thread_id: str | None, said: str, *, db_path: Path) -> dict | None:
     when nothing is brought up: in a private chat, in the chat of a first meeting, later
     in a chat, with nothing open that was not offered lately, or with no room for it."""
     said = said.strip()
-    if (
-        volatile.current.get() is not None
-        or not said
-        or len(said) > MOST_CHARS
-        or said.startswith(TALK_ABOUT)
-    ):
+    picked = said.startswith(TALK_ABOUT)
+    if volatile.current.get() is not None or not said:
+        return None
+    if len(said) > MOST_CHARS and not picked:
         return None
     with conversations.connect(db_path) as db:
-        note = _next(db) if _begins(db, thread_id) else None
-    if note is None or not _room(said):  # last: only this costs anything
+        if not _begins(db, thread_id):
+            return None
+        note = _picked(db, said) if picked else _next(db)
+    if note is None:
         return None
-    text = " ".join(note["text"].split()).rstrip(".")
-    line = LINE.format(when=_when(local_time(note["observed_at"]).date()), text=text)
+    if picked:
+        return {"text": PICKED, "closing": False, "offered": note["id"]}
+    if not _room(said):  # last: only this costs anything
+        return None
+    told = _when(local_time(note["observed_at"]).date())
+    line = LINE.format(when=told, text=_words(note["text"]))
     return {"text": line, "closing": False, "offered": note["id"]}
 
 
@@ -110,10 +121,25 @@ def _begins(db: sqlite3.Connection, thread_id: str | None) -> bool:
     ).fetchone()[0]
 
 
+def _open(db: sqlite3.Connection) -> list[dict]:
+    """What is still open, the newest first."""
+    return [n for n in owner.approved(db, for_context=True) if n["kind"] == "open"]
+
+
+def _picked(db: sqlite3.Connection, said: str) -> dict | None:
+    """The open thing that `said` names, as the page writes it."""
+    named = _words(said.removeprefix(TALK_ABOUT))
+    return next((note for note in _open(db) if _words(note["text"]) == named), None)
+
+
+def _words(text: str) -> str:
+    return " ".join(text.split()).rstrip(".")
+
+
 def _next(db: sqlite3.Connection) -> dict | None:
     """The open thing to bring up: the newest that never was, else the one that was the
     longest ago; none that was in the last `QUIET_DAYS`."""
-    notes = [n for n in owner.approved(db, for_context=True) if n["kind"] == "open"]
+    notes = _open(db)
     if not notes:
         return None
     offered = dict(

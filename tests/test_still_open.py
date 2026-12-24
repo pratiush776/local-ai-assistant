@@ -23,6 +23,7 @@ from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 
 FREE, BUSY = "I have nothing to do.", "How do I poach an egg?"
+PICKED = "Let's talk about this: Redo the CV."
 
 
 def direction(text):
@@ -161,7 +162,7 @@ def test_the_message_does_not_wait_for_a_model_that_hangs(db, open_note, monkeyp
 
 @pytest.mark.parametrize(
     "said",
-    ["", "  ", "x" * 201, "Let's talk about this: Redo the CV"],
+    ["", "  ", "x" * 201, "Let's talk about this: Call the bank."],
 )
 def test_not_for_a_message_with_something_in_it(db, open_note, asked, said):
     open_note("Redo the CV")
@@ -192,6 +193,7 @@ def test_only_at_the_beginning_of_an_ordinary_chat(
         token = volatile.current.set(volatile.Privacy(tmp_path))
     try:
         assert offered(db, thread_id=thread_id) is None
+        assert offered(db, PICKED, thread_id) is None
     finally:
         if case == "private":
             volatile.current.reset(token)
@@ -231,6 +233,33 @@ def test_none_that_was_offered_in_the_last_three_days(db, open_note, asked):
     was_offered(db, note, days=2.9)
     assert offered(db) is None
     assert compared(asked) == []
+
+
+# ---------- one they picked themselves ----------
+
+
+@pytest.mark.parametrize("words", ["Redo the CV", "Redo\nthe CV.", "y" * 250])
+def test_one_they_picked_is_begun_with_a_question(db, open_note, asked, words):
+    open_note("Call the bank")
+    note = open_note(words)
+    asked.clear()
+    # as the page writes it (`web/src/core/stillOpen.ts`)
+    said = f"Let's talk about this: {words.rstrip('.')}."
+    assert still_open.offer(None, said, db_path=db) == {
+        "text": still_open.PICKED,
+        "closing": False,
+        "offered": note["id"],
+    }
+    assert asked == []
+
+
+def test_one_they_picked_is_left_alone_for_a_while_after(db, open_note, model_server):
+    old, new = open_note("Call the bank", days=2), open_note("Redo the CV")
+    model_server.script(reply("What job is it for?"))
+    assert lines(db, turn(db, PICKED))[0]["offered"] == new["id"]
+    read = model_server.chats[-1].json["messages"][-1]["content"]
+    assert read.endswith(f"typed. {still_open.PICKED}]\n{PICKED}")
+    assert offered(db) == old["id"]
 
 
 # ---------- its words ----------
