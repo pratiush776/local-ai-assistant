@@ -258,6 +258,9 @@ there is no uppercase and no letter-spaced label.
 - **Rhythm:** 2rem between turns; 0.875rem between an answer and its source tags.
 - **Composer:** the same 54rem column, pinned to the bottom of Today and each conversation. With a detail open, the placeholder identifies what Splash can answer about. Sending uses the item visible at that moment. Closing it keeps the draft and clears the reference.
 - **Today** opens at launch. The greeting and local date sit on the left, opposite a single lightly tinted pill for Overview and Schedule. The selected segment slides across the pill as the panel enters from the corresponding side. Swipe left for Schedule or right for Overview with one finger or a horizontal trackpad gesture. Vertical scrolling, drag placement and open Islands take priority. Reduced motion skips the slide. On small screens the date shortens and the tabs keep their labels. The compact header spans a wider row with extra space before the section heading. The [brief](../docs/today-brief.md) leads with changes and decisions, then highlights conflicts, tight transfers or useful gaps. Only rows with more to show open the Island. Progress checks show the saved question and its source on full-width rows. The Island keeps the dated answer and supporting material. Their padded hover and the brief rows use the same faint paper tint. The information button explains missing overnight Mail coverage. Failed checks remain in the brief. The [notification stack](../docs/today-brief.md#overview-notifications) sits slightly inside the composer edges. New arrivals appear first. Opening a preview shows its live entry in the Island. A horizontal swipe on the notification or its close button dismisses only that preview. Sending the first message opens a conversation.
+- **Still open** stands on Today under the brief, and under "Nothing scheduled today" as well: what the person left for another time, the newest first. The brief and the list scroll together; the notification stack keeps its place. It is there on a live day with at least one thing in it, and says nothing about notes it could not read. The heading is the brief's. A row holds the reminders' round tick, its ring in line with the heading's left edge, the words in the size of the brief's rows, the day it was told under them (`meta`, `ink-muted`: "Today", "Yesterday", "Monday" within the week, then "December 12"), and **Talk** (semibold) at its end. A `rule` hairline stands between two rows. Long words wrap beside the button. Five rows at most; **All 8** under them shows the rest in place and goes, the focus on the first row it brought.
+  - **Ticked**, a row stays where it is, struck through, with **Undo** in Talk's place, until Overview is left. Undo, or the circle again, brings it back. A change that failed is drawn back with one line under the row: "Couldn’t tick that off. Try again.", "Couldn’t bring that back. Try again." or "That can’t be brought back any more."
+  - **Talk** begins a chat with "Let's talk about this: Redo the CV." as the person's first message. Where Splash can listen the message is a spoken one: its answer is read aloud and the microphone stays open in the chat. Otherwise it is a typed one and the cursor stands in the chat's message box. An app or an item open on Today does not go along. When the chat could not be made, the row says "Couldn’t start a chat. Try again."
 - **Schedule** opens at the current time or the hour selected from a brief detail. The timeline starts directly below the tabs, with an accessible summary of the current opening or commitment. Hide the scrollbar and keep wheel, touch and keyboard scrolling. Small dots at 35% opacity, spaced 0.4rem apart, mark the current minute above cards. The dots are centered and the line extends 0.6rem past each end of the hour lines, or 0.4rem on narrow layouts. The time stays in the day header. When the line leaves the pane, Now sits in the time gutter at the edge nearest that line and returns focus to the hours. Events and reminders share a card style. Open the Island to read their notes. The grid retains a linear time scale for drag placement and labels gaps where space allows. Proposed activities show current fit or a later candidate time. Two options fit without a carousel, with scroll controls reserved for overflow.
 - **Splash** has a 2.52rem face shared with the closed Island. It stays at the top centre, follows the message field and shows when a turn is running. The island takes this same position for day details, questions and apps. An outside click or tap closes it. Typing in the composer keeps it open. The Island measures its content before expanding. Switching between day details keeps the shell open. Reversing a close restores the content immediately.
 - **Density:** low in the conversation, compact in the list (2.75rem rows, 3rem in a
@@ -496,11 +499,14 @@ still being written.
 **What was noted.** Under the answer, above Copy: one row in `meta`, `ink-muted`, then
 **Undo** (weight 500, `ink`, its own 2.75rem control). "Noted: Wants to move into design ·
 Scared of starting over"; with " · an older note taken out" or " · 2 older notes taken out"
-after them, never the words that went; "Taken out of your notes" when nothing was added. A
-long row wraps, Undo in the middle beside it. It comes about as long after the answer as
-the notes take, for each message that changed one, and stays with its turn. A screen reader
-is told it once, politely; it is never spoken. Undo takes the row away at once; not undone,
-it comes back with "Couldn’t undo that. Try again." under it.
+after them, never the words that went; "Taken out of your notes" when nothing was added.
+What was left for another time comes after the notes: "Still open: Redo the CV · Decide
+about the car". What is settled is counted last: "one thing no longer open", "2 things no
+longer open", with a capital where the row begins with it. A long row wraps, Undo in the
+middle beside it. It comes about as long after the answer as the notes take, for each message
+that changed one, and stays with its turn. A screen reader is told it once, politely; it is
+never spoken. Undo takes the row away at once; not undone, it comes back with "Couldn’t undo
+that. Try again." under it.
 
 ### Sources
 Everything the turn read for an answer: what the answer cites is numbered 1, 2, … in the order its text first cites it; what it read and
@@ -800,7 +806,9 @@ Four rules:
 
 **About me** lists the notes about the person, the newest first: the kind (`meta`, semibold)
 with the day it was told at its end, as a row of Knowledge writes a day ("Today",
-"Yesterday", "Dec 9"), then the note and its actions.
+"Yesterday", "Dec 9"), then the note and its actions. The kinds are the headings of the
+first meeting's paper, in its order; the last is **Still open**, for what the person wants to
+do, decide or talk about some other time.
 
 In Knowledge the island may grow to 80% of the window (`min(80dvh, 100dvh - 9rem)`); the
 trail and the foot stay, the rest scrolls.

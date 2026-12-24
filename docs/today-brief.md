@@ -54,6 +54,12 @@ Newly eligible entries go above existing ones. On simultaneous arrival, show the
 
 The stack stays until the item expires or the user dismisses it. Swiping either way or using the close button hides the preview for that browser tab and local day. This leaves the calendar, activity, notes and draft untouched. Store only ordering and dismissal references. Resetting the demo clears those preferences. Keep approvals and short-lived undo controls in their existing flows.
 
+## Still open
+
+Under the brief stands a short list of what the person left for another time: something to do, decide or talk about some day, said in passing in any chat. It stands under “Nothing scheduled today” as well. The entries are the notes about the person of the kind `open` ([contract](../web/API.md#notes-about-the-person)), the newest first, each with the day it was told. Five show at first, the rest on request. A person ticks one off or starts a chat about it from there.
+
+The list is no part of the brief. It never leads the brief, fills an empty row in it or changes “Nothing scheduled today”. Its entries have no time, so they are never counted as commitments, placed in Schedule or shown as notifications. When there is nothing open or the notes cannot be read, the page leaves the list out without a word.
+
 ## Calendar rules
 
 [Calendar insights](../web/src/core/dayBrief.ts) use the same [timeline](../web/src/core/dayAgenda.ts) as Schedule. Use the day clock, not the browser’s current time. A reminder interrupts the interval and the following window starts one minute later. Travel begins at the recorded departure. Compare only intervals with a real ending. Omit a gap when the current budget is unknown or inconsistent. Never infer free time through midnight.

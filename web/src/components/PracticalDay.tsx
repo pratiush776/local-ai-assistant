@@ -8,6 +8,7 @@ import { DayAgenda, Time } from './DayAgenda'
 import { DayDetails, EventTime, type DayEntry } from './DayDetails'
 import { AppIcon, RowChevronIcon, TodayIcon } from './Icons'
 import { PickTime } from './ScheduleActivity'
+import { StillOpen } from './StillOpen'
 import { useTodayScreen } from './todayScreen'
 import { ToastStack, type Toast } from './ToastStack'
 import { dayPrompt, toastKey, useDayIsland } from './dayNotices'
@@ -128,7 +129,7 @@ function Brief({ morning, remaining, insights, open }: {
     return item.summary.split(' · ')[0]
   }
   return (
-    <section aria-label={heading} className="-mx-2 flex min-w-0 grow flex-col px-2 [@media(min-height:40rem)]:min-h-28 [@media(min-height:40rem)]:overflow-y-auto">
+    <section aria-label={heading} className="min-w-0">
       <div className="mb-1.5 flex items-center">
         <h2 className="font-display text-title @min-[34rem]:text-panel-title">{heading}</h2>
         {(morning.live || (!morning.mail_available && status === 'ready')) && <>
@@ -148,7 +149,6 @@ function Brief({ morning, remaining, insights, open }: {
           </p>
         </>}
       </div>
-      {/* On short screens the whole day scrolls. Otherwise the stack stays by the composer. */}
       <div>
         {status === 'missed' && <p className="py-1 text-row">I missed last night’s check. Here’s what I can still verify.</p>}
         {status === 'partial' && <p className="py-1 text-row">I couldn’t finish every check. Here’s what I verified.</p>}
@@ -302,12 +302,16 @@ function Overview({ morning, remaining, insights, open, lowSpace, reviewStorage 
     line: paused && exercise ? 'Question ' + (exercise.index + 1) + ' of ' + exercise.total : rationale || suggested.summary,
   })
   return <>
-    {morning.live && !morning.items.length && !morning.ideas.length && !morning.findings?.length ? (
-      <section className="flex grow flex-col items-start">
-        <h2 className="font-display text-title @min-[34rem]:text-panel-title">Nothing scheduled today</h2>
-        <p className="mt-2 max-w-measure text-row text-ink-muted">Ask Splash to set a reminder, or set aside time for one thing you want to finish.</p>
-      </section>
-    ) : <Brief morning={morning} remaining={remaining} insights={insights} open={open} />}
+    {/* On short screens the whole day scrolls. Otherwise the stack stays by the composer. */}
+    <div className="-mx-4 min-w-0 grow px-4 [@media(min-height:40rem)]:min-h-28 [@media(min-height:40rem)]:overflow-y-auto">
+      {morning.live && !morning.items.length && !morning.ideas.length && !morning.findings?.length ? (
+        <section>
+          <h2 className="font-display text-title @min-[34rem]:text-panel-title">Nothing scheduled today</h2>
+          <p className="mt-2 max-w-measure text-row text-ink-muted">Ask Splash to set a reminder, or set aside time for one thing you want to finish.</p>
+        </section>
+      ) : <Brief morning={morning} remaining={remaining} insights={insights} open={open} />}
+      {morning.live && <StillOpen />}
+    </div>
     <ToastStack items={toasts} storageKey={toastKey(morning)}
       open={entry => entry === 'storage' ? reviewStorage() : open(entry)} />
   </>

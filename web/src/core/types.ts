@@ -433,10 +433,14 @@ export interface Turn extends PictureIntent {
 
 /** What a message changed in the notes about the person (web/API.md). */
 export interface Noted {
-  /** The notes it gave that still stand as they were written. */
+  /** The notes it gave that still stand as they were written, but for the `open` ones. */
   lines: string[]
-  /** How many older notes it took out that can be put back. */
+  /** Those of what is still open: to do, decide or talk about some other time. */
+  open: string[]
+  /** How many older notes it took out that can be put back, but for the `settled` ones. */
   out: number
+  /** How many of what was still open it took out that can be put back. */
+  settled: number
 }
 
 /**

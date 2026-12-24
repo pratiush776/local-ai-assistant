@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect } from 'react'
+import { createContext, useContext, useLayoutEffect, type RefObject } from 'react'
 import type { Activity, Finding, Morning, MorningItem } from '../core/day'
 import type { CalendarInsight } from '../core/dayBrief'
 import type { TodayScreen } from '../core/types'
@@ -7,6 +7,13 @@ import { useDayIsland } from './dayNotices'
 type Entry = MorningItem | Finding | Activity | CalendarInsight
 
 export const SetTodayScreen = createContext<(screen: TodayScreen | null) => void>(() => {})
+
+/**
+ * How a list on Today begins a chat with a message of its own; it rejects when the chat
+ * could not be made. Set by the message box (`FirstMessage`), whose way to start it is.
+ */
+export type BeginsChat = (message: string) => Promise<void>
+export const BeginChat = createContext<RefObject<BeginsChat | null>>({ current: null })
 
 function target(day: Morning, entry: Entry): Pick<TodayScreen, 'kind' | 'indices'> {
   if ('windows' in entry) return { kind: 'opening', indices: [] }

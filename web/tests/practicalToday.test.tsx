@@ -1,10 +1,13 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { DayAgenda } from '../src/components/DayAgenda'
 import { DayControls } from '../src/components/dayNotices'
 import { DayDetails, type DayEntry } from '../src/components/DayDetails'
 import { MorningView } from '../src/components/MorningView'
+import { createApi } from '../src/core/api'
 import type { Activity, Finding, Morning, MorningItem } from '../src/core/day'
+import { ServicesContext, type Services } from '../src/services'
 
 const day = '2026-12-16T'
 const event: MorningItem = {
@@ -39,7 +42,13 @@ const morning: Morning = {
   findings: [update, finding],
 }
 function draw(changes: Partial<Morning> = {}) {
-  return renderToStaticMarkup(<MorningView morning={{ ...morning, ...changes }} disabled={false} change={() => {}} />)
+  return renderToStaticMarkup(
+    <ServicesContext value={{ api: createApi('') } as Services}>
+      <QueryClientProvider client={new QueryClient()}>
+        <MorningView morning={{ ...morning, ...changes }} disabled={false} change={() => {}} />
+      </QueryClientProvider>
+    </ServicesContext>,
+  )
 }
 function details(entry: DayEntry, at = morning.at) {
   return renderToStaticMarkup(<DayDetails morning={{ ...morning, at }} entry={entry} close={() => {}} pick={() => {}} change={() => {}} />)

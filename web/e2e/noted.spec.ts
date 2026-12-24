@@ -90,6 +90,17 @@ test('what was taken out is counted, never named', async ({ page }) => {
   await expect(row(page, 'Noted: Got a new desk · 2 older notes taken out')).toBeVisible()
 })
 
+test('one thing settled is counted, never named, and Undo opens it again', async ({ page }) => {
+  await chat(page, 'I should really redo my CV some day')
+  await expect(row(page, 'Still open: Redo my CV')).toBeVisible()
+  await say(page, 'That’s done')
+  await expect(row(page, 'One thing no longer open')).toBeVisible()
+  await expect(page.locator('.reply').getByText('Redo my CV')).toHaveCount(0)
+  await undo(page, 'One thing no longer open').click()
+  await expect(row(page, 'Still open: Redo my CV')).toBeVisible()
+  await expect(row(page, 'One thing no longer open')).toHaveCount(0)
+})
+
 test('Undo takes the row away at once, and the note with it; the focus stays in the turn', async ({ page }) => {
   let answer = () => {}
   const held = new Promise<void>((resolve) => (answer = resolve))

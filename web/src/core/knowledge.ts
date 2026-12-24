@@ -156,6 +156,26 @@ export function shortDate(iso: string, now: Date, locale?: string, timeZone?: st
   }).format(at)
 }
 
+/**
+ * The day something was told, in words: "Today", "Yesterday", the weekday for two to six
+ * days ago, else "December 12", with its year when it is not this year's; in the device's
+ * language and time zone, as `shortDate`.
+ */
+export function dayTold(iso: string, now: Date, locale?: string, timeZone?: string): string {
+  const at = new Date(iso)
+  const [day, today] = [dayOf(at, timeZone), dayOf(now, timeZone)]
+  const ago = (Date.parse(today) - Date.parse(day)) / 86_400_000
+  if (ago === 0) return 'Today'
+  if (ago === 1) return 'Yesterday'
+  if (ago > 1 && ago < 7) return new Intl.DateTimeFormat(locale, { weekday: 'long', timeZone }).format(at)
+  return new Intl.DateTimeFormat(locale, {
+    month: 'long',
+    day: 'numeric',
+    year: day.slice(0, 4) === today.slice(0, 4) ? undefined : 'numeric',
+    timeZone,
+  }).format(at)
+}
+
 /** The day of a memory's chat, for "A chat on November 14". */
 export function chatDay(iso: string, locale?: string, timeZone?: string): string {
   return new Intl.DateTimeFormat(locale, { month: 'long', day: 'numeric', timeZone }).format(new Date(iso))

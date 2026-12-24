@@ -1,14 +1,15 @@
-import { useContext, useEffect, useRef, useState, type RefObject } from 'react'
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref, type RefObject } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router'
-import { Composer, type MessageOptions } from './Composer'
+import { Composer, MESSAGE_FIELD_ID, type MessageOptions } from './Composer'
 import { WorkingLine } from './WorkingLine'
 import { useDesktopProfile } from './useDesktopProfile'
+import { handsFree } from '../core/handsfree'
 import { aboutMe } from '../core/meeting'
 import { pictureIntent } from '../core/pictures'
 import type { Finding } from '../core/day'
 import { NEW_CHAT, screenOf } from '../core/looks'
-import { dayPlaceholder } from './todayScreen'
+import { dayPlaceholder, type BeginsChat } from './todayScreen'
 import type { MessageScreen, Screen, TodayScreen } from '../core/types'
 import {
   appsQuery,
@@ -20,6 +21,7 @@ import {
   threadsQuery,
   useReplyVoice,
   useServices,
+  voiceQuery,
 } from '../services'
 
 const COMPARISON_QUESTIONS = [
@@ -53,7 +55,12 @@ function todayQuestions(topics: Finding[], selected?: Finding) {
  * The first message uses the same composer and delivery path as a running conversation.
  * Keep this outside the keyed day panels so a refresh never discards a draft or upload.
  */
-export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; screen: RefObject<(() => Screen | null) | null> }) {
+export function FirstMessage({ screen, focus, beginChat }: {
+  focus?: TodayScreen | null
+  screen: RefObject<(() => Screen | null) | null>
+  /** Set here: how a list on Today begins a chat with a message of its own. */
+  beginChat?: Ref<BeginsChat>
+}) {
   const { api, live, looks, voice, waiting } = useServices()
   const profile = useDesktopProfile()
   const privacy = useContext(PrivateDoor)
@@ -122,7 +129,11 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
       screenOf(look, queryClient.getQueryData(appsQuery(api).queryKey)?.find(app => app.app === look.app), [], [])
   }
 
-  async function start(text: string, options?: MessageOptions): Promise<boolean> {
+  /**
+   * Makes the chat, sends its first message and opens it. `ofItsOwn`: a list on Today sends
+   * it, about what it names: nothing open there goes along, and the list says when it failed.
+   */
+  async function start(text: string, options?: MessageOptions, ofItsOwn = false): Promise<boolean> {
     if (starting.current) return true // a second press while the chat is being made
     starting.current = true
     setCreating(true)
@@ -130,10 +141,10 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
     try {
       // Capture at Send, before making the chat. A later fold, refresh or
       // queued delivery must never substitute a different item.
-      const onScreen = onScreenNow()
+      const onScreen = ofItsOwn ? null : onScreenNow()
       const id = await (pictureChat.current ?? createChat(api, queryClient))
-      // An app open on Today comes along with the first message.
-      looks.move(NEW_CHAT, id)
+      // An app open on Today comes along with the box's first message.
+      if (!ofItsOwn) looks.move(NEW_CHAT, id)
       pictureChat.current = null
       const destination = `/c/${encodeURIComponent(id)}`
       transferMicTo.current = destination
@@ -165,7 +176,7 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
     } catch (error) {
       // The chat could not be made. Asking for the chats again is how the page finds out,
       // and says, that the backend is not there (Shell).
-      if (profile) setCouldNotStart(true)
+      if (profile && !ofItsOwn) setCouldNotStart(true)
       void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
       throw error
     } finally {
@@ -173,6 +184,49 @@ export function FirstMessage({ screen, focus }: { focus?: TodayScreen | null; sc
       setCreating(false)
     }
   }
+
+  const beginning = useRef(false)
+  const mounted = useRef(false)
+  // The chat a list began by typing: its message box takes the cursor, on a touch screen too.
+  const typesNext = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  useEffect(() => () => {
+    if (typesNext.current) document.getElementById(MESSAGE_FIELD_ID)?.focus()
+  }, [])
+
+  /**
+   * A list on Today begins a chat: by voice where Splash can listen, with the microphone
+   * open for what the person says next, else as if it was typed.
+   */
+  useImperativeHandle(beginChat, () => async (message) => {
+    if (beginning.current || starting.current) return
+    beginning.current = true
+    const wasOff = handsFree.current() === 'off'
+    let on = false
+    try {
+      const ability = queryClient.getQueryData(voiceQuery(api).queryKey)
+      if (ability?.listen) {
+        voice.preparePlayback(ability.sample_rate) // the press wakes the sound for the answer
+        on = (await handsFree.start(voice, ability.streaming === true)) === 'on'
+      }
+      if (!mounted.current) {
+        // Today was left while the microphone opened.
+        if (on && wasOff) handsFree.stop()
+        return
+      }
+      typesNext.current = !on
+      await start(message, { voiceInput: on }, true)
+    } catch (error) {
+      typesNext.current = false
+      if (on && wasOff) handsFree.stop()
+      throw error
+    } finally {
+      beginning.current = false
+    }
+  })
 
   return (
     <div className="composer-dock">

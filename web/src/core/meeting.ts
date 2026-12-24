@@ -7,7 +7,7 @@ export const ABOUT_TAB = 'about-me'
 
 export interface OwnerNote {
   id: string
-  kind: 'name' | 'mind' | 'day' | 'way' | 'also'
+  kind: Heading
   text: string
   source: string
   state: 'saved'
@@ -20,7 +20,7 @@ export interface OwnerNote {
 }
 
 export interface NoteChange {
-  action: 'edit' | 'forget' | 'link'
+  action: 'edit' | 'forget' | 'link' | 'done' | 'undone'
   revision: number
   text?: string
   space_id?: string
@@ -33,6 +33,7 @@ export function aboutMe(look: Look | null) {
 /** The kinds of line on the first meeting's paper, in its order; the name stands alone, large. */
 export const HEADINGS = {
   name: null, mind: 'On your mind', day: 'Your days', way: 'How to talk to you', also: 'Also',
+  open: 'Still open',
 } as const
 export type Heading = keyof typeof HEADINGS
 

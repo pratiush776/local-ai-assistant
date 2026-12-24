@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { cardAnswer } from '../src/core/cardAnswer'
-import { aboutMe, ABOUT_TAB, keepId, redrawn, underHeadings, type DrawnLine, type MeetingLine } from '../src/core/meeting'
+import { aboutMe, ABOUT_TAB, HEADINGS, keepId, redrawn, underHeadings, type DrawnLine, type MeetingLine } from '../src/core/meeting'
 
 describe('About me', () => {
   it('treats only the local About me tab as owner review', () => {
@@ -18,6 +18,7 @@ describe('the paper of the first meeting', () => {
     const lines = [line(4, 'also'), line(3, 'mind'), line(1, 'name'), line(2, 'mind')]
     expect(underHeadings(lines).map(({ heading, lines }) => [heading, lines.map(({ id }) => id)]))
       .toEqual([['name', [1]], ['mind', [3, 2]], ['also', [4]]])
+    expect(underHeadings([line(1, 'open'), line(2, 'also')]).map(({ heading }) => HEADINGS[heading])).toEqual(['Also', 'Still open'])
     expect(underHeadings([])).toEqual([])
   })
 
