@@ -242,15 +242,34 @@ def _name(name: str | None, said: str) -> str | None:
     """The name without the punctuation around it, when each of its words stands in
     what the person `said`: the model sometimes gives one out of nothing. As a name is
     written: a small article before it is what a microphone heard ("a robin"), and one
-    in small letters gets its capitals."""
+    in small letters gets its capitals. A name they spelled is what they spelled: one
+    does so when a microphone got it wrong, and the model joins letters badly."""
     name = re.sub(r"^\W+|\W+$", "", one_line(name or ""))[:NAME_CHARS]
     name = re.sub(r"^(?:a|an|the) +", "", name)
     if name.islower():
         name = name.title()
-    spoken = set(re.findall(r"\w+", said.casefold()))
-    if not name or not set(re.findall(r"\w+", name.casefold())) <= spoken:
+    words = re.findall(r"\w+", name.casefold())
+    spoken = re.findall(r"\w+", said.casefold())
+    joined, spelled = "".join(words), _spelled(said)
+    # Heard right as well: the ear can put a letter before those they spelled.
+    heard = joined in spelled and set(words) <= set(spoken)
+    if words and spelled and not heard and spelled not in (joined, *words):
+        return spelled.title()
+    single = "".join(word for word in spoken if len(word) == 1)
+    if not words or not all(word in spoken or word in single for word in words):
         return None
     return name if _plain(name) else None
+
+
+# Three single letters or more, one after the other: "I, N, E, S", "I-N-E-S". Not the s
+# of "it's", nor the I of "I like it".
+_SPELLED = re.compile(r"(?<![\w'’])[^\W\d_](?:[\s,.-]+(?!I \w\w)[^\W\d_]\b){2,}")
+
+
+def _spelled(said: str) -> str:
+    """The letters of the last word that was spelled in what they `said`."""
+    found = _SPELLED.findall(said)
+    return "".join(re.findall(r"\w", found[-1])).casefold() if found else ""
 
 
 def _line(each: dict) -> Line | None:

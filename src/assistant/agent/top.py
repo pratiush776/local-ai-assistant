@@ -188,16 +188,18 @@ def _known_to(
 def went(notes: Iterable[dict], *, said_in: str | None = None) -> None:
     """These `notes` (their `kind` and `text`) went or were given other words: a chat
     that was told one of them is told anew. Not the chat they were `said_in`, when they
-    went because of what the person said there: the model has heard that."""
-    lines = {
-        _name(note["text"]) if note["kind"] == "name" else _line(note["text"])
-        for note in notes
-    }
+    went because of what the person said there: the model has heard that. Another name is
+    told there too, and where no name was told: it is mostly one the model heard wrong."""
+    notes = list(notes)
+    lines = {_line(note["text"]) for note in notes if note["kind"] != "name"}
+    names = {_name(note["text"]) for note in notes if note["kind"] == "name"}
+    if names:
+        names.add(NO_NAME)
     with _telling:
         for chat, told in list(_told.items()):
             stands = told.split("\n")
             stands += [line.rpartition(_SAID_ON)[0] for line in stands]
-            if chat[1] != said_in and lines & set(stands):
+            if names & set(stands) or (chat[1] != said_in and lines & set(stands)):
                 del _told[chat]
 
 

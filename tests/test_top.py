@@ -555,6 +555,7 @@ def test_an_open_thing_that_went_leaves_the_open_chats_text(db, read, kind):
     [
         ({"kind": "mind", "text": "Builds a boat"}, None, True),
         ({"kind": "name", "text": "Sam"}, None, True),
+        ({"kind": "name", "text": "Sam"}, THREAD, True),  # it may have heard it wrong
         ({"kind": "mind", "text": "Builds a boat"}, OTHER, True),
         ({"kind": "mind", "text": "Builds a boat"}, THREAD, False),  # it has heard it
         ({"kind": "mind", "text": "Something else"}, None, False),
@@ -570,6 +571,16 @@ def test_words_that_went_leave_the_open_chats_text(
     facts_of(monkeypatch)
     top.went([note], said_in=said_in)
     assert (known(db) != before) is anew
+
+
+def test_a_chat_told_no_name_is_told_the_one_put_right_in_it(db, read):
+    keep(db, "Builds a boat")
+    assert top.NO_NAME in known(db)
+    with store.connect(db) as record_db:
+        record_db.execute("UPDATE desktop_profile SET name='Ines' WHERE id=1")
+    assert top.NO_NAME in known(db)  # it was said there, and heard
+    top.went([{"kind": "name", "text": "S"}], said_in=THREAD)
+    assert top.NAME.format(name="Ines") in known(db)
 
 
 def test_an_earlier_chat_counts_only_while_it_is_there_and_was_theirs(db):

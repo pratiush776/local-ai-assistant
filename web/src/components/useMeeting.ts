@@ -3,7 +3,7 @@ import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanst
 import { useNavigate } from 'react-router'
 import { ApiError, type Api, type DesktopProfile } from '../core/api'
 import { handsFree } from '../core/handsfree'
-import { MEETING, PROFILE, type Meeting } from '../core/meeting'
+import { MEETING, PROFILE, type Meeting, type MeetingLine } from '../core/meeting'
 import { putEmptyChat, threadsQuery, useServices, type Opening, type Paper } from '../services'
 import { useDesktopProfile } from './useDesktopProfile'
 import { refreshOwner } from './useNotes'
@@ -35,6 +35,13 @@ function meetingIs(client: QueryClient, meeting: Meeting): void {
   standsAt(client, meeting)
 }
 
+/** The `lines` with the words `changed` gives them by their id; null: the line is taken out. */
+const withChanges = (lines: MeetingLine[], changed: ReadonlyMap<string, string | null>): MeetingLine[] =>
+  lines.flatMap((line) => {
+    const text = changed.get(line.id)
+    return text === null ? [] : [text === undefined ? line : { ...line, text }]
+  })
+
 /**
  * The first meeting's paper beside its chat `threadId`: while the talk is open, and from a
  * goodbye said there until the chat is left. Null where none stands, undefined until it is read.
@@ -58,44 +65,45 @@ export function useMeetingPaper(threadId: string | undefined): Paper | null | un
     if (here) return () => void client.invalidateQueries({ queryKey: MEETING, refetchType: 'none' })
   }, [here, client])
 
-  // Lines taken out here are gone at once.
-  const [takenOut, setTakenOut] = useState<ReadonlySet<string>>(new Set())
+  // A line changed here is drawn so at once: by its id, its new words, or null when taken out.
+  const [changed, setChanged] = useState<ReadonlyMap<string, string | null>>(new Map())
   const [sheet, openSheet] = useState(false)
 
   if (!here) return null
   if (!meeting) return undefined
 
-  async function takeOut(id: string) {
+  async function change(id: string, text: string | null) {
     const line = meeting?.lines.find((one) => one.id === id)
     if (!line) return
-    const comesBack = () => setTakenOut((ids) => new Set([...ids].filter((one) => one !== id)))
-    setTakenOut((ids) => new Set(ids).add(id))
+    const { revision } = line
+    const asItIs = () => setChanged((all) => new Map([...all].filter(([one]) => one !== id)))
+    setChanged((all) => new Map(all).set(id, text))
     try {
-      await api.changeNote(id, { action: 'forget', revision: line.revision })
+      await api.changeNote(id, text === null ? { action: 'forget', revision } : { action: 'edit', revision, text })
     } catch (error) {
       if (error instanceof ApiError && (error.status === 409 || error.status === 404)) {
         // It changed meanwhile: it is drawn as it is once that is read.
         await refreshOwner(client)
-        comesBack()
+        asItIs()
         return
       }
-      comesBack()
+      asItIs()
       // The page's word that the backend is not there is the chats list's (Shell).
       void client.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
       return
     }
-    client.setQueryData<Meeting>(MEETING, (now) =>
-      now && { ...now, lines: now.lines.filter((one) => one.id !== id) })
-    comesBack() // an id can come again: the name's is always the same
+    client.setQueryData<Meeting>(MEETING, (now) => now && { ...now, lines: withChanges(now.lines, new Map([[id, text]])) })
+    asItIs() // an id can come again: the name's is always the same
     void refreshOwner(client)
   }
 
   return {
-    lines: meeting.lines.filter((line) => !takenOut.has(line.id)),
+    lines: withChanges(meeting.lines, changed),
     over: meeting.state === 'done',
     sheet,
     openSheet,
-    takeOut: (id) => void takeOut(id),
+    takeOut: (id) => void change(id, null),
+    reword: (id, text) => void change(id, text),
     seeDay: () => {
       handsFree.stop()
       voice.stopSpeaking()

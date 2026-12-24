@@ -201,10 +201,10 @@ carries `Cache-Control: no-store`.
   `lines` are the notes about the person that came from this chat, the oldest first, after
   what Splash calls them, when it knows a name, wherever that came from. A `heading` is
   `name`, `open`, `mind`, `day`, `way` or `also`; `open` is what they want to do, decide or
-  talk about some other time and have not settled yet. A line is taken out as in About me,
-  the name too: `POST /v0/owner/{id}` with its `revision` and `forget`. Whether notes are
-  still being written is `noting` of the chat. Without a chat (`new`, `skipped`, or `done`
-  and the chat is gone) `hello` is null and `lines` empty.
+  talk about some other time and have not settled yet. A line is given other words or taken
+  out as in About me, the name too: `POST /v0/owner/{id}` with its `revision` and `edit` or
+  `forget`. Whether notes are still being written is `noting` of the chat. Without a chat
+  (`new`, `skipped`, or `done` and the chat is gone) `hello` is null and `lines` empty.
 - `POST /v0/meeting` begins it, also after `done` and `skipped`, or gives the open one:
   the same shape. The chat has a fixed title and no message. Its
   `GET /v0/threads/{thread_id}` carries `hello`, the same for as long as the chat exists.

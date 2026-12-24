@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
-import { FILLED, QUIET } from '../core/hand'
+import { escapeKey, FILLED, QUIET } from '../core/hand'
 import { HEADINGS, redrawn, underHeadings, type DrawnLine, type MeetingLine } from '../core/meeting'
 import type { Paper } from '../services'
 import { reducedMotion } from '../theme/motion'
@@ -13,14 +13,15 @@ const NAME = 'About you'
 const CLOSE = 'flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink'
 
 /**
- * The first meeting's paper: the notes from its chat, under their headings, each with a ×
- * that takes it out. Its foot leads to Today whenever they like: quiet while they talk, and
- * the one filled button once they have said goodbye. A press on it keeps an open island
- * open. `as`: docked beside the talk, or inside a sheet or a card of its own.
+ * The first meeting's paper: the notes from its chat, under their headings. Each can be
+ * typed right where it stands, and has a × that takes it out. Its foot leads to Today
+ * whenever they like: quiet while they talk, and the one filled button once they have said
+ * goodbye. A press on it keeps an open island open. `as`: docked beside the talk, or inside
+ * a sheet or a card of its own.
  */
 export function AboutYou({ paper, as, onClose }: { paper: Paper; as: 'panel' | 'sheet' | 'card'; onClose?: () => void }) {
   const box = useRef<HTMLElement>(null)
-  // A press takes its own button away: the focus stays on the paper.
+  // What had the focus goes, a line's × or its field: the focus stays on the paper.
   const stay = () => box.current?.focus({ preventScroll: true })
   const body = (
     <>
@@ -28,8 +29,8 @@ export function AboutYou({ paper, as, onClose }: { paper: Paper; as: 'panel' | '
         <h2 className="min-w-0 flex-1 font-display text-panel-title">{NAME}</h2>
         {onClose && <button type="button" aria-label="Close" onClick={onClose} className={CLOSE}><CloseIcon /></button>}
       </div>
-      <div className={as === 'panel' ? 'min-h-0 flex-1 overflow-y-auto' : 'min-h-0 overflow-y-auto'}>
-        <Lines lines={paper.lines} onTakeOut={(id) => { paper.takeOut(id); stay() }} />
+      <div className={`-ml-2 min-h-0 overflow-y-auto pl-2 ${as === 'panel' ? 'flex-1' : ''}`}>
+        <Lines lines={paper.lines} onReword={paper.reword} onTakeOut={(id) => { paper.takeOut(id); stay() }} stay={stay} />
       </div>
       <div className="flex flex-col pt-3 pr-3">
         <button type="button" onClick={paper.seeDay} className={`${paper.over ? FILLED : QUIET} justify-center`}>See your day</button>
@@ -57,7 +58,12 @@ export function AboutYou({ paper, as, onClose }: { paper: Paper; as: 'panel' | '
 }
 
 /** The paper's lines. One that comes writes itself in, left to right; one that goes fades out to the left. */
-function Lines({ lines, onTakeOut }: { lines: MeetingLine[]; onTakeOut: (id: string) => void }) {
+function Lines({ lines, onReword, onTakeOut, stay }: {
+  lines: MeetingLine[]
+  onReword: (id: string, text: string) => void
+  onTakeOut: (id: string) => void
+  stay: () => void
+}) {
   // Those there when the paper is first drawn are drawn as they are.
   const [drawn, setDrawn] = useState(() => lines.map((line): DrawnLine => ({ ...line, is: 'still' })))
   const next = redrawn(drawn, lines)
@@ -77,8 +83,8 @@ function Lines({ lines, onTakeOut }: { lines: MeetingLine[]; onTakeOut: (id: str
                 if (line.is === 'gone') setDrawn((now) => now.filter((one) => one !== line))
               }}
               className="paper-line flex items-start gap-1">
-              <p className={`min-w-0 flex-1 py-0.5 leading-snug wrap-anywhere ${heading === 'name' ? 'text-title' : 'text-row'}`}>
-                {line.text}
+              <p className={`min-w-0 flex-1 leading-snug wrap-anywhere ${heading === 'name' ? 'text-title' : 'text-row'}`}>
+                <Words line={line} onReword={(text) => onReword(line.id, text)} stay={stay} />
               </p>
               <button type="button" aria-label={`Remove: ${line.text}`} onClick={() => onTakeOut(line.id)}
                 className="-my-2.5 flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted hover:text-ink [&>svg]:size-3.5">
@@ -89,6 +95,46 @@ function Lines({ lines, onTakeOut }: { lines: MeetingLine[]; onTakeOut: (id: str
         </section>
       ))}
     </div>
+  )
+}
+
+const WORDS = '-ml-2 block w-full rounded-row px-2 py-0.5'
+
+/**
+ * A line's words. Pressed, they are a field in their place: Enter or leaving it keeps what
+ * was typed there, Escape what stood there.
+ */
+function Words({ line, onReword, stay }: { line: MeetingLine; onReword: (text: string) => void; stay: () => void }) {
+  const [open, setOpen] = useState(false)
+  const label = `Change: ${line.text}`
+  if (!open) {
+    return (
+      <button type="button" aria-label={label} onClick={() => setOpen(true)}
+        className={`${WORDS} cursor-text text-left wrap-anywhere hover:bg-tint`}>
+        {line.text}
+      </button>
+    )
+  }
+  const putBack = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    event.currentTarget.value = line.text
+    stay()
+  }
+  return (
+    <textarea autoFocus aria-label={label} rows={1} maxLength={line.heading === 'name' ? 40 : 240} defaultValue={line.text}
+      onFocus={(event) => event.target.select()}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          stay()
+        }
+        escapeKey(() => putBack(event))(event)
+      }}
+      onBlur={(event) => {
+        setOpen(false)
+        const text = event.target.value.replace(/\s+/g, ' ').trim()
+        if (text && text !== line.text) onReword(text)
+      }}
+      className={`${WORDS} field-sizing-content resize-none bg-tint outline-none`} />
   )
 }
 

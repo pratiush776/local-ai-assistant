@@ -2880,18 +2880,20 @@ function putBack(back) {
 }
 
 /** What the person does with a note: takes it out (`forget`), or ticks one still open off (`done`), or not (`undone`). */
-function changeNote(res, id, { action, revision }) {
-  if (!['forget', 'done', 'undone'].includes(action) || !Number.isInteger(revision)) return json(res, 422, { error: 'note' })
+function changeNote(res, id, { action, revision, text }) {
+  if (!['edit', 'forget', 'done', 'undone'].includes(action) || !Number.isInteger(revision)) return json(res, 422, { error: 'note' })
+  if (action === 'edit' && !text?.trim()) return json(res, 422, { error: 'note' })
   if (id === NAME_ID) {
-    if (action !== 'forget') return json(res, 422, { error: 'note' })
+    if (action !== 'edit' && action !== 'forget') return json(res, 422, { error: 'note' })
     if (!profileName || revision !== nameRevision) return json(res, 409, { error: 'changed' })
-    nameIs('')
+    nameIs(action === 'edit' ? text.trim() : '')
     return json(res, 200, {})
   }
   const at = notes.findIndex((each) => each.id === id)
   const note = action === 'undone' ? ticked.get(id) : notes[at]
   if (!note || revision !== NOTE_REVISION) return json(res, 409, { error: 'changed' })
-  if (action === 'forget') notes.splice(at, 1)
+  if (action === 'edit') notes[at] = { ...note, text: text.trim() }
+  else if (action === 'forget') notes.splice(at, 1)
   else if (action === 'done') {
     if (note.kind !== 'open') return json(res, 422, { error: 'note' })
     ticked.set(id, ...notes.splice(at, 1))

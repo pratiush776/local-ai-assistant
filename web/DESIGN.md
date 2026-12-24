@@ -592,9 +592,13 @@ always. Its words are labels only: no sentence explains it.
   "How to talk to you", "Also", "Still open" (`label`, muted), each only once it has a line
   (`row`). A new or reworded line writes itself in from left to right; one no longer true fades
   out to the left. A screen reader is told a new line once, and the focus stays where it is.
+- **Each line can be typed right**, the name above all, since a microphone gets names wrong:
+  under the pointer the words stand on `tint`; pressed, they are a field in the same place, all
+  of it selected. Enter or leaving it keeps what was typed, Escape or nothing typed what stood
+  there. No button and no hint.
 - **Each line has a ×**, the name too, that takes the note out of what Splash knows. The line
-  goes at once. Not taken out, it comes back, and the page says that Splash can't be reached; one
-  that changed meanwhile comes back as it is.
+  goes at once. A change that could not be kept comes back, and the page says that Splash can't
+  be reached; a line that changed meanwhile comes back as it is.
 - **In a narrow window** the paper is a chip at the top right, "About you · 4", in place of
   Chat details and Today; it ticks as its number changes. Pressed, it opens the paper as the
   sheet a source has.

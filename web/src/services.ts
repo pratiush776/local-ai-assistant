@@ -125,6 +125,8 @@ export interface Paper {
   openSheet: (open: boolean) => void
   /** Takes the note of this id out of the notes. */
   takeOut: (id: string) => void
+  /** Gives the note of this id other words. */
+  reword: (id: string, text: string) => void
   /** Leaves the talk for Today. */
   seeDay: () => void
 }
