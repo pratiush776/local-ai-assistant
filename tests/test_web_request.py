@@ -14,11 +14,12 @@ from types import SimpleNamespace
 import pytest
 import test_api_app as web
 import test_snapshot
-from fake_model_server import final, reply, tool_call
+from fake_model_server import final, piece, reply, tool_call
 from test_private_chat import ask, begin
 
 from assistant import apps, clock, meeting, surface
 from assistant.agent import engine, plain_words, security, snapshot, top
+from assistant.api import labels
 from assistant.conversations import record
 from assistant.knowledge.evidence import Evidence
 from assistant.tools import registry
@@ -165,7 +166,7 @@ READ = [
 def warning_of(
     name, args, *, said="", private=LETTER, public="", read=(), found=(), picture=False
 ):
-    return security.web_warning(
+    warning = security.web_warning(
         name,
         args,
         said=[said],
@@ -175,6 +176,7 @@ def warning_of(
         found=frozenset(found),
         picture=picture,
     )
+    return warning and warning.text
 
 
 @pytest.mark.parametrize(
@@ -342,6 +344,138 @@ def test_what_is_on_the_screen_waits(model_server, db, ran, monkeypatch):
 
     assert events[-1].data["decision"]["warning"] == theirs("Weber", "Berlin")
     assert ran.calls == []
+
+
+# ---------- first without their words ----------
+
+HERS = [
+    {"kind": "also", "text": text, "observed_at": "2026-12-22T10:00:00+00:00"}
+    for text in ("Their sister Anna runs Lumen Studio.",)
+]
+
+
+def web_asks(*queries, words=""):
+    """A reply that says `words` and asks the web for each of `queries`, in the menu's
+    words."""
+    asked = [tool_call("web", {"search": q}) for q in queries]
+    return piece(words) + final(tool_calls=asked)
+
+
+def came_back(words):
+    return security.WITHOUT_THEIRS.format(words=words)
+
+
+def results(db):
+    return [
+        e.payload["result"]
+        for e in record.entries(THREAD, db_path=db)
+        if e.kind == "tool"
+    ]
+
+
+def test_a_search_with_their_words_is_first_made_without_them(
+    model_server, db, ran, monkeypatch
+):
+    monkeypatch.setattr(top.owner, "context", lambda _path: HERS)
+    model_server.script(
+        web_asks("Lumen Studio opening hours", words="Let me look."),
+        web_asks("opening hours"),
+        reply(LONG),
+    )
+
+    events = turn(db, "when do shops like hers open?")
+
+    assert ran.calls == [("web_search", {"query": "opening hours"})]
+    assert events[-1].kind == "done" and said(events).endswith(LONG)
+    assert "approval_request" not in kinds(events)
+    # the model reads why, as code's words and not as a stranger's
+    told = model_server.chats[1].json["messages"][-1]
+    assert (told["role"], told["content"]) == ("tool", came_back("“Lumen”, “Studio”"))
+    # one step on the screen, live and read back: the search that was made
+    [step] = [e for e in events if e.kind == "tool_call"]
+    assert step.data["args"] == {"query": "opening hours"}
+    entries = record.entries(THREAD, db_path=db)
+    [[shown]] = labels.steps(entries).values()
+    assert shown == labels.step("web_search", {"query": "opening hours"}, True)
+
+
+def test_asked_for_again_it_waits_for_their_yes(model_server, db, ran, monkeypatch):
+    monkeypatch.setattr(top.owner, "context", lambda _path: HERS)
+    asked = web_asks("Lumen Studio opening hours")
+    model_server.script(asked, asked, reply(LONG))
+
+    paused = turn(db, "when can I drop by my sister's place?")
+
+    assert paused[-1].data["decision"]["warning"] == theirs("Lumen", "Studio")
+    assert ran.calls == [] and results(db) == [came_back("“Lumen”, “Studio”")]
+    assert said(decide(db, paused, True)) == LONG
+    assert ran.calls == [("web_search", {"query": "Lumen Studio opening hours"})]
+
+
+def test_with_other_words_of_theirs_they_are_asked_about_the_first(
+    model_server, db, ran, monkeypatch
+):
+    monkeypatch.setattr(top.owner, "context", lambda _path: HERS)
+    first = "Lumen Studio opening hours"
+    second = web_asks("Anna opening hours", "Anna parking")
+    model_server.script(web_asks(first), second, reply(LONG))
+
+    paused = turn(db, "when can I drop by my sister's place?")
+
+    # the model made that one with all it knew; the yes is about what it would send
+    decision = paused[-1].data["decision"]
+    assert decision["warning"] == theirs("Lumen", "Studio")
+    assert first in [row["value"] for row in decision["rows"]]
+    assert results(db) == [came_back("“Lumen”, “Studio”")]  # nothing comes back twice
+    next_one = decide(db, paused, True)
+    assert ran.calls == [("web_search", {"query": first})]
+    # only one came back: the other is asked about as it is
+    assert next_one[-1].data["decision"]["warning"] == theirs("Anna")
+
+
+def test_only_once_in_a_turn_and_for_every_search_of_that_reply(
+    model_server, db, ran, monkeypatch
+):
+    monkeypatch.setattr(top.owner, "context", lambda _path: HERS)
+    model_server.script(
+        web_asks("Lumen hours", "museum hours", "Studio parking"),
+        web_asks("museum parking"),
+        web_asks("Anna Lumen"),
+        reply(LONG),
+    )
+
+    paused = turn(db, "what is open now?")
+
+    assert [r for r in results(db) if r.startswith("Not sent")] == [
+        came_back("“Lumen”"),
+        came_back("“Studio”"),
+    ]
+    assert [args["query"] for _, args in ran.calls] == [
+        "museum hours",
+        "museum parking",
+    ]
+    # another search with their words, later in the same turn: they are asked
+    assert paused[-1].data["decision"]["warning"] == theirs("Anna", "Lumen")
+    # and in the next turn it is made without them first again
+    decide(db, paused, False)
+    model_server.script(web_asks("Lumen prices"), reply(LONG))
+    assert "approval_request" not in kinds(turn(db, "and what does it cost?"))
+
+
+def test_what_comes_back_tells_nothing_but_their_words():
+    # it stands in the chat from then on, and is judged as something of theirs
+    assert plain_words.telling(came_back("“Lumen”")).keys() == {"lumen"}
+
+
+def test_a_page_that_waits_for_what_was_read_does_not_come_back(model_server, db, ran):
+    page = final(tool_calls=[tool_call("web", {"page": PLANTED})])
+    model_server.script(MAIL, page, reply(LONG))
+
+    paused = turn(db, ASKED)
+
+    warning = security.TAINT_WARNINGS["email"]
+    assert paused[-1].data["decision"]["warning"] == warning
+    assert len(results(db)) == 1  # the emails
 
 
 def test_a_failed_look_up_holds_nothing_of_theirs(model_server, db, ran):

@@ -645,13 +645,13 @@ def _before_reply(entries: list[record.Entry], request: dict) -> list[record.Ent
     """Those of `entries` recorded before the reply that asked for `request` (the
     model's, or a step code made): a reply's requests are all written before any of
     their results is read, so what had been read by then is all that can have shaped
-    them. All of `entries` when no reply there asked for it."""
+    them. All of `entries` when no reply there asked for it: it is not recorded yet."""
     at = next(
         (
             e.id
             for e in entries
             if e.kind == "assistant"
-            and any(r["id"] == request["id"] for r in e.payload["requests"])
+            and any(r["id"] == request.get("id") for r in e.payload["requests"])
         ),
         None,
     )
@@ -2275,6 +2275,8 @@ def _stream(
         picture_request.apply_quality(
             requested, _user_text(own), settings.picture_quality
         )
+    if not cut_by and turn.wrap_reason is None:
+        asked_for = _without_theirs(turn, asked_for)
     if hold and (cut_by or not _shown_after_yes(turn, asked_for)):
         turn.unrecorded.append(
             {
@@ -2530,7 +2532,8 @@ def _resolve(
     answer it has (`ANSWERED`), and a repeat after that stops the turn.
 
     A request for what the app does by itself (its ``needless``, `registry.settle`) gets
-    that for its result, and no step is shown. A request is refused, before anybody is
+    that for its result, and no step is shown; nor is one for a web request that comes
+    back unsent (its ``unsent``, `_without_theirs`). A request is refused, before anybody is
     asked to approve it, when it means no operation (its ``refused``), when the turn does not
     allow its tool, when its arguments do not fit the tool's schema (`registry.check`),
     or when a guard refuses it (`security.check_call`). Its result says why, which the
@@ -2569,6 +2572,9 @@ def _resolve(
         if request.get("needless"):
             _record_result(turn, request, request["refused"], trusted=True)
             turn.wrote = True
+            continue
+        if request.get("unsent"):
+            _record_result(turn, request, request["refused"], trusted=True)
             continue
         # It means no operation the app could tell (`registry.settle`): the reason is
         # its result. One that quotes others' text is read as a tool's result with it is.
@@ -2620,9 +2626,8 @@ def _resolve(
         if blocked is not None:
             yield from _result(turn, request, blocked, is_error=True)
             continue
-        warning = security.taint_warning(tool, read=_read(read)) or _web_warning(
-            turn, request
-        )
+        web = _web_warning(turn, request)
+        warning = web.text if web else security.taint_warning(tool, read=_read(read))
         if (
             tool.asks or name in security.WEB or warning is not None
         ) and not turn.may_act():
@@ -2638,7 +2643,46 @@ def _resolve(
     return "done"
 
 
-def _web_warning(turn: _Turn, request: dict) -> str | None:
+def _without_theirs(turn: _Turn, asked_for: list[dict]) -> list[dict]:
+    """The requests of one reply, before they are recorded: each web request that would
+    wait for the person's yes over words of theirs (`security.WebWarning.theirs`) comes
+    back unsent instead (``unsent``), refused with what the model reads then
+    (`security.WITHOUT_THEIRS`). Most answers need nothing of theirs. Once in a turn.
+    When the next reply still asks with words of theirs, there is no doing without, and
+    they are asked about the one that came back: it was made with all the model knew,
+    while this one has other words of theirs in the place of a name ("football club").
+    Only one asked for in the menu's words (``said``): what a tool that reads others'
+    text is asked for itself can not come back with words of code's
+    (`record.append_tool_result`)."""
+    web = [r for r in asked_for if r["name"] in security.WEB and "said" in r]
+    if not web:
+        return asked_for
+    unsent = [
+        [r for r in e.payload["requests"] if r.get("unsent")]
+        for e in turn.own_entries()
+        if e.kind == "assistant"
+    ]
+    if any(unsent[:-1]):
+        return asked_for
+    came_back = unsent[-1] if unsent else []
+    first = iter(came_back)
+    allowed = turn.allowed()
+    found = []
+    for request in asked_for:
+        warning = None
+        if request in web and request["name"] in allowed:
+            warning = _web_warning(turn, request)
+        if warning is not None and warning.theirs:
+            if not came_back:
+                refused = security.WITHOUT_THEIRS.format(words=warning.theirs)
+                request = {**request["said"], "refused": refused, "unsent": True}
+            elif made := next(first, None):
+                request = registry.settle(made["name"], made["arguments"], waiting=None)
+        found.append(request)
+    return found
+
+
+def _web_warning(turn: _Turn, request: dict) -> security.WebWarning | None:
     """`security.web_warning` of `request`, judged by what the chat held before the
     reply that asked for it (`_before_reply`): their messages, the results of every
     tool that ran and every screen kept in memory (`_Turn.on_screen`), in short form by

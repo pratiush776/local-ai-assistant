@@ -28,6 +28,7 @@ import os
 import re
 import secrets
 from collections.abc import Collection, Iterable, Sequence
+from typing import NamedTuple
 from urllib.parse import unquote_plus
 
 from assistant.agent.plain_words import telling
@@ -261,6 +262,22 @@ THEIRS = (
     "This would send something to the web that you have not said in this chat: {words}."
 )
 WORDS_NAMED = 6  # the most words a question names
+# What the first such request of a turn comes back with (`engine._without_theirs`): the
+# model puts what it knows about them into searches that have no need of it.
+WITHOUT_THEIRS = (
+    "Not sent to the web. They have not said this in this chat: {words}. Ask the web "
+    "again without it. Only if that is no use, ask for exactly the same again, and the "
+    "app asks them first."
+)
+
+
+class WebWarning(NamedTuple):
+    """Why a web request waits for the person's yes: the `text` its question carries,
+    and the words of theirs in the request that they did not say in the chat, as that
+    names them (empty: it waits for what was read)."""
+
+    text: str
+    theirs: str = ""
 
 
 def web_warning(
@@ -273,7 +290,7 @@ def web_warning(
     read: Sequence[tuple[str, str | None]],
     found: Collection[str],
     picture: bool = False,
-) -> str | None:
+) -> WebWarning | None:
     """Why a web request (`WEB`) waits for the person's yes, or None when it runs at
     once: what Splash has of theirs leaves the Mac only with their yes.
 
@@ -307,8 +324,9 @@ def web_warning(
         telling_words = {f: w for f, w in telling_words.items() if f in theirs}
     if telling_words:
         words = [f"“{word}”" for word in telling_words.values()]
-        return THEIRS.format(words=", ".join(words[:WORDS_NAMED]))
-    return _naming(read) if name == "web_fetch" and read else None
+        theirs = ", ".join(words[:WORDS_NAMED])
+        return WebWarning(THEIRS.format(words=theirs), theirs)
+    return WebWarning(_naming(read)) if name == "web_fetch" and read else None
 
 
 def _written(texts: Iterable[str]) -> set[str]:

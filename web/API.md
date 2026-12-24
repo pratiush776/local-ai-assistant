@@ -102,7 +102,8 @@ always groups activity by the device's local date, even during a demo.
   without the list is read as having none), the same as its stream's `sources` said it; what its message changed in the notes about
   the person (`noted`, null for nothing; see "Notes about the person"). The change a
   question asked about is never a step (its receipt says what became of it), nor is a
-  request the chat moved on from before it ran. How it ended (`stopped`):
+  request the chat moved on from before it ran, nor a web request that the model was told
+  to make without the person's words. How it ended (`stopped`):
   `null` for a normal answer, or a code from the table below; and `ending`, always there:
   the sentence the backend wrote for the turn's end when it keeps one (today only for
   `unsupported`, see "Pictures"), else `null` (the page writes the other codes'

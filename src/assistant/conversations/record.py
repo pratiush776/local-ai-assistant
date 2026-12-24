@@ -30,7 +30,9 @@ Four kinds of entry, the same four things a chat model's own conversation format
     menu, `tools.menu`) has them as ``"said"`` (``{"name", "arguments"}``), and one that
     means no operation has its own words as its name and arguments, with the reason as
     ``"refused"`` (and ``"outside_text"``, true, when that quotes others' text, and
-    ``"needless"``, true, when the app does it by itself): see `registry.settle`. `tokens_read` and `tokens_written` are the model server's own
+    ``"needless"``, true, when the app does it by itself): see `registry.settle`; or
+    ``"unsent"``, true, for a web request that came back to be made without the person's
+    words (`engine._without_theirs`). `tokens_read` and `tokens_written` are the model server's own
     counts for the call that produced this reply (None when it did not report them).
     `interrupted_after` is None when the reply reached the user in full, otherwise the
     number of characters of `text` that had reached the user when it was stopped. A
@@ -228,6 +230,7 @@ _REQUEST_OPTIONAL: dict[str, _Check] = {
     "refused": _NAME,
     "outside_text": _FLAG,
     "needless": _FLAG,
+    "unsent": _FLAG,
 }
 # The fields a payload of a kind may hold besides its own, checked when present.
 _OPTIONAL: dict[str, dict[str, _Check]] = {
