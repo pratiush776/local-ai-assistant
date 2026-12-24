@@ -69,7 +69,10 @@ ELSE = (
     "What did I want to come back to?",
     "What is still open?",
 )
-LEAD = 0.04
+# One not noticed costs nothing: what is open stands on Today too. One noticed where there
+# is none has Splash bring it up to somebody with something else in mind, so this leans
+# that way: of 44 such messages 29 are noticed, of 202 others 3.
+LEAD = 0.06
 _FREE = by_example.Kind("whether there is room for something open", ROOM, ELSE, LEAD)
 
 

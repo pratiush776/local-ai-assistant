@@ -82,7 +82,7 @@ def test_each_of_the_two_has_its_own_examples_and_number():
     assert (free.examples, free.others, free.lead) == (
         still_open.ROOM,
         still_open.ELSE,
-        0.04,
+        0.06,
     )
     assert (goodbye.examples, goodbye.others) == (meeting.BYE, meeting.STAY)
     assert goodbye.lead == 0.05
