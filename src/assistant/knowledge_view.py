@@ -1008,21 +1008,14 @@ class Knowledge:
     def __init__(self, db_path: Path = APP_DB_PATH) -> None:
         self.db_path = db_path
 
-    def has_notes(self) -> bool:
-        """Whether there are notes about the person, which no tab lists."""
-        return any(
-            record.source_trace_id.startswith(memory_store.OWNER)
-            for record in memory_store.list_memories(path=self.db_path)
-        )
-
     def list(self, tab: str | None, q: str | None, cursor: str | None) -> Listed:
         """One batch of a tab's items (its kinds, `TAB_KINDS`): newest first (a tie by
         kind, then by id); on the Spaces tab the active spaces, the most recently
-        changed first, then the archived ones. The notes about the person are left out:
-        they stand in About me. Or the items Splash keeps (`FACTS`), these notes too,
-        whose words hold `q`, whatever the tab, but on the Spaces tab
-        (`SEARCHED_TABS`) the spaces whose name or description holds it. From the
-        cursor's place on, numbered on from the batch before it."""
+        changed first, then the archived ones. The notes about the person are memories
+        like the others. Or the items Splash keeps (`FACTS`) whose words hold `q`,
+        whatever the tab, but on the Spaces tab (`SEARCHED_TABS`) the spaces whose name
+        or description holds it. From the cursor's place on, numbered on from the batch
+        before it."""
         kinds = FACTS
         if q is None:
             tab = next(iter(TABS)) if tab is None else tab
@@ -1041,13 +1034,6 @@ class Knowledge:
             found = _space_entries(read)
         else:
             found = [entry for entry in _entries(read) if entry.kind in kinds]
-            if q is None:
-                notes = {
-                    (MEMORY, str(record.id))
-                    for record in read.memories
-                    if record.source_trace_id.startswith(memory_store.OWNER)
-                }
-                found = [entry for entry in found if entry.place[1:] not in notes]
         if q is not None:
             wanted = q.casefold()
             found = [

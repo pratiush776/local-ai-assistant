@@ -10,7 +10,6 @@ from assistant.app_view import Ref, What
 from assistant.memory import store
 from assistant.tools import memory_actions as actions
 from assistant.tools import registry
-from assistant.tools import screen as tool
 
 db = view.db
 embedded = view.embedded
@@ -98,9 +97,9 @@ def test_lists_and_manual_change_are_truthful_after_reopening(db, installed, kno
     mid = view.memory(db, "The user likes tea", source="owner:one")
     assert "You told Splash" in str(knowledge.open(f"memory-{mid}"))
     assert "any Spaces" in answer(send(db, "Show me my Spaces."))
-    assert tool.NOTES_ALONE == answer(send(db, "What about memories?"))
-    view.memory(db, "The user hikes")
     assert "one saved memory" in answer(send(db, "What about memories?"))
+    view.memory(db, "The user hikes")
+    assert "2 saved memories" in answer(send(db, "What about memories?"))
     assert actions.SELECT == answer(send(db, "Please delete it", shown()))
     assert store.erase_memory(mid, path=db)
     snapshot.hand_line(

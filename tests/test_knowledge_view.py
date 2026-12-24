@@ -191,11 +191,11 @@ def test_each_tab_holds_its_kind_newest_first(db, knowledge):
         assert (one.first, one.next) == (1, None)
 
 
-def test_the_notes_about_the_person_are_searched_and_not_listed(db, knowledge):
+def test_the_notes_about_the_person_are_memories_like_the_others(db, knowledge):
     note = f"memory-{memory(db, 'Moves into design', 1, source='owner:one')}"
     fact = f"memory-{memory(db, 'The design fair is in May', source='thread:a')}"
     for tab in (None, "all", "memories"):
-        assert ids(listed(knowledge, tab=tab)) == [fact]
+        assert ids(listed(knowledge, tab=tab)) == [note, fact]
     assert ids(listed(knowledge, q="design")) == [note, fact]
 
 

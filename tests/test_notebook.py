@@ -369,17 +369,19 @@ def test_a_message_that_is_a_pasted_text_alone_waits_for_no_notes(
     assert noter.chats == [] and not notebook.waits(thread_id, db_path=db)
 
 
-def test_the_memories_they_ask_for_are_not_none_when_there_are_notes(
-    client, db, say, monkeypatch
-):
+def test_what_splash_noted_about_them_stands_in_knowledge(client, db, say, monkeypatch):
     provider = knowledge_view.Knowledge(db)
     monkeypatch.setitem(apps.PROVIDERS, "knowledge", provider)
     empty = screen.show_list("knowledge", "memories", "")
     assert empty.data["answer"] == "You don’t have any saved memories yet."
     say(new_thread(client), "I run.", RUNNING)
     noted_alone = screen.show_list("knowledge", "memories", "")
-    assert noted_alone.data["answer"] == screen.NOTES_ALONE
-    assert noted_alone.data["shown"]["rows"] == []
+    assert noted_alone.data["answer"] == "You have one saved memory."
+    opened = screen.move("open", app="knowledge")
+    assert "showing 1 item" in opened
+    for shown in (noted_alone, opened):
+        [(ref, n)] = shown.data["shown"]["rows"]
+        assert n == 1 and "You told Splash" in provider.get([ref.id])[ref.id].line
 
 
 def test_only_a_personal_app_takes_notes(db, data, noter, ran):

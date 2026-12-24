@@ -932,10 +932,11 @@ holds four kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `actio
 
 **Knowledge** is what Splash keeps about the person: their memories, the people they
 know and their files, all of them on its first tab (`all`) and each kind on a tab of its
-own (`memories`, `people`, `files`). The notes about the person (`GET /v0/owner`) stand in
-About me: these tabs leave them out, and the search finds them. The page alone opens it:
-the assistant is not told of it, has no tool that lists or opens it, and reads a message
-sent while it is open as one sent with no app open (see `screen`). An item's id is its kind and its store's id:
+own (`memories`, `people`, `files`). The notes about the person (`GET /v0/owner`) are
+memories like the others here. They stand in About me too, under their headings, with what
+Splash calls the person. The page alone opens that tab: the assistant is not told of it,
+has no tool that lists or opens it, and reads a message sent while it is open as one sent
+with no app open (see `screen`). An item's id is its kind and its store's id:
 `memory-12`, `person-3`, `file-<doc id>`, `space-4`, and its ref carries that id:
 `{"kind": "memory", "id": "memory-12"}`.
 
