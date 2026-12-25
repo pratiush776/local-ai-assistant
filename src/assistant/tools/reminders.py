@@ -220,7 +220,10 @@ def _new(
 def _check_add(
     text: str, date: str, time: str | None = None, note: str | None = None
 ) -> None:
-    _new(text, date, time, note)
+    """Nobody is reminded at a time that has passed."""
+    _, day, at, _ = _new(text, date, time, note)
+    if over := when.over(Day.fromisoformat(day), at):
+        raise Failure(over)
 
 
 def _add_reminder(
@@ -387,7 +390,14 @@ def _check_update(
     number=None,
     note: str | None = None,
 ) -> None:
-    _change(reminder_id, number, text, date, time, done, note)
+    """Nor does a reminder move to a time that has passed (`_check_add`)."""
+    row, columns, _ = _change(reminder_id, number, text, date, time, done, note)
+    if not {"date", "time"} & columns.keys():
+        return
+    day, at = (columns.get(column, row[column]) for column in ("date", "time"))
+    if over := when.over(Day.fromisoformat(day), at):
+        was = _in_words(row["date"], row["time"])
+        raise Failure(f"{over} The reminder is on {was}.")
 
 
 def _update_reminder(

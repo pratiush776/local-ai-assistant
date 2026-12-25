@@ -74,6 +74,20 @@ def time_of_day(value: object) -> str:
     raise Failure(f"{text!r} is not a time. Give it like '10 PM' or '17:00'.")
 
 
+def over(day: date, at: str | None = None) -> str | None:
+    """Why nothing ahead can be on `day`, at the time of day `at` (as stored) when there
+    is one: that has passed on the app's clock ('Monday, December 21 at 4:00 PM has
+    passed: it is Monday, December 21 at 9:05 PM now.'). None when it has not; a day has
+    not while it lasts, nor has a minute."""
+    now = clock.local_now()
+    if (day, at or "24:00") >= (now.date(), f"{now:%H:%M}"):
+        return None
+    return (
+        f"{in_words(day, at)} has passed: "
+        f"it is {in_words(now.date(), f'{now:%H:%M}')} now."
+    )
+
+
 def clock_time(at: time | datetime) -> str:
     """A time of day as the clock writes it: '4:00 PM' (noon is 12:00 PM, midnight
     12:00 AM), or '16:00' on a 24-hour clock."""

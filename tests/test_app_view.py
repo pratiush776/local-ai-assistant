@@ -16,7 +16,7 @@ import pytest
 from fake_model_server import final, reply, tool_call, untimed
 from test_snapshot import shorten
 
-from assistant import reminders_view
+from assistant import clock, reminders_view
 from assistant.agent import engine, snapshot
 from assistant.app_view import Ref
 from assistant.conversations import record
@@ -60,8 +60,9 @@ TODAY_SAME = snapshot.SAME_ROWS.format(count="3 reminders")
 
 @pytest.fixture(autouse=True)
 def reminders(tmp_path, monkeypatch):
-    """Today is `TODAY`, and the reminders are an empty store of the test's."""
+    """It is the morning of `TODAY`, and the reminders are an empty store of the test's."""
     monkeypatch.setenv("ASSISTANT_TODAY", TODAY)
+    monkeypatch.setenv("ASSISTANT_LOCAL_TIME", clock.MORNING)
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "assistant.db")
     monkeypatch.setattr(store, "CALENDAR_SEED", tmp_path / "no-seed.json")
     monkeypatch.setattr(store, "_db_ready", False)

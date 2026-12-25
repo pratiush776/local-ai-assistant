@@ -6,6 +6,7 @@ from contextlib import closing, nullcontext
 import pytest
 from fake_model_server import final, reply, tool_call
 
+from assistant import clock
 from assistant.agent import engine, snapshot
 from assistant.app_view import Ref, What
 from assistant.conversations import record
@@ -18,6 +19,7 @@ REMINDER = {"reminder_id": 1}
 @pytest.fixture
 def db(tmp_path, monkeypatch):
     path = tmp_path / "assistant.db"
+    monkeypatch.setenv("ASSISTANT_LOCAL_TIME", clock.MORNING)
     monkeypatch.setattr(store, "DB_PATH", path)
     monkeypatch.setattr(store, "_db_ready", False)
     store.ensure_ready()

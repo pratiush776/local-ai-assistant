@@ -508,7 +508,13 @@ def _check_new(
 
 
 def _check_change(**request) -> None:
-    _planned_change(**request)
+    """What is ahead does not move to a time that has passed: nobody asks for that, the
+    model named a day they did not."""
+    row, start, _, _, _ = _planned_change(**request)
+    was = _span_of(row)
+    over = when.over(start.date(), f"{start:%H:%M}")
+    if over and when.over(was[0].date(), f"{was[0]:%H:%M}") is None:
+        raise Failure(f"{over} The event is on {when.span_in_words(*was)}.")
 
 
 def _check_event(event_id: int | None = None, number: int | None = None) -> None:

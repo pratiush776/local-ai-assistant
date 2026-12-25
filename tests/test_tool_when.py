@@ -73,6 +73,24 @@ def test_a_date_that_is_another_weekday_is_a_failure_with_the_days_it_may_mean(
 
 
 @pytest.mark.parametrize(
+    ("day", "at", "passed"),
+    [
+        (date(2026, 12, 20), None, "Sunday, December 20"),
+        (date(2026, 12, 20), "23:00", "Sunday, December 20 at 11:00 PM"),
+        (date(2026, 12, 21), "21:04", "Monday, December 21 at 9:04 PM"),
+        (date(2026, 12, 21), "21:05", None),  # this very minute
+        (date(2026, 12, 21), None, None),  # the day still lasts
+        (date(2026, 12, 22), "09:00", None),
+    ],
+)
+def test_what_has_passed_on_the_apps_clock_is_said_with_the_time_it_is(day, at, passed):
+    with clock.pinned("2026-12-21", "21:05"):
+        assert when.over(day, at) == (
+            passed and f"{passed} has passed: it is Monday, December 21 at 9:05 PM now."
+        )
+
+
+@pytest.mark.parametrize(
     ("given", "read"),
     [
         ("17:00", "17:00"),

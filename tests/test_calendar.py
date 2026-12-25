@@ -13,6 +13,7 @@ import sqlite3
 import pytest
 from fake_model_server import final, reply, tool_call
 
+from assistant import clock
 from assistant.agent import engine
 from assistant.api import aloud
 from assistant.app_view import Ref
@@ -464,6 +465,22 @@ def test_the_id_may_come_as_text(calendar):
 def test_an_update_that_can_not_run_is_refused(calendar, request_, text):
     before = rows(calendar)
     assert run("update_event", **request_) == (text, True)
+    assert rows(calendar) == before
+
+
+def test_what_is_ahead_does_not_move_to_a_time_that_has_passed(calendar):
+    before = rows(calendar)
+    moved = {"event_id": 10, "date": "2024-05-15", "time": "16:00"}
+    with clock.pinned("2024-05-15", "21:05"):
+        assert registry.check("update_event", moved) == (
+            "Wednesday, May 15 at 4:00 PM has passed: it is Wednesday, May 15 at "
+            "9:05 PM now. The event is on Saturday, May 18, 9:00–10:00 AM."
+        )
+        # to later that day it does, and a new event can say what was
+        assert registry.check("update_event", moved | {"time": "22:00"}) is None
+        assert registry.check("add_event", {"title": "x", "date": "2024-05-14"}) is None
+    with clock.pinned("2024-05-19"):  # what is over can be put right
+        assert registry.check("update_event", {"event_id": 10, "time": "10:00"}) is None
     assert rows(calendar) == before
 
 

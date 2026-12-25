@@ -36,6 +36,7 @@ NOT_SETTLED = (
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASSISTANT_LOCAL_TIME", clock.MORNING)  # all of today is ahead
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "assistant.db")
     monkeypatch.setattr(store, "CALENDAR_SEED", tmp_path / "no-seed.json")
     monkeypatch.setattr(store, "_db_ready", False)
@@ -114,6 +115,44 @@ def test_add_refuses_what_it_can_not_read_before_anybody_is_asked(db, args, text
     assert stored() == []
 
 
+@pytest.mark.parametrize(
+    ("day", "time", "passed"),
+    [
+        ("2024-05-14", None, "Tuesday, May 14"),
+        ("2024-05-15", "16:00", "Wednesday, May 15 at 4:00 PM"),
+    ],
+)
+def test_nobody_is_reminded_at_a_time_that_has_passed(db, day, time, passed):
+    why = f"{passed} has passed: it is Wednesday, May 15 at 9:05 PM now."
+    asked = {"text": "Call Sam", "date": day, "time": time}
+    asked = {name: value for name, value in asked.items() if value}
+    add("Pay rent", "2024-05-16", time="16:00")
+    with clock.pinned("2024-05-15", "21:05"):
+        assert registry.check("add_reminder", asked) == why
+        moved = {"reminder_id": 1, "date": day, "time": "16:00"}
+        assert registry.check("update_reminder", moved) == (
+            f"{passed.partition(' at ')[0]} at 4:00 PM has passed: it is Wednesday, "
+            "May 15 at 9:05 PM now. The reminder is on Thursday, May 16 at 4:00 PM."
+        )
+        # later that day, and the day alone
+        assert registry.check("add_reminder", asked | LATER) is None
+        assert registry.check("update_reminder", {"reminder_id": 1} | LATER) is None
+        assert (
+            registry.check("add_reminder", {"text": "x", "date": "2024-05-15"}) is None
+        )
+
+
+LATER = {"date": "2024-05-15", "time": "22:00"}
+
+
+def test_a_reminder_whose_time_has_passed_can_still_be_changed_otherwise(db):
+    add("Call Sam", "2024-05-15", time="23:00")
+    with clock.pinned("2024-05-16"):
+        assert ok("update_reminder", reminder_id=1, text="Call Sam back")
+        assert ok("update_reminder", reminder_id=1, done=True)
+    assert stored() == [(1, "Call Sam back", "2024-05-15", "23:00", 1)]
+
+
 def test_the_body_of_add_keeps_its_own_checks(db):
     with pytest.raises(Failure, match="is not a date"):
         registry.get("add_reminder").run(text="x", date="next thursday")
@@ -129,6 +168,7 @@ def wall(monkeypatch):
     day to 2024-05-15; the time of day is the machine's."""
 
     def set_to(hour, minute, second=0):
+        monkeypatch.delenv("ASSISTANT_LOCAL_TIME", raising=False)
         moment = datetime(2026, 12, 4, hour, minute, second).astimezone()
         monkeypatch.setattr(clock, "_wall_clock", lambda: moment)
 
@@ -267,9 +307,9 @@ def test_a_day_and_a_range_are_listed_whole_and_alone(db):
 
 
 def test_until_alone_lists_from_today_to_it(db):
-    # the tests' today is 2024-05-15
-    add("Before", "2024-05-14")
-    add("Today", "2024-05-15")
+    with clock.pinned("2024-05-14"):
+        add("Before", "2024-05-14")
+    add("Today", "2024-05-15")  # the tests' today
     add("Last", "2024-05-17", time="08:00")
     add("After", "2024-05-18")
 
