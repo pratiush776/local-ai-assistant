@@ -159,8 +159,8 @@ go on. Sent `open`, it can be taken back until its answer has reached them.
   aloud, at the latest 4 s after `done`.
 
 The page takes a message back at the first real word it hears, as long as less than a second
-of the answer has sounded, no word of an answer that is not spoken is drawn, and no question
-or list is drawn. Until that word, a sound only holds the answer's voice back. The message
+of the answer has sounded, no word of an answer that is not spoken is drawn, and no change,
+question or list is drawn. Until that word, a sound only holds the answer's voice back. The message
 stays where it is and grows by what is heard, and its whole is sent as a new message with a
 `client_id` of its own.
 
