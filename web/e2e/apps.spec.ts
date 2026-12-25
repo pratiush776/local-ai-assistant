@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import type { Page, Request } from '@playwright/test'
-import { expect, test } from './fixtures'
+import { expect, openChatWithEmail, test } from './fixtures'
 
 // The island holds any app: Mail, Reminders, Calendar and Clock, against the stand-in
 // backend (mock/server.mjs), which starts each test afresh. Today lists "Return the library
@@ -160,10 +160,10 @@ test('Reminders: its tabs, an overdue row said in words, and the tick, done at o
 })
 
 test('a row the assistant asks about is locked with its line until it is answered; the other rows, the tabs and the switcher are not', async ({ page }) => {
-  await openNewChat(page)
+  await openChatWithEmail(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await grown(page)
-  await say(page, 'Please delete reminder 2', "This can't be undone.")
+  await say(page, 'Please delete reminder 2', 'Delete this reminder?')
   const app = island(page, 'Reminders')
   const rows = app.getByRole('listitem')
   await expect(rows.nth(1)).toContainText('Splash is asking about this one')
@@ -852,14 +852,14 @@ test('screenshots: each app at 640, 390 and 1280, with nothing scrolling sideway
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await shoot('reminders-list')
 
-  await openNewChat(page)
+  await openChatWithEmail(page)
   await openApp(page, 'Reminders')
   await grown(page)
   await tickAnswered(page, 'Submit the receipt')
   await expect(tick(page, 'Submit the receipt')).toHaveCount(0)
   await island(page, 'Reminders').getByRole('button', { name: 'Done', exact: true }).click()
   await expect(tick(page, 'Submit the receipt', true)).toBeVisible()
-  await say(page, 'Please delete reminder 2', "This can't be undone.")
+  await say(page, 'Please delete reminder 2', 'Delete this reminder?')
   await expect(island(page, 'Reminders').getByText('Splash is asking about this one')).toBeVisible()
   await shoot('reminders-done-asked')
 

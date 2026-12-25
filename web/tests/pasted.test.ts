@@ -220,7 +220,7 @@ describe('the pasted texts of a message', () => {
       },
       takeBack: async () => ({ taken: true }),
     } as unknown as Api
-    const live = new LiveTurns(api, { turnStarted() {}, turnEnded: async () => 0, unreachable() {}, shown() {}, changed() {} })
+    const live = new LiveTurns(api, { turnStarted() {}, turnEnded: async () => 0, unreachable() {}, shown() {}, changed() {}, undone() {} })
     let message: OpenMessage | undefined
     await live.send('t', AD, 0, { voiceInput: true, pasted: [AD], open: (open) => (message = open) })
     expect(live.get('t')?.turn.pasted).toEqual([AD])

@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from 'react'
-import { copyText, mediaStarted } from '../core/decisions'
+import { copyText, mediaStarted, receiptOf } from '../core/decisions'
 import type { Ending } from '../core/endings'
 import { jobMeta, jobPlaces, lineState, ownAttachments, settledParts } from '../core/jobs'
 import { withoutMarkers } from '../core/sources'
@@ -11,9 +11,11 @@ import { DecisionCard } from './DecisionCard'
 import { EndingLine } from './EndingLine'
 import { JobSaid, JobStatus, JobTile } from './JobTile'
 import { Markdown } from './Markdown'
+import { ReceiptLine } from './ReceiptLine'
 import { SourceTags } from './Sources'
 import type { OpenSource } from './sourcesContext'
 import { Trail } from './Trail'
+import type { Undoing } from './useUndo'
 import { WorkingLine } from './WorkingLine'
 
 interface Props {
@@ -44,14 +46,15 @@ interface Props {
   onRetry?: () => void
   /** The answer is finished: a copy button sits under it, if it has text. */
   finished: boolean
-  /** The parts from this index on arrived live: a question among them rises in. */
+  /** The parts from this index on arrived live: a question or a change among them rises in. */
   arrivedFrom?: number
   /** The question answered no whose outcome has not come yet: its buttons are off. */
   answering?: string | null
   /** Answers a waiting question; given on the chat's last turn only. */
   onAnswer?: (requestId: string, answer: 'yes' | 'no') => void
-  /** The question answered by a press on this screen: the focus stays at its place. */
+  /** The change whose card or Undo was pressed last on this screen: the focus stays at its place. */
   pressed?: string | null
+  undoing: Undoing
   /** Opens a list or an item the assistant showed in the chat's island (Open, on the turn's line). */
   onShow?: (show: ShownList, opener: HTMLElement) => void
   /** The model's number of the source of this answer whose panel is open: its marker and tag are drawn pressed. */
@@ -74,11 +77,11 @@ export function HandLine({ line }: { line: string }) {
 /**
  * The assistant's answer: the line of what it did (its steps, and Open for what it showed
  * last), what is attached to it, then its text plain on the page (no bubble, no avatar, no
- * name), its questions as cards or receipts, the quiet line of a change made by hand, and
- * each picture or video set to be made (its line, what it made under it, then what Splash
- * said once it ended) in the place of the card it was started from, in the order they came;
- * once finished, the tags of what its turn read, the ones its text cites numbered, and what
- * was noted about the person.
+ * name), its questions as cards or receipts, the receipt of each change made at once, the
+ * quiet line of a change made by hand, and each picture or video set to be made (its line,
+ * what it made under it, then what Splash said once it ended) in the place of the card it
+ * was started from, in the order they came; once finished, the tags of what its turn read,
+ * the ones its text cites numbered, and what was noted about the person.
  */
 export function Answer({
   threadId,
@@ -97,6 +100,7 @@ export function Answer({
   answering = null,
   onAnswer,
   pressed = null,
+  undoing,
   onShow,
   pressedSource = null,
   onSource,
@@ -180,6 +184,22 @@ export function Answer({
         if (part.type === 'hand') return <HandLine key={`hand-${index}`} line={part.line} />
         // A picture or a video started on a yes: its job's line takes its card's place, as the receipt.
         if (mediaStarted(part)) return jobsAt(index)
+        if (part.type === 'change') {
+          const { request_id } = part.change
+          // One still being made comes with the turn's stream.
+          const receipt = receiptOf(part.change, part.outcome)
+          return receipt && (
+            <ReceiptLine
+              key={request_id}
+              receipt={receipt}
+              undo={part.undo}
+              press={undoing.pressOf(request_id)}
+              onUndo={() => undoing.undo(request_id)}
+              motion={index >= arrivedFrom ? 'arriving' : 'still'}
+              holdsFocus={pressed === request_id}
+            />
+          )
+        }
         const { decision } = part
         return (
           <DecisionCard
@@ -192,6 +212,9 @@ export function Answer({
             answering={answering === decision.request_id}
             onAnswer={onAnswer && ((answer) => onAnswer(decision.request_id, answer))}
             holdsFocus={pressed === decision.request_id}
+            undo={part.undo}
+            press={undoing.pressOf(decision.request_id)}
+            onUndo={() => undoing.undo(decision.request_id)}
           />
         )
       })}

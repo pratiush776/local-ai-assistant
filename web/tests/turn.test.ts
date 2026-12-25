@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { answerStart, applyEvent, joinStart, momentOf, startTurn, type LiveTurn } from '../src/core/turn'
 import type { Source, StopCode, TurnEvent } from '../src/core/types'
-import { asked, reminder, text } from './helpers'
+import { asked, made, reminder, text } from './helpers'
 
 function run(events: TurnEvent[], turn: LiveTurn = startTurn('Hi')): LiveTurn {
   return events.reduce(applyEvent, turn)
@@ -304,6 +304,51 @@ describe('a live turn that asks before a change', () => {
       startTurn('Remind me', [asked(question)]),
     )
     expect(turn.parts).toEqual([asked(question)])
+  })
+})
+
+describe('a live turn that makes a change at once', () => {
+  const change = reminder('call_1')
+  /** The event, with the sentence it may carry for the voice alone. */
+  const event = (id: number, undo: 'open' | null = 'open'): TurnEvent => {
+    const data = { change, outcome: 'done' as const, undo, back: 'Removed again: the dentist.' }
+    return { id, event: 'change', data }
+  }
+  const adding: TurnEvent = { id: 2, event: 'tool_call', data: { name: 'add_reminder', label: 'Adding the reminder…' } }
+
+  it('adds it at its place among the parts, and its working line goes', () => {
+    const turn = run([turnEvent, { id: 2, event: 'delta', data: { text: 'Sure.' } }, { ...adding, id: 3 }, event(4)])
+    expect(turn.parts).toEqual([text('Sure.'), made(change)])
+    expect(turn.label).toBeNull()
+    expect(momentOf(turn)).toEqual({ kind: 'waiting' })
+    // The text after it is a new part, and a replayed change adds nothing.
+    expect(applyEvent(turn, { id: 5, event: 'delta', data: { text: 'Added.' } }).parts).toEqual([text('Sure.'), made(change), text('Added.')])
+    expect(applyEvent(turn, event(4))).toBe(turn)
+  })
+
+  it('offers no Undo when it can not be taken back', () => {
+    expect(run([turnEvent, event(2, null)]).parts).toEqual([made(change, null)])
+  })
+
+  it('says it was taken back when it was, and an `undone` of another turn leaves it', () => {
+    const turn = run([turnEvent, event(2)])
+    const undone = applyEvent(turn, { id: 3, event: 'undone', data: { request_id: 'call_1', undo: 'done' } })
+    expect(undone.parts).toEqual([made(change, 'done')])
+    expect(applyEvent(turn, { id: 3, event: 'undone', data: { request_id: 'call_9', undo: 'done' } }).parts).toEqual(turn.parts)
+    expect(applyEvent(undone, { id: 3, event: 'undone', data: { request_id: 'call_1', undo: 'done' } })).toBe(undone)
+  })
+
+  it('is there once in a running turn that is joined: the stream from its start brings it', () => {
+    const recorded = [text('Sure.'), made(change)]
+    const joined = run([turnEvent, { id: 2, event: 'delta', data: { text: 'Sure.' } }, event(3)], startTurn('Remind me', joinStart(recorded)))
+    expect(joined.parts).toEqual(recorded)
+  })
+
+  it("an outcome says whether the yes's change can be taken back", () => {
+    const outcome = (undo?: 'open'): TurnEvent => ({ id: 1, event: 'outcome', data: { request_id: 'call_1', outcome: 'done', ...(undo && { undo }) } })
+    const doing = startTurn('Remind me', [asked(change, 'doing')])
+    expect(applyEvent(doing, outcome('open')).parts).toEqual([asked(change, 'done', 'open')])
+    expect(applyEvent(doing, outcome()).parts).toEqual([asked(change, 'done')])
   })
 })
 

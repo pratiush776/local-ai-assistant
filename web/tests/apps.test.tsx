@@ -12,7 +12,7 @@ import { doneChanging, reminderTickId } from '../src/core/reminders'
 import { focusAfterTick } from '../src/core/rowFocus'
 import { carriesDay, clockFace } from '../src/core/time'
 import type { AppId, AppTab, CalendarRow, ClockRow, EventRow, ReminderRow, Ref, Row, Status } from '../src/core/types'
-import { asked, reminder, text } from './helpers'
+import { asked, made, reminder, text } from './helpers'
 
 const REMINDER_TABS: AppTab[] = [
   { id: 'today', label: 'Today' },
@@ -686,6 +686,15 @@ describe('a ticked row on its way out', () => {
     expect(doneChanging([asked(reminder('r2', { refs: [dentist] }), 'done')])).toEqual([])
     expect(doneChanging([asked(status, 'done'), asked(reminder('r2'), 'done')])).toEqual([])
     expect(doneChanging([])).toEqual([])
+  })
+
+  it('is ticked by every change made at once that marks a reminder done, by its button or its "Status" row', () => {
+    const [dentist, bank] = ['reminder-12', 'reminder-7'].map((id): Ref => ({ kind: 'reminder', id }))
+    const done = reminder('r1', { action: 'Mark done', refs: [dentist] })
+    const status = reminder('r2', { rows: [{ label: 'Status', value: 'Done', was: 'Not done' }], refs: [bank] })
+    expect(doneChanging([made(done), text('And the bank.'), made(status)])).toEqual([dentist, bank])
+    expect(doneChanging([made(reminder('r3', { action: 'Delete reminder', refs: [dentist] }))])).toEqual([])
+    expect(doneChanging([made(done, null, 'uncertain')])).toEqual([])
   })
 
   it('ticks in 180ms, and Splash cheers for 700ms', () => {

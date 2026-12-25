@@ -6,7 +6,7 @@ import { copyText } from '../src/core/decisions'
 import { HandsFreeSession } from '../src/core/handsfree'
 import { LiveTurns, type SendOptions } from '../src/core/live'
 import type { Voice } from '../src/core/voice'
-import { reminder, sse } from './helpers'
+import { made, reminder, sse } from './helpers'
 
 // A hands-free message, from its first pause to its whole: the session that hears, the live
 // turns that send, take back and draw, and a backend the test answers for. The page around
@@ -52,7 +52,7 @@ function rig({ spoken = true } = {}) {
   } as unknown as Api
   const read = vi.fn(async () => 0)
   const live = new LiveTurns(api, {
-    turnStarted() {}, turnEnded: read, unreachable() {}, shown() {}, changed() {},
+    turnStarted() {}, turnEnded: read, unreachable() {}, shown() {}, changed() {}, undone() {},
   })
 
   let next: ListenResult
@@ -238,6 +238,15 @@ describe('a hands-free message the person goes on with', () => {
       await page.hear({ hearing: true, partial: "I'm" })
       expect(page.takenBack).toHaveLength(spoken ? 1 : 0)
     }
+  })
+
+  it('stands once a change was made for it', async () => {
+    const page = rig()
+    await page.start()
+    page.sent[0].push('change', { change: reminder('r1'), outcome: 'done', undo: 'open' })
+    await vi.waitFor(() => expect(page.live.get('t')!.turn.parts).toEqual([made(reminder('r1'))]))
+    await page.hear({ hearing: true, partial: "I'm" })
+    expect(page.takenBack).toHaveLength(0)
   })
 
   it('leaves the message and its answer when the backend does not take it back: the rest is a second one', async () => {

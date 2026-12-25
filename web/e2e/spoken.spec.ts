@@ -1,5 +1,5 @@
 import type { Page, Request } from '@playwright/test'
-import { beatSeen, expect, test, VOICE_ON, VOICE_READY, voiceOn, watchBeat } from './fixtures'
+import { beatSeen, emailInView, expect, test, VOICE_ON, VOICE_READY, voiceOn, watchBeat } from './fixtures'
 
 // Settings' spoken replies and microphone capture on an explicit gesture
 // against the stand-in backend with voice on and its
@@ -106,7 +106,7 @@ test('switching from voice to text keeps the origin independent of spoken replie
 test('approval after reload follows the original input even if audio was off', async ({ page }) => {
   await voiceOn(page)
   for (const voiceInput of [true, false]) {
-    const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+    const id = await emailInView(page)
     // Simulate a message sent with different playback preferences before the reload.
     const seed = await page.request.post(`/v0/threads/${id}/messages`, { data: {
       text: 'Remind me Thursday at four to submit the receipt.',
@@ -131,7 +131,7 @@ test('what a spoken yes changed opens by itself, its row lit; after a typed one 
   }
   const reminders = page.getByRole('region', { name: 'Reminders' })
   for (const [voiceInput, pos] of [[false, 1], [true, 2]] as const) {
-    const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+    const id = await emailInView(page)
     const seed = await page.request.post(`/v0/threads/${id}/messages`, { data: {
       text: `Mark reminder ${pos} done`, client_id: id, voice_input: voiceInput, screen,
     } })
@@ -139,9 +139,9 @@ test('what a spoken yes changed opens by itself, its row lit; after a typed one 
     await page.goto(`/c/${id}`)
     const field = page.getByLabel('Message Splash')
     await field.fill('And then')
-    const yes = page.getByRole('button', { name: 'Change reminder' })
+    const yes = page.getByRole('button', { name: 'Mark done', exact: true })
     await yes.click()
-    await expect(page.getByRole('main').getByText(/Reminder changed/)).toBeVisible()
+    await expect(page.getByRole('main').locator('[data-receipt]')).toBeVisible()
     if (!voiceInput) {
       await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
       await expect(reminders).toHaveCount(0)
@@ -169,7 +169,7 @@ test('what opened by itself closes when the microphone goes off, and stays once 
   }
   const reminders = page.getByRole('region', { name: 'Reminders' })
   for (const touched of [false, true]) {
-    const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+    const id = await emailInView(page)
     await page.request.post(`/v0/threads/${id}/messages`, { data: {
       text: 'Mark reminder 1 done', client_id: id, voice_input: true, screen,
     } })
@@ -177,7 +177,7 @@ test('what opened by itself closes when the microphone goes off, and stays once 
     await page.getByRole('button', { name: 'Hold to talk' }).click()
     const mic = page.getByRole('button', { name: 'Hands-free is on. Click to turn it off' })
     await expect(mic).toBeVisible()
-    await page.getByRole('button', { name: 'Change reminder' }).click()
+    await page.getByRole('button', { name: 'Mark done', exact: true }).click()
     await expect(reminders.locator('[data-lit="on"]')).toBeVisible()
     if (touched) await reminders.locator('[data-lit]').hover().then(() => page.mouse.wheel(0, 10))
     await mic.click()
@@ -505,13 +505,13 @@ async function listener(page: Page) {
 }
 
 /**
- * A chat whose question card waits, answered by the test's own words: the microphone is on,
- * and `did` holds what the page sent since.
+ * A chat whose question card waits (it has an email in view), answered by the test's own
+ * words: the microphone is on, and `did` holds what the page sent since.
  */
 async function waitingCard(page: Page, asked: string, screen?: object) {
   await voiceOn(page, { ...VOICE_ON, streaming: true })
   const mic = await listener(page)
-  const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+  const id = await emailInView(page)
   await page.request.post(`/v0/threads/${id}/messages`, {
     data: { text: asked, client_id: id, voice_input: true, screen },
   })
@@ -655,7 +655,7 @@ test('words begun as the card came were not said to it', async ({ page }) => {
   const mic = await listener(page)
   const answers: object[] = []
   page.on('request', req => { if (/\/decisions\/[^/]+$/.test(req.url())) answers.push(req.postDataJSON()) })
-  const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+  const id = await emailInView(page)
   await page.goto(`/c/${id}`)
   await page.getByRole('button', { name: 'Hold to talk' }).click()
   const dock = page.getByTestId('voice-session')

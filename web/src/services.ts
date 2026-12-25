@@ -28,7 +28,8 @@ import type { WaitingMessage, WaitingMessages } from './core/waiting'
 import { isActive, newestJob, POLL_MS } from './core/jobs'
 import { speaksReply } from './core/replies'
 import { pictureIntent } from './core/pictures'
-import { withoutMail } from './core/turn'
+import { withoutMail, type LiveTurn } from './core/turn'
+import { answeredPress, changeOf, failedPress, withUndo, type UndoPress } from './core/undo'
 import type {
   AppId,
   AppInfo,
@@ -44,6 +45,7 @@ import type {
   Status,
   Thread,
   ThreadSummary,
+  Undo,
 } from './core/types'
 
 export interface Services {
@@ -715,6 +717,47 @@ export function assistantChanged(
 }
 
 /**
+ * A change of the chat `threadId` was taken back, or could not be: its receipt, in the chat
+ * as read, offers `undo` from now on, on the screen or not.
+ */
+export function changeUndone(queryClient: QueryClient, api: Api, threadId: string, requestId: string, undo: Undo): void {
+  queryClient.setQueryData<Thread>(threadQuery(api, threadId).queryKey, (thread) => {
+    if (!thread) return thread
+    const turns = thread.turns.map((turn) => {
+      const parts = withUndo(turn.parts, requestId, undo)
+      return parts === turn.parts ? turn : { ...turn, parts }
+    })
+    return turns.some((turn, index) => turn !== thread.turns[index]) ? { ...thread, turns } : thread
+  })
+}
+
+/**
+ * The person pressed Undo on the receipt of the change `requestId`: it is taken back, and the
+ * lists that hold its items are read again; so is the chat, where the receipt of an earlier
+ * change of the same item may offer Undo again. Resolves with how the receipt stands.
+ */
+export async function undoChange(
+  queryClient: QueryClient,
+  api: Api,
+  live: LiveTurns,
+  looks: Looks,
+  threadId: string,
+  requestId: string,
+): Promise<UndoPress> {
+  let answer: Awaited<ReturnType<Api['undoChange']>>
+  try {
+    answer = await api.undoChange(threadId, requestId)
+  } catch (error) {
+    return failedPress(error)
+  }
+  changeUndone(queryClient, api, threadId, requestId, answer.undo)
+  live.setUndo(threadId, requestId, answer.undo)
+  void assistantChanged(queryClient, queryClient.getQueryData(appsQuery(api).queryKey), looks, answer.changed)
+  void queryClient.invalidateQueries({ queryKey: threadQuery(api, threadId).queryKey })
+  return answeredPress(answer.undo, answer.line)
+}
+
+/**
  * Mail's rows and open emails leave the page: the lists and emails it kept are emptied
  * (one on the screen is read again, and its refusal says so), every island showing an
  * email closes, and the lists of emails the assistant showed, in each
@@ -817,31 +860,30 @@ const LIVES: Partial<Record<Ref['kind'], { app: AppId; tab?: string }>> = {
 }
 
 /**
- * The assistant changed `refs` in the chat `threadId`: a change the person said yes to in
- * a turn they spoke opens by itself where it lives, on the list that holds it, its row lit
- * once (`Look.lit`); a draft is opened. Until the first meeting's goodbye it opens however
- * they talk: that is its tour of the app. Only for the chat in view, live, and over no app that
- * the person or a `show` opened (`Looks.mayOpen`). The lists are read as they are after the
- * change: an item in none of them (deleted, or on a day no tab shows), or lists that can not
- * be read, open nothing. True when it was opened.
+ * The assistant changed `refs` in the chat `threadId`: a change made in a turn the person
+ * spoke, at once or with their yes, opens by itself where it lives, on the list that holds
+ * it, its row lit once (`Look.lit`); a draft is opened. Until the first meeting's goodbye it
+ * opens however they talk: that is its tour of the app. `turn` is the turn as the news of the
+ * change left it: while it holds no change that is done, `refs` were put back, which opens
+ * nothing. Only for the chat in view, live, and over no app that the person or a `show`
+ * opened (`Looks.mayOpen`). The lists are read as they are after the change: an item in none
+ * of them (deleted, or on a day no tab shows), or lists that can not be read, open nothing.
+ * True when it was opened.
  */
 export async function savedLive(
   queryClient: QueryClient,
   api: Api,
   looks: Looks,
-  live: LiveTurns,
   threadId: string,
   refs: Ref[],
   isLive: boolean,
+  turn: LiveTurn,
 ): Promise<boolean> {
-  const entry = live.get(threadId)
-  const made = entry?.turn.parts.some(
-    (part) => part.type === 'decision' && part.decision.request_id === entry.answered && part.outcome === 'done',
-  )
+  const made = turn.parts.some((part) => changeOf(part)?.outcome === 'done')
   const ref = refs.find((each) => LIVES[each.kind])
   const lives = ref && LIVES[ref.kind]
   const meeting = queryClient.getQueryData<DesktopProfile>(PROFILE)?.meeting
-  const shows = entry?.turn.voice_input || (meeting?.state === 'talking' && meeting.thread_id === threadId)
+  const shows = turn.voice_input || (meeting?.state === 'talking' && meeting.thread_id === threadId)
   if (!isLive || !made || !shows || !ref || !lives) return false
   const { app } = lives
   const may = () => looks.inView() === threadId && looks.mayOpen(threadId, app)

@@ -1,13 +1,16 @@
 import type { Decision, Outcome, Part } from './types'
+import { changeOf } from './undo'
 
-/** The questions that a later one corrects: every `replaces` among the turns drawn. */
+/**
+ * The questions that a later one, or a change made at once, corrects: every `replaces` among
+ * the turns drawn.
+ */
 export function replacedIds(turns: readonly Part[][]): Set<string> {
   const ids = new Set<string>()
   for (const parts of turns) {
     for (const part of parts) {
-      if (part.type === 'decision' && part.decision.replaces !== null) {
-        ids.add(part.decision.replaces)
-      }
+      const replaces = changeOf(part)?.change.replaces ?? null
+      if (replaces !== null) ids.add(replaces)
     }
   }
   return ids
@@ -16,7 +19,7 @@ export function replacedIds(turns: readonly Part[][]): Set<string> {
 /**
  * A turn's parts in order, each question with the outcome it is drawn with. A question
  * still `waiting` in a turn that is no longer the chat's last was left: a message was sent
- * instead. One that a later question names in `replaces` was corrected: `replaced`.
+ * instead. One that a later question or change names in `replaces` was corrected: `replaced`.
  */
 export function shownParts(parts: Part[], last: boolean, replaced: ReadonlySet<string>): Part[] {
   return parts.map((part) => {
@@ -56,18 +59,23 @@ export const mediaStarted = (part: Part): boolean =>
   part.type === 'decision' && part.outcome === 'done' && asksForMedia(part.decision)
 
 /**
- * The one line that takes an answered card's place (web/API.md, the Outcome table): `done`
- * a tick, the words and the values; `quiet` a muted line; `alert` a circled "!" and the
- * sentence.
+ * The one line of a change made at once, or in an answered card's place (web/API.md, the
+ * Outcome table): `done` a tick, the words and the values; `quiet` a muted line; `alert` a
+ * circled "!" and the sentence.
  */
 export type Receipt =
   | { look: 'done'; words: string; values: string }
-  | { look: 'quiet' | 'alert'; words: string }
+  | { look: 'quiet'; words: string }
+  | { look: 'alert'; words: string }
 
 const UNCERTAIN =
   'This may not have happened: Splash stopped while doing it. Check before asking again.'
 
-/** The receipt for a question's outcome; `null` while it is still a card. */
+/** A receipt in one string, as a screen reader hears it and its Undo is named. */
+export const receiptText = (receipt: Receipt): string =>
+  receipt.look === 'done' ? `${receipt.words} · ${receipt.values}` : receipt.words
+
+/** The receipt for the outcome of a change; `null` while it is still a card, or is being made. */
 export function receiptOf(decision: Decision, outcome: Outcome): Receipt | null {
   switch (outcome) {
     case 'waiting':

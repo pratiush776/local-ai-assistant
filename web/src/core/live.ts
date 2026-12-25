@@ -1,9 +1,10 @@
 import type { Api } from './api'
 import { BeatGate, type VoiceLane } from './beat'
 import { readEvents } from './sse'
-import type { Attachment, Part, PictureIntent, Ref, MessageScreen, Show, ShowClosed, Turn, TurnEvent } from './types'
+import type { Attachment, Part, PictureIntent, Ref, MessageScreen, Show, ShowClosed, Turn, TurnEvent, Undo } from './types'
 import { pictureIntent } from './pictures'
 import { answerStart, applyEvent, joinStart, startTurn, withoutMail, type LiveTurn } from './turn'
+import { withUndo } from './undo'
 
 /** The turn a chat is drawing from its event stream, until the chat is read again. */
 export interface LiveEntry {
@@ -77,7 +78,7 @@ export interface OpenMessage {
   readonly text: string
   /**
    * Its answer has not reached the person: not a second of it has sounded (or, when it is
-   * not spoken, no word of it is drawn), and no question or list of it is drawn.
+   * not spoken, no word of it is drawn), and no question, change or list of it is drawn.
    */
   readonly open: boolean
   /** Draws `text`, its words and those heard since, in its place, and nothing of its answer. */
@@ -137,8 +138,13 @@ export interface LiveHooks {
    * a turn joined from its start (`join`, after a reload), where it is history.
    */
   shown(threadId: string, show: Show | ShowClosed, live: boolean): void
-  /** The assistant changed these items (`changed`), in this chat; `live` as for `shown`. */
-  changed(threadId: string, refs: Ref[], live: boolean): void
+  /**
+   * The assistant changed these items (`changed`), in this chat; `live` as for `shown`.
+   * `turn` is the turn as this event left it.
+   */
+  changed(threadId: string, refs: Ref[], live: boolean, turn: LiveTurn): void
+  /** A change of an earlier turn of this chat was taken back in words (`undone`). */
+  undone(threadId: string, requestId: string, undo: Undo): void
 }
 
 /** Consecutive failed attempts to reach a turn's stream before it is given up. */
@@ -249,6 +255,7 @@ export class LiveTurns {
     const drawn = (type: Part['type']) => turn.parts.some((part) => part.type === type)
     if (
       drawn('decision') ||
+      drawn('change') ||
       drawn('shown') ||
       (opened.silent && (drawn('text') || turn.ended))
     ) {
@@ -353,6 +360,14 @@ export class LiveTurns {
     return new Promise((resolve) => {
       void this.drive(threadId, key, open, resolve, told, options.lane)
     })
+  }
+
+  /** The receipt of the change `requestId` in the chat's live turn, if it is there, offers `undo` from now on. */
+  setUndo(threadId: string, requestId: string, undo: Undo): void {
+    const entry = this.entries.get(threadId)
+    if (!entry) return
+    const parts = withUndo(entry.turn.parts, requestId, undo)
+    if (parts !== entry.turn.parts) this.put(threadId, { ...entry, turn: { ...entry.turn, parts } })
   }
 
   /** Every live turn keeps no email in a list it showed (`withoutMail`). */
@@ -516,22 +531,23 @@ export class LiveTurns {
       const entry = this.current(threadId, key)
       if (!entry) return
       let turn = entry.turn
-      const drawn: TurnEvent[] = []
+      const drawn: { event: TurnEvent; turn: LiveTurn }[] = []
       for (const event of events) {
         const next = applyEvent(turn, event)
         if (next === turn) continue // a replayed event
         turn = next
-        drawn.push(event)
+        drawn.push({ event, turn })
       }
       if (drawn.length === 0) return
       // One update for all of them: what was held lands in the same frame.
-      this.put(threadId, { ...entry, turn, over: drawn.some(({ event }) => event === 'done') })
+      this.put(threadId, { ...entry, turn, over: drawn.some(({ event }) => event.event === 'done') })
       this.reached(threadId, key)
-      for (const event of drawn) {
+      for (const { event, turn: then } of drawn) {
         told?.(event)
         if (event.event === 'turn') this.hooks.turnStarted(threadId)
         if (event.event === 'show') this.hooks.shown(threadId, event.data, live)
-        if (event.event === 'changed') this.hooks.changed(threadId, event.data.refs, live)
+        if (event.event === 'changed') this.hooks.changed(threadId, event.data.refs, live, then)
+        if (event.event === 'undone') this.hooks.undone(threadId, event.data.request_id, event.data.undo)
       }
     }
     const gate = live ? new BeatGate(lane ?? null, draw) : null

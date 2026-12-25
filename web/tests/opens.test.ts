@@ -5,9 +5,10 @@ import type { Free } from '../src/core/handsfree'
 import { LiveTurns } from '../src/core/live'
 import { Looks, type Look } from '../src/core/looks'
 import { PROFILE } from '../src/core/meeting'
-import type { AppId, AppInfo, Ref, Row } from '../src/core/types'
+import type { AppId, AppInfo, Part, Ref, Row } from '../src/core/types'
 import { closesWithTalk, savedLive } from '../src/services'
-import { asked, reminder, sse, streamOf } from './helpers'
+import type { LiveTurn } from '../src/core/turn'
+import { asked, made, reminder, sse, streamOf, text } from './helpers'
 
 /** What each tab of each app lists, after the change. */
 const LISTS: Record<string, Ref[]> = {
@@ -46,25 +47,27 @@ async function answered({ voice = true, answer = 'yes', outcome = 'done' }: { vo
   const looks = new Looks()
   looks.enter('t')
   const live = new LiveTurns(api, {
-    turnStarted() {}, turnEnded: async () => 0, unreachable() {}, shown() {}, changed() {},
+    turnStarted() {}, turnEnded: async () => 0, unreachable() {}, shown() {}, changed() {}, undone() {},
   })
   const turn = { user: 'hi', voice_input: voice, user_attachments: [], parts: [asked(reminder('r1'))], jobs: [], steps: [] }
   await live.answer('t', 'r1', answer, 0, turn)
   await vi.waitFor(() => expect(live.get('t')?.turn.parts[0]).toMatchObject({ outcome }))
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const changed = (ref: Ref, { threadId = 't', isLive = true } = {}) =>
-    savedLive(queryClient, api, looks, live, threadId, [ref], isLive)
+  const changed = (ref: Ref, { threadId = 't', isLive = true, parts }: { threadId?: string; isLive?: boolean; parts?: Part[] } = {}) => {
+    const left: LiveTurn = live.get('t')!.turn
+    return savedLive(queryClient, api, looks, threadId, [ref], isLive, parts ? { ...left, parts } : left)
+  }
   /** Holds the lists' reading until the returned function is called. */
   const hold = () => {
     reading.gate = new Promise<void>((resolve) => { read = resolve })
     return () => read()
   }
-  return { looks, live, changed, hold, queryClient }
+  return { looks, changed, hold, queryClient }
 }
 
 const REMINDER: Ref = { kind: 'reminder', id: 'reminder-42' }
 
-describe('what a spoken yes saved', () => {
+describe('what a spoken turn saved', () => {
   it.each<[Ref, Look]>([
     [{ kind: 'event', id: 'event-e2' }, { app: 'calendar', list: { tab: 'tomorrow' }, open: null, lit: { kind: 'event', id: 'event-e2' } }],
     [{ kind: 'event', id: 'event-e4' }, { app: 'calendar', list: { tab: 'week' }, open: null, lit: { kind: 'event', id: 'event-e4' } }],
@@ -142,12 +145,13 @@ describe('what a spoken yes saved', () => {
     expect(looks.get('t')).toBeNull()
   })
 
-  it('opens nothing for a change of a turn joined, which answers no question here', async () => {
-    const { looks, live, changed } = await answered()
-    const turn = live.get('t')!.turn
-    live.join('t', { ...turn, parts: turn.parts, jobs: [], steps: [] }, 0)
-    expect(await changed(REMINDER)).toBe(false)
+  it('opens for a change made at once, and nothing while the turn has only put one back', async () => {
+    const { looks, changed } = await answered({ answer: 'no', outcome: 'declined' })
+    expect(await changed(REMINDER, { parts: [text('Sure.')] })).toBe(false)
+    expect(await changed(REMINDER, { parts: [made(reminder('r2'), null, 'uncertain')] })).toBe(false)
     expect(looks.get('t')).toBeNull()
+    expect(await changed(REMINDER, { parts: [made(reminder('r2'))] })).toBe(true)
+    expect(looks.get('t')?.lit).toEqual(REMINDER)
   })
 })
 

@@ -764,7 +764,7 @@ test('forgetting a memory shows its current text for approval only', async ({ pa
     refs: [ref], replaces: null,
     done: 'Memory forgotten', not_done: 'Memory kept', failed: 'Memory wasn’t removed',
   }
-  const part = { type: 'decision', decision, outcome: 'waiting' }
+  const part = { type: 'decision', decision, outcome: 'waiting', undo: null }
   const request = '**/v0/threads/forget'
   await page.route(request, route => route.fulfill({ json: {
     thread_id: 'forget', title: 'Forget', running: false, naming: false, memory: 'pending', deleting: false,

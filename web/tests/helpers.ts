@@ -1,4 +1,4 @@
-import type { Decision, Outcome, Part } from '../src/core/types'
+import type { ChangePart, Decision, Outcome, Part, Undo } from '../src/core/types'
 
 /** A byte stream that delivers `chunks` one read at a time, then closes (or breaks). */
 export function streamOf(chunks: string[], options: { breakAtEnd?: boolean } = {}) {
@@ -44,8 +44,17 @@ export function reminder(requestId: string, changes: Partial<Decision> = {}): De
 
 export const text = (value: string): Part => ({ type: 'text', text: value })
 
-export const asked = (decision: Decision, outcome: Outcome = 'waiting'): Part => ({
+export const asked = (decision: Decision, outcome: Outcome = 'waiting', undo: Undo = null): Part => ({
   type: 'decision',
   decision,
   outcome,
+  undo,
+})
+
+/** A change made at once, which can be taken back. */
+export const made = (change: Decision, undo: Undo = 'open', outcome: ChangePart['outcome'] = 'done'): ChangePart => ({
+  type: 'change',
+  change,
+  outcome,
+  undo,
 })

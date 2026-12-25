@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import type { Locator, Page, Request } from '@playwright/test'
-import { expect, test } from './fixtures'
+import { expect, openChatWithEmail, test } from './fixtures'
 
 // The small motions of Splash island, against the stand-in backend (mock/server.mjs): a
 // reminder's tick (drawn at once, held, then the row leaves and the rows close up), the
@@ -288,10 +288,10 @@ test('several rows ticked one after another each leave; Today ticked empty says 
 })
 
 test("the assistant's approved change ticks its row before it leaves, and the card's receipt draws its tick; a declined card settles without", async ({ page }) => {
-  await openNewChat(page)
+  await openChatWithEmail(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await grown(page)
-  await say(page, 'Please mark reminder 2 done', 'Change this reminder?')
+  await say(page, 'Please mark reminder 2 done', 'Mark this reminder done?')
   await expect(row(page, 'Call the dentist')).toContainText('Splash is asking about this one')
   await watchLeave(page, 'Call the dentist', 'Submit the receipt', 2)
   // How the card leaves: its animations as the receipt comes.
@@ -308,8 +308,8 @@ test("the assistant's approved change ticks its row before it leaves, and the ca
     }).observe(main, { childList: true, subtree: true })
   })
 
-  await pressInChat(page, 'Change reminder')
-  await expect(page.locator('main').getByText('Reminder changed')).toBeVisible()
+  await pressInChat(page, 'Mark done')
+  await expect(page.locator('[data-receipt]')).toContainText('Marked done')
   // The receipt's tick is drawn in, as the card closes up to its height and fades.
   await expect(page.locator('[data-receipt] [data-draw]')).toHaveCount(1)
   const leaves = await page.evaluate(() => (window as unknown as { cardLeaves: string[] }).cardLeaves)
@@ -334,10 +334,10 @@ test("the assistant's approved change ticks its row before it leaves, and the ca
 
   // Declined: the receipt comes with nothing drawn, and the row stays.
   await restart(page)
-  await openNewChat(page)
+  await openChatWithEmail(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await grown(page)
-  await say(page, 'Please delete reminder 2', "This can't be undone.")
+  await say(page, 'Please delete reminder 2', 'Delete this reminder?')
   await pressInChat(page, 'No')
   await expect(page.locator('main').getByText('Not deleted')).toBeVisible()
   await expect(page.locator('[data-draw]')).toHaveCount(0)
@@ -345,15 +345,14 @@ test("the assistant's approved change ticks its row before it leaves, and the ca
   await expect(island(page).locator('li')).toHaveCount(3)
 })
 
-test("Today emptied by the assistant's approved change says it is all done, and Splash does not cheer", async ({ page }) => {
+test("Today emptied by a change the assistant made says it is all done, and Splash does not cheer", async ({ page }) => {
   await openNewChat(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await grown(page)
   await watchCheers(page)
   for (const text of ['Return the library book', 'Submit the receipt']) await tick(page, text).click()
   await expect(island(page).locator('li')).toHaveCount(1)
-  await say(page, 'Please mark reminder 1 done', 'Change this reminder?')
-  await pressInChat(page, 'Change reminder')
+  await say(page, 'Please mark reminder 1 done', 'Marked done: "Call the dentist".')
   await expect(island(page).getByText('All done for today.')).toBeVisible()
   await page.waitForTimeout(800)
   expect(await cheers(page)).toEqual([])
@@ -593,10 +592,10 @@ test('where motion is reduced: the tick and the strike are at once, a row leavin
 
   // A card answered: its receipt at once, nothing drawn.
   await restart(page)
-  await openNewChat(page)
+  await openChatWithEmail(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await grown(page)
-  await say(page, 'Please delete reminder 2', "This can't be undone.")
+  await say(page, 'Please delete reminder 2', 'Delete this reminder?')
   await pressInChat(page, 'Delete reminder')
   await expect(page.locator('main').getByText('Reminder deleted')).toBeVisible()
   await expect(page.locator('main section[role="group"]')).toHaveCount(0)
@@ -711,7 +710,7 @@ test('screenshots: the tick drawing, a row leaving, the finished day, a card set
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   // The number said next is a row in sight: the island has opened on its list.
   await grown(page)
-  await say(page, 'Please delete reminder 2', "This can't be undone.")
+  await say(page, 'Please delete reminder 2', 'Delete this reminder?')
   await page.getByLabel('Message Splash').blur()
   const card = page.locator('main section[role="group"]')
   const cardShot = async (name: string) => {

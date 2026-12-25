@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, test } from './fixtures'
+import { expect, openChatWithEmail, test } from './fixtures'
 
 // A change made by hand in the island, against the stand-in backend (mock/server.mjs), which
 // starts each test afresh: the quiet line it leaves in the chat, the three refusals, a row
@@ -43,10 +43,10 @@ const tick = (page: Page, text: string) =>
 
 /** A chat that asks to delete "Call the dentist", its question left waiting. Returns its id. */
 async function askingChat(page: Page): Promise<string> {
-  const id = await openNewChat(page)
+  const id = await openChatWithEmail(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-grown', '')
-  await say(page, 'Please delete reminder 2', "This can't be undone.")
+  await say(page, 'Please delete reminder 2', 'Delete this reminder?')
   return id
 }
 
@@ -103,7 +103,7 @@ test('a row a question waits on in another chat is locked, with its line and a w
   await expect(tick(page, 'Return the library book')).toBeEnabled()
   await reminders.getByRole('button', { name: 'Go to the chat' }).click()
   await expect(page).toHaveURL(new RegExp(`/c/${asking}$`))
-  await expect(page.locator('main').getByText("This can't be undone.")).toBeVisible()
+  await expect(page.locator('main').getByText('Delete this reminder?')).toBeVisible()
 })
 
 test('a tick in a list Splash showed is ticked there, and the row takes a press again once it is made', async ({ page }) => {

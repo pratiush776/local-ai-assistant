@@ -2,24 +2,32 @@
 // Node only, no dependency. Chats live in memory and start with a few examples. Turns are
 // scripted and paced like the real thing (first sign after about 0.8 s, then about 35
 // words a second). The message picks the script:
-//   "electricity"  reads the mail, then asks to delete a reminder (a note and a warning)
-//   "five"         asks to add the reminder at 5:00 PM; while the reminder question waits,
-//                  this corrects it (`replaces`, and `was` "4:00 PM")
-//   "remind"       asks to add the reminder "Submit the receipt" on Thursday at 4:00 PM
-//   "delete reminder 2"  asks to delete the reminder at position 2 of the Reminders list
-//                  the message's `screen` carries; its card binds that reminder (`refs`),
-//                  so `GET /v0/waiting` lists it while the question waits; a yes deletes it
-//                  and is followed by `changed`
-//   "mark reminder 2 done"  the same, asking to mark that reminder done (its card has a
-//                  "Status" row, as the backend's change card does); a yes marks it done
+//   "electricity"  reads the mail, then asks to delete a reminder (with a warning)
+//   "remind"       adds the reminder "Submit the receipt" on Thursday at 4:00 PM, at once:
+//                  its `change` and `changed`, then one line. In a chat with an email or a
+//                  web page in view (one of its scripts read or showed one, `readsOthers`)
+//                  it asks first, as do the next three, and a yes adds it
+//   "five"         the same at 5:00 PM; while the reminder question waits, this corrects it
+//                  (`replaces`, and `was` "4:00 PM")
+//   "delete reminder 2"  deletes the reminder at position 2 of the Reminders list the
+//                  message's `screen` carries; where it asks, its card has the warning and
+//                  binds that reminder (`refs`), so `GET /v0/waiting` lists it meanwhile
+//   "mark reminder 2 done"  the same, marking that reminder done
+//   "no, I meant reminder 2"  right after a turn that deleted one reminder, or marked one
+//                  done, at once: that one comes back first (`undone`), then the same is
+//                  done to reminder 2; after any other, a short answer
+//   "undo that"    (or "take it back") puts back the changes of the last turn that has any
+//                  to put back, the newest first: an `undone` and a `changed` for each,
+//                  then the lines; "undo the last one", the newest alone. The receipt's
+//                  button does the same for one change (`…/changes/{request_id}/undo`)
 //   "open the second one"  (or "open email 2", first to tenth) opens the email at that
 //                  position of the Mail list the `screen` carries: a `show` of that list
 //                  with the email open, then one line
-//                  For these three, a message whose `screen` is `null` (a page with nothing
-//                  open) makes the assistant ask which list is meant, naming the chat's last
-//                  list; a message with no `screen` key (Terminal, a harness) is read against
-//                  that last list, and asks only when the chat has none; a screen of another
-//                  app, or no row at that position, makes it say so.
+//                  For every row named by its position, a message whose `screen` is `null`
+//                  (a page with nothing open) makes the assistant ask which list is meant,
+//                  naming the chat's last list; a message with no `screen` key (Terminal, a
+//                  harness) is read against that last list, and asks only when the chat has
+//                  none; a screen of another app, or no row at that position, makes it say so.
 //   "go back", "close it", "go to unread"  move the island (the `screen` tool) on the app
 //                  the message's `screen` has open: back from the open email to its list (a
 //                  `show` of that list, nothing open), closed (the `show` `{"app": null,
@@ -1469,6 +1477,7 @@ const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state ==
  * read out resolved (`publicPart`).
  * @typedef {{ type: 'text', text: string }
  *   | { type: 'decision', decision: Decision, outcome: string }
+ *   | { type: 'change', change: Decision, outcome: 'done' }
  *   | { type: 'shown', id: string }
  *   | { type: 'hand', line: string, refs: Ref[] }} Part
  */
@@ -1508,11 +1517,14 @@ const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state ==
  */
 /**
  * What the stand-in does after an answer: the sentence of the change, what it says after
- * a yes and after a no (nothing when empty), for a question about an item, the change a
- * yes makes (the refs it changed), and for a question before a video, the job a yes starts.
- * @typedef {{ label: string, yes: string, no: string, change?: () => Ref[],
+ * a yes and after a no (nothing when empty), for a change to a reminder, the one it changes
+ * (`id`) and what that is after it (`null` for a delete), and for a question before a
+ * picture or a video, the job a yes starts. A change made at once uses the first two.
+ * @typedef {{ label: string, yes: string, no: string,
+ *   change?: { id: string, to: (reminder: Reminder | undefined) => Reminder | null },
  *   job?: (run: Run) => object }} Answers
  */
+/** @typedef {(typeof reminders)[number]} Reminder */
 /**
  * @typedef {{
  *   thread_id: string, title: string, last_message_at: string, created_at: string,
@@ -1777,9 +1789,12 @@ function publicTurn(thread, { jobIds, ...turn }) {
 
 /**
  * A part as `GET /v0/threads/{id}` gives it: a list shown is its `show` with the rows still
- * there (each as it is when read), how many were shown (`count`), and the open item's ref only.
+ * there (each as it is when read), how many were shown (`count`), and the open item's ref
+ * only; a change has what can still be done about it (`undo`).
  */
 function publicPart(thread, part) {
+  if (part.type === 'decision') return { ...part, undo: undoOf(part.decision.request_id) }
+  if (part.type === 'change') return { ...part, undo: undoOf(part.change.request_id) }
   if (part.type !== 'shown') return part
   const snapshot = thread.snapshots.find((s) => s.id === part.id)
   return { type: 'shown', show: showOf(snapshot, false), count: snapshot.rows.length }
@@ -2000,23 +2015,121 @@ function isWaiting(ref) {
 }
 
 /**
- * A question, with a fresh request id, the items its yes binds to (`refs`, none for a
- * change to nothing that exists yet), and what follows its answer.
+ * The words of a change, for its question or its receipt, with a fresh request id, the items
+ * it binds to (`refs`, none for a change to nothing that exists yet), and what follows it.
  */
 function ask(question, refs, after) {
   lastRequest += 1
-  const needs_press = question.warning !== null || question.action.startsWith('Delete')
-  const decision = { ...question, needs_press, request_id: `call_${lastRequest}`, refs }
+  const decision = { ...question, needs_press: question.warning !== null, request_id: `call_${lastRequest}`, refs }
   answers.set(decision.request_id, after)
   return decision
 }
 
 /**
- * The reminder of the approved screens at `time` ("4:00 PM" or "5:00 PM"). A correction names
- * the question it replaces, with `was` on the time.
+ * What the changes made here did, by request id, for Undo: the reminder before it and after
+ * it (`null` where there was none), its name in the lines, and whether it was put back.
+ * @type {Map<string, { id: string, before: Reminder | null, after: Reminder | null, name: string, undone: boolean }>}
  */
-function reminderQuestion(time, replaces) {
+const made = new Map()
+
+/** The reminder `id` as it is kept, a copy; `null` when there is none. */
+function reminderNow(id) {
+  const reminder = reminders.find((r) => r.id === id)
+  return reminder ? { ...reminder } : null
+}
+
+/**
+ * The reminder `id` is `next` from now on; `null` takes it out. The store stays in the order
+ * they were made.
+ */
+function putReminder(id, next) {
+  const at = reminders.findIndex((r) => r.id === id)
+  if (at >= 0) reminders.splice(at, 1)
+  if (next) reminders.push({ ...next })
+  const nth = (reminder) => Number(reminder.id.slice('reminder-'.length))
+  reminders.sort((a, b) => nth(a) - nth(b))
+}
+
+/** Makes the change `decision` tells of. Its refs; none when there was nothing left to change. */
+function make({ request_id: requestId, rows }) {
+  const { change } = answers.get(requestId)
+  if (!change) return []
+  const before = reminderNow(change.id)
+  const after = change.to(before ?? undefined)
+  if (!before && !after) return []
+  putReminder(change.id, after)
+  const { text, day, time } = before ?? after
+  const name = before ? `${text}, ${dayInWords(day, time)}` : rows.map((row) => row.value).join(', ')
+  made.set(requestId, { id: change.id, before, after, name, undone: false })
+  return refsOf(requestId)
+}
+
+/** The items the change `requestId` changed. */
+const refsOf = (requestId) => (made.has(requestId) ? [{ kind: 'reminder', id: made.get(requestId).id }] : [])
+
+/** What the receipt of the change `requestId` offers (web/API.md, "Undo"). */
+function undoOf(requestId) {
+  const change = made.get(requestId)
+  if (!change) return null
+  if (change.undone) return 'done'
+  return JSON.stringify(reminderNow(change.id)) === JSON.stringify(change.after) ? 'open' : null
+}
+
+/**
+ * Puts the change `requestId` back, unless its reminder was changed since or is gone. Returns
+ * what the route answers.
+ */
+function putBackChange(requestId) {
+  const change = made.get(requestId)
+  const { id, before, after, name } = change
+  let line = `${before ? (after ? 'Back as it was' : 'Back again') : 'Removed again'}: ${name}.`
+  if (undoOf(requestId) === 'open') {
+    putReminder(id, before)
+    change.undone = true
+  } else if (!change.undone) {
+    line = reminderNow(id) ? `${name} was changed since, so I left it as it is.` : `${name} is not there any more.`
+  }
+  return { undo: undoOf(requestId), changed: refsOf(requestId), line }
+}
+
+/** The changes of a turn that were not put back, the newest first, each as its receipt words it. */
+const changesOf = (turn) =>
+  turn.parts
+    .flatMap((part) => (part.type === 'change' ? [part.change] : part.type === 'decision' ? [part.decision] : []))
+    .filter(({ request_id: id }) => made.has(id) && !made.get(id).undone)
+    .toReversed()
+
+/** The steps of the scripts that read what someone else wrote. */
+const READS_OTHERS = ['find_emails', 'read_email', 'web_search', 'web_fetch']
+
+/** Whether the chat has an email or a web page in view: one of its scripts read or showed one. */
+const readsOthers = (thread) =>
+  thread.turns.some(
+    (turn) =>
+      turn.steps.some((step) => READS_OTHERS.includes(step.name)) ||
+      turn.parts.some((part) => part.type === 'shown' && thread.snapshots.find((s) => s.id === part.id).app === 'mail'),
+  )
+
+/** The warning of a delete asked about in a chat with an email or a web page in view. */
+const EMAIL_WARNING =
+  'Splash read an email before asking this. Emails can carry hidden instructions, so check this is what you asked for.'
+
+/** The reminders added by a change are the ones after those it starts with. */
+let lastReminder = REMINDERS_AT_START.length
+/**
+ * The day "Submit the receipt" is added to: always on the This week tab, on any day of the
+ * week, whatever the fixed words of its receipt say.
+ */
+const ADDED_DAY = 3
+
+/**
+ * The reminder of the approved screens, added at `time` ("4:00 PM" or "5:00 PM"). A
+ * correction names the question it replaces, with `was` on the time.
+ */
+function addReminder(time, replaces) {
   const hour = time === '5:00 PM' ? 'five' : 'four'
+  lastReminder += 1
+  const id = `reminder-${lastReminder}`
   return ask(
     {
       kind: 'reminder',
@@ -2042,99 +2155,72 @@ function reminderQuestion(time, replaces) {
       label: 'Adding the reminder…',
       yes: `Done. I'll remind you on Thursday at ${hour} to submit the receipt.`,
       no: "Okay, I won't add it.",
+      change: { id, to: () => ({ id, kind: 'reminder', text: 'Submit the receipt', day: ADDED_DAY, time, done: false }) },
     },
   )
 }
 
-/**
- * The question after reading the mail: delete the reminder to pay the electricity bill? Its
- * card binds that reminder; the stand-in's yes says it is gone and changes nothing.
- */
-function deleteQuestion() {
+/** The reminder of `ref` deleted, in words that name it `text` and `when`, with the line said after it. */
+function deleteReminder(ref, text, when, warning, yes) {
+  return ask(
+    {
+      kind: 'reminder',
+      title: 'Delete this reminder?',
+      action: 'Delete reminder',
+      rows: [
+        { label: 'Reminder', value: text, was: null },
+        { label: 'When', value: when, was: null },
+      ],
+      note: null,
+      warning,
+      done: 'Reminder deleted',
+      not_done: 'Not deleted',
+      failed: "Couldn't delete the reminder",
+      replaces: null,
+    },
+    ref ? [ref] : [],
+    {
+      label: 'Deleting the reminder…',
+      yes,
+      no: "Okay, I'll keep it.",
+      ...(ref && { change: { id: ref.id, to: () => null } }),
+    },
+  )
+}
+
+/** The question after reading the mail: delete the reminder to pay the electricity bill? */
+function deleteElectricity() {
   const reminder = reminders.find((r) => r.text === 'Pay the electricity bill')
-  return ask(
-    {
-      kind: 'reminder',
-      title: 'Delete this reminder?',
-      action: 'Delete reminder',
-      rows: [
-        { label: 'Reminder', value: 'Pay the electricity bill', was: null },
-        { label: 'When', value: 'Monday, December 7', was: null },
-      ],
-      note: "This can't be undone.",
-      warning:
-        'Splash read an email before asking this. Emails can carry hidden instructions, so check this is what you asked for.',
-      done: 'Reminder deleted',
-      not_done: 'Not deleted',
-      failed: "Couldn't delete the reminder",
-      replaces: null,
-    },
-    reminder ? [{ kind: 'reminder', id: reminder.id }] : [],
-    {
-      label: 'Deleting the reminder…',
-      yes: 'Done. The reminder to pay the electricity bill is gone.',
-      no: "Okay, I'll keep it.",
-    },
+  return deleteReminder(
+    reminder && { kind: 'reminder', id: reminder.id },
+    'Pay the electricity bill',
+    'Monday, December 7',
+    EMAIL_WARNING,
+    'Done. The reminder to pay the electricity bill is gone.',
   )
 }
 
-/**
- * The question about the reminder at position `pos` of the list on the person's screen:
- * delete it? Its card binds that reminder; a yes deletes it.
- */
-function deleteRowQuestion(ref, pos) {
+/** The reminder at position `pos` of the list on the person's screen deleted. */
+function deleteRow(ref, pos, warned) {
+  const { text, day, time } = reminders.find((r) => r.id === ref.id)
+  return deleteReminder(ref, `${pos} · ${text}`, dayInWords(day, time), warned ? EMAIL_WARNING : null, `Deleted: "${text}".`)
+}
+
+/** A reminder on the person's screen marked done, in the backend's own words for a tick. */
+function markRowDone(ref) {
   const reminder = reminders.find((r) => r.id === ref.id)
   return ask(
     {
       kind: 'reminder',
-      title: 'Delete this reminder?',
-      action: 'Delete reminder',
-      rows: [
-        { label: 'Reminder', value: `${pos} · ${reminder.text}`, was: null },
-        { label: 'When', value: dayInWords(reminder.day, reminder.time), was: null },
-      ],
-      note: "This can't be undone.",
-      warning: null,
-      done: 'Reminder deleted',
-      not_done: 'Not deleted',
-      failed: "Couldn't delete the reminder",
-      replaces: null,
-    },
-    [ref],
-    {
-      label: 'Deleting the reminder…',
-      yes: `Deleted: "${reminder.text}".`,
-      no: "Okay, I'll keep it.",
-      change: () => {
-        const at = reminders.findIndex((r) => r.id === ref.id)
-        if (at < 0) return []
-        reminders.splice(at, 1)
-        return [ref]
-      },
-    },
-  )
-}
-
-/**
- * The question about a reminder on the person's screen: mark it done? Its card is the
- * backend's change card, with the "Status" row; it binds that reminder, and a yes marks it
- * done.
- */
-function doneRowQuestion(ref) {
-  const reminder = reminders.find((r) => r.id === ref.id)
-  return ask(
-    {
-      kind: 'reminder',
-      title: 'Change this reminder?',
-      action: 'Change reminder',
+      title: 'Mark this reminder done?',
+      action: 'Mark done',
       rows: [
         { label: 'Reminder', value: reminder.text, was: null },
         { label: 'When', value: dayInWords(reminder.day, reminder.time), was: null },
-        { label: 'Status', value: 'Done', was: 'Not done' },
       ],
       note: null,
       warning: null,
-      done: 'Reminder changed',
+      done: 'Marked done',
       not_done: 'Not changed',
       failed: "Couldn't change the reminder",
       replaces: null,
@@ -2144,12 +2230,7 @@ function doneRowQuestion(ref) {
       label: 'Changing the reminder…',
       yes: `Marked done: "${reminder.text}".`,
       no: "Okay, I'll leave it.",
-      change: () => {
-        const found = reminders.find((r) => r.id === ref.id)
-        if (!found) return []
-        found.done = true
-        return [ref]
-      },
+      change: { id: ref.id, to: (now) => (now ? { ...now, done: true } : null) },
     },
   )
 }
@@ -2321,6 +2402,12 @@ function openApp(named, thread) {
 /** "open the clock", "open mail", "show me my reminders app": the `screen` tool's open, by the app's name. */
 const OPEN_APP = /^(?:open ((?:the |my )?(?:mail|reminders|calendar|clock)(?: app)?)|show me ((?:the |my )?(?:mail|reminders|calendar|clock) app))[.!?]*$/
 
+/** "undo that", "take it back", "undo the last one": a message that says nothing else. */
+const UNDO_THAT = /^(?:undo(?: (?:it|that|both|everything|the last one))?|take (?:it|that) back)[.!]*$/
+
+/** "No, I meant reminder 2": which reminder the change before should have been about. */
+const MEANT = /\bi meant reminder (\d+)\b/
+
 /** The day the stand-in's calendar has nothing on: the day after tomorrow. */
 const EMPTY_DAY = 2
 
@@ -2333,6 +2420,7 @@ const EMPTY_DAY = 2
  */
 function script(message, waiting, thread, pictures = 0, screen = null) {
   const text = message.toLowerCase()
+  const warned = readsOthers(thread)
   /** @type {{ at: number, event: string, data: object }[]} */
   const steps = []
   let at = text.includes('wake') ? WAKE_MS : FIRST_SIGN_MS
@@ -2365,6 +2453,33 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
   const decide = (decision) => {
     steps.push({ at, event: 'decision', data: decision })
     done('needs_decision')
+  }
+  /** Those changes put back, in this order: an `undone` and a `changed` for each. */
+  const putsBack = (changes) => {
+    for (const { request_id } of changes) {
+      steps.push({ at, event: 'undone', data: () => ({ request_id, undo: putBackChange(request_id).undo }) })
+      steps.push({ at, event: 'changed', data: { refs: refsOf(request_id) } })
+    }
+  }
+  /**
+   * A change to what is kept on this Mac: made at once, after `wrong` (the one it is made in
+   * place of) is put back; asked about first in a chat with an email or a web page in view.
+   */
+  const change = (decision, wrong = []) => {
+    if (warned) return decide(decision)
+    const { label, yes } = answers.get(decision.request_id)
+    call('change', label)
+    at += LOOKUP_MS
+    putsBack(wrong)
+    const making = () => {
+      make(decision)
+      return { change: decision, outcome: 'done', undo: undoOf(decision.request_id) }
+    }
+    steps.push({ at, event: 'change', data: making })
+    steps.push({ at, event: 'changed', data: () => ({ refs: refsOf(decision.request_id) }) })
+    at += FIRST_SIGN_MS
+    say(yes)
+    done(null)
   }
   /** A list (and an item opened from it) shown after its tool's result, made as it is sent. */
   const show = (app, what, rows, open = null) =>
@@ -2456,7 +2571,7 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     at += LOOKUP_MS
     result('find_emails', 'Searched your email: electricity')
     at += 300
-    decide(deleteQuestion())
+    decide(deleteElectricity())
   } else if (text.includes('tides')) {
     names('Looking on the web…')
     call('web_search', 'Searching the web: tide times…')
@@ -2493,19 +2608,37 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     done(null)
   } else if (text.includes('five')) {
     const corrects = waiting?.decision.kind === 'reminder' ? waiting.decision.request_id : null
-    decide(reminderQuestion('5:00 PM', corrects))
+    change(addReminder('5:00 PM', corrects))
+  } else if (UNDO_THAT.test(text.trim())) {
+    // Answered by code: no step, the lines as its text.
+    const last = thread.turns.map(changesOf).findLast((changes) => changes.length > 0) ?? []
+    const back = text.includes('last one') ? last.slice(0, 1) : last
+    putsBack(back)
+    at += READING_MS
+    if (back.length === 0) say('There is nothing to undo.')
+    back.forEach(({ request_id }, index) =>
+      steps.push({ at, event: 'delta', data: () => ({ text: `${index > 0 ? '\n\n' : ''}${putBackChange(request_id).line}` }) }))
+    done(null)
+  } else if (MEANT.test(text)) {
+    // The same change of another reminder: the one of the turn before was the wrong one.
+    const before = thread.turns.at(-2)
+    const wrong = before ? changesOf(before).filter(({ refs }) => refs.length > 0) : []
+    const n = Number(MEANT.exec(text)[1])
+    const row = wrong.length === 1 ? rowAt(n, 'reminders', 'reminder') : null
+    if (wrong.length !== 1) say(SHORT_ANSWER)
+    if (row) change(wrong[0].action === 'Mark done' ? markRowDone(row.ref) : deleteRow(row.ref, n, warned), wrong)
+    else done(null)
   } else if (/mark reminder \d+ done/.test(text)) {
-    // As "delete reminder N": the card binds the reminder of that row.
     const n = Number(/mark reminder (\d+) done/.exec(text)[1])
     const row = rowAt(n, 'reminders', 'reminder')
-    if (row) decide(doneRowQuestion(row.ref))
+    if (row) change(markRowDone(row.ref))
     else done(null)
   } else if (/delete reminder \d+/.test(text)) {
-    // A question about a row of the Reminders list on the person's screen: its card binds
-    // that reminder, so the row is locked while it waits.
+    // A row of the Reminders list on the person's screen; asked about, its card binds that
+    // reminder, so the row is locked while it waits.
     const n = Number(/delete reminder (\d+)/.exec(text)[1])
     const row = rowAt(n, 'reminders', 'reminder')
-    if (row) decide(deleteRowQuestion(row.ref, n))
+    if (row) change(deleteRow(row.ref, n, warned))
     else done(null)
   } else if (OPEN_NTH.test(text)) {
     // The email at that position of the Mail list on the person's screen, opened over it.
@@ -2540,7 +2673,7 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     ends(`You have ${count} ${count === 1 ? 'reminder' : 'reminders'} today.`)
     done(null)
   } else if (text.includes('remind')) {
-    decide(reminderQuestion('4:00 PM', null))
+    change(addReminder('4:00 PM', null))
   } else if (text.includes('calendar')) {
     call('list_events', 'Checking your calendar…')
     at += LOOKUP_MS
@@ -2618,20 +2751,16 @@ function answerScript(requestId, answer) {
   if (answer === 'yes') {
     steps.push({ at, event: 'tool_call', data: { name: 'change', label: after.label } })
     at += LOOKUP_MS
-    steps.push({ at, event: 'outcome', data: { request_id: requestId, outcome: 'done' } })
+    // The change is made as its outcome is sent.
+    const outcome = (run) => {
+      make(decisionPart(run.thread, requestId).decision)
+      const undo = undoOf(requestId)
+      return { request_id: requestId, outcome: 'done', ...(undo && { undo }) }
+    }
+    steps.push({ at, event: 'outcome', data: outcome })
     // A picture or a video started: the job, made when it is sent.
     if (after.job) steps.push({ at, event: 'job', data: after.job })
-    // A change to an item: made as it is sent, then named; nothing changed, no event.
-    if (after.change) {
-      steps.push({
-        at,
-        event: 'changed',
-        data: () => {
-          const refs = after.change()
-          return refs.length > 0 ? { refs } : null
-        },
-      })
-    }
+    steps.push({ at, event: 'changed', data: () => (made.has(requestId) ? { refs: refsOf(requestId) } : null) })
   } else {
     steps.push({ at, event: 'outcome', data: { request_id: requestId, outcome: 'declined' } })
   }
@@ -2713,7 +2842,7 @@ class Run {
     if (this.ended) return
     const message = { id: this.events.length + 1, event, data }
     this.events.push(message)
-    if (event === 'decision' || event === 'changed' || event === 'job') this.open = false
+    if (event === 'decision' || event === 'change' || event === 'changed' || event === 'job') this.open = false
     if (event === 'delta' && data.ending) {
       this.turn.ending = (this.turn.ending ?? '') + data.text
     } else if (event === 'delta') {
@@ -2721,6 +2850,7 @@ class Run {
       if (last?.type === 'text') last.text += data.text
       else this.turn.parts.push({ type: 'text', text: data.text })
     }
+    if (event === 'change') this.turn.parts.push({ type: 'change', change: data.change, outcome: data.outcome })
     if (event === 'decision') {
       this.turn.parts.push({ type: 'decision', decision: data, outcome: 'waiting' })
       const replaced = data.replaces && decisionPart(this.thread, data.replaces)
@@ -4165,14 +4295,14 @@ async function handle(req, res) {
   if (v0 === 'v0' && collection === 'owner' && id && !action && method === 'POST') return changeNote(res, id, await readJson(req))
   const askAgain = collection === 'threads' && action === 'decisions' && rest.join('/') === 'speech'
   const takesNotesBack = collection === 'threads' && action === 'turns' && rest.join('/') === 'unnote'
-  if (v0 !== 'v0' || (rest.length > 0 && !askAgain && !takesNotesBack)) return json(res, 404, { error: 'not_found' })
-  // Only an answer, an attachment and a turn name something under a chat's action:
-  // decisions/{request_id} (and its speech), attachments/{attachment_id},
-  // turns/{turn_id}/unnote; a spoken answer,
-  // its played; and a sign-in under way, its again and cancel.
+  const undoes = collection === 'threads' && action === 'changes' && rest.join('/') === 'undo'
+  if (v0 !== 'v0' || (rest.length > 0 && !askAgain && !takesNotesBack && !undoes)) return json(res, 404, { error: 'not_found' })
+  // Only an answer, a change, an attachment and a turn name something under a chat's action:
+  // decisions/{request_id} (and its speech), changes/{request_id}/undo,
+  // attachments/{attachment_id}, turns/{turn_id}/unnote; a spoken answer, its played; and a sign-in under way, its again and cancel.
   const signInStep = collection === 'connections' && action === 'signin' && ['again', 'cancel'].includes(requestId)
   const speechPlayed = collection === 'threads' && action === 'speech' && requestId === 'played'
-  if (requestId !== undefined && action !== 'decisions' && action !== 'attachments' && !takesNotesBack && !signInStep && !speechPlayed) {
+  if (requestId !== undefined && action !== 'decisions' && action !== 'attachments' && !takesNotesBack && !undoes && !signInStep && !speechPlayed) {
     return json(res, 404, { error: 'not_found' })
   }
 
@@ -4502,6 +4632,15 @@ async function handle(req, res) {
     return json(res, 200, { taken: run !== null && run.clientId === clientId && run.takeBack() })
   }
 
+  if (undoes && method === 'POST') {
+    const changed = thread.turns.some(({ parts }) =>
+      parts.some((part) => (part.type === 'change' ? part.change : part.decision)?.request_id === requestId))
+    if (!changed || !made.has(requestId)) return json(res, 404, { error: 'not_found' })
+    if (away) return json(res, 409, { error: 'away' })
+    if (thread.deleting || thread.memory === 'saving') return json(res, 409, { error: 'busy' })
+    return json(res, 200, putBackChange(requestId))
+  }
+
   if (takesNotesBack && method === 'POST') {
     unnote(requestId)
     res.writeHead(204)
@@ -4566,6 +4705,8 @@ function reset() {
   away = null
   wakingUntil = 0
   answers.clear()
+  made.clear()
+  lastReminder = REMINDERS_AT_START.length
   profileName = ''
   nameRevision = 1
   notes = []

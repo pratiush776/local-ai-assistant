@@ -5,6 +5,7 @@ import type { Noted } from '../core/types'
 import { threadQuery, useServices } from '../services'
 import { handFocusTo } from '../theme/panel'
 import { MESSAGE_FIELD_ID } from './Composer'
+import { UndoControl } from './UndoControl'
 import { refreshOwner } from './useNotes'
 
 /**
@@ -52,14 +53,7 @@ export function NotedRow({ threadId, turnId, noted, arriving }: {
         <p className="flex min-h-11 min-w-0 items-center py-1">
           <span className="min-w-0 text-pretty wrap-anywhere">{line}</span>
         </p>
-        <button
-          type="button"
-          aria-label={`Undo: ${line}`}
-          onClick={(event) => void undo(event)}
-          className="relative flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-full px-3 font-medium text-ink after:absolute after:inset-x-0 after:top-1/2 after:h-13 after:-translate-y-1/2 pointer-fine:hover:bg-tint"
-        >
-          Undo
-        </button>
+        <UndoControl line={line} onUndo={(event) => void undo(event)} />
       </div>
       {failed && <p role="alert" className="pb-2">Couldn’t undo that. Try again.</p>}
     </div>

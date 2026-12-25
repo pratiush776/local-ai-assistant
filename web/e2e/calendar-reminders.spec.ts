@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, test } from './fixtures'
+import { expect, openChatWithEmail, test } from './fixtures'
 
 // The reminders on the Calendar page, among the events, against the stand-in
 // (mock/server.mjs), which starts each test afresh. Today holds "Return the library book"
@@ -136,7 +136,7 @@ test('one form or confirm at a time over the whole list, whichever kind; closed,
 })
 
 test('a tick refused is drawn back; a reminder a question waits on is locked on both pages, the event of its number is not', async ({ page }) => {
-  await openChat(page)
+  await openChatWithEmail(page)
   await openApp(page, 'Calendar')
   await page.route('**/v0/apps/calendar/items/*/act', (route) => route.fulfill({ status: 409, json: { error: 'busy' } }), { times: 1 })
   await press(page, 'Mark "Call the dentist" as done').click()
@@ -146,7 +146,7 @@ test('a tick refused is drawn back; a reminder a question waits on is locked on 
 
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-grown', '')
-  await say(page, 'Please delete reminder 2', "This can't be undone.") // reminder-2, "Call the dentist"
+  await say(page, 'Please delete reminder 2', 'Delete this reminder?') // reminder-2, "Call the dentist"
   await expect(app(page, 'Reminders').getByText('Splash is asking about this one')).toBeVisible()
   await openApp(page, 'Calendar')
   const held = rows(page).filter({ hasText: 'Call the dentist' })

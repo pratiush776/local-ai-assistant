@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readEvents } from '../src/core/sse'
 import type { TurnEvent } from '../src/core/types'
-import { sse, streamOf } from './helpers'
+import { reminder, sse, streamOf } from './helpers'
 
 async function collect(body: ReadableStream<Uint8Array>): Promise<TurnEvent[]> {
   const events: TurnEvent[] = []
@@ -26,6 +26,15 @@ describe('readEvents', () => {
       { id: 3, event: 'tool_result', data: { name: 'calendar_search', ok: true, line: 'Checked your calendar' } },
       { id: 4, event: 'delta', data: { text: 'Hello' } },
       { id: 5, event: 'done', data: { stopped: null } },
+    ])
+  })
+
+  it('reads a change made at once, and one taken back', async () => {
+    const change = { change: reminder('r1'), outcome: 'done', undo: 'open' }
+    const undone = { request_id: 'r1', undo: 'done' }
+    expect(await collect(streamOf([sse(1, 'change', change), sse(2, 'undone', undone)]))).toEqual([
+      { id: 1, event: 'change', data: change },
+      { id: 2, event: 'undone', data: undone },
     ])
   })
 

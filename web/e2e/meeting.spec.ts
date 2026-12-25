@@ -370,18 +370,9 @@ test('a line that could not be taken out comes back, and one that changed comes 
 test('typed too, what was saved opens by itself: the tour; it is gone when the talk is left', async ({ page }) => {
   await talked(page, 1)
   const chat = page.url()
-  const { rows } = await (await page.request.get('/v0/apps/reminders/items?tab=today')).json()
-  const seed = await page.request.post(`/v0/threads/${chat.split('/').at(-1)}/messages`, { data: {
-    text: 'Mark reminder 1 done', client_id: 'tour', voice_input: false, screen: {
-      app: 'reminders', what: { tab: 'today' }, open: null,
-      rows: rows.map(({ ref, pos }: { ref: object; pos: number }) => ({ ref, pos })),
-    },
-  } })
-  expect(seed.ok()).toBe(true)
-  await page.goto(chat)
-  await button(page, 'Change reminder').click()
+  await type(page, 'Remind me Thursday at four to submit the receipt.')
   const reminders = page.getByRole('region', { name: 'Reminders' })
-  await expect(reminders.locator('[data-lit]')).toContainText(rows[0].text)
+  await expect(reminders.locator('[data-lit]')).toContainText('Submit the receipt')
   await expect(button(page, 'Copy answer')).toHaveCount(2)
   const over = ends(page)
   await type(page, 'Good night')
@@ -390,7 +381,7 @@ test('typed too, what was saved opens by itself: the tour; it is gone when the t
   await expect(page).toHaveURL(/\/today$/)
   await page.goBack()
   await expect(page).toHaveURL(chat)
-  await expect(page.getByRole('main').getByText(/Reminder changed/)).toBeVisible()
+  await expect(page.getByRole('main').getByText(/Reminder added/)).toBeVisible()
   await expect(reminders).toHaveCount(0)
 })
 

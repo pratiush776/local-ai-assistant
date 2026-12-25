@@ -162,7 +162,7 @@ describe("Mail's rows and emails", () => {
       turnEnded: async () => 0,
       unreachable() {},
       shown() {},
-      changed() {},
+      changed() {}, undone() {},
     })
     void live.answer('t2', 'r1', 'no', 0, { user: 'hi', user_attachments: [], parts: [...parts, question], jobs: [], steps: [] })
     return live

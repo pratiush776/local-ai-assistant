@@ -17,8 +17,10 @@ import {
 } from '../components/Composer'
 import { Markdown } from '../components/Markdown'
 import { NotedRow } from '../components/NotedRow'
+import { useArrivedChanges } from '../components/useArrivedChanges'
 import { answerOver } from '../components/useMeeting'
 import { useNewlyNoted } from '../components/useNewlyNoted'
+import { useUndo, type Undoing } from '../components/useUndo'
 import { Island } from '../components/Island'
 import { TRANSCRIPT } from '../components/islandDismiss'
 import { type OpenedSource, SourcePanel } from '../components/SourcePanel'
@@ -90,13 +92,22 @@ export function ConversationView({ threadId }: { threadId: string }) {
   const newlyNoted = useNewlyNoted(thread?.turns)
   const { latest } = useLatestThread(threadId)
   const entry = useLiveTurn(threadId)
+  const arrivedChanges = useArrivedChanges(entry)
   const scroller = useRef<HTMLDivElement>(null)
   const column = useRef<HTMLDivElement>(null)
   const composer = useRef<ComposerHandle>(null)
   const following = useRef(true)
-  // The question last answered by a press here: the focus stays at its place, through the
-  // redraws of its turn, until a message is sent.
+  // The change whose card was answered, or whose Undo was pressed, last here: the focus
+  // stays at its place, through the redraws of its turn, until a message is sent.
   const [pressed, setPressed] = useState<string | null>(null)
+  const { pressOf, undo } = useUndo(threadId)
+  const undoing: Undoing = {
+    pressOf,
+    undo: (requestId) => {
+      setPressed(requestId)
+      undo(requestId)
+    },
+  }
   // The source whose panel is open, with the turn whose answer it is a source of (its index).
   const [opened, setOpened] = useState<(OpenedSource & { turn: number }) | null>(null)
   const wide = useSyncExternalStore(subscribeWide, isWide)
@@ -389,6 +400,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
       <Splash ref={splash} away={phase !== 'closed'} working={running} fieldId={MESSAGE_FIELD_ID} privateChat={!!privateSession} />
       {readError}
       <p aria-live="polite" className="sr-only">{onPaper ? '' : newlyNoted.said}</p>
+      <div aria-live="polite" className="sr-only"><span key={arrivedChanges.id}>{arrivedChanges.said}</span></div>
       <div
         ref={scroller}
         onScroll={(event) => {
@@ -445,6 +457,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
                     last ? (requestId, choice) => answer(turn, index, requestId, choice) : undefined
                   }
                   pressed={pressed}
+                  undoing={undoing}
                   onShow={privateSession ? undefined : showList}
                   pressedSource={pressedAt(index)}
                   onSource={sourceOf(index, turn.sources)}
@@ -469,6 +482,7 @@ export function ConversationView({ threadId }: { threadId: string }) {
               onRetry={() => retry(entry.turn)}
               onAnswer={(requestId, choice) => answer(entry.turn, entry.base, requestId, choice)}
               pressed={pressed}
+              undoing={undoing}
               onShow={privateSession ? undefined : showList}
               pressedSource={pressedAt(entry.base)}
               onSource={sourceOf(entry.base, entry.turn.sources)}
@@ -556,6 +570,7 @@ function LiveTurnView({
   onRetry,
   onAnswer,
   pressed,
+  undoing,
   onShow,
   pressedSource,
   onSource,
@@ -567,6 +582,7 @@ function LiveTurnView({
   onRetry: () => void
   onAnswer: (requestId: string, answer: 'yes' | 'no') => void
   pressed: string | null
+  undoing: Undoing
   onShow?: (show: ShownList, opener: HTMLElement) => void
   pressedSource: number | null
   onSource: OpenSource
@@ -619,6 +635,7 @@ function LiveTurnView({
         answering={entry.answered}
         onAnswer={onAnswer}
         pressed={pressed}
+        undoing={undoing}
         onShow={onShow}
         pressedSource={pressedSource}
         onSource={onSource}

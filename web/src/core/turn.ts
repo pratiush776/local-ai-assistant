@@ -1,5 +1,6 @@
 import { readJob } from './api'
-import type { Attachment, DecisionPart, Job, Part, PictureIntent, Show, ShownPart, Source, Step, TurnEvent } from './types'
+import type { Attachment, ChangePart, DecisionPart, Job, Part, PictureIntent, Show, ShownPart, Source, Step, TurnEvent } from './types'
+import { withUndo } from './undo'
 
 /** A turn as it is being drawn from its event stream. */
 export interface LiveTurn extends PictureIntent {
@@ -10,7 +11,7 @@ export interface LiveTurn extends PictureIntent {
   pasted?: string[]
   /** The files attached to your message. */
   user_attachments: Attachment[]
-  /** What the assistant has shown so far, in order: text and questions. */
+  /** What the assistant has shown so far, in order: text, questions and changes made. */
   parts: Part[]
   /** The pictures the turn set to be made, in order, each as its event last sent it. */
   jobs: Job[]
@@ -77,6 +78,9 @@ export function startTurn(
   }
 }
 
+/** What a `change` event draws; what it says for the voice alone is left out. */
+const changeMade = ({ change, outcome, undo }: Omit<ChangePart, 'type'>) => ({ change, outcome, undo })
+
 export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
   if (turn.ended || event.id <= turn.lastId) return turn
   const next = { ...turn, lastId: event.id }
@@ -106,15 +110,19 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
     case 'decision':
       return {
         ...next,
-        parts: [...turn.parts, { type: 'decision', decision: event.data, outcome: 'waiting' }],
+        parts: [...turn.parts, { type: 'decision', decision: event.data, outcome: 'waiting', undo: null }],
         label: null,
       }
+    case 'change':
+      return { ...next, parts: [...turn.parts, { type: 'change', ...changeMade(event.data) }], label: null }
+    case 'undone':
+      return { ...next, parts: withUndo(turn.parts, event.data.request_id, event.data.undo) }
     case 'outcome': {
       // The change it named is over: its sentence goes with it.
-      const { request_id, outcome } = event.data
+      const { request_id, outcome, undo = null } = event.data
       const parts = turn.parts.map((part) =>
         part.type === 'decision' && part.decision.request_id === request_id
-          ? { ...part, outcome }
+          ? { ...part, outcome, undo }
           : part,
       )
       return { ...next, parts, label: null }

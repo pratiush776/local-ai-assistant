@@ -88,6 +88,28 @@ export async function voiceOn(page: Page, ability: object = VOICE_ON) {
   await page.route('**/v0/features', (route) => route.fulfill({ json: VOICE_READY }))
 }
 
+/**
+ * A new chat with an email in view, as the backend has it: every change asked for in it is
+ * asked about first. Returns its id.
+ */
+export async function emailInView(page: Page): Promise<string> {
+  const { thread_id: id } = (await (await page.request.post('/v0/threads')).json()) as { thread_id: string }
+  const read = await page.request.post(`/v0/threads/${id}/messages`, {
+    data: { text: 'Show me my latest email', client_id: `email-${id}` },
+  })
+  expect(read.ok(), 'an email was read in the chat').toBe(true)
+  return id
+}
+
+/** A new chat with an email in view, opened. Returns its id. */
+export async function openChatWithEmail(page: Page): Promise<string> {
+  const id = await emailInView(page)
+  await page.goto(`/c/${id}`)
+  await expect(page.locator('main').getByText('Here are your 5 latest emails.')).toBeVisible()
+  await expect(page.getByLabel('Message Splash')).toBeVisible()
+  return id
+}
+
 /** When something landed: the animation frame it landed in, counted from the page's start, and the time (ms). */
 export interface Landed {
   frame: number

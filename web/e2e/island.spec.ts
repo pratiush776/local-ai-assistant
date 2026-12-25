@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, test } from './fixtures'
+import { expect, openChatWithEmail, test } from './fixtures'
 
 // Mail's island and the Splash character, against the stand-in backend (mock/server.mjs).
 // The island is the page's: what is open in each chat's island is kept by the page alone,
@@ -126,10 +126,10 @@ test('a press outside closes it, and so does Escape inside it', async ({ page })
 })
 
 test('a press on the chat keeps it open: a card answered beside it, and the answer; a press on the page around them closes it', async ({ page }) => {
-  await openNewChat(page)
+  await openChatWithEmail(page)
   await openMail(page)
   await grown(page)
-  // The stand-in asks before adding this reminder.
+  // With an email in view the stand-in asks before adding this reminder.
   await page.getByLabel('Message Splash').fill('Remind me Thursday at four to submit the receipt.')
   await page.getByLabel('Message Splash').press('Enter')
   const card = page.locator('main').getByRole('group', { name: 'Add this reminder?' })
@@ -137,7 +137,7 @@ test('a press on the chat keeps it open: a card answered beside it, and the answ
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
 
   await card.getByRole('button', { name: 'Add reminder' }).click()
-  await expect(page.locator('main').locator('.answer')).toHaveText(
+  await expect(page.locator('main').locator('.answer').last()).toHaveText(
     "Done. I'll remind you on Thursday at four to submit the receipt.",
   )
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()

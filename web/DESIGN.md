@@ -1,7 +1,7 @@
 ---
 name: Splash — the simple chat
 description: Companion direction, Bone scheme. Soft shapes, two inks on warm paper, one amber dot. Organized and clean. A light and a dark theme share one set of token names.
-status: Step 2 (let it act) added the question card and its receipts. The responsive rules bind every screen of every later step. The sources view, files and the rest get their sections when each is designed.
+status: Step 2 (let it act) added the question card, the changes made at once and their receipts. The responsive rules bind every screen of every later step. The sources view, files and the rest get their sections when each is designed.
 colors:
   bone: "#F0EEEA"
   paper: "#FBFAF8"
@@ -358,7 +358,8 @@ and `opacity` move, and colours on hover.
 | Copy to tick, send to stop | The two glyphs cross-fade with a slight scale, `fast`. |
 | A chat's written name arriving | The old title fades out and the new one in, `base`. |
 | A question card, when asked | Appears as your message does: opacity 0 to 1 and a rise of 0.5rem, `base`. A card read back with the chat does not animate. |
-| A receipt taking a card's place | The card fades out and the receipt in, `fast`. |
+| A receipt taking a card's place | The card fades out and the receipt in, `fast`; its tick is drawn in from the left. |
+| The receipt of a change made at once, arriving | As your message does: opacity 0 to 1 and a rise of 0.5rem, `base`; its tick is drawn in from the left. Read back with the chat, and when it is undone, nothing moves. |
 | What was noted, arriving | Opacity 0 to 1, `base`. What is being read stays where it is. A row read back with the chat does not animate. |
 | The first meeting's hello, leaving | Fades out and draws in to `scale(0.96)`, over the page already under it. |
 | Its paper, docked | Slides in as the chats panel does, over `base`; the panel that takes its place fades in, `base`. |
@@ -507,7 +508,7 @@ and always under the last answer; where it can not, always. Never while the answ
 still being written.
 
 **What was noted.** Under the answer, above Copy: one row in `meta`, `ink-muted`, then
-**Undo** (weight 500, `ink`, its own 2.75rem control). "Noted: Wants to move into design ·
+**Undo** (the control of a receipt, below). "Noted: Wants to move into design ·
 Scared of starting over"; with " · an older note taken out" or " · 2 older notes taken out"
 after them, never the words that went; "Taken out of your notes" when nothing was added.
 What was left for another time comes after the notes: "Still open: Redo the CV · Decide
@@ -624,9 +625,12 @@ always. Its words are labels only: no sentence explains it.
 The amber dot and one plain sentence in `status`, muted ink, where the answer will appear.
 
 ### The question card (asking before a change)
-When Splash wants to change something, the turn ends with a question where the answer
-goes: what will change, in plain words, and two buttons. The words come from the backend
-(web/API.md, "Asking before a change"); the screen never writes its own.
+What Splash keeps on this Mac it changes as it is asked to, and says so in a receipt with
+Undo (below). For anything else (an email in Gmail, a picture, a video), for every change in
+a chat with someone else's text in view (an email, a web page), and in a private chat, the
+turn ends with a question where the answer goes: what will change, in plain words, and two
+buttons. The words come from the backend (web/API.md, "Changes: made at once, or asked about
+first"); the screen never writes its own.
 
 - **Surface:** `paper` with a hairline `rule`, `rounded.card` corners, padding 1.125rem
   1.25rem 1.25rem, at most 30rem wide (the full column below that), left-aligned where the
@@ -673,8 +677,8 @@ of the words together:
 | Anything else: "yes, but make it ten" | A message, sent at once: a correction brings the card back changed |
 | Not surely an answer: "mm-hmm", "right", "yes. No, wait.", or a "yeah" that may have been a cough | "Didn't catch that.", and the question aloud once more; a second time, nothing |
 
-- **When it needs a press** (it deletes, sends, happens at an outside service or carries a
-  warning), a yes in words changes nothing: "Press the button on the card for this one." A no
+- **When it needs a press** (it deletes for good, sends, happens at an outside service or
+  carries a warning), a yes in words changes nothing: "Press the button on the card for this one." A no
   in words is enough.
 - Words begun before the card came, or in its first half second, were not said to it.
 - A spoken answer ends after 1.25 seconds of quiet, longer than a message, so that "yes …
@@ -686,14 +690,29 @@ sent a message instead.", and when Splash asks again with the change, "Not added
 changed it." The new card shows each changed value at weight 600 with "Was …" under it.
 
 ### A receipt
-What stays of a card once it is answered, in its place (the words are web/API.md's
-Outcome table):
+What stays of a change: at its place in the reply for one made at once, in the card's place
+once a card is answered (the words are web/API.md's Outcome table):
 
 | Outcome | Drawn as |
 |---|---|
-| done | A tick in `ink`, then the `done` words at weight 600 and " · " plus the values in `ink-muted`, in `status` size |
+| done | A tick in `ink`, then the `done` words at weight 600 and " · " plus the values in `ink-muted`, in `status` size; **Undo** at its end |
 | declined, left, replaced | One `meta` line in `ink-muted`, like an ending line |
 | failed, uncertain | A circled "!" in `ink`, then the sentence in `status` size, `ink` |
+
+- **Two lines at most**, then an ellipsis. The tick and Undo are centred on the words, and
+  Undo follows them directly: after a long text it stands at the right end.
+- **Undo** is weight 500, `ink`, its own 2.75rem control, there while the change can be
+  taken back. "Undo that", said or typed, does the same.
+- **Undone**, the line stays where it is, as high as it was: all of it `ink-muted` at
+  weight 400, an undo arrow in the tick's place, and "Undone" as words where Undo was. So
+  it is drawn at the press, before the backend has answered, and in every earlier turn when
+  it is asked for in words.
+- **Not undone**, it is drawn back, with one `meta` line in `ink-muted` under it until the
+  chat is left: why it stays as it is ("… was changed since, so I left it as it is."), with
+  Undo gone; or "Splash is busy. Try again in a moment.", or "Couldn't undo that just now.",
+  with Undo there again.
+- The focus stays at its place, on "Undone". A screen reader is told the line of a change
+  made at once when it comes, politely.
 
 The text Splash writes after it follows as an answer does. A chat read back draws each
 answered question as its receipt and a waiting one as its card. A picture or a video
@@ -892,9 +911,10 @@ each once the answer before it has ended. The page alone keeps them: a reload lo
 | Cut short | the text that arrived, then "This answer was cut off before it finished." and **Try again** |
 | No answer | "I couldn't answer just now. Your Mac may be busy." and **Try again** |
 | Still working | "Still working on your last message. Stop it to send another." |
+| A change made at once | the text that arrived, then its receipt with Undo (see A receipt), then the text that follows |
 | Asking before a change | the text that arrived, then the question card (see above) |
 | Making the change | dot + "Adding the reminder…" in the card, where its buttons were |
-| After the answer | the receipt in the card's place (see A receipt), then the text that follows |
+| After the answer | the receipt in the card's place, then the text that follows |
 | The backend is not there | "Can't reach Splash on this Mac. Is it running?", at the top of the screen, until it answers again |
 | A chat could not be saved before deleting | "Couldn't save that chat to memory, so it was kept.", at the top of the screen, for a few seconds |
 

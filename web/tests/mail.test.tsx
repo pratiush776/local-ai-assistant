@@ -183,6 +183,7 @@ describe('the show and changed events', () => {
       unreachable: noop,
       shown: vi.fn(),
       changed: vi.fn(),
+      undone: vi.fn(),
     }
     return { live: new LiveTurns(api, hooks), hooks, show, refs }
   }
@@ -192,7 +193,7 @@ describe('the show and changed events', () => {
     await live.send('t', 'Any mail from Northwind?', 0)
     await vi.waitFor(() => expect(hooks.turnEnded).toHaveBeenCalled())
     expect(hooks.shown).toHaveBeenCalledWith('t', show, true)
-    expect(hooks.changed).toHaveBeenCalledWith('t', refs, true)
+    expect(hooks.changed).toHaveBeenCalledWith('t', refs, true, expect.objectContaining({ ended: false }))
   })
 
   it('reach the page as live on a stream it opened that broke and was joined again', async () => {
@@ -206,7 +207,7 @@ describe('the show and changed events', () => {
         return new Response(streamOf([sse(2, 'show', show), sse(3, 'done', { stopped: null })]))
       },
     } as unknown as Api
-    const hooks = { turnStarted: noop, turnEnded: vi.fn(async () => 0), unreachable: noop, shown: vi.fn(), changed: vi.fn() }
+    const hooks = { turnStarted: noop, turnEnded: vi.fn(async () => 0), unreachable: noop, shown: vi.fn(), changed: vi.fn(), undone: vi.fn() }
     await new LiveTurns(api, hooks).send('t', 'Any mail from Northwind?', 0)
     await vi.waitFor(() => expect(hooks.turnEnded).toHaveBeenCalled(), { timeout: 3000 })
     expect(after).toEqual([1])

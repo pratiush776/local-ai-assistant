@@ -279,7 +279,7 @@ async function drawAndAnimate(page: Page, finishOnCancel = false) {
     Object.assign(still, { state: 'done', attachment: frame, said: 'Your picture is ready.' })
     if (clip.state === 'waiting') Object.assign(clip, { state: 'working', stage: 'drawing', source_ids: [frame.id] })
   }
-  const part = { type: 'decision', decision, outcome: 'waiting' }
+  const part = { type: 'decision', decision, outcome: 'waiting', undo: null }
   const requests: string[] = []
   await page.route(`**/v0/threads/${id}`, route => route.fulfill({ json: {
     thread_id: id, title: 'Lighthouse', running: false, naming: false, memory: 'pending', deleting: false,

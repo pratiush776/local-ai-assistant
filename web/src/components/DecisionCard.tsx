@@ -1,8 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { asksForMedia, receiptOf, type Receipt } from '../core/decisions'
-import type { Decision, Outcome } from '../core/types'
+import { asksForMedia, receiptOf } from '../core/decisions'
+import type { Decision, Outcome, Undo } from '../core/types'
+import type { UndoPress } from '../core/undo'
 import { curve, motionMs } from '../theme/motion'
-import { AlertIcon, DoneIcon, KindIcon, ShieldIcon } from './Icons'
+import { KindIcon, ShieldIcon } from './Icons'
+import { ReceiptLine } from './ReceiptLine'
 import { WorkingLine } from './WorkingLine'
 import { useQuery } from '@tanstack/react-query'
 import { itemQuery, useAttachmentUrl, useServices } from '../services'
@@ -27,10 +29,15 @@ interface Props {
   answering: boolean
   onAnswer?: (answer: 'yes' | 'no') => void
   /**
-   * Its Yes or No was pressed on this screen: the keyboard focus stays at its place (the
-   * working line while the change is made, the card while a no is taken, then the receipt).
+   * Its Yes, its No or its receipt's Undo was pressed on this screen: the keyboard focus
+   * stays at its place (the working line while the change is made, the card while a no is
+   * taken, then the receipt).
    */
   holdsFocus?: boolean
+  /** What its receipt offers, the press on its Undo, if there was one, and what one does. */
+  undo: Undo
+  press?: UndoPress
+  onUndo: () => void
 }
 
 /**
@@ -49,6 +56,9 @@ export function DecisionCard({
   answering,
   onAnswer,
   holdsFocus = false,
+  undo,
+  press,
+  onUndo,
 }: Props) {
   const receipt = receiptOf(decision, outcome)
   const isCard = receipt === null
@@ -57,10 +67,11 @@ export function DecisionCard({
   const doing = (isCard ? outcome : null) === 'doing'
 
   // The press happened inside the card, and what was pressed is gone (the buttons give way
-  // to the working line, the card to its receipt, a redrawn turn to the recorded one): the
-  // focus follows to what stands there now. Never when the person has moved on elsewhere.
+  // to the working line, a redrawn turn to the recorded one): the focus follows to what
+  // stands there now, and on to its receipt (ReceiptLine). Never when the person has moved
+  // on elsewhere.
   useEffect(() => {
-    if (!holdsFocus) return
+    if (!holdsFocus || !isCard) return
     const active = document.activeElement
     const lost = active === null || active === document.body
     if (!lost && !place.current?.contains(active)) return
@@ -102,7 +113,11 @@ export function DecisionCard({
   }, [leaving])
 
   return (
-    <div ref={place} className="grid">
+    <div
+      ref={place}
+      data-settling={leaving ? '' : undefined}
+      className={`grid ${receipt?.look === 'done' && !leaving ? 'reply-control' : ''}`}
+    >
       {(isCard || leaving) && (
         <Card
           threadId={threadId}
@@ -118,8 +133,12 @@ export function DecisionCard({
       {receipt && (
         <ReceiptLine
           receipt={receipt}
-          fadeIn={answeredHere}
-          focusTarget={holdsFocus ? focusTarget : undefined}
+          undo={undo}
+          press={press}
+          onUndo={onUndo}
+          motion={answeredHere ? 'settling' : 'still'}
+          holdsFocus={holdsFocus}
+          within={place}
         />
       )}
     </div>
@@ -365,64 +384,5 @@ function PromptValue({ value, changed, motion }: { value: string; changed: boole
         </button>
       )}
     </>
-  )
-}
-
-/** What stays of an answered card (DESIGN.md, "A receipt"). */
-function ReceiptLine({
-  receipt,
-  fadeIn,
-  focusTarget,
-}: {
-  receipt: Receipt
-  fadeIn: boolean
-  /** Its card was answered on this screen: the focus comes here once it stands in its place. */
-  focusTarget?: RefObject<HTMLElement | null>
-}) {
-  const motion = fadeIn
-    ? 'transition-opacity duration-(--motion-fast) ease-out starting:opacity-0'
-    : ''
-  const place = `col-start-1 row-start-1 self-start ${motion}`
-  const focus = {
-    'data-receipt': '',
-    ref: focusTarget as RefObject<HTMLDivElement | null> | undefined,
-    tabIndex: focusTarget ? -1 : undefined,
-  }
-  if (receipt.look === 'quiet') {
-    return (
-      <div {...focus} className={`${place} py-0.5 text-meta wrap-anywhere text-ink-muted`}>
-        {receipt.words}
-      </div>
-    )
-  }
-  return (
-    <div
-      {...focus}
-      className={`${place} flex items-start gap-2.5 text-status leading-[1.45] font-normal wrap-anywhere text-ink`}
-    >
-      {receipt.look !== 'done' ? (
-        <AlertIcon />
-      ) : fadeIn ? (
-        // The change was made, here: its tick is drawn in, left to right, as it comes.
-        <span
-          data-draw=""
-          className="flex shrink-0 [clip-path:inset(0)] transition-[clip-path] duration-(--motion-tick) ease-out starting:[clip-path:inset(0_100%_0_0)]"
-        >
-          <DoneIcon />
-        </span>
-      ) : (
-        <DoneIcon />
-      )}
-      <p className="min-w-0">
-        {receipt.look === 'done' ? (
-          <>
-            <span className="font-semibold">{receipt.words}</span>
-            <span className="text-ink-muted"> · {receipt.values}</span>
-          </>
-        ) : (
-          receipt.words
-        )}
-      </p>
-    </div>
   )
 }

@@ -475,7 +475,7 @@
 
   /*
    * A reply's parts sit one beat apart (Answer.tsx). A part that is a control (the turn's
-   * line, an ending with Try again, Copy) keeps its whole 2.75rem target,
+   * line, a receipt with Undo, an ending with Try again, Copy) keeps its whole 2.75rem target,
    * and the room that target leaves around its one line stands in for the beat: its box
    * touches the part before and after it and never covers it, and two controls in a row
    * touch. First in the reply, its target reaches into the room under your message
@@ -489,6 +489,14 @@
     margin-top: calc((var(--text-meta) * 1.5 - var(--spacing-11)) / 2);
   }
   .reply > .reply-control + .reply-control {
+    margin-top: 0;
+  }
+  /* A receipt coming under its card (DecisionCard): it stands where it will once the card is
+     gone and its box is the reply's own part. */
+  .reply > [data-settling] > .reply-control {
+    margin-top: calc(var(--spacing-beat) * -1);
+  }
+  .reply > .reply-control + [data-settling] > .reply-control {
     margin-top: 0;
   }
   /* The turn's line opened: its steps end it, a line with no room of its own under it. */

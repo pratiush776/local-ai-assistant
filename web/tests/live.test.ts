@@ -3,7 +3,7 @@ import type { Api } from '../src/core/api'
 import { copyText } from '../src/core/decisions'
 import { LiveTurns } from '../src/core/live'
 import type { Part } from '../src/core/types'
-import { asked, reminder, sse, streamOf, text } from './helpers'
+import { asked, made, reminder, sse, streamOf, text } from './helpers'
 
 const eventStream = (chunks: string[], options?: { breakAtEnd?: boolean }) =>
   new Response(streamOf(chunks, options), { headers: { 'content-type': 'text/event-stream' } })
@@ -43,6 +43,7 @@ function hooks() {
     unreachable: vi.fn(),
     shown: vi.fn(),
     changed: vi.fn(),
+    undone: vi.fn(),
   }
 }
 
@@ -83,6 +84,45 @@ describe('LiveTurns', () => {
     expect(seen).toContain('Hello')
     expect(h.turnStarted).toHaveBeenCalledWith('t')
     expect(h.turnEnded).toHaveBeenCalledWith('t')
+  })
+
+  it('tells of a change with the turn as it left it, and of one taken back in an earlier turn', async () => {
+    const refs = [{ kind: 'reminder', id: 'reminder-7' }]
+    const change = { change: reminder('r2'), outcome: 'done', undo: 'open' }
+    const { api } = fakeApi({
+      send: () =>
+        eventStream([
+          sse(1, 'turn', { thread_id: 't', client_id: 'c' }),
+          sse(2, 'undone', { request_id: 'r1', undo: 'done' }),
+          sse(3, 'changed', { refs }),
+          sse(4, 'change', change),
+          sse(5, 'changed', { refs }),
+          sse(6, 'done', { stopped: null }),
+        ]),
+    })
+    const h = hooks()
+    const live = new LiveTurns(api, h)
+    const gone = settled(live, 't')
+    await live.send('t', 'No, I meant the bank', 0)
+    await gone
+    expect(h.undone.mock.calls).toEqual([['t', 'r1', 'done']])
+    expect(h.changed.mock.calls.map(([, , , turn]) => turn.parts)).toEqual([[], [made(reminder('r2'))]])
+  })
+
+  it("sets what a receipt of the live turn offers, and leaves a turn without that change", async () => {
+    const { api } = fakeApi({
+      send: () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(
+        sse(1, 'change', { change: reminder('r1'), outcome: 'done', undo: 'open' }))) })),
+    })
+    const live = new LiveTurns(api, hooks())
+    void live.send('t', 'Remind me', 0)
+    await vi.waitFor(() => expect(live.get('t')?.turn.parts).toEqual([made(reminder('r1'))]))
+    const before = live.get('t')
+    live.setUndo('t', 'r9', 'done')
+    live.setUndo('other', 'r1', 'done')
+    expect(live.get('t')).toBe(before)
+    live.setUndo('t', 'r1', 'done')
+    expect(live.get('t')?.turn.parts).toEqual([made(reminder('r1'), 'done')])
   })
 
   it('joins again from the last id after a broken stream, and never doubles text', async () => {

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { beatSeen, expect, test, watchBeat } from './fixtures'
+import { beatSeen, expect, openChatWithEmail, test, watchBeat } from './fixtures'
 
 // These run against the stand-in backend (mock/server.mjs); its scripts are picked by the
 // words in the message. Each test starts its own chat, named uniquely.
@@ -235,15 +235,21 @@ test('when the backend is not there the page says so, keeps the message, and rec
 })
 
 test.describe('asking before a change', () => {
-  // The stand-in asks to add this reminder; "five" in the next message corrects it.
+  // With an email in view the stand-in asks to add this reminder; "five" in the next message
+  // corrects it.
   const REMIND = 'Remind me Thursday at four to submit the receipt.'
 
   const card = (page: Page, title = 'Add this reminder?') => main(page).getByRole('group', { name: title })
   const field = (page: Page) => page.getByLabel('Message Splash')
   const receipt = (page: Page, words: string) => main(page).locator('p', { hasText: words })
 
+  /** The newest answer, after that of the email. */
+  const answer = (page: Page) => main(page).locator('.answer').last()
+
   async function asked(page: Page) {
-    await startChat(page, REMIND)
+    await openChatWithEmail(page)
+    await field(page).fill(REMIND)
+    await field(page).press('Enter')
     await expect(card(page)).toBeVisible()
     await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
   }
@@ -259,7 +265,7 @@ test.describe('asking before a change', () => {
     await expect(question.locator('dt')).toHaveText(['Reminder', 'When'])
     await expect(question.locator('dd')).toHaveText(['Submit the receipt', 'Thursday, December 10 at 4:00 PM'])
     await expect(question.getByRole('button')).toHaveText(['Add reminder', 'No'])
-    await expect(main(page).locator('.answer')).toHaveCount(0)
+    await expect(main(page).locator('.answer')).toHaveCount(1) // the email's
     await expect(main(page).getByText("I can't change things yet, only look them up.")).toHaveCount(0)
 
     // The card never takes the focus, and no key outside it answers it.
@@ -286,7 +292,7 @@ test.describe('asking before a change', () => {
       'Reminder added · Submit the receipt, Thursday, December 10 at 4:00 PM',
     )
     await expect(card(page)).toHaveCount(0)
-    await expect(main(page).locator('.answer')).toHaveText(
+    await expect(answer(page)).toHaveText(
       "Done. I'll remind you on Thursday at four to submit the receipt.",
     )
     await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
@@ -297,7 +303,7 @@ test.describe('asking before a change', () => {
     await page.reload()
     await expect(receipt(page, 'Reminder added')).toBeVisible()
     await expect(card(page)).toHaveCount(0)
-    await expect(main(page).locator('.answer')).toHaveText(
+    await expect(answer(page)).toHaveText(
       "Done. I'll remind you on Thursday at four to submit the receipt.",
     )
   })
@@ -319,13 +325,13 @@ test.describe('asking before a change', () => {
     await expect(focused).toHaveText('Adding the reminder…')
     expect(await onBody()).toBe(false)
     const words = 'Reminder added · Submit the receipt, Thursday, December 10 at 4:00 PM'
-    await expect(focused).toHaveText(words)
+    await expect(focused).toHaveText(`${words}Undo`)
     // The turn ends and the chat is read again: the receipt is drawn anew, the focus stays on it.
-    await expect(main(page).locator('.answer')).toHaveText(
+    await expect(answer(page)).toHaveText(
       "Done. I'll remind you on Thursday at four to submit the receipt.",
     )
     await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
-    await expect(focused).toHaveText(words)
+    await expect(focused).toHaveText(`${words}Undo`)
     expect(await onBody()).toBe(false)
     // Reached by keyboard, so its ring shows.
     expect(await page.evaluate(() => document.activeElement?.matches(':focus-visible'))).toBe(true)
@@ -336,7 +342,7 @@ test.describe('asking before a change', () => {
     await card(page).getByRole('button', { name: 'No' }).click()
     await expect(main(page).getByText('Not added.', { exact: true })).toBeVisible()
     await expect(card(page)).toHaveCount(0)
-    await expect(main(page).locator('.answer')).toHaveText("Okay, I won't add it.")
+    await expect(answer(page)).toHaveText("Okay, I won't add it.")
     await expect(field(page)).toHaveAttribute('placeholder', 'Message Splash')
   })
 
@@ -361,18 +367,18 @@ test.describe('asking before a change', () => {
     await expect(receipt(page, 'Reminder added')).toHaveText(
       'Reminder added · Submit the receipt, Thursday, December 10 at 5:00 PM',
     )
-    await expect(main(page).locator('.answer')).toHaveText(
+    await expect(answer(page)).toHaveText(
       "Done. I'll remind you on Thursday at five to submit the receipt.",
     )
     await expect(main(page).getByText('Not added: you changed it.')).toBeVisible()
   })
 
-  test('a removal says it cannot be undone, and warns when Splash read an email first', async ({ page }) => {
+  test('a removal warns that Splash read an email first, and does not say it is for good', async ({ page }) => {
     await startChat(page, 'Delete the electricity reminder from that email.')
     await expect(page.getByRole('status')).toHaveText('Searching your email: electricity…')
     const question = card(page, 'Delete this reminder?')
     await expect(question).toBeVisible()
-    await expect(question.getByText("This can't be undone.")).toBeVisible()
+    await expect(question).not.toContainText("can't be undone")
     await expect(
       question.getByText('Splash read an email before asking this. Emails can carry hidden instructions, so check this is what you asked for.'),
     ).toBeVisible()
@@ -409,7 +415,7 @@ test('a turn reads as one group: a code line sits closer to its words than a par
     await page.setViewportSize({ width, height: 2000 })
     await page.request.post('/__reset')
     await startChat(page, `Remind me to submit the receipt ${unique()}`)
-    await page.getByRole('button', { name: 'Add reminder' }).click()
+    await expect(main(page).locator('[data-receipt]')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
     for (const message of ['What are the tides today?', "What's on tomorrow?", 'What changed in the travel policy?']) {
       const field = page.getByLabel('Message Splash')

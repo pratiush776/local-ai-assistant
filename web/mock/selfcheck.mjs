@@ -184,7 +184,7 @@ const refused = async (promise, status, error, where) => {
 }
 
 const DECISION = [
-  'request_id', 'kind', 'title', 'action', 'rows', 'note', 'warning',
+  'request_id', 'kind', 'title', 'action', 'rows', 'note', 'warning', 'needs_press',
   'done', 'not_done', 'failed', 'replaces', 'refs',
 ]
 
@@ -411,7 +411,7 @@ try {
       { name: 'web_fetch', ok: false, line: 'tides.example.com: could not be read' },
     ])
     const [turn] = (await get(`/v0/threads/${id}`)).body.turns
-    keys(turn, ['turn_id', 'user', 'user_attachments', 'parts', 'reply_attachments', 'jobs', 'steps', 'sources', 'stopped', 'ending'], 'turn')
+    keys(turn, ['turn_id', 'user', 'voice_input', 'user_attachments', 'parts', 'reply_attachments', 'jobs', 'steps', 'sources', 'noted', 'stopped', 'ending'], 'turn')
     assert.deepEqual(turn.steps, ended, 'read back as the stream gave them')
     assert.deepEqual(turn.sources, [], 'a turn whose stream sent no sources has none')
     const plain = await chat('hello there')
@@ -425,6 +425,7 @@ try {
     assert.deepEqual((await get(`/v0/threads/${asks}`)).body.turns[0].steps, [
       { name: 'find_emails', ok: true, line: 'Searched your email: electricity' },
     ])
+    assert.equal((await post(`/v0/threads/${asks}/changes/${requestId}/undo`)).body.undo, 'done', 'taken back')
   })
 
   await check("an answer's sources: one `sources` event before `done` with all it read, the cited first, kept on the turn, each ref an item that opens", async () => {
@@ -614,14 +615,25 @@ try {
     assert.equal(said, 'There is no reminder 2 on the screen.')
   })
 
-  await check('a question on a row: refs, waiting, 409 waiting, changed after a yes', async () => {
-    const id = await chat('Show me my reminders')
-    const today = (await get('/v0/apps/reminders/items?tab=today')).body.rows
-    const screen = { app: 'reminders', what: { tab: 'today' }, rows: today.map(({ ref: r, pos }) => ({ ref: r, pos })), open: null }
+  /** The Reminders tab on the screen, as a message carries it. */
+  const onScreen = async (tab = 'today') => {
+    const { rows } = (await get(`/v0/apps/reminders/items?tab=${tab}`)).body
+    return { rows, screen: { app: 'reminders', what: { tab }, rows: rows.map(({ ref: r, pos }) => ({ ref: r, pos })), open: null } }
+  }
+  const kinds = (sent) => sent.map((e) => e.event).filter((event) => event !== 'delta')
+  const dataOf = (sent, event) => sent.find((e) => e.event === event)?.data
+  const lastPart = async (id, turn = -1) =>
+    (await get(`/v0/threads/${id}`)).body.turns.at(turn).parts.find((p) => p.type === 'change' || p.type === 'decision')
+
+  await check('with an email in view, a question on a row: refs, waiting, 409 waiting, changed after a yes', async () => {
+    const id = await chat('show me my latest email')
+    const { rows: today, screen } = await onScreen()
     const asked = await events(`/v0/threads/${id}/messages`, { text: 'delete reminder 2', client_id: 'd1', screen })
-    const { data: decision } = asked.find((e) => e.event === 'decision')
+    const decision = dataOf(asked, 'decision')
     keys(decision, DECISION, 'decision')
     assert.deepEqual(decision.refs, [today[1].ref])
+    assert.equal(decision.note, null, 'a delete can be taken back')
+    assert.ok(decision.warning && decision.needs_press, 'warned: only a press says yes')
     const { body: waiting } = await get('/v0/waiting')
     keys(waiting, ['waiting'], 'waiting')
     const mine = waiting.waiting.find((w) => w.thread_id === id)
@@ -632,39 +644,67 @@ try {
     })
     await refused(post(`/v0/apps/reminders/items/${today[1].ref.id}/act`, { action: 'done' }), 409, 'waiting', 'a question waits on it')
     const yes = await events(`/v0/threads/${id}/decisions/${decision.request_id}`, { answer: 'yes' })
-    const order = yes.map((e) => e.event)
-    assert.equal(order[order.indexOf('outcome') + 1], 'changed', 'changed right after the outcome')
-    const changed = yes.find((e) => e.event === 'changed').data
-    keys(changed, ['refs'], 'changed')
-    assert.deepEqual(changed.refs, [today[1].ref])
-    const after = (await get('/v0/apps/reminders/items?tab=today')).body.rows
-    assert.ok(!after.some((r) => r.ref.id === today[1].ref.id), 'deleted')
+    assert.deepEqual(kinds(yes), ['tool_call', 'outcome', 'changed', 'done'], 'changed right after the outcome')
+    assert.deepEqual(dataOf(yes, 'outcome'), { request_id: decision.request_id, outcome: 'done', undo: 'open' })
+    assert.deepEqual(dataOf(yes, 'changed'), { refs: [today[1].ref] })
+    assert.ok(!(await onScreen()).rows.some((r) => r.ref.id === today[1].ref.id), 'deleted')
     assert.ok(!(await get('/v0/waiting')).body.waiting.some((w) => w.thread_id === id), 'no longer waiting')
-    const part = (await get(`/v0/threads/${id}`)).body.turns[0].parts.find((p) => p.type === 'shown')
-    assert.equal(part.count, today.length, 'count keeps how many were shown')
-    assert.equal(part.show.rows.length, today.length - 1, 'the deleted one is left out')
-
-    const mark = async (n, row, answer) => {
-      const marked = await events(`/v0/threads/${id}/messages`, {
-        text: `mark reminder ${n} done`, client_id: `m${n}${answer}`,
-        screen: { ...screen, rows: [{ ref: row.ref, pos: n }] },
-      })
-      const card = marked.find((e) => e.event === 'decision').data
-      assert.deepEqual(card.refs, [row.ref])
-      return events(`/v0/threads/${id}/decisions/${card.request_id}`, { answer })
-    }
-    const no = await mark(1, after[0], 'no')
-    assert.ok(!no.some((e) => e.event === 'changed'), 'no change after a no')
-    const marked = await mark(1, after[0], 'yes')
-    assert.deepEqual(marked.find((e) => e.event === 'changed').data, { refs: [after[0].ref] }, 'changed after a yes')
-    const done = (await get('/v0/apps/reminders/items?tab=done')).body.rows
-    assert.ok(done.some((r) => r.ref.id === after[0].ref.id && r.done), 'marked done')
-
-    const bare = await events(`/v0/threads/${id}/messages`, { text: 'delete reminder 2', client_id: 'd3', screen: null })
-    assert.ok(!bare.some((e) => e.event === 'decision'), 'with nothing open it asks')
+    assert.equal((await lastPart(id)).undo, 'open', 'its receipt offers Undo')
 
     const add = await events(`/v0/threads/${id}/messages`, { text: 'remind me', client_id: 'd4' })
-    assert.deepEqual(add.find((e) => e.event === 'decision').data.refs, [], 'an add binds nothing')
+    assert.deepEqual(dataOf(add, 'decision').refs, [], 'an add binds nothing')
+    const no = await events(`/v0/threads/${id}/decisions/${dataOf(add, 'decision').request_id}`, { answer: 'no' })
+    assert.ok(!kinds(no).includes('changed'), 'no change after a no')
+    assert.equal((await lastPart(id)).undo, null)
+  })
+
+  await check('a reminder changed at once, and put back by the button and in words', async () => {
+    const id = await chat(null)
+    const say = (text, client_id, screen = null) => events(`/v0/threads/${id}/messages`, { text, client_id, screen })
+    const undo = (requestId) => post(`/v0/threads/${id}/changes/${requestId}/undo`)
+    const add = await say('remind me', 'u1')
+    assert.deepEqual(kinds(add), ['turn', 'tool_call', 'change', 'changed', 'done'])
+    const { change, outcome, undo: offered } = dataOf(add, 'change')
+    keys(change, DECISION, 'change')
+    assert.deepEqual([outcome, offered], ['done', 'open'])
+    const { refs } = dataOf(add, 'changed')
+    const listed = async (tab = 'week') => (await onScreen(tab)).rows.some((r) => r.ref.id === refs[0].id)
+    assert.ok(await listed(), 'added')
+    assert.deepEqual(await lastPart(id), { type: 'change', change, outcome: 'done', undo: 'open' })
+    const undone = { undo: 'done', changed: refs, line: 'Removed again: Submit the receipt, Thursday, December 10 at 4:00 PM.' }
+    assert.deepEqual((await undo(change.request_id)).body, undone)
+    assert.deepEqual((await undo(change.request_id)).body, undone, 'a second press answers as the first')
+    assert.ok(!(await listed()), 'removed again')
+    assert.equal((await lastPart(id)).undo, 'done')
+    await refused(undo('call_0'), 404, 'not_found', 'no such change')
+
+    const { rows: before, screen } = await onScreen()
+    const marked = await say('mark reminder 2 done', 'u2', screen)
+    const mark = dataOf(marked, 'change').change
+    assert.deepEqual([mark.action, mark.done], ['Mark done', 'Marked done'])
+    const instead = await say('No, I meant reminder 1.', 'u3', (await onScreen()).screen)
+    assert.deepEqual(kinds(instead), ['turn', 'tool_call', 'undone', 'changed', 'change', 'changed', 'done'])
+    assert.deepEqual(dataOf(instead, 'undone'), { request_id: mark.request_id, undo: 'done' })
+    assert.deepEqual((await onScreen()).rows.map((r) => r.text), before.slice(1).map((r) => r.text))
+    const words = await say('Undo that', 'u4')
+    assert.deepEqual(kinds(words), ['turn', 'undone', 'changed', 'done'])
+    assert.match(dataOf(words, 'delta').text, /^Back as it was: /)
+    assert.deepEqual((await onScreen()).rows, before)
+
+    const gone = dataOf(await say('delete reminder 1', 'u5', screen), 'change').change
+    assert.deepEqual((await onScreen()).rows.length, before.length - 1)
+    await undo(gone.request_id)
+    assert.deepEqual((await onScreen()).rows, before, 'back in its place')
+
+    const ticked = dataOf(await say('mark reminder 1 done', 'u6', screen), 'change').change
+    await post(`/v0/apps/reminders/items/${before[0].ref.id}/act`, { action: 'undone' })
+    assert.equal((await lastPart(id)).undo, null, 'changed by hand since')
+    const { body: since } = await undo(ticked.request_id)
+    assert.equal(since.undo, null)
+    assert.match(since.line, /was changed since, so I left it as it is\.$/)
+
+    const bare = await say('delete reminder 2', 'u7')
+    assert.ok(!kinds(bare).includes('change'), 'with nothing open it asks which list')
   })
 
   await check('409 away while a video is made', async () => {
@@ -1482,7 +1522,7 @@ try {
   })
 
   await check('POST /__reset: the stand-in as it starts', async () => {
-    const id = await chat(null)
+    const id = await chat('show me my latest email')
     const today = (await get('/v0/apps/reminders/items?tab=today')).body.rows
     await events(`/v0/threads/${id}/messages`, {
       text: 'delete reminder 1', client_id: 'r1',

@@ -201,7 +201,7 @@ describe("a live turn's jobs", () => {
     const api = {
       events: () => new Promise<Response>(() => {}),
     } as unknown as ConstructorParameters<typeof LiveTurns>[0]
-    const live = new LiveTurns(api, { turnStarted: vi.fn(), turnEnded: vi.fn(async () => 0), unreachable: vi.fn(), shown: vi.fn(), changed: vi.fn() })
+    const live = new LiveTurns(api, { turnStarted: vi.fn(), turnEnded: vi.fn(async () => 0), unreachable: vi.fn(), shown: vi.fn(), changed: vi.fn(), undone: vi.fn() })
     live.join('t', { user: 'Draw a fox', user_attachments: [], parts: [], jobs: [job()], steps: [] }, 0)
     expect(live.get('t')?.turn.jobs).toEqual([job()])
     expect(live.get('t')?.seededJobs).toBe(1)
@@ -251,6 +251,7 @@ describe("a job's line", () => {
       refs: [],
     },
     outcome: 'done',
+    undo: null,
   })
   const size: [string, string][] = [
     ['Size', 'Small'],
@@ -453,6 +454,7 @@ describe("where a job's line goes in its turn", () => {
       refs: [],
     },
     outcome,
+    undo: null,
   })
 
   it('takes the place of the card it was started from, after the words written before it', () => {

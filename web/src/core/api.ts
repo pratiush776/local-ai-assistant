@@ -782,6 +782,18 @@ export function createApi(base: string, session?: PrivateSession) {
       if (!res.ok) throw new ApiError(res.status, `POST ${path} answered ${res.status}`)
     },
 
+    /**
+     * Takes back the change `requestId` of the chat: what its receipt offers from now on,
+     * the items to read again, and the line that says what came of it. A refusal throws,
+     * carrying its word (`busy`, `away`).
+     */
+    undoChange: async (id: string, requestId: string): Promise<{ undo: 'done' | null; changed: Ref[]; line: string }> => {
+      const path = `${thread(id)}/changes/${encodeURIComponent(requestId)}/undo`
+      const res = await fetch(url(path), { method: 'POST' })
+      if (!res.ok) throw new ApiError(res.status, `POST ${path} answered ${res.status}`, await refusalWord(res))
+      return (await res.json()) as { undo: 'done' | null; changed: Ref[]; line: string }
+    },
+
     /** The message `clientId`, sent `open`, is to be forgotten: `taken` when it was, with all of its answer. */
     takeBack: (id: string, clientId: string) =>
       json<{ taken: boolean }>(`${thread(id)}/take-back`, {

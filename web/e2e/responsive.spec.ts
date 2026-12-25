@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
-import { expect, test } from './fixtures'
+import { expect, openChatWithEmail, test } from './fixtures'
 
 // The Responsive section of web/DESIGN.md, against the stand-in backend (mock/server.mjs).
 
@@ -285,13 +285,12 @@ test('in the dark theme your bubble takes the bubble token, not ink', async ({ p
 const REMIND = 'Remind me Thursday at four to submit the receipt.'
 const card = (page: Page, title: string) => main(page).getByRole('group', { name: title })
 
-/** Starts a chat with `message` and waits for the card titled `title`. */
+/** Sends `message` in a new chat with an email in view, and waits for the card titled `title`. */
 async function askedChat(page: Page, message: string, title: string): Promise<string> {
-  await page.goto('/')
+  await openChatWithEmail(page)
   const field = page.getByLabel('Message Splash')
   await field.fill(message)
   await field.press('Enter')
-  await expect(page).toHaveURL(/\/c\/[^/]+$/)
   await expect(card(page, title)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
   return page.url()

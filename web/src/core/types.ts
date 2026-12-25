@@ -215,8 +215,9 @@ export interface DecisionRow {
 }
 
 /**
- * A question asked before a change (web/API.md, "Asking before a change"). Every word on it
- * is written by the tool, never by the model; the screen writes none of its own.
+ * The words of a change, for its question and for its receipt (web/API.md, "Decision"): one
+ * made at once has those of the question it did not ask. Every word is written by the tool,
+ * never by the model; the screen writes none of its own.
  */
 export interface Decision {
   request_id: string
@@ -255,6 +256,12 @@ export type Outcome =
   | 'left'
   | 'replaced'
 
+/**
+ * What the receipt of a change offers: `open` it can be taken back, `done` it was, `null` it
+ * can not be.
+ */
+export type Undo = 'open' | 'done' | null
+
 export interface TextPart {
   type: 'text'
   /** Markdown, without any closing sentence about how the turn ended; never empty. */
@@ -265,6 +272,15 @@ export interface DecisionPart {
   type: 'decision'
   decision: Decision
   outcome: Outcome
+  undo: Undo
+}
+
+/** A change made without asking; `uncertain` when Splash stopped while making it. */
+export interface ChangePart {
+  type: 'change'
+  change: Decision
+  outcome: Extract<Outcome, 'doing' | 'done' | 'uncertain'>
+  undo: Undo
 }
 
 /** A list or an item the assistant showed: opened again from its turn's line (Open). */
@@ -283,7 +299,7 @@ export interface HandPart {
 }
 
 /** Something shown for a message; a turn's parts are in the order shown. */
-export type Part = TextPart | DecisionPart | ShownPart | HandPart
+export type Part = TextPart | DecisionPart | ChangePart | ShownPart | HandPart
 
 /** What a file attached to a message is. */
 export type AttachmentKind = 'image' | 'audio' | 'video'
@@ -370,10 +386,10 @@ export interface VideoJob extends JobBase {
 export type Job = PictureJob | VideoJob
 
 /**
- * A step Splash took in a turn (a look-up, or a change it makes without asking), as it
+ * A step Splash took in a turn (a look-up, or a change made without asking that failed), as it
  * ended: the line code wrote for it from the tool and its arguments ("Searched the web:
- * tide times", "Could not open email 4"), and whether it was done. The change a question
- * asked about is its receipt's, never a step.
+ * tide times", "Could not open email 4"), and whether it was done. A change that was made is
+ * its receipt's, never a step.
  */
 export interface Step {
   name: string
@@ -824,11 +840,15 @@ export type TurnEvent =
   /** That step ended: `line` is what it leaves in the turn's steps. */
   | { id: number; event: 'tool_result'; data: Step }
   | { id: number; event: 'decision'; data: Decision }
+  /** A change was made without asking. */
+  | { id: number; event: 'change'; data: Omit<ChangePart, 'type'> }
   | {
       id: number
       event: 'outcome'
-      data: { request_id: string; outcome: 'done' | 'failed' | 'declined' }
+      data: { request_id: string; outcome: 'done' | 'failed' | 'declined'; undo?: 'open' }
     }
+  /** A change of an earlier turn was taken back, as the message asked: what its receipt offers now. */
+  | { id: number; event: 'undone'; data: { request_id: string; undo: 'done' | null } }
   /** A list made, or an item opened, for the person; or the island closed. */
   | { id: number; event: 'show'; data: Show | ShowClosed }
   /** Items the assistant changed. */

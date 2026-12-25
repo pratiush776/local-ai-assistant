@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
-import { expect, test } from './fixtures'
+import { expect, openChatWithEmail, test } from './fixtures'
 
 // Screenshots for the PM, against the stand-in backend (mock/server.mjs): Splash island and
 // Splash in both themes, and Today changing layout, frame by frame. They are
@@ -93,10 +93,10 @@ test('screenshots: Splash island’s apps, the switch pill, Splash at rest and T
     await expect(island(page, 'Mail').getByRole('heading', { level: 3 })).toBeVisible()
   }
   const reminders = async () => {
-    await openNewChat(page)
+    await openChatWithEmail(page)
     await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
     await grown(page)
-    await say(page, 'Please delete reminder 2', "This can't be undone.")
+    await say(page, 'Please delete reminder 2', 'Delete this reminder?')
   }
   const calendar = async () => {
     await openNewChat(page)

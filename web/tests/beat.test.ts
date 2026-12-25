@@ -14,8 +14,8 @@ import {
 } from '../src/core/beat'
 import { LiveTurns, type LiveEntry } from '../src/core/live'
 import type { Api } from '../src/core/api'
-import type { TurnEvent } from '../src/core/types'
-import { sse } from './helpers'
+import type { Part, TurnEvent } from '../src/core/types'
+import { reminder, sse } from './helpers'
 
 const turn: TurnEvent = { id: 1, event: 'turn', data: { thread_id: 't', client_id: 'c' } }
 const call = (id: number, label = 'Opening Mail…'): TurnEvent => ({
@@ -84,6 +84,11 @@ describe('the beat of a spoken turn', () => {
   it('gives it out at once when the sound came before it', () => {
     const before = heard(openBeat(true), 2, 10, 10).beat
     expect(take(before, [turn, delta(2, 'Hi.')], 20).out).toEqual([1, 2])
+  })
+
+  it('gives out a held text at once when a change was made after it', () => {
+    const change: TurnEvent = { id: 6, event: 'change', data: {} as never }
+    expect(take(opened().beat, [change], 100).out).toEqual([5, 6])
   })
 
   it('gives it out at once when no sound is coming', () => {
@@ -215,6 +220,29 @@ describe('a live turn spoken', () => {
     vi.useRealTimers()
   })
 
+  it('tells of each change with the turn as it left it, also when a text held gives out several at once', async () => {
+    let push!: (text: string) => void
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => { push = (text) => controller.enqueue(new TextEncoder().encode(text)) },
+    })
+    const changed = vi.fn()
+    const live = new LiveTurns({ send: async () => new Response(body) } as unknown as Api, {
+      turnStarted: vi.fn(), turnEnded: vi.fn(async () => 0), unreachable: vi.fn(), shown: vi.fn(), changed, undone: vi.fn(),
+    })
+    const updates: number[] = []
+    live.subscribe(() => updates.push(live.get('t')!.turn.lastId))
+    void live.send('t', 'No, I meant the bank', 0, { speak: true, lane: new VoiceLane() })
+    const right = { change: reminder('r2'), outcome: 'done', undo: 'open' }
+    push([
+      sse(1, 'turn', turn.data), sse(2, 'delta', { text: 'Sure.' }), sse(3, 'undone', { request_id: 'r1', undo: 'done' }),
+      sse(4, 'changed', { refs: [] }), sse(5, 'change', right), sse(6, 'changed', { refs: [] }),
+    ].join(''))
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2))
+    expect(updates, 'the four came out together').not.toContain(4)
+    const kinds = changed.mock.calls.map(([, , , then]) => then.parts.map((part: Part) => part.type))
+    expect(kinds).toEqual([['text'], ['text', 'change']])
+  })
+
   it('opens the island at once and draws the words when their sound starts', async () => {
     vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     let push!: (text: string) => void
@@ -232,6 +260,7 @@ describe('a live turn spoken', () => {
       unreachable: vi.fn(),
       shown,
       changed: vi.fn(),
+      undone: vi.fn(),
     })
     const lane = new VoiceLane()
     const drawn: LiveEntry[] = []

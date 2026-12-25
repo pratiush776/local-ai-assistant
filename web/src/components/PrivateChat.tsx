@@ -12,7 +12,7 @@ import { LocalPictures } from '../core/tray'
 import { Voice } from '../core/voice'
 import { WaitingMessages } from '../core/waiting'
 import {
-  PrivateDoor, ServicesContext, statusQuery, threadQuery, useAwayFollower, useServices, useVoiceFollowsFeatures,
+  changeUndone, PrivateDoor, ServicesContext, statusQuery, threadQuery, useAwayFollower, useServices, useVoiceFollowsFeatures,
   voiceQuery, type Services, type ShellContext,
 } from '../services'
 import { LockIcon } from './Icons'
@@ -32,6 +32,7 @@ function privateProfile(session: PrivateSession) {
     unreachable() {},
     shown() {},
     changed() {},
+    undone: (id, requestId, undo) => changeUndone(client, api, id, requestId, undo),
   })
   const voice = new Voice(api, () => void client.invalidateQueries({ queryKey: voiceQuery(api).queryKey }))
   const services: Services = {

@@ -136,7 +136,7 @@ export function TickIcon() {
   )
 }
 
-// The question card and its receipts: 1.125rem line icons on an 18-unit grid.
+// The question card and the receipts of changes: 1.125rem line icons on an 18-unit grid.
 
 /** A question card's icon, by what the change is about; a kind it does not know reads as `other`. */
 export function KindIcon({ kind }: { kind: DecisionKind }) {
@@ -344,6 +344,16 @@ export function DoneIcon() {
   return (
     <svg aria-hidden="true" className="mt-0.5 size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <path d="M3.5 9.5 7 13l7.5-8" />
+    </svg>
+  )
+}
+
+/** Before the receipt of a change that was taken back. */
+export function UndoIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6.25 4 3 7.25l3.25 3.25" />
+      <path d="M3.25 7.25h7.5a3.75 3.75 0 0 1 0 7.5H7.5" />
     </svg>
   )
 }

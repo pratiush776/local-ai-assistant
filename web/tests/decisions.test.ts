@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { copyText, receiptOf, replacedIds, shownParts, waitingDecision } from '../src/core/decisions'
 import type { Outcome } from '../src/core/types'
-import { asked, reminder, text } from './helpers'
+import { asked, made, reminder, text } from './helpers'
 
 const first = reminder('call_1')
 const corrected = reminder('call_2', {
@@ -35,6 +35,19 @@ describe('drawing a turn from its parts', () => {
     expect(replaced).toEqual(new Set(['call_1']))
     expect(shownParts([asked(first)], false, replaced)).toEqual([asked(first, 'replaced')])
     expect(shownParts([asked(first, 'left')], false, replaced)).toEqual([asked(first, 'replaced')])
+  })
+
+  it('draws a question that a change made at once replaces as replaced', () => {
+    const replaced = replacedIds([[asked(first)], [made(corrected)]])
+    expect(shownParts([asked(first)], false, replaced)).toEqual([asked(first, 'replaced')])
+  })
+
+  it('leaves a change made at once as it is, in the last turn or an earlier one', () => {
+    const parts = [made(first), text('Added.')]
+    expect(shownParts(parts, true, new Set())).toEqual(parts)
+    expect(shownParts(parts, false, new Set(['call_1']))).toEqual(parts)
+    expect(waitingDecision(parts)).toBeUndefined()
+    expect(copyText(parts)).toBe('Added.')
   })
 
   it('never turns an answered question into replaced or left', () => {

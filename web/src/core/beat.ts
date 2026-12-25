@@ -125,8 +125,8 @@ function place(beat: Beat, event: TurnEvent, now: number): Given {
 /**
  * Takes the next event of the stream. The first text of a spoken turn, and its first after
  * a step was named or began, waits for its sound, at most `SYNC_BOUND_MS`. A step that is
- * named or begins, or a question, gives it out at once: it was words on the way there, not
- * the answer. Any other event waits behind it, and `done` gives out everything.
+ * named or begins, a question, or a change made, gives it out at once: it was words on the
+ * way there, not the answer. Any other event waits behind it, and `done` gives out everything.
  */
 export function admit(beat: Beat, event: TurnEvent, now: number): Given {
   if (beat.wait === null) return place(beat, event, now)
@@ -134,6 +134,7 @@ export function admit(beat: Beat, event: TurnEvent, now: number): Given {
     case 'naming':
     case 'tool_call':
     case 'decision':
+    case 'change':
     case 'done':
       return release(after(beat, event), [event])
   }
