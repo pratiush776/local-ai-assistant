@@ -18,7 +18,7 @@ from fake_model_server import final, piece, reply, tool_call
 from test_private_chat import ask, begin
 
 from assistant import apps, clock, meeting, surface
-from assistant.agent import engine, plain_words, security, snapshot, top
+from assistant.agent import changes, engine, plain_words, security, snapshot, top
 from assistant.api import labels
 from assistant.conversations import record
 from assistant.knowledge.evidence import Evidence
@@ -144,6 +144,8 @@ def test_the_fixed_lines_of_what_splash_knows_tell_nothing():
         for name in ("", "Sam")
     ]
     lines += [*led, meeting.ASK, meeting.REMARK]
+    undone = {"name": "", "kind": "reminder"}
+    lines += [line.format(**undone) for line in changes._BY_HAND.values()]
     assert plain_words.telling(" ".join(lines)) == {}
 
 

@@ -596,7 +596,7 @@ def test_the_card_of_a_delete_names_the_reminder(db):
             Row("Reminder", "Pay rent"),
             Row("When", "Monday, May 20", said="Monday"),
         ),
-        note="This can't be undone.",
+        note=None,
         done="Reminder deleted",
         not_done="Not deleted",
         failed="Couldn't delete the reminder",
@@ -689,7 +689,6 @@ def test_the_turn_waits_on_a_delete_with_the_reminder_it_names(
         "Delete this reminder?",
         "  Reminder: Pay rent",
         "  When: Monday, May 20",
-        "This can't be undone.",
     ]
     # the turn waits BEFORE the delete runs, so the row is still there until approved
     assert stored() == [(1, "Pay rent", "2024-05-20", None, 0)]

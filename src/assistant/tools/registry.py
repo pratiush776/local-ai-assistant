@@ -235,10 +235,10 @@ def consent(name: str) -> str | None:
 
 def needs_press(name: str) -> bool:
     """Whether a yes in words is not enough for the change the tool `name` makes: what
-    can not be taken back here, because it deletes, sends or happens at an outside
-    service, takes the button of its card. A name that is no tool does too."""
+    can not be taken back here, because it deletes for good, sends or happens at an
+    outside service, takes the button of its card. A name that is no tool does too."""
     tool = get(name)
-    if tool is None or tool.deletes or tool.sends:
+    if tool is None or tool.sends or (tool.deletes and not tool.undo):
         return True
     return tool.source is not None and tool.source not in _ON_THIS_MAC
 

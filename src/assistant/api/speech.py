@@ -313,8 +313,9 @@ class Speech:
         """A message of the run (its id `message_id`), as it is published: a
         ``delta``'s text is spoken, a ``tool_call`` releases what was written before it,
         a ``tool_result`` from the web is about to be read (`aloud.READING`), an
-        ``outcome`` says the receipt of a change that was made, and ``done`` ends the
-        speech (that of a turn stopped or taken back is cancelled). A look-up on the web
+        ``outcome`` and a ``change`` say the receipt of a change that was made
+        (`aloud.receipt`, `aloud.made`), and ``done`` ends the speech (that of a turn
+        stopped or taken back is cancelled). A look-up on the web
         that was made after a yes is no change: its answer is the point, and its receipt
         is said at the end if nothing else was."""
         if event == "delta":
@@ -337,12 +338,18 @@ class Speech:
         elif event == "outcome" and self.speaker.narration:
             narration = self.speaker.narration
             narration.outcome = data["outcome"]
-            narration.receipt = data.get("spoken", "")
+            narration.receipt = aloud.receipt(data.get("spoken", ""), data.get("back"))
             if any(name in security.WEB for name in narration.tools):
                 if data["outcome"] == "done":
                     self.speaker.later(aloud.READING)
             elif narration.receipt:
                 self.speaker.confirm()
+        elif event == "change" and self.speaker.narration:
+            self.speaker.narration.outcome = data["outcome"]
+            self.speaker.narration.receipt = aloud.made(
+                data["change"], data.get("back")
+            )
+            self.speaker.confirm()
         elif event == "done":
             stopped = data.get("stopped")
             if stopped in ("cancelled", "taken_back"):

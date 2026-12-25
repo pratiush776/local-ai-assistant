@@ -2,7 +2,7 @@
 
 **Start Splash** · [Set up the app](#run-it) or [try the same interface with a fictional morning](docs/branches.md).
 
-**A private AI assistant that runs on your Mac.** You talk or type to it; it looks things up in your own mail, calendar, reminders and files; it changes nothing until you say yes; and it remembers you across chats. The model and its engine are part of the app and run on the laptop. Claude is used only when you explicitly hand it a question.
+**A private AI assistant that runs on your Mac.** You talk or type to it; it looks things up in your own mail, calendar, reminders and files; it makes the changes you ask for at once, each with an Undo, and asks before anything leaves the Mac; and it remembers you across chats. The model and its engine are part of the app and run on the laptop. Claude is used only when you explicitly hand it a question.
 
 Every capability ships with a measured number and the command that reproduces it.
 
@@ -11,8 +11,8 @@ Every capability ships with a measured number and the command that reproduces it
 ## What it does
 
 - **Answers from your own data.** Hybrid search (BM25 + vectors, reciprocal rank fusion) over your files and memory, plus look-ups in your mail, calendar, reminders and people, with citations. It answers "not found" when the answer isn't there.
-- **Acts only after a yes.** Adding a reminder, moving a meeting or writing an email draft shows a plain-language card first. You approve it, say no, or type a correction, and the card updates. Afterwards it leaves a one-line receipt taken from the change itself, never from the model's own claims. Email is drafted, never sent.
-- **Talks, on-device.** Tap the microphone and talk. Splash hears when you have finished, says at once what it is looking up, and answers aloud while it is still writing. Go on talking before it answers and it stays one message; talk over the answer and it stops. What it finds or saves opens on the screen. Before a change it asks, and a plain spoken yes or no is enough; deleting, and anything that leaves the Mac, still takes a press.
+- **Acts at once, with an Undo.** Adding a reminder, moving a meeting or saving an email draft is done when you ask, and leaves a one-line receipt taken from the change itself, never from the model's own claims. Undo puts everything back exactly as it was: press it, or say "undo that". What can't be put back shows a plain-language card first, and so does any change while someone else's text (an email, a web page) is in view. Email is drafted, never sent.
+- **Talks, on-device.** Tap the microphone and talk. Splash hears when you have finished, says at once what it is looking up, and answers aloud while it is still writing. Go on talking before it answers and it stays one message; talk over the answer and it stops. What it finds or saves opens on the screen. Where it asks first, a plain spoken yes or no is enough; what can't be undone, and anything that leaves the Mac, takes a press.
 - **Fits any screen.** The web app installs as an app (PWA), and its layout adapts from a full display to a half-screen window to phone width.
 - **Remembers you.** What you say about yourself is noted seconds after the answer, with an Undo, and the next chat knows it. What you leave for another time stays on Today under Still open, and Splash offers it again when you have a moment. A background distiller adds long-term memory and a people directory. You can see, correct and erase what it noted. A chat goes by itself after 30 quiet days unless you pin it; the notes stay.
 - **Connects to real services over MCP.** Gmail through Google's MCP server, with OAuth tokens kept in the macOS Keychain.

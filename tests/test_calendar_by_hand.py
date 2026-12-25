@@ -424,6 +424,7 @@ def test_a_change_by_hand_is_held_while_splash_is_away_or_the_chat_is_busy(
     assert stored(eid) == ("Dentist", "2024-05-15T10:00", "2024-05-15T11:00", None, 0)
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_question_waiting_on_a_reminder_holds_it_on_calendar_and_on_reminders(
     client, model_server
 ):
@@ -452,6 +453,7 @@ def test_a_question_waiting_on_a_reminder_holds_it_on_calendar_and_on_reminders(
     assert act(client, first, action="delete").status_code == 200
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_question_waiting_on_an_event_holds_its_change_by_hand(client, model_server):
     first = add("1", "Dentist", "2024-05-15T10:00", "2024-05-15T11:00")
     second = add("2", "Standup", "2024-05-15T09:00", "2024-05-15T09:30")

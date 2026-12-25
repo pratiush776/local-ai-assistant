@@ -915,18 +915,18 @@ def test_no_card_would_save_the_person_themselves(
     assert read == menu.WRITTEN_DOWN and about(client) == []
 
 
-def test_somebody_else_and_a_saved_person_of_that_name_are_asked_about(
+def test_somebody_else_and_a_saved_person_of_that_name_are_saved(
     client, robin, say, model_server
 ):
-    cards = []
+    saved = []
     for who in ("Ada", "Robin"):
         if who == "Robin":  # a friend with their own name
             people.create_person("Robin")
         model_server.script(saving(who, note="Likes tea"))
-        cards.append(say(new_thread(client), "Save that.", says=None))
-    assert [part["type"] for turn in cards for part in turn["parts"]] == [
-        "decision",
-        "decision",
+        saved.append(say(new_thread(client), "Save that.", says=None))
+    assert [part["type"] for turn in saved for part in turn["parts"]] == [
+        "change",
+        "change",
     ]
 
 
@@ -943,7 +943,7 @@ def test_what_goes_to_people_is_not_noted_as_well(client, robin, say, model_serv
         turn = say(
             new_thread(client), "Save that. We run on Sundays.", *said, says=None
         )
-        assert [part["type"] for part in turn["parts"]] == ["decision"]
+        assert [part["type"] for part in turn["parts"]] == ["change"]
         assert about(client) == [said[1]], line
 
     model_server.script(saving("Ben", relation="landlord"))
@@ -959,7 +959,7 @@ def test_what_goes_to_people_is_not_noted_as_well(client, robin, say, model_serv
 def test_whoever_is_named_is_them_only_in_the_meeting(client, say, model_server):
     model_server.script(saving("Nora", note="Likes tea"))
     turn = say(new_thread(client), "Save Nora.", says=None)  # they have no name yet
-    assert [part["type"] for part in turn["parts"]] == ["decision"]
+    assert [part["type"] for part in turn["parts"]] == ["change"]
 
 
 def test_a_private_chat_goes_on_saying_that_it_saves_nothing(

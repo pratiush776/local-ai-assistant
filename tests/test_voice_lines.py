@@ -526,6 +526,68 @@ def test_a_receipt_says_what_was_done_and_not_again_to_what(line, heard):
     assert aloud.receipt(line) == heard
 
 
+ADDED = {**CARD, "done": "Reminder added"}
+
+
+@pytest.mark.parametrize(
+    "change, heard",
+    [
+        (ADDED, "Reminder added: Call the clinic, Thursday, December 17 at 10:00 AM."),
+        (
+            {**ADDED, "rows": [{"value": "Pay rent", "said": "Pay the rent"}]},
+            "Reminder added: Pay the rent.",
+        ),
+        (
+            {"kind": "person", "done": "Person saved", "rows": [{"value": "Tom Reed"}]},
+            "Person saved: Tom Reed.",
+        ),
+        ({**CARD, "kind": "draft", "done": "Draft saved"}, "Draft saved."),
+        ({**ADDED, "rows": [{"value": "a long note " * 9}]}, "Reminder added."),
+    ],
+)
+def test_a_change_nobody_was_asked_about_is_told_with_what_it_is(change, heard):
+    assert aloud.made(change) == heard
+
+
+def test_a_change_made_at_once_is_told_when_it_is_made_and_once(stage):
+    line = aloud.made(ADDED)
+    heard = stage.play(
+        step(0.1, "add_reminder"),
+        message(0.2, "change", {"change": ADDED, "outcome": "done", "undo": "open"}),
+        words(2, "Done."),
+        done(2),
+        request="",
+    )
+    assert said(heard) == [(0.2, line)]
+
+
+def test_the_wrong_change_it_was_made_in_place_of_is_told_after_it(stage):
+    back = "Back again: Post the cards, Wednesday at 10 AM."
+    change = {"change": ADDED, "outcome": "done", "undo": "open", "back": back}
+    heard = stage.play(
+        step(0.1, "add_reminder"),
+        message(0.2, "change", change),
+        done(2),
+        request="",
+    )
+    assert " ".join(text for _, text in said(heard)) == f"{aloud.made(ADDED)} {back}"
+    assert aloud.receipt("Added: Pay rent, Sunday.", back) == f"Added. {back}"
+
+
+def test_two_changes_made_at_once_are_both_told(stage):
+    other = {**ADDED, "rows": [{"value": "Pay rent"}]}
+    heard = stage.play(
+        step(0.1, "add_reminder"),
+        *(
+            message(at, "change", {"change": each, "outcome": "done", "undo": "open"})
+            for at, each in ((0.2, ADDED), (0.3, other))
+        ),
+        done(2),
+        request="",
+    )
+    assert [text for _, text in said(heard)] == [aloud.made(ADDED), aloud.made(other)]
+
+
 def test_two_changes_in_a_row_are_each_confirmed_before_the_next_question(stage):
     heard = stage.play(
         step(0.1, "add_reminder"),

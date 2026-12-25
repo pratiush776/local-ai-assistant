@@ -648,7 +648,7 @@ def test_the_card_of_a_cancel_names_the_event(calendar):
                 said="Saturday from 9 to 9:30 AM",
             ),
         ),
-        note="This can't be undone.",
+        note=None,
         done="Event deleted",
         not_done="Not deleted",
         failed="Couldn't delete the event",

@@ -48,7 +48,8 @@ A turn, step by step (`run_turn` and `_advance`):
 4. The model is called; its visible text streams out as it arrives. The reply is
    recorded with its tool requests.
 5. Every tool request of the reply is resolved, in order, with one result each (or the
-   turn pauses for the user's approval).
+   turn pauses for the user's approval). A change the app can put back is made at once,
+   where the surface can take it back (`Settings.at_once`, `assistant.agent.changes`).
 6. If the reply asked for tools, back to 3. If not, the completion gate decides: it is
    the answer; or it is empty and is asked again, once; or it was cut off by the output
    cap, and the turn ends with what was delivered and a sentence saying it is
@@ -74,11 +75,12 @@ What a real surface may do to a turn, and what the loop guarantees:
 
 The safety checks: the turn's menu as its scope, the request's shape against the
 tool's schema (`registry.check`), `security.check_call`, approval for the requests that
-ask (`registry.asks`), for sensitive tools in a turn that has read a stranger's text,
-in its own steps or still in view from an earlier turn (`security.taint_warning`), and
-for a web request that would send something of the person's they did not say in the chat
-(`security.web_warning`), the fence around a stranger's text, and the repeat guard. Tools
-run through `registry.run`; a tool that fails is recorded as an error.
+ask (`registry.asks`; a change made at once does not, except in a turn that has read a
+stranger's text, `_at_once`), for sensitive tools in a turn that has read a stranger's
+text, in its own steps or still in view from an earlier turn (`security.taint_warning`),
+and for a web request that would send something of the person's they did not say in the
+chat (`security.web_warning`), the fence around a stranger's text, and the repeat guard.
+Tools run through `registry.run`; a tool that fails is recorded as an error.
 """
 
 import json
@@ -104,6 +106,7 @@ import httpx
 from assistant import app_view, meeting, still_open, volatile
 from assistant.agent import (
     between_turns,
+    changes,
     days,
     honesty,
     picture_request,
@@ -112,6 +115,7 @@ from assistant.agent import (
     top,
 )
 from assistant.agent.plain_words import telling
+from assistant.app_view import Ref
 from assistant.context import builder
 from assistant.context.history import local_times
 from assistant.conversations import attachments as files
@@ -124,11 +128,11 @@ from assistant.models import gateway
 from assistant.models.local import sampling
 from assistant.storage import APP_DB_PATH
 from assistant.today import chat_context
-from assistant.tools import approval_guard, edits, memory_actions, registry, which
+from assistant.tools import approval_guard, edits, memory_actions, registry, undo, which
 from assistant.tools import pictures as picture_tools
 from assistant.tools import screen as screen_tool
 from assistant.tools import videos as video_tools
-from assistant.tools.tool import ToolResult, in_turn
+from assistant.tools.tool import Tool, ToolResult, in_turn
 
 log = logging.getLogger(__name__)
 log.addFilter(volatile.public_record)
@@ -195,14 +199,14 @@ PANEL_NOT_SWITCHED = "I couldn’t switch the Knowledge panel."
 # the user was shown, live and read back (`history`), by one rule (`_shown_text`).
 SHOWN_SEPARATOR = "\n\n"
 
-# A change the user said yes to, once made, is confirmed by its settled question (the
-# receipt). When every request of its reply is done and none was declined or failed,
+# A change, once made, is confirmed by its receipt: the settled question, for one the user
+# said yes to. When every request of its reply is done and none was declined or failed,
 # the model is asked once more. Its reply is held back (`_Turn.held`) until it says more
 # than a short sentence or asks a question (`_says_more`): from there on it is handed out
 # as it is written, like any reply. One that ends before that is shown when it asks for a
 # tool the repeat guard would let run, and the turn goes on as any turn; any other is
 # dropped unseen, and the turn ends on the receipt alone (`_confirm`).
-# The note that keeps the fact line of a change made after a yes: the line its app wrote
+# The note that keeps the fact line of a change that was made: the line its app wrote
 # (the result's ``answer``), or one made from its question's facts (`_fact_line`).
 CONFIRMED = "confirmed"
 # The note that names the reply holding the fact lines of the changes a turn ended on,
@@ -285,6 +289,9 @@ class Settings:
     reads (`_Turn.menu`). `lane` is the gateway lane of the turn's answering calls:
     "foreground" when someone waits on the answer, "background" when nobody does.
 
+    `at_once`: a change the app can put back exactly is made without a question
+    (`_at_once`): for a surface where the person sees it made and can take it back.
+
     `room_waits`: after a turn, room is made only when the next one needs it; the rest is
     left to `read_ahead`, which the surface asks for once nobody has talked for a while
     (`agent.reading`).
@@ -300,6 +307,7 @@ class Settings:
     lane: gateway.Lane = "foreground"
     picture_quality: str = jobs.DEFAULT_QUALITY
     personal: bool = False
+    at_once: bool = False
     room_waits: bool = False
 
     def __post_init__(self) -> None:
@@ -736,8 +744,8 @@ class _Turn:
     # how the started pictures' results are shown (`picture_tools.result_lines`), read
     # at this part's first request, so its later requests begin the same
     picture_lines: dict[int, str] | None = None
-    # what the turn ends on while the reply after a yes is held back (`_stream`): the
-    # fact lines of the changes the person said yes to, by request id (`_confirmed`). It
+    # what the turn ends on while the reply after a change is held back (`_stream`): the
+    # fact lines of the changes that were made, by request id (`_confirmed`). It
     # ends on them unless that reply is shown (`_shown_so_far`, `_shown_after_yes`,
     # `_advance`, `_end`)
     held: dict[str, str] | None = None
@@ -1021,7 +1029,8 @@ def run_turn(
     not run, `ok` true only when the tool ran and did not fail, `untrusted` true for a
     tool that reads text written by others), ``show`` (a tool made a list or opened an
     item for the person, `snapshot.show`) and ``changed`` (it changed items: their
-    refs, `snapshot.changed`), each after its ``tool_result``,
+    refs, `snapshot.changed`), each after its ``tool_result``, ``undone`` (a change the
+    message asked to take back, `_take_back`),
     ``approval_request`` (the turn pauses: continue it with `resolve_approval`),
     ``citations`` (when the turn read evidence, in any of its parts: `_citations`)
     and, last, exactly one ``done``. After ``done`` room is made when the conversation
@@ -1042,9 +1051,11 @@ def run_turn(
     `settings.tools` limits what the model may call in this turn (see `Settings`); it
     is recorded as a ``scope`` note after the user's message.
 
-    Before the model, code answers two things only: a request about the memory open on
-    the screen (`memory_actions.plan`), and a message with a picture to edit or to turn
-    into a video (`picture_request.plan`). Every other message is the model's.
+    Before the model, code answers three things only: a message that asks for nothing
+    but the last change to be taken back (`changes.asked_back`), where changes are made
+    at once; a request about the memory open on the screen (`memory_actions.plan`); and a
+    message with a picture to edit or to turn into a video (`picture_request.plan`).
+    Every other message is the model's.
 
     `requests` is the turn's first step, made by the caller in place of a model call:
     each ``{"name": tool, "arguments": {...}}``. It is recorded right after the user's
@@ -1099,6 +1110,10 @@ def run_turn(
             snapshot.record(thread_id, turn.turn_id, shown, db_path=db_path)
         if notepad is not None:
             turn.note(builder.NOTEPAD, notepad)
+        if settings.at_once and plain:
+            back = changes.asked_back(text, turn.entries(), turn.turn_id)
+            if back:
+                return turn, _take_back(turn, back)
         personal = settings.personal and volatile.current.get() is None
         if personal and plain and surface == "web" and settings.tools is None:
             request = memory_actions.plan(text, shown, turn.entries)
@@ -1460,9 +1475,10 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
             asked[e.payload["data"]["request_id"]], entries
         )
         for e in entries
-        if e.kind == "note" and e.payload["what"] == "approval_requested"
+        if e.kind == "note" and e.payload["what"] in _MADE_FROM
     }
     replaced = {d["replaces"] for d in decisions.values() if d["replaces"]}
+    undoing = changes.states(entries)
     by_turn: dict[str, list[record.Entry]] = {}
     for entry in entries:
         if entry.turn_id is not None:
@@ -1481,7 +1497,7 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
                 for key in ("edit", "region", "animate", "voice_input", "pasted")
                 if key in e.payload
             },
-            "parts": _turn_parts(own, decisions, replaced),
+            "parts": _turn_parts(own, decisions, replaced, undoing),
             "reply_attachments": [
                 each for e in own if e.kind == "assistant" for each in _attached(e)
             ],
@@ -1494,14 +1510,20 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
 
 
 def _turn_parts(
-    own: list[record.Entry], decisions: dict[str, dict], replaced: set[str]
+    own: list[record.Entry],
+    decisions: dict[str, dict],
+    replaced: set[str],
+    undoing: dict[str, str | None],
 ) -> list[dict]:
     """What one turn showed (`own` are its entries), in record order: the text of its
     replies, the texts of replies that follow one another joined by `SHOWN_SEPARATOR`
     as one ``{"type": "text", "text"}`` part (never empty); at each question asked
-    a ``{"type": "decision", "decision", "outcome"}`` part, with the question as it
-    was asked (`decisions`, by request id) and what became of it (`_outcome`); at each
-    list or item a tool showed, a ``{"type": "shown", ...}`` part (`snapshot.shown_part`);
+    a ``{"type": "decision", "decision", "outcome", "undo"}`` part, with the question as
+    it was asked (`decisions`, by request id), what became of it (`_outcome`) and whether
+    that can be undone (`changes.states`); at each change made without a question a
+    ``{"type": "change", "change", "outcome", "undo"}`` part of the same, but for one that
+    failed, which is a step; at each list or item a tool showed, a
+    ``{"type": "shown", ...}`` part (`snapshot.shown_part`);
     and at each change by hand, a ``{"type": "hand", "line", "refs"}`` part
     (`snapshot.hand_part`). What Splash said once a job ended (`JOB_SAID`) is no part:
     the page shows it with the job."""
@@ -1524,14 +1546,19 @@ def _turn_parts(
             continue
         if e.kind == "assistant" and _shown(e, acknowledged):
             said.append(_shown(e, acknowledged))
-        elif e.kind == "note" and e.payload["what"] == "approval_requested":
-            text_part()
+        elif e.kind == "note" and e.payload["what"] in _MADE_FROM:
             request_id = e.payload["data"]["request_id"]
+            outcome = _outcome(own, request_id, replaced)
+            kind = _MADE_FROM[e.payload["what"]]
+            if kind == "change" and outcome == "failed":
+                continue
+            text_part()
             parts.append(
                 {
-                    "type": "decision",
-                    "decision": decisions[request_id],
-                    "outcome": _outcome(own, request_id, replaced),
+                    "type": kind,
+                    kind: decisions[request_id],
+                    "outcome": outcome,
+                    "undo": undoing.get(request_id),
                 }
             )
         elif e.kind == "note" and e.payload["what"] == snapshot.NOTE:
@@ -1546,13 +1573,17 @@ def _turn_parts(
     return parts
 
 
+# The part of a turn that a change is, by the note that holds its words.
+_MADE_FROM = {"approval_requested": "decision", changes.AT_ONCE: "change"}
+
+
 def _outcome(own: list[record.Entry], request_id: str, replaced: set[str]) -> str:
     """What became of the question asked about `request_id` in the turn whose entries
     are `own` (web/API.md, Outcome), read from its decision note and its result:
-    "declined"; granted, then "doing" with no result yet, "uncertain" when its result
-    says it may or may not have run, "failed" for an error, else "done"; never
-    decided, with a result (a message came instead), "left", or "replaced" when a
-    later question names it (`replaced`); else "waiting"."""
+    "declined"; granted, or made without asking, then "doing" with no result yet,
+    "uncertain" when its result says it may or may not have run, "failed" for an error,
+    else "done"; never decided, with a result (a message came instead), "left", or
+    "replaced" when a later question names it (`replaced`); else "waiting"."""
     decided = {
         e.payload["what"]
         for e in own
@@ -1568,10 +1599,10 @@ def _outcome(own: list[record.Entry], request_id: str, replaced: set[str]) -> st
     )
     if "approval_denied" in decided:
         return "declined"
-    if "approval_granted" in decided:
+    if decided & {"approval_granted", changes.AT_ONCE}:
         if result is None:
             return "doing"
-        if result["result"] == between_turns.UNCERTAIN_AFTER_APPROVAL:
+        if result["result"] == between_turns.UNCERTAIN:
             return "uncertain"
         return "failed" if result["is_error"] else "done"
     if result is not None:
@@ -1822,21 +1853,21 @@ def _advance(
     it asks for runs; its text is the answer, and with none the turn ends saying it
     could not answer (``empty``).
 
-    One reply is held back (`_Turn.held`): the first after changes the user said yes to
-    were all made (`held`, their fact lines, `_confirmed`). Once it says more than a
-    short sentence or asks a question (`_says_more`), or says anything after a web
-    look-up the person said yes to, it is handed out as it is written
+    One reply is held back (`_Turn.held`): the first after changes that were all made,
+    with the user's yes or at once (`held`, their fact lines, `_confirmed`). Once it says
+    more than a short sentence or asks a question (`_says_more`), or says anything after
+    a web look-up the person said yes to, it is handed out as it is written
     (`_shown_so_far`), and from then on it is a reply as any other, however it ends. One
     that ended before that, was not cut and asks for a tool the repeat guard would let
     run (`_repeated`) is shown too (`_shown_after_yes`), and the turn goes on as after
     any reply. Each change's fact line is then kept for the short form of its result
-    (`builder.FACT_LINE`, `_release`, once). Any other is dropped unseen, and the turn ends on the changes (`_end`, `_confirm`), as it would
-    have with no further look: normally, also when that call failed or ran out of time
-    (the failed call stays counted in the turn's calls and its record in the trace),
-    unless the user stopped it. So does a turn that can not make that call: one out of
-    time or at the step limit before it, or whose request can not be built. A turn that
-    lets the model call no tool ends on the changes at once, with no model call: that
-    reply could only be dropped.
+    (`builder.FACT_LINE`, `_release`, once). Any other is dropped unseen, and the turn
+    ends on the changes (`_end`, `_confirm`), as it would have with no further look:
+    normally, also when that call failed or ran out of time (the failed call stays
+    counted in the turn's calls and its record in the trace), unless the user stopped it.
+    So does a turn that can not make that call: one out of time or at the step limit
+    before it, or whose request can not be built. A turn that lets the model call no tool
+    ends on the changes at once, with no model call: that reply could only be dropped.
 
     What each request carries of text written by others, from any turn, is kept before it
     is sent (`_Turn.mark_read`)."""
@@ -1886,6 +1917,11 @@ def _advance(
                     return (yield from _coded_answer(turn, turn.coded))
                 if _said_all(reply):
                     return (yield from _end(turn, None))
+                # Nothing but changes, which were made at once.
+                if all(
+                    registry.asks(r["name"], r["arguments"]) for r in reply.requests
+                ):
+                    turn.held = _confirmed(turn, reply.entry_id)
                 turn.answer.clear()  # the answer is what comes after the last step
                 retried = False
                 continue
@@ -1960,11 +1996,10 @@ def _release(turn: _Turn) -> None:
 
 
 def _confirmed(turn: _Turn, entry_id: int) -> dict[str, str] | None:
-    """The fact lines of the changes the reply `entry_id` made after a yes, by request
-    id in the order it asked (`CONFIRMED`), when every one of its requests is such a
-    change; else None: one was declined or failed, or one ran without asking (a look-up
-    whose result the person has not been told), and the model has something new to
-    say."""
+    """The fact lines of the changes the reply `entry_id` made, by request id in the
+    order it asked (`CONFIRMED`), when every one of its requests is such a change; else
+    None: one was declined or failed, or one was a look-up whose result the person has
+    not been told, and the model has something new to say."""
     own = turn.own_entries()
     reply = next(e for e in own if e.id == entry_id)
     ids = [request["id"] for request in reply.payload["requests"]]
@@ -1987,7 +2022,7 @@ def _confirmed(turn: _Turn, entry_id: int) -> dict[str, str] | None:
 
 
 def _confirm(turn: _Turn) -> str:
-    """The turn ends on the changes the user said yes to while the reply after them was
+    """The turn ends on the changes that were made while the reply after them was
     held back (`_Turn.held`, their fact lines by request id), that reply dropped: the
     lines are recorded as one reply, which the model reads and the person is not shown
     (`ACKNOWLEDGED`, with no words: the receipt is the confirmation). Returns the lines
@@ -1998,13 +2033,13 @@ def _confirm(turn: _Turn) -> str:
         turn.thread_id, turn.turn_id, line, stop_reason="stop", db_path=turn.db_path
     )
     turn.note(ACKNOWLEDGED, {"entry": entry.id, "text": ""})
-    turn.wrote = True  # the change the user said yes to ran: its words claim nothing
+    turn.wrote = True  # the changes ran: its words claim nothing
     return line
 
 
 def _fact_line(decision: dict) -> str:
-    """The fact line of a change made after a yes whose tool wrote none (its app's list
-    is not on the screen, or it has no app): its question's `done` words, then the
+    """The fact line of a change whose tool wrote none (its app's list is not on the
+    screen, or it has no app): its question's `done` words, then the
     values of its rows, each as `app_view.plain` quotes it ("Reminder added: Pay rent,
     Sunday, December 6 at 3:00 PM.")."""
     values = (app_view.plain(row["value"]) for row in decision["rows"])
@@ -2083,6 +2118,7 @@ class _Reply:
     failed: str | None = None
     error: str | None = None
     held: bool = False  # held back and dropped (`_Turn.held`): unrecorded, unseen
+    entry_id: int | None = None  # of the reply as recorded
 
 
 def _said_all(reply: _Reply) -> bool:
@@ -2314,7 +2350,9 @@ def _stream(
             yield Event("delta", text=SHOWN_SEPARATOR)
         yield Event("delta", text=text)
     yield Event("model_call", data=call)
-    return _Reply(text, entry.payload["requests"], result.stop_reason, cut_by)
+    return _Reply(
+        text, entry.payload["requests"], result.stop_reason, cut_by, entry_id=entry.id
+    )
 
 
 # The value of `what` in the text of a request's arguments, as far as it is written: a
@@ -2549,7 +2587,8 @@ def _resolve(
     A request asks for approval when its tool asks (`registry.asks`), when its tool
     is sensitive and the turn has read text written by others
     (`security.taint_warning`), or when it is a web request that would send something
-    of theirs they did not say in this chat (`_web_warning`).
+    of theirs they did not say in this chat (`_web_warning`); but not for a change that
+    is made at once (`_at_once`).
 
     A request of a tool that can change something, of one that looks on the web, and any
     that asks, goes on only when the turn may act (`_Turn.may_act`)."""
@@ -2635,14 +2674,78 @@ def _resolve(
         ) and not turn.may_act():
             yield from _not_run(turn, requests[index:], NOT_RUN_CANCELLED)
             return "cancelled"
+        change = None
         if registry.asks(name, args) or warning is not None:
-            yield from _ask_approval(turn, request, warning)
-            if turn.clarification:
-                yield from _not_run(turn, requests[index:], turn.clarification)
-                return "clarify"
-            return "paused"
-        yield from _run_tool(turn, request)
+            if not _at_once(turn, tool, read):
+                yield from _ask_approval(turn, request, warning)
+                if turn.clarification:
+                    yield from _not_run(turn, requests[index:], turn.clarification)
+                    return "clarify"
+                return "paused"
+            change = _change_of(turn, request)
+        yield from _run_tool(turn, request, change)
     return "done"
+
+
+def _at_once(turn: _Turn, tool: Tool, read: list[str]) -> bool:
+    """Whether a change that would be asked about is made at once, where the surface can
+    take it back (`Settings.at_once`): one of the app's own that can be put back exactly
+    (`Tool.undo`). Not once the turn has `read` text written by others, whose hidden
+    instruction it may be, and not in a private chat, which it would outlast
+    (`registry.consent`)."""
+    return (
+        turn.settings.at_once
+        and tool.undo
+        and not read
+        and registry.consent(tool.name) is None
+    )
+
+
+@dataclass(frozen=True)
+class _Change:
+    """A change about to be made: the words of its question (`_decision`), and the
+    version of the item they were made from (`approval_guard`). `asked`: the user said
+    yes to it."""
+
+    decision: dict
+    version: str | None
+    asked: bool
+
+
+def _change_of(turn: _Turn, request: dict) -> _Change:
+    """The change `request` makes at once, its words kept in the record before it runs
+    (`changes.AT_ONCE`): what the question would have said is what its receipt says."""
+    with (
+        snapshot.request(turn.thread_id, request["id"], turn.db_path),
+        approval_guard.preview() as preview,
+    ):
+        decision = _decision(request, turn.own_entries(), turn.entries(), None)
+    turn.note(changes.AT_ONCE, {"request_id": request["id"], "decision": decision})
+    return _Change(decision, preview.get("target_version"), asked=False)
+
+
+def _take_back(turn: _Turn, made: list[record.Entry]) -> Generator[Event, None, bool]:
+    """The turn of a message that asks for nothing but earlier changes to be taken back
+    (`made`, `changes.asked_back`): code does it and says what came of each."""
+    if not turn.may_act():
+        return (yield from _end(turn, "cancelled"))
+    lines = []
+    for note in made:
+        lines.append((yield from _put_back(turn, note)))
+    turn.wrote = True  # what it says was done was
+    return (yield from _coded_answer(turn, " ".join(lines)))
+
+
+def _put_back(turn: _Turn, note: record.Entry) -> Generator[Event, None, str]:
+    """Take back the earlier change of `note` (`changes.take_back`) and tell the surface.
+    Returns what is said of it."""
+    undone = changes.take_back(note, by_hand=False, db_path=turn.db_path)
+    request_id = note.payload["data"]["request_id"]
+    state = "done" if undone.back else None
+    yield Event("undone", data={"request_id": request_id, "undo": state})
+    if changed := snapshot.changed(undone.refs):
+        yield changed
+    return undone.line
 
 
 def _without_theirs(turn: _Turn, asked_for: list[dict]) -> list[dict]:
@@ -2727,7 +2830,7 @@ def _web_warning(turn: _Turn, request: dict) -> security.WebWarning | None:
 
 
 def _run_tool(
-    turn: _Turn, request: dict, *, approved: bool = False
+    turn: _Turn, request: dict, change: _Change | None = None
 ) -> Generator[Event, None, ToolResult | None]:
     """Run one request (`registry.run`), in the turn's chat and turn (`tool.in_turn`),
     and record its result in full, with how long it took; a tool that failed is
@@ -2736,11 +2839,15 @@ def _run_tool(
     carries the sentence the turn ends with (its ``reply``: pictures switched off;
     empty for a picture or a video started) has code write the turn's answer
     (`_Turn.coded`), and the job it started (its ``job``) is handed out
-    as a ``job`` event after its ``tool_result``. A request the user said yes to
-    (`approved`) that ran keeps its fact line (`CONFIRMED`): the line its result
+    as a ``job`` event after its ``tool_result``. A `change`, one the user said yes to or
+    one made at once, that ran keeps its fact line (`CONFIRMED`): the line its result
     carries (an app's change), else one made from its question (`_fact_line`). Its
     ``tool_result`` carries that line, to be spoken (``spoken``), unless the result
-    brings its own sentence, or its silence, for the turn to end with (``reply``).
+    brings its own sentence, or its silence, for the turn to end with (``reply``); for
+    one made at once the words of its receipt (``change``); and, when what puts it back
+    was kept (`changes.CAN_UNDO`), that it can be undone (``undo``). When the message
+    says that the change before it was wrong (`changes.mistaken`), that one is taken back
+    first, and the result, the fact line and the event (``back``) say so too.
 
     A result that showed a list or an item (``data["shown"]``) is kept as a snapshot
     with the turn (`snapshot.record`) and handed out as a ``show`` event; one that
@@ -2777,9 +2884,9 @@ def _run_tool(
             yield from _result(turn, request, blocked, is_error=True)
             return
     yield _tool_call(request)
-    if approved:
-        asked = _approval_note(request, turn.own_entries())
-        version = asked.payload["data"].get("target_version")
+    before = refs = None  # the items a change that can be undone acts on, as they are
+    back = ""  # what is said of the change this one is made in place of
+    if change is not None:
         # Stop can arrive while the caller handles tool_call. It has already
         # seen the call, so record and emit just its unexecuted result.
         if stop := turn.running.interruption():
@@ -2787,6 +2894,17 @@ def _run_tool(
             _record_result(turn, request, said, trusted=trusted, is_error=True)
             yield _tool_result(request, said, None, ok=False, trusted=trusted)
             return None
+        if tool is not None and tool.undo:
+            wrong = changes.mistaken(
+                _user_text(turn.own_entries()),
+                turn.entries(),
+                turn.turn_id,
+                change.decision,
+            )
+            if wrong is not None:
+                back = yield from _put_back(turn, wrong)
+            refs = [Ref(**ref) for ref in change.decision["refs"]]
+            before = undo.read(refs)
     started = time.perf_counter()
     with (
         snapshot.request(turn.thread_id, request["id"], turn.db_path),
@@ -2797,8 +2915,17 @@ def _run_tool(
             number=turn.number,
         ),
     ):
-        if approved:
-            result = approval_guard.run(request["name"], request["arguments"], version)
+        if change is not None:
+            result = approval_guard.run(
+                request["name"], request["arguments"], change.version
+            )
+            if back:
+                result = ToolResult(
+                    f"{back} {result}",
+                    result.data,
+                    failed=result.failed,
+                    outside_text=result.outside_text,
+                )
         else:
             result = registry.run(request["name"], request["arguments"])
     ms = round((time.perf_counter() - started) * 1000)
@@ -2830,18 +2957,30 @@ def _run_tool(
     reply = data.get("reply")
     if isinstance(reply, str) and not result.failed:
         turn.coded = reply
-    receipt = None
-    if approved and not result.failed:
-        line = answer
-        if not isinstance(line, str):
-            line = _fact_line(_kept_decision(request, turn.entries()))
-        turn.note(CONFIRMED, {"request_id": request["id"], "line": line})
+    made: dict = {}  # what the page and the voice are told of a change that was made
+    if change is not None and not result.failed:
+        line = answer if isinstance(answer, str) else _fact_line(change.decision)
+        fact = f"{back} {line}" if back else line
+        turn.note(CONFIRMED, {"request_id": request["id"], "line": fact})
+        if back:
+            made["back"] = back
         if not isinstance(reply, str):
-            receipt = line
+            made["spoken"] = line
+        if not change.asked:
+            made["change"] = change.decision
+        if before is not None:
+            refs += [
+                each if isinstance(each, Ref) else Ref(**each)
+                for each in data.get("changed", ())
+            ]
+            kept = undo.kept(refs, before, undo.read(refs))
+            if kept is not None:
+                turn.note(changes.CAN_UNDO, {"request_id": request["id"], **kept})
+                made["undo"] = "open"
     if not result.failed and honesty.writes(request["name"]):
         turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
     yield _tool_result(
-        request, result, ms, ok=not result.failed, trusted=trusted, spoken=receipt
+        request, result, ms, ok=not result.failed, trusted=trusted, made=made
     )
     if not result.failed:
         if data.get("job") is not None:
@@ -2924,11 +3063,11 @@ def _tool_result(
     *,
     ok: bool,
     trusted: bool,
-    spoken: str | None = None,
+    made: dict | None = None,
 ) -> Event:
     """`ok`: the tool ran and did not fail. `untrusted`: the result is not trusted
-    (see `between_turns.trusted`). `spoken`: the fact line of a change the person said
-    yes to, now that it is made."""
+    (see `between_turns.trusted`). `made`: what there is to say of a change, now that it
+    is made (`_run_tool`)."""
     return Event(
         "tool_result",
         text=request["name"],
@@ -2938,7 +3077,7 @@ def _tool_result(
             "ms": ms,
             "ok": ok,
             "untrusted": not trusted,
-            **({"spoken": spoken} if spoken is not None else {}),
+            **(made or {}),
         },
     )
 
@@ -3020,19 +3159,20 @@ def _approval(
 
 
 def _approval_note(request: dict, entries: list[record.Entry]) -> record.Entry:
-    """The one private record of the question asked for this request."""
+    """The one private record of the question asked for this request, or, for a change
+    made at once, of the words it would have had."""
     return next(
         e
         for e in entries
         if e.kind == "note"
-        and e.payload["what"] == "approval_requested"
+        and e.payload["what"] in _MADE_FROM
         and e.payload["data"].get("request_id") == request["id"]
     )
 
 
 def _kept_decision(request: dict, entries: list[record.Entry]) -> dict:
-    """The question asked about `request`, as it was kept with its
-    ``approval_requested`` note among the thread's `entries`; one kept before its card
+    """The question asked about `request`, as it was kept with its note
+    (`_approval_note`) among the thread's `entries`; one kept before its card
     named the items it acts on has ``refs`` empty, and one kept before a card said
     whether it needs a press needs one. A note kept without one has it made
     now (`_decision`), from the turn as it was when it was asked."""
@@ -3196,12 +3336,12 @@ def _settling(turn: _Turn) -> tuple[dict | None, snapshot.Snapshot | None]:
     (`registry.settle`), from one read of the record: the question its requests may
     correct, as the record holds it, and the snapshot the reply was written from
     (`snapshot.latest_in`). The question is the newest one the turn just before it left
-    waiting (`_left_waiting`), while `turn` has asked none of its own; else None. Once
-    the turn asks a question, that one is the newest."""
+    waiting (`_left_waiting`), while `turn` has asked none of its own and made no change
+    at once, which took that one's place; else None."""
     entries = turn.entries()
     own = [e for e in entries if e.turn_id == turn.turn_id]
     written = snapshot.latest_in(own, turn.turn_id)
-    if any(e.kind == "note" and e.payload["what"] == "approval_requested" for e in own):
+    if any(e.kind == "note" and e.payload["what"] in _MADE_FROM for e in own):
         return None, written
     left = _left_waiting([e for e in entries if e.id < own[0].id])
     return (left[-1] if left else None), written
@@ -3266,7 +3406,12 @@ def _resume(
             ]
             yield from _not_run(turn, pending, blocked)
             return (yield from _coded_answer(turn, blocked))
-        result = yield from _run_tool(turn, request, approved=True)
+        entries = turn.entries()
+        asked = _approval_note(request, entries).payload["data"]
+        change = _Change(
+            _kept_decision(request, entries), asked.get("target_version"), asked=True
+        )
+        result = yield from _run_tool(turn, request, change)
         if result is not None and not result.failed:
             reply = (result.data or {}).get("reply")
     else:

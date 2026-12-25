@@ -820,6 +820,7 @@ def test_a_turns_steps_read_back_as_its_stream_gave_them(client, model_server, r
     assert only["steps"] == lines(messages)
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_the_change_said_yes_to_is_no_step_and_the_look_ups_around_it_are(
     client, model_server, ran
 ):
@@ -853,6 +854,7 @@ def test_the_change_said_yes_to_is_no_step_and_the_look_ups_around_it_are(
     assert only["parts"][0]["outcome"] == "done"
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_question_left_by_a_message_leaves_no_step(client, model_server, ran):
     # the look-up after the question never ran: the message settled it as not run
     model_server.script(
@@ -886,6 +888,7 @@ def test_every_tool_that_runs_without_asking_has_its_words():
 # ---------- 5. nothing changes without a decision ----------
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_change_stops_at_the_question_and_nothing_is_changed(
     client, model_server, ran, db
 ):
@@ -939,7 +942,7 @@ def test_a_change_stops_at_the_question_and_nothing_is_changed(
     [only] = read_thread(client, thread_id)["turns"]
     assert only["parts"] == [
         {"type": "text", "text": "I'll set that reminder."},
-        {"type": "decision", "decision": asked, "outcome": "waiting"},
+        {"type": "decision", "decision": asked, "outcome": "waiting", "undo": None},
     ]
     assert only["stopped"] == "needs_decision"
     assert engine.pending_approval(thread_id, db_path=db) is not None
@@ -954,6 +957,7 @@ def test_a_change_stops_at_the_question_and_nothing_is_changed(
         "type": "decision",
         "decision": asked,
         "outcome": "left",
+        "undo": None,
     }
     assert (text_of(latest), latest["stopped"]) == ("Your day is free.", None)
     assert engine.pending_approval(thread_id, db_path=db) is None
@@ -992,6 +996,7 @@ def answered(client, thread_id, request_id, answer):
         return list(parse(response))
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_yes_makes_the_change_and_the_receipt_is_the_confirmation(
     client, model_server, ran, db
 ):
@@ -1036,6 +1041,7 @@ def test_a_yes_makes_the_change_and_the_receipt_is_the_confirmation(
     assert ran.calls == [("add_reminder", REMINDER)]
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_no_is_declined_at_once_and_nothing_changes(client, model_server, ran):
     thread_id, request_id = asking(client, model_server, reply("Okay, I won't."))
 
@@ -1054,6 +1060,7 @@ def test_a_no_is_declined_at_once_and_nothing_changes(client, model_server, ran)
     assert only["parts"][0]["outcome"] == "declined"
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_an_answer_that_is_not_yes_or_no_is_422(client, model_server, ran):
     thread_id, request_id = asking(client, model_server)
     path = f"/v0/threads/{thread_id}/decisions/{request_id}"
@@ -1076,6 +1083,7 @@ def test_an_answer_that_is_not_yes_or_no_is_422(client, model_server, ran):
     assert read_thread(client, thread_id)["turns"][0]["stopped"] == "needs_decision"
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_an_answer_while_the_chat_is_held_is_busy(saving_client, db, model_server):
     client, distill = saving_client
     thread_id, request_id = asking(client, model_server)
@@ -1094,6 +1102,7 @@ def test_an_answer_while_the_chat_is_held_is_busy(saving_client, db, model_serve
     assert end["data"] == {"stopped": None}
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_an_answers_run_belongs_to_the_backend_and_can_be_joined(
     client, model_server, ran
 ):
@@ -1153,6 +1162,7 @@ def test_an_answers_run_belongs_to_the_backend_and_can_be_joined(
     assert ran.calls == [("add_reminder", REMINDER)]
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_change_said_yes_to_and_never_finished_reads_uncertain(
     client, model_server, ran, db
 ):
@@ -1169,6 +1179,7 @@ def test_a_change_said_yes_to_and_never_finished_reads_uncertain(
     assert engine.turns(thread_id, db_path=db)[0]["parts"][0]["outcome"] == "doing"
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_draft_is_written_only_after_confirming_the_preview(
     client, model_server, ran
 ):
@@ -1614,6 +1625,7 @@ def test_a_trace_that_fails_is_logged_and_the_turn_is_whole(
     assert "the loop failed after the answer" not in caplog.text
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_turns_trace_is_on_disk_with_its_chat_before_its_done_is_sent(
     client, model_server, monkeypatch, tmp_path
 ):
@@ -3080,6 +3092,7 @@ def test_a_change_named_without_a_message_is_heard_too(voiced, monkeypatch, engi
 
 
 @pytest.mark.parametrize("answer, lines", [("yes", 1), ("no", 0)])
+@pytest.mark.usefixtures("asks_first")
 def test_a_web_look_up_after_a_yes_says_so_as_it_begins(
     voiced, model_server, ran, engines, monkeypatch, answer, lines
 ):
@@ -3136,6 +3149,7 @@ def test_the_words_after_a_named_tool_carry_their_own_id(engines):
     ) == [("Opening Mail.", 2), ("Mail is open.", 6), ("Want the Clock?", None)]
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_spoken_question_speaks_what_was_written_and_its_answer_is_silent(
     voiced, model_server, engines, ran
 ):
@@ -3779,6 +3793,7 @@ def test_what_splash_says_of_an_ended_job_is_read_aloud_once(voiced, db, engines
     assert voiced.post("/v0/jobs/nothing/speech").status_code == 404
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_waiting_question_is_asked_aloud_again(voiced, model_server, engines):
     asking = tool_call("add_reminder", {"text": "buy milk", "date": "2024-05-16"})
     model_server.script(final(tool_calls=[asking]))
@@ -5344,6 +5359,7 @@ def test_paused_label_ends_on_new_input_or_discard(client, db):
         ("no", "Okay, I left it."),
     ],
 )
+@pytest.mark.usefixtures("asks_first")
 def test_a_voice_decision_has_its_own_single_spoken_receipt(
     voiced, model_server, ran, engines, choice, heard
 ):
@@ -5366,6 +5382,7 @@ def test_a_voice_decision_has_its_own_single_spoken_receipt(
 
 
 @pytest.mark.parametrize("microphone", [True, False])
+@pytest.mark.usefixtures("asks_first")
 def test_a_turn_approved_after_a_restart_still_says_how_it_was_asked(
     db, start, model_server, names, ran, microphone
 ):

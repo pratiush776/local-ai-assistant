@@ -133,7 +133,8 @@ class Session:
                 base + "/speech/played",
             } or bool(
                 re.fullmatch(
-                    base + r"/decisions/[^/]+|/v0/jobs/[a-zA-Z0-9_-]+/(cancel|speech)",
+                    base + r"/decisions/[^/]+|" + base + r"/changes/[^/]+/undo"
+                    r"|/v0/jobs/[a-zA-Z0-9_-]+/(cancel|speech)",
                     path,
                 )
             )

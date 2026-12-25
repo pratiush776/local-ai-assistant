@@ -146,7 +146,7 @@ def test_a_tool_that_sends_reads_its_addresses_from_one_argument(name, field):
 
 def test_what_can_not_be_taken_back_takes_a_press_and_the_rest_a_yes_in_words():
     asked = named(lambda t: t.asks and registry.needs_press(t.name))
-    assert asked == DELETES | set(SENDS) | MAIL_CARDS
+    assert asked == set(SENDS) | MAIL_CARDS
 
 
 @pytest.mark.parametrize(

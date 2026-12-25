@@ -224,6 +224,7 @@ def test_the_speech_of_a_turn_taken_back_stops(
         assert client.get(gone).status_code == 404
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_what_the_message_undid_of_an_earlier_turn_is_done_again(
     client, db, model_server, ran
 ):

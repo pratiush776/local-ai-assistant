@@ -264,7 +264,7 @@ def test_the_card_of_a_delete_names_the_draft():
             title="Delete this draft?",
             action="Delete draft",
             rows=(Row("To", "mark@example.com"), Row("Subject", "Saturday")),
-            note="This can't be undone.",
+            note=None,
             done="Draft deleted",
             not_done="Not deleted",
             failed="Couldn't delete the draft",

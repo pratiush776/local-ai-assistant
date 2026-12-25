@@ -697,17 +697,21 @@ def listed_before(app: str, what: What) -> Snapshot | None:
 
 def asked() -> tuple[Ref, ...] | None:
     """The items the question asked about the request being run names (its card's
-    ``refs``, as its ``approval_requested`` note keeps them), under `request`: what a
-    yes to it acts on, and nothing else. None outside a request, or before any
-    question was asked about it (its check, its card being made); none at all for a
-    question kept without them."""
+    ``refs``, as its ``approval_requested`` note keeps them, or for a change made
+    without asking its ``at_once`` note), under `request`: what a yes to it acts on, and
+    nothing else. None outside a request, or before any question was asked about it (its
+    check, its card being made); none at all for a question kept without them."""
     place = _running.get()
     if place is None:
         return None
     thread_id, request_id, db_path = place
     for entry in reversed(thread_record.entries(thread_id, db_path=db_path)):
         data = entry.payload.get("data") if entry.kind == "note" else None
-        if _is(entry, "approval_requested") and data.get("request_id") == request_id:
+        asked = entry.kind == "note" and entry.payload["what"] in (
+            "approval_requested",
+            "at_once",
+        )
+        if asked and data.get("request_id") == request_id:
             decision = data.get("decision") or {}
             return tuple(Ref(**ref) for ref in decision.get("refs", []))
     return None
@@ -1030,6 +1034,17 @@ def _holds_item(name: str) -> bool:
     return any(name == w.open_tool or name in w.opened_by for w in _every_words())
 
 
+def _by_hand(e: thread_record.Entry) -> str | None:
+    """What the person did by hand, when `e` is the note of that: a change in an app
+    (`HAND`), or one of Splash's they took back with its button (``undone``,
+    `agent.changes`)."""
+    if _is(e, HAND):
+        return e.payload["data"]["line"].removeprefix("You ")
+    if _is(e, "undone") and e.payload["data"]["by_hand"]:
+        return e.payload["data"]["line"]
+    return None
+
+
 def texts(
     thread_id: str,
     entries: Sequence[thread_record.Entry],
@@ -1040,8 +1055,8 @@ def texts(
 ) -> dict[int, builder.Beside]:
     """What the model reads, by entry id, of what was on the screen and shown
     (`builder.build`'s `snapshots`): before a message, the quiet lines of the changes
-    by hand made since the message before it, then its screen's snapshot, or the item
-    open in Today; after a result, the snapshot of the list or item it showed.
+    by hand made since the message before it (`_by_hand`), then its screen's snapshot, or
+    the item open in Today; after a result, the snapshot of the list or item it showed.
 
     A snapshot reads as the text kept of it (`kept`). Only one of the turn `running`
     (None between turns) is rendered (`render`), the first time it is needed, and kept,
@@ -1087,10 +1102,9 @@ def texts(
     open_read: tuple | None = None  # the open item last read in full
 
     for e in entries:
-        if _is(e, HAND):
+        if did := _by_hand(e):
             after = next((u for u in users if u > e.id), None)
             if after is not None:
-                did = e.payload["data"]["line"].removeprefix("You ")
                 seen = HAND_SEEN.format(did=did)
                 beside.setdefault(after, _Laid()).add([seen], [seen])
             continue

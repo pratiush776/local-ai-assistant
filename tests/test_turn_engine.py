@@ -3793,6 +3793,7 @@ def test_a_proposal_after_a_message_instead_of_a_decision_says_what_it_replaces(
         "type": "decision",
         "decision": decision,
         "outcome": "waiting",
+        "undo": None,
     }
     assert ran.calls == []
 
@@ -5252,7 +5253,7 @@ def test_an_approved_request_with_no_result_is_settled_as_uncertain(
     turn(db, "and something else")
 
     approved, undecided = (r for r in results(db) if r["tool_name"] == "add_reminder")
-    assert approved["result"] == between_turns.UNCERTAIN_AFTER_APPROVAL
+    assert approved["result"] == between_turns.UNCERTAIN
     assert approved["is_error"] is True
     assert undecided["result"] == between_turns.NOT_DECIDED.format(
         request='add_reminder(text="pay rent", date="2024-06-01")'

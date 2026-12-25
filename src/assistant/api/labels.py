@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from assistant import mail_view
-from assistant.agent import between_turns
+from assistant.agent import between_turns, changes
 from assistant.conversations import record
 from assistant.tools import menu, when
 from assistant.tools.tool import Failure
@@ -557,8 +557,8 @@ def label(name: str, args: object) -> str:
 def naming(name: str, what: str | None) -> str | None:
     """The sentence while the model writes a request for the tool `name` of its menu,
     of whose arguments only `what` is known, if the tool has one: "Checking your
-    calendar…". None for a change, which asks first and is under way only after a yes;
-    for one with a long text to write, that it is being written (`_WRITES_LONG`)."""
+    calendar…". None for a change, which may ask first; for one with a long text to
+    write, that it is being written (`_WRITES_LONG`)."""
     if name in menu.CHANGES:
         return _WRITES_LONG.get(name)
     return label(name, {"what": what})
@@ -580,28 +580,34 @@ def steps(entries: Sequence[record.Entry]) -> dict[str, list[dict]]:
     """The steps of each turn of a chat whose record is `entries`, by turn id, in the
     order their results were recorded: each request with a result, as its stream's
     ``tool_result`` said it (`step`, `ok` when the result is no error). A request asked
-    about first is the question's (its receipt says what became of it), and one the app
-    does by itself (``needless``), a web request that came back unsent (``unsent``) and
-    one whose result was written for it after the chat moved on were never shown as a
-    step: none of them is one."""
+    about first is the question's (its receipt says what became of it), a change made
+    without a question has a receipt too unless it failed, and one the app does by itself
+    (``needless``), a web request that came back unsent (``unsent``) and one whose result
+    was written for it after the chat moved on were never shown as a step: none of them
+    is one."""
     asked = {
         request["id"]: request
         for entry in entries
         if entry.kind == "assistant"
         for request in entry.payload["requests"]
     }
-    questions = {
-        entry.payload["data"]["request_id"]
-        for entry in entries
-        if entry.kind == "note" and entry.payload["what"] == "approval_requested"
-    }
+    questions, at_once = (
+        {
+            entry.payload["data"]["request_id"]
+            for entry in entries
+            if entry.kind == "note" and entry.payload["what"] == what
+        }
+        for what in ("approval_requested", changes.AT_ONCE)
+    )
     found: dict[str, list[dict]] = {}
     for entry in entries:
         if entry.kind != "tool" or entry.turn_id is None:
             continue
         result = entry.payload
+        failed = result["is_error"] and result["result"] != between_turns.UNCERTAIN
         if (
             result["request_id"] in questions
+            or (result["request_id"] in at_once and not failed)
             or result["result"] == between_turns.NOT_RUN_MOVED_ON
         ):
             continue

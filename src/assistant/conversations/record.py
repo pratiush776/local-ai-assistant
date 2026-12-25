@@ -50,7 +50,9 @@ Four kinds of entry, the same four things a chat model's own conversation format
     and an object. Known today: ``summary`` (``text``, ``through``), ``shortened``
     (``through``), ``cleared`` (the end of a turn: ``stopped`` when it did not end
     normally), ``approval_requested`` / ``approval_granted`` / ``approval_denied``
-    (``request_id``), ``cancelled``, ``scope`` (``tools``: the names the model may call
+    (``request_id``), ``at_once`` / ``can_undo`` / ``undone`` (``request_id``: a change
+    made without a question, and what taking it back needs, `agent.changes`),
+    ``cancelled``, ``scope`` (``tools``: the names the model may call
     in its turn), ``notepad`` (``text``: what stands in front of the turn's message, in
     the first conversation (`assistant.meeting`) or when it brings up something that is
     still open (`assistant.still_open`); then with ``offered``, the id of the note about
@@ -259,6 +261,9 @@ _NOTE_DATA: dict[str, dict[str, _Check]] = {
     "approval_requested": {"request_id": _NAME},
     "approval_granted": {"request_id": _NAME},
     "approval_denied": {"request_id": _NAME},
+    "at_once": {"request_id": _NAME},
+    "can_undo": {"request_id": _NAME},
+    "undone": {"request_id": _NAME},
     "cancelled": {},
     "scope": {"tools": _LIST},
     "notepad": {"text": _NAME},

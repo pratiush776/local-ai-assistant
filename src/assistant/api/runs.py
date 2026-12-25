@@ -84,7 +84,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextvars import copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from assistant import meeting, notebook, surface, volatile
@@ -117,15 +117,16 @@ TAKEN_BACK = {"stopped": "taken_back"}  # the ``done`` of a turn taken back
 
 
 def settings() -> engine.Settings:
-    """A web turn's settings: every surface's (`surface.settings`), the whole menu.
+    """A web turn's settings: every surface's (`surface.settings`), the whole menu, and
+    a change the app can put back is made at once, since the page shows it with an Undo
+    (`agent.changes`).
 
-    Nothing the user owns changes without their decision: a tool that changes
-    something asks first, the turn's stream ends at the question (`_messages`), and the
-    question waits in the record until it is answered (`Runs.answer`) or a message is
-    sent instead. Drafts need approval too. Only the person can send them.
+    Any other tool that changes something asks first: the turn's stream ends at the
+    question (`_messages`), and the question waits in the record until it is answered
+    (`Runs.answer`) or a message is sent instead. Only the person can send an email.
     A menu cut down to the tools that only read was tried first: the model, told nothing of it, kept
     reaching for the missing tools and the turn ended as a repeat."""
-    return surface.settings()
+    return replace(surface.settings(), at_once=True)
 
 
 @dataclass(frozen=True)
@@ -153,8 +154,11 @@ def _messages(
     get. A tool's ``tool_call`` carries the sentence of its work named from its
     arguments (`labels.label`), and its ``tool_result`` the line it leaves
     (`labels.line`): the arguments of each request of the run are kept in `asked`, by
-    request id, from its ``tool_call`` on. A list or an item a tool showed is its
-    ``show`` (`snapshot.show`), items a tool changed its ``changed`` (``{"refs"}``). A
+    request id, from its ``tool_call`` on. For a change made without a question that is
+    its ``change`` instead, the part of the turn it is read back as (`engine.turns`). A
+    list or an item a tool showed is its ``show`` (`snapshot.show`), items a tool changed
+    its ``changed`` (``{"refs"}``), a change of before that was taken back its ``undone``
+    (``{"request_id", "undo"}``). A
     background job a tool started (a picture) is its ``job``, whose data is the job.
     The answer's sources, from the turn's ``citations``, are its ``sources``: everything
     the turn read, each with whether the answer cites it (none when it read nothing).
@@ -168,7 +172,9 @@ def _messages(
     ``needs_decision``. In the run of an `answer`, the answered request's events say
     what became of it: its ``tool_call`` is shown for a yes only (the change being
     made), and its ``tool_result`` becomes its ``outcome``, which carries the fact line
-    of a change that was made, to be spoken (``spoken``); the page does not draw it."""
+    of a change that was made, to be spoken (``spoken``); the page does not draw it; and
+    ``undo`` when the change can be undone. ``back``, there and in a ``change``, is
+    spoken too: what is said of the wrong change it was made in place of."""
     answered = answer is not None and event.data.get("request_id") == answer.request_id
     if event.kind == "delta":
         if event.data.get("ending"):
@@ -194,9 +200,19 @@ def _messages(
                 "request_id": answer.request_id,
                 "outcome": ("done" if ok else "failed") if answer.yes else "declined",
             }
-            if "spoken" in event.data:
-                outcome["spoken"] = event.data["spoken"]
+            for key in ("spoken", "back", "undo"):
+                if key in event.data:
+                    outcome[key] = event.data[key]
             return [("outcome", outcome)]
+        if "change" in event.data:
+            change = {
+                "change": event.data["change"],
+                "outcome": "done",
+                "undo": event.data.get("undo"),
+            }
+            if "back" in event.data:
+                change["back"] = event.data["back"]
+            return [("change", change)]
         args = asked.get(event.data["request_id"])
         return [
             (
@@ -208,7 +224,7 @@ def _messages(
                 },
             )
         ]
-    if event.kind in ("show", "changed"):
+    if event.kind in ("show", "changed", "undone"):
         return [(event.kind, event.data)]
     if event.kind == "job":
         return [("job", event.data["job"])]

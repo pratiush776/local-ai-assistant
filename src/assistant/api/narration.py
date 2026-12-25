@@ -12,7 +12,6 @@ from dataclasses import replace
 
 from assistant import voice
 from assistant.agent import engine, honesty
-from assistant.api import aloud
 
 _FENCE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
 _LINK = re.compile(r"!?\[([^\]]+)\]\([^)]*(?:\)|$)")
@@ -437,8 +436,8 @@ class Narration:
         return sentence
 
     def confirm(self) -> list[str]:
-        """The receipt of the change just made, to be said now (`aloud.receipt`)."""
-        line = voice.clean_for_speech(self.segment(aloud.receipt(self.receipt)))
+        """The receipt of the change just made, to be said now."""
+        line = voice.clean_for_speech(self.segment(self.receipt))
         self.confirmed = bool(line)
         return voice.sentences(line) if line else []
 

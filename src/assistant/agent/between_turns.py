@@ -31,11 +31,11 @@ NOT_DECIDED = (
     "same arguments, changing only what the user corrected. If it asks for something "
     "else, do that instead."
 )
-# A request approved and started whose result was never recorded (the process stopped
-# between the decision and the result): it may have run.
-UNCERTAIN_AFTER_APPROVAL = (
-    "This was approved and started, but its result was not recorded: it may or may "
-    "not have run. Check before doing it again."
+# A change that was started and whose result was never recorded (the process stopped in
+# between): it may have run.
+UNCERTAIN = (
+    "This was started, but its result was not recorded: it may or may not have run. "
+    "Check before doing it again."
 )
 
 # ---------- one lock per chat ----------
@@ -104,25 +104,25 @@ def settle_earlier(thread_id: str, db_path: Path) -> None:
     anything else: the record accepts no result once the conversation moves on, and
     the model must never read a request without one. One that was waiting for the
     user's decision is given back in full with what to do about the new message
-    (`NOT_DECIDED`): the message may be a correction of it. One that was approved has no
-    result because the process stopped between the decision and the result: it may
-    have run, and its result says so (`UNCERTAIN_AFTER_APPROVAL`).
+    (`NOT_DECIDED`): the message may be a correction of it. One that was approved, or
+    begun without a question (``at_once``), has no result because the process stopped in
+    between: it may have run, and its result says so (`UNCERTAIN`).
 
     The results written here are for the turn that is starting, which has to read them
     whole (a short form keeps the first characters only, and would cut the instruction
     off a longer request): `builder.plan_room` leaves them so while it runs."""
     for waiting in record.unanswered_requests(thread_id, db_path=db_path):
         if waiting.still_open:
-            approved = any(
+            begun = any(
                 e.kind == "note"
-                and e.payload["what"] == "approval_granted"
+                and e.payload["what"] in ("approval_granted", "at_once")
                 and e.payload["data"].get("request_id") == waiting.id
                 for e in record.turn_entries(
                     thread_id, waiting.turn_id, db_path=db_path
                 )
             )
-            if approved:
-                said = UNCERTAIN_AFTER_APPROVAL
+            if begun:
+                said = UNCERTAIN
             elif undecided(thread_id, waiting, db_path):
                 request = _as_asked(*builder.as_said(waiting.request))
                 said = NOT_DECIDED.format(request=request)

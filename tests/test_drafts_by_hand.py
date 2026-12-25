@@ -487,6 +487,7 @@ def test_the_refusals_of_a_change_by_hand_through_the_app(client):
     assert stored(did)["subject"] == "Subject 0"
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_question_waiting_on_a_draft_holds_its_change_by_hand(
     client, db, model_server
 ):

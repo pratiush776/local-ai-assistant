@@ -358,3 +358,13 @@ def model_calls():
     gateway.add_listener(records.append)
     yield records
     gateway.remove_listener(records.append)
+
+
+@pytest.fixture
+def asks_first(monkeypatch):
+    """A chat in the app asks before every change, as it does in a turn that has read
+    text written by others (`engine._at_once`)."""
+    from assistant import surface
+    from assistant.api import runs
+
+    monkeypatch.setattr(runs, "settings", surface.settings)

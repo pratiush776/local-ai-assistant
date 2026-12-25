@@ -432,7 +432,8 @@ def _update_reminder(
 
 def _card_update(args: dict) -> Card:
     """The question before a reminder is changed: the reminder as it will be, each
-    value that changes with what it is now; a yes acts on that reminder (`refs`)."""
+    value that changes with what it is now, or, when it is only marked done, that; a yes
+    acts on that reminder (`refs`)."""
     row, columns, _ = _change(
         args.get("reminder_id"),
         args.get("number"),
@@ -453,16 +454,17 @@ def _card_update(args: dict) -> Card:
         rows.append(Row(NOTES, now["note"], row["note"] if "note" in columns else None))
     elif row["note"] is not None:  # removed
         rows.append(Row(NOTES, "", row["note"]))
-    if "done" in columns:
+    ticked = set(columns) == {"done"}
+    if "done" in columns and not ticked:
         rows.append(Row("Status", "Done", "Not done"))
     approval_guard.bind("update_reminder", row, columns)
     return Card(
         kind="reminder",
-        title="Change this reminder?",
-        action="Change reminder",
+        title="Mark this reminder done?" if ticked else "Change this reminder?",
+        action="Mark done" if ticked else "Change reminder",
         rows=tuple(rows),
         note=None,
-        done="Reminder changed",
+        done="Marked done" if ticked else "Reminder changed",
         not_done="Not changed",
         failed="Couldn't change the reminder",
         refs=(reminders_view.reminder_ref(row["id"]),),
@@ -512,7 +514,7 @@ def _card_delete(args: dict) -> Card:
         title="Delete this reminder?",
         action="Delete reminder",
         rows=rows,
-        note="This can't be undone.",
+        note=None,
         done="Reminder deleted",
         not_done="Not deleted",
         failed="Couldn't delete the reminder",
@@ -574,6 +576,7 @@ add_reminder = Tool(
         "required": ["text", "date"],
     },
     run=_add_reminder,
+    undo=True,
     card=_card_add,
     check=_check_add,
 )
@@ -622,6 +625,7 @@ update_reminder = Tool(
     },
     run=_update_reminder,
     destroys=True,
+    undo=True,
     card=_card_update,
     check=_check_update,
     settle=which.REMINDER_CHANGE.settle,
@@ -639,6 +643,7 @@ delete_reminder = Tool(
     run=_delete_reminder,
     destroys=True,
     deletes=True,
+    undo=True,
     card=_card_delete,
     check=_check_delete,
 )

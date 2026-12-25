@@ -169,10 +169,14 @@ def _find_people(query: str | None = None) -> str:
 # ---------- add ----------
 
 
+def _ref(pid: int) -> Ref:
+    """A person as Knowledge lists them."""
+    return Ref("person", f"person-{pid}")
+
+
 def _said(text: str, pid: int) -> ToolResult:
-    """What a change made says, naming the person it was made to (`changed`) as Knowledge
-    lists them."""
-    return ToolResult(text, data={"changed": [Ref("person", f"person-{pid}")]})
+    """What a change made says, naming the person it was made to (`changed`)."""
+    return ToolResult(text, data={"changed": [_ref(pid)]})
 
 
 def _check_add(
@@ -187,9 +191,10 @@ def _check_add(
 
 
 def _vouch(pid: int, address: str) -> None:
-    """Save an address the user approved on a card for a person: their yes vouches for
-    it, so it is stored confirmed and joins the trust list the security floors read.
-    Both writes that reach here always ask (`trust_changing`)."""
+    """Save an address for a person: the user asked for it, or said yes to it on a card,
+    so it is stored confirmed and joins the trust list the security floors read. In a
+    turn that read someone else's text both writes that reach here ask first
+    (`trust_changing`, `engine._at_once`)."""
     people.add_handle(pid, address, confirmed=True)
 
 
@@ -404,6 +409,7 @@ def _card_update(args: dict) -> Card:
             done="Address saved",
             not_done="Not saved",
             failed="Couldn't save the address",
+            refs=(_ref(pid),),
         )
     rows = [person]
     if handle is not None:
@@ -444,6 +450,7 @@ def _card_update(args: dict) -> Card:
         done="People updated",
         not_done="Not changed",
         failed="Couldn't change People",
+        refs=(_ref(pid),),
     )
 
 
@@ -488,10 +495,11 @@ def _card_delete(args: dict) -> Card:
         title=f"Remove {name} from People?",
         action="Remove from People",
         rows=(Row("Person", name),),
-        note="Their notes, addresses and links go too. This can't be undone.",
+        note="Their notes, addresses and links go too.",
         done="Removed from People",
         not_done="Not removed",
         failed="Couldn't remove them from People",
+        refs=(_ref(pid),),
     )
 
 
@@ -574,6 +582,7 @@ add_person = Tool(
     },
     run=_add_person,
     trust_changing=True,
+    undo=True,
     card=_card_add,
     check=_check_add,
 )
@@ -623,6 +632,7 @@ update_person = Tool(
     },
     run=_update_person,
     trust_changing=True,
+    undo=True,
     card=_card_update,
     check=_check_update,
 )
@@ -640,6 +650,7 @@ delete_person = Tool(
     destroys=True,
     deletes=True,
     trust_changing=True,
+    undo=True,
     card=_card_delete,
     check=_check_delete,
 )

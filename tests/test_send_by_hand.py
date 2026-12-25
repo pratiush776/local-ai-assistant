@@ -472,6 +472,7 @@ def test_what_gmail_said_reaches_the_page_and_neither_the_chat_nor_the_model(
     assert stored(did) is not None
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_question_waiting_on_a_draft_holds_its_send(
     client, model_server, gmail_calls
 ):

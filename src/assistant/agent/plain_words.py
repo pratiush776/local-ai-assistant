@@ -87,7 +87,7 @@ shop shopping side
 sign simply sister sit size skill skills sleep sleeping smile snow son song sort sound space
 speak special spend spring stand station stay stayed step store stories story straight street
 strong student study studying stuff style summer sun sure swim system table talk talking
-tea teach team tell term test text thing things think thinking thought tidy tie time timer times
+tea teach team tell telling term test text thing things think thinking thought tidy tie time timer times
 tiny title today told tomorrow tonight tool total touch town track train training travel tree
 trees trip true try trying turn understand useful user view visit voice wait waiting
 wake walk walking walks wall want wanted wants warm warmly wash watch watching water weather
@@ -111,7 +111,7 @@ mail mails marked memories memory message messages mode named note notes notific
 notifications opened organizer overdue participant participants passage passages pinned
 private promise received refer remark reminder reminders remove removed replies reply
 request row rows save saved screen select selected sender sent shown splash spoken
-starred started status subject tab tag talked thread today's typed undated unread
+starred started status subject tab tag talked thread today's typed undated undo unread
 unstarred untitled
 
 com htm html http https index net org php wiki wikipedia www

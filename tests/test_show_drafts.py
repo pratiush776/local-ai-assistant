@@ -179,7 +179,8 @@ def test_a_draft_changed_in_a_turn_is_opened_and_outside_a_turn_is_text():
             "what": DRAFTS,
             "rows": [],
             "open": Ref("draft", f"draft-{did}"),
-        }
+        },
+        "changed": [Ref("draft", f"draft-{did}")],
     }
     assert "answer" not in changed.data  # the fact line after a yes is the card's
 

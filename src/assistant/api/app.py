@@ -130,7 +130,7 @@ from assistant import (
     volatile,
 )
 from assistant import voice as speech_engines
-from assistant.agent import engine, reading, snapshot
+from assistant.agent import changes, engine, reading, snapshot
 from assistant.api import (
     aloud,
     labels,
@@ -1783,7 +1783,7 @@ def create_app(
         on a question (a tool that asks before it changes something) reads as stopped
         with ``needs_decision``, as its stream ended; it is the thread's last turn,
         until the question is answered or the next message is sent. A change that was
-        said yes to and has no result while no turn is `running` in the chat reads
+        begun and has no result while no turn is `running` in the chat reads
         ``uncertain``: Splash stopped while making it."""
         db_path, _ = runtime()
         found = engine.turns(thread_id, db_path=db_path)
@@ -1804,7 +1804,7 @@ def create_app(
         if not running:
             for turn in found:
                 for part in turn["parts"]:
-                    if part["type"] == "decision" and part["outcome"] == "doing":
+                    if part.get("outcome") == "doing":
                         part["outcome"] = "uncertain"
         storage_management.hide_removed(found, thread_id, db_path)
         return found
@@ -2444,6 +2444,32 @@ def create_app(
         waiting = engine.pending_approval(thread_id, db_path=db_path)
         asked = waiting is not None and waiting["request_id"] == request_id
         return say(aloud.again(waiting["decision"]) if asked else None)
+
+    @app.post(f"{API}/threads/{{thread_id}}/changes/{{request_id}}/undo")
+    def undo_change(thread_id: str, request_id: str):
+        """Take back a change Splash made in the chat, by its receipt's Undo
+        (`changes.take_back`), also while a turn runs there: ``undo``, what the receipt
+        offers from now on ("done", or null when the change could not be put back: what
+        it changed was changed again since, or is gone), the refs of the items it is
+        about (``changed``), and what there is to tell the person (``line``). 404 for a
+        change that has none, 409 ``away`` while Splash is away and ``busy`` while the
+        chat is held for its save or its delete."""
+        db_path, live = runtime()
+        if chat(thread_id) is None:
+            return _not_found()
+        if away():
+            return JSONResponse({"error": "away"}, status_code=409)
+        if live.held(thread_id) is not None:
+            return JSONResponse({"error": "busy"}, status_code=409)
+        note = changes.find(record.entries(thread_id, db_path=db_path), request_id)
+        if note is None:
+            return _not_found()
+        undone = changes.take_back(note, by_hand=True, db_path=db_path)
+        return {
+            "undo": "done" if undone.back else None,
+            "changed": [ref.page() for ref in undone.refs],
+            "line": undone.line,
+        }
 
     def say(line: str | None) -> Response:
         """`line` read aloud; 404 when there is none, or no engine to speak it; 409

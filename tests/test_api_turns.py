@@ -279,7 +279,12 @@ def test_a_question_reads_back_in_place_between_the_texts_around_it(model_server
     [waiting] = engine.turns(THREAD, db_path=db)
     assert waiting["parts"] == [
         {"type": "text", "text": "Let me add it."},
-        {"type": "decision", "decision": decision, "outcome": "waiting"},
+        {
+            "type": "decision",
+            "decision": decision,
+            "outcome": "waiting",
+            "undo": None,
+        },
     ]
     assert waiting["stopped"] is None  # the app reads it as needs_decision
 
@@ -289,7 +294,7 @@ def test_a_question_reads_back_in_place_between_the_texts_around_it(model_server
     [done_turn] = engine.turns(THREAD, db_path=db)
     assert done_turn["parts"] == [
         {"type": "text", "text": "Let me add it."},
-        {"type": "decision", "decision": decision, "outcome": "done"},
+        {"type": "decision", "decision": decision, "outcome": "done", "undo": None},
     ]
     assert len(model_server.chats) == 2
     assert decision["rows"] == [
@@ -390,7 +395,7 @@ def test_a_question_reads_back_as_it_was_asked_when_what_it_names_has_gone(
         {"label": "When", "value": "Monday, May 20", "was": None, "said": "Monday"},
     ]
     assert only["parts"] == [
-        {"type": "decision", "decision": asked, "outcome": "waiting"}
+        {"type": "decision", "decision": asked, "outcome": "waiting", "undo": None}
     ]
     assert engine.pending_approval(THREAD, db_path=db)["decision"] == asked
 

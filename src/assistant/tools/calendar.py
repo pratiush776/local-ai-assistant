@@ -601,7 +601,7 @@ def _card_delete(args: dict) -> Card:
             Row("Event", row["title"]),
             _when_row(*_span_of(row)),
         ),
-        note="This can't be undone.",
+        note=None,
         done="Event deleted",
         not_done="Not deleted",
         failed="Couldn't delete the event",
@@ -680,6 +680,7 @@ add_event = Tool(
         "required": ["title", "date"],
     },
     run=_add_event,
+    undo=True,
     card=_card_add,
     check=_check_new,
 )
@@ -706,6 +707,7 @@ update_event = Tool(
     },
     run=_update_event,
     destroys=True,
+    undo=True,
     card=_card_update,
     check=_check_change,
     settle=which.EVENT_CHANGE.settle,
@@ -723,6 +725,7 @@ delete_event = Tool(
     run=_delete_event,
     destroys=True,
     deletes=True,
+    undo=True,
     card=_card_delete,
     check=_check_event,
 )

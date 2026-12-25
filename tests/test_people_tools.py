@@ -279,6 +279,7 @@ def test_saving_an_address_says_whose_mail_it_will_count_as(db):
         done="Address saved",
         not_done="Not saved",
         failed="Couldn't save the address",
+        refs=(Ref("person", f"person-{maya}"),),
     )
     assert card("update_person", person_id=maya, handle="+44 20 7946 0958").rows[
         1
@@ -323,6 +324,7 @@ def test_the_card_of_a_change_has_a_row_for_each_change_in_words(db):
         done="People updated",
         not_done="Not changed",
         failed="Couldn't change People",
+        refs=(Ref("person", f"person-{maya}"),),
     )
     # a detail of someone else is not theirs to remove: said so, never as its number
     nadia = people.create_person("Nadia")
@@ -340,10 +342,11 @@ def test_the_card_of_a_removal_names_the_person(db):
         title="Remove Maya Chen from People?",
         action="Remove from People",
         rows=(Row("Person", "Maya Chen"),),
-        note="Their notes, addresses and links go too. This can't be undone.",
+        note="Their notes, addresses and links go too.",
         done="Removed from People",
         not_done="Not removed",
         failed="Couldn't remove them from People",
+        refs=(Ref("person", f"person-{maya}"),),
     )
 
 

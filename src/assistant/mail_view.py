@@ -988,14 +988,17 @@ def opened_draft(said: str, draft_id: int) -> ToolResult:
     """The result of `draft_email` or `update_draft` in a chat turn: what it says
     (`said`, holding the draft's text) and `OPENED_DRAFT`, with the draft `draft_id`
     open on the Drafts tab (``data["shown"]``; no rows: going back reads the tab's
-    first batch)."""
+    first batch), named as the one written (``data["changed"]``)."""
     shown = {
         "app": APP.name,
         "what": _drafts_what(),
         "rows": [],
         "open": mail.draft_ref(draft_id),
     }
-    return ToolResult(f"{said}\n\n{OPENED_DRAFT}", data={"shown": shown})
+    changed = [mail.draft_ref(draft_id)]
+    return ToolResult(
+        f"{said}\n\n{OPENED_DRAFT}", data={"shown": shown, "changed": changed}
+    )
 
 
 def _opened_draft(id: str) -> dict:

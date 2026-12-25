@@ -134,7 +134,10 @@ class Tool:
     outside_text: bool = False  # its result holds text written by others
     recipients: Callable[[dict], str] | None = None  # where a request's addresses are
     destroys: bool = False  # it removes or overwrites the user's data for good
-    deletes: bool = False  # it destroys all of an item: a yes in words is not enough
+    deletes: bool = False  # it destroys all of an item
+    # What it changes is on this Mac and can be put back exactly (`tools.undo`): where a
+    # chat can take it back, it runs without asking (`agent.changes`).
+    undo: bool = False
     # It changes who the user trusts — saving a person, confirming a handle. Like a send or
     # a destroy, this earns the warning after a stranger's text was read, because planted
     # text could try to add itself as a trusted contact.

@@ -43,8 +43,9 @@ always groups activity by the device's local date, even during a demo.
 | `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments", "screen", "pasted"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"); `screen` (optional) identifies an open app or Today detail (see "The island's apps"); `"open": true` (optional, a spoken message without attachments) lets it be taken back (see "A message that can be taken back"); `pasted` (optional, a list of strings) is the texts the person pasted into the message, each as it stands in `text`: the server takes no note about the person from one that is long. | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `409` `{"error": "away"}` while a video is made (see "Making a video"); `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat; `422` `{"error": "screen"}` a `screen` not of its shape (nothing is started); `422` `{"error": "open"}` `open` on a typed message or on one with attachments |
 | `POST /v0/threads/{id}/attachments` | Uploads a picture for a message of this chat (see "Pictures"). Body: the file's bytes; header `Content-Type: image/jpeg \| image/png \| image/webp`. | `201` `{"id", "kind": "image", "media_type", "bytes"}`; `413` over 5 MB; `415` another type, or bytes that are not a picture of that type; `404` no such chat; `409` `{"error": "busy"}` while the chat is being deleted |
 | `GET /v0/threads/{id}/attachments/{attachment_id}` | A picture or a video of this chat. A `Range: bytes=a-b` (or `a-`, or `-n` for the last n) asks for one piece of it. | The bytes, as their media type, with `Cache-Control: no-store` (the browser keeps no copy) and `Accept-Ranges: bytes`; for a range, `206` with that piece and `Content-Range: bytes a-b/<size>`; `416` with `Content-Range: bytes */<size>` for a range that starts past the end; several ranges, or one that can not be read, get the whole file; `404` for anything that is not there |
-| `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. Add a fresh `client_id` to request a spoken continuation and use it for the speech and played routes. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `409` `{"error": "away"}` while a video is made; `422` `{"error": "answer"}` for any other answer |
+| `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Changes"). Body `{"answer": "yes" \| "no"}`. Add a fresh `client_id` to request a spoken continuation and use it for the speech and played routes. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `409` `{"error": "away"}` while a video is made; `422` `{"error": "answer"}` for any other answer |
 | `POST /v0/threads/{id}/decisions/{request_id}/speech` | What Splash says to an answer in words that does not count, read aloud: the question's title once more or, when it `needs_press`, that it takes the button. No body. | A speech stream (below). `404` when that question is not waiting, or this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded |
+| `POST /v0/threads/{id}/changes/{request_id}/undo` | Takes back a change Splash made in the chat (see "Undo"). No body. Also while a turn runs there. | `{"undo": "done" \| null, "changed": [Ref], "line"}`; `404` no such chat, or a change that never had an Undo; `409` `{"error": "away"}` while a video is made; `409` `{"error": "busy"}` while the chat is held for a save or a delete |
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
 | `POST /v0/threads/{id}/take-back` | Takes back a message sent `open`. Body `{"client_id"}`. See "A message that can be taken back". | `{"taken": true \| false}`; `404` no such chat |
@@ -100,10 +101,10 @@ always groups activity by the device's local date, even during a demo.
   `{"name", "line", "ok"}`, the same as its stream's `tool_result` said it; what it read
   for its answer, the cited first (`sources`, `[]` when it read nothing; a turn recorded
   without the list is read as having none), the same as its stream's `sources` said it; what its message changed in the notes about
-  the person (`noted`, null for nothing; see "Notes about the person"). The change a
-  question asked about is never a step (its receipt says what became of it), nor is a
-  request the chat moved on from before it ran, nor a web request that the model was told
-  to make without the person's words. How it ended (`stopped`):
+  the person (`noted`, null for nothing; see "Notes about the person"). A change is never
+  a step (its receipt says what became of it), but for one made without asking that failed;
+  nor is a request the chat moved on from before it ran, nor a web request that the model
+  was told to make without the person's words. How it ended (`stopped`):
   `null` for a normal answer, or a code from the table below; and `ending`, always there:
   the sentence the backend wrote for the turn's end when it keeps one (today only for
   `unsupported`, see "Pictures"), else `null` (the page writes the other codes'
@@ -117,8 +118,10 @@ always groups activity by the device's local date, even during a demo.
   sent with it. A **part** is one of `{"type": "text", "text"}` (Markdown,
   without any closing sentence about how the turn ended; the texts of replies that follow
   one another are one part, joined by a blank line; never empty), `{"type": "decision",
-  "decision": Decision, "outcome": Outcome}`: a question asked before a change, and what
-  became of it (see "Asking before a change"), `{"type": "shown", "show", "count"}`: a
+  "decision": Decision, "outcome": Outcome, "undo": Undo}`: a question asked before a
+  change, and what became of it, `{"type": "change", "change": Decision, "outcome":
+  Outcome, "undo": Undo}`: a change made without asking (both in "Changes: made at once,
+  or asked about first"), `{"type": "shown", "show", "count"}`: a
   list or an item the assistant showed, and `{"type": "hand", "line", "refs"}`: the quiet
   line of a change made by hand (both in "The island's apps").
 - While `running` is true the last turn may be incomplete. Draw its parts up to and
@@ -440,14 +443,16 @@ kind) and `data` (JSON):
 |---|---|---|
 | `turn` | First, at once: the backend has the message. | `{"thread_id", "client_id"}` |
 | `delta` | A piece of the answer arrived. | `{"text"}`. Glued together, the deltas between two questions are one text part of the turn. The one exception is `{"text", "ending": true}`: the sentence a turn ends with when it says something only the backend knows (`unsupported`, below); it is not part of the turn's text parts. |
-| `naming` | The assistant is writing a request: its tool is known, the rest of it is still to come. At most once in each of its replies, for the first request, and before that request's `tool_call`. None for a change, which asks first, but for the two that take a while to write (a draft, a picture's description). | `{"label"}`: the plain sentence to show until the `tool_call`'s own takes its place, written by the backend from the tool alone: "Checking your calendar…", "Looking on the web…", "Writing a draft…", "Describing your picture…". |
+| `naming` | The assistant is writing a request: its tool is known, the rest of it is still to come. At most once in each of its replies, for the first request, and before that request's `tool_call`. None for a change, which may ask first, but for the two that take a while to write (a draft, a picture's description). | `{"label"}`: the plain sentence to show until the `tool_call`'s own takes its place, written by the backend from the tool alone: "Checking your calendar…", "Looking on the web…", "Writing a draft…", "Describing your picture…". |
 | `tool_call` | The assistant started a step (a look-up, or a change it makes without asking), or (after a yes) making the change. | `{"name", "label"}`. `label` is the plain sentence to show while it runs, written by the backend from the tool and its arguments, never by the model: "Searching the web: tide times…", "Opening email 4…", "Adding the reminder \"buy milk\"…"; a tool whose arguments name nothing keeps its plain sentence ("Checking your calendar…"). |
 | `tool_result` | That step ended. | `{"name", "ok", "line"}`: a Step. `line` is what the step leaves in the turn's trail, written the same way: "Searched the web: tide times", "Opened email 4"; when `ok` is false, in the tool's own words, never the error's: "tides.example.com: could not be read". |
-| `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
+| `change` | A change was made without asking, right after its `tool_call` and in place of its `tool_result`. One that failed has the `tool_result` of any step. | `{"change": Decision, "outcome": "done", "undo": Undo}`: the part of the turn it is (see "Changes"). `"back"` with it when a wrong one was taken back for it (see "Undo"): a sentence for the voice, not drawn. |
+| `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Changes") |
 | `job` | One event per job after a successful `outcome`. A combined picture and animation request emits two events in order. | a Job (see "Making a picture", "Making a video") |
 | `show` | A tool made a list, opened an item, or closed the island, for the person. Right after its `tool_result`, before the reply. | a Show, or `{"app": null, "open": null}` for the island closed (see "The island's apps") |
-| `changed` | After the `outcome` of an approved change. | `{"refs": [Ref]}` |
-| `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}`, and `"spoken"` with a change that was made: what became of it, in a sentence for the voice ("Reminder added: buy milk, Thursday, May 16."). The screen shows the receipt instead. |
+| `changed` | After the `outcome` or the `change` of a change that was made, and after an `undone`. | `{"refs": [Ref]}` |
+| `undone` | The message asked, in words, to take back a change of an earlier turn: one event for each. | `{"request_id", "undo": "done" \| null}`: what the receipt of that change offers from now on |
+| `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}`, and `"spoken"` with a change that was made: what became of it, in a sentence for the voice ("Reminder added: buy milk, Thursday, May 16."). The screen shows the receipt instead. `"undo": "open"` with it when the change can be undone, and `"back"` as in a `change`. |
 | `sources` | What the turn read for its answer: once, right before `done`, on every ending of a turn that read anything. | `{"sources": [Source]}`: everything it read, once each, the ones the text cites first (see below) |
 | `done` | The turn ended. Always last; the stream then closes. | `{"stopped": null \| "<code>"}` |
 
@@ -757,18 +762,27 @@ memory the video takes, so from the moment the worker takes the video job until 
 - Cancelling the job (`POST /v0/jobs/{job_id}/cancel`) or deleting its chat ends it, also
   while the backend still waits for the turns to end.
 
-## Asking before a change
+## Changes: made at once, or asked about first
 
-Nothing changes without a yes. The assistant works with all of its tools; one that would
-change something (a reminder, a calendar event, a person, a draft, a file) asks first. The
-turn's stream sends a `decision` and ends with `done` and `needs_decision`; nothing has
-changed, and the question waits in the record, through a reload or a restart.
+The assistant works with all of its tools. A change to what Splash keeps on this Mac and can
+put back exactly (a reminder, a calendar event, a person, a draft: added, changed or deleted)
+is **made at once**. The stream sends its `change` when it is made, and the turn goes on. Its
+receipt says what was done, and offers Undo.
 
-For each new draft or revision, the assistant shows the recipient, subject and
-full text before saving. A yes applies only to this change. Only the person can send
-the saved draft, using the separate Send action in Mail.
+Any other change **asks first**: one to something outside this Mac (an email archived or
+labelled, a web search that would send something of the person's), and a picture or a video.
+So does every change in a turn that has text written by someone else in view (an email, a web
+page, a file, read in this turn, or in an earlier one and still there in full), and every
+change in a private chat. The turn's stream sends a `decision` and ends with `done` and
+`needs_decision`; nothing has changed, and the question waits in the record, through a reload
+or a restart. A yes applies only to this change.
+
+Only the person can send a saved draft, using the separate Send action in Mail.
 
 ### Decision
+
+The words of a change, for its question and for its receipt. A change made at once has the
+same: those of the question it did not ask.
 
 ```json
 {
@@ -804,14 +818,17 @@ the saved draft, using the separate Send action in Mail.
 - `rows`: the change in plain words. **Every value that changes something is there**, as
   it will be saved: text exactly as written, dates and times in words ("Thursday,
   December 10 at 4:00 PM"; the year only when it is not this year), and a thing named by its
-  number (a reminder, an event, a person) shown as what it is. Nothing is cut. `was` is
+  number (a reminder, an event, a person) shown as what it is. Nothing is cut. A reminder
+  that is only ticked off has its own words ("Mark this reminder done?", "Marked done") and
+  no row for it. `was` is
   what the value was before, trimmed to the words that differ: for a change to something
   that exists, what it is now; for a corrected question, what the question before it
   said. `null` when it is new or unchanged. `said` is how the voice says the value, on a
   row it says in other words: a day and a time as a person says them ("tomorrow at 9 AM",
   "Friday from 1 to 3 PM"). It is for the voice: the page does not draw it.
 - `note`: one plain sentence about the consequence, or `null`: "This can't be undone." for
-  a change that removes or overwrites for good; who receives something that is sent; whose
+  a change that removes or overwrites for good (nothing with an Undo says so); who receives
+  something that is sent; whose
   mail an address will count as; the outside service a tool runs on.
 - `warning`: set when the assistant has text written by someone else in view (an email,
   a web page, a file, read in this turn, or in an earlier one and still there in full)
@@ -823,9 +840,10 @@ the saved draft, using the separate Send action in Mail.
   would send something to the web that you have not said in this chat: “Lumen”,
   “Studio”." `null` otherwise.
 - `needs_press`: whether only the card's button says yes. Set with every `warning`, which is
-  there to be read, and for what can not be taken back here: a change that deletes, sends
-  something or happens at an outside service. The question then ends, aloud, with "Press the
-  button for this one." When it is `false`, a yes in words will do (see "Answering").
+  there to be read, and for what can not be taken back here: a change that deletes for good,
+  sends something or happens at an outside service. The question then ends, aloud, with
+  "Press the button for this one." When it is `false`, a yes in words will do (see
+  "Answering").
 - `done`, `not_done`, `failed`: the words of the receipt (below).
 - `replaces`: the `request_id` of the question this one takes the place of (a correction),
   or `null`.
@@ -836,7 +854,8 @@ the saved draft, using the separate Send action in Mail.
 
 ### Outcome
 
-What became of a question, in a `decision` part of a turn:
+What became of a question, in a `decision` part of a turn. A `change` part is `"done"`, or
+`"uncertain"` when Splash stopped while making it (`"doing"` in a turn that is running):
 
 | `outcome` | What happened | The receipt that takes the card's place |
 |---|---|---|
@@ -879,8 +898,38 @@ page does not stop it, and `events?after={n}` joins it.
   message corrects the question ("Actually, make it five"), the assistant asks again: the
   new decision names the old one in `replaces` and carries `was` on each value that
   changed, and the old one's outcome reads `"replaced"`.
-- If one reply asks for two changes, the questions come one at a time: the stream of the
+- If one reply asks about two changes, the questions come one at a time: the stream of the
   first answer brings the second `decision`.
+- A message that corrects a question may be followed by a change made at once: it names the
+  question in `replaces` all the same.
+
+### Undo
+
+`Undo`, beside every `outcome`: `"open"` the change can be taken back; `"done"` it was;
+`null` it can not: it never could (what is outside this Mac), it was not made, or what it
+changed was changed again since, or is gone, and stays as it is. It is read anew with the
+chat. Also a change made after a yes has it.
+
+- **By the receipt's button**: `POST /v0/threads/{id}/changes/{request_id}/undo`. Everything
+  is as it was before the change, or nothing is done. `undo` in the answer is what the
+  receipt offers from now on. `line` says what came of it: "Removed again: Call the bank,
+  Thursday, December 24 at 9:00 AM." (an add), "Back as it was: …" (a change), "Back again:
+  …" (a delete), or, with `null`, "… was changed since, so I left it as it is." and "… is not
+  there any more.". A second press of one undone answers as the first did. `changed` names
+  the items to read again. The model reads, in front of the next message, that the person
+  took it back.
+- **In words**: a message that says nothing else ("undo that", "take it back", "no, not that
+  one") is answered by code, without the model. The turn's stream has an `undone` for each
+  change, `changed`, and the lines as its text. It means the changes of the last turn that
+  made any and still has them, "the last one" the newest alone; said again, the ones before
+  those.
+- **By naming the right one**: "No, I meant the bank." right after the dentist's reminder was
+  deleted deletes the bank's, and the dentist's comes back first: its `undone` and `changed`
+  are sent before the `change`. It takes the same change of another item, the only one like
+  it that the turn before made, and words that call that one wrong ("I meant …", "not the …",
+  "wrong one", or a no to begin with when Splash had asked nothing); not "too", "also",
+  "both" and the like.
+- What Undo needs is kept with the chat, and goes with it.
 
 ## The island's apps
 
@@ -1858,10 +1907,11 @@ the person's own presses do, and says so with a `show` too:
 - `changed`, after "Mark Call the bank done" and a yes:
   `{"refs": [{"kind": "reminder", "id": "reminder-42"}]}`. An item just added has its new ref. The
   page reads again every list of an app of those kinds, and those items.
-- **What was saved opens by itself.** When the person said yes to the change in a turn they
-  spoke (`voice_input`), the page opens the island where the first of the `refs` lives, on
-  the first tab whose list holds it: an event in Calendar, a reminder in Reminders, a
-  person or a memory in Knowledge, its row in sight and lit once; a draft in Mail, open.
+- **What was saved opens by itself.** When a turn the person spoke (`voice_input`) made a
+  change, with their yes or at once, the page opens the island where the first of the `refs`
+  lives, on the first tab whose list holds it: an event in Calendar, a reminder in
+  Reminders, a person or a memory in Knowledge, its row in sight and lit once; a draft in
+  Mail, open.
   Only live, for the chat on the screen, as a `show`, and only when the island is closed,
   on that app already, or on an app that opened by itself the same way and is untouched: it
   never takes the place of one the person or a `show` opened. Nothing opens after a typed
@@ -2025,8 +2075,8 @@ stays out of the record.
 A spoken turn's words start on one beat with their sound: the page holds the turn's first
 text, and its first after a step was named or began, until the piece with that message's
 `event_id` starts playing. It waits at most 1.2 s for that piece, and not at all once the
-speech stream has ended or could not be opened. A `naming`, a `tool_call` or a question
-gives out a text that is held: those words led there and are not the answer. Everything
+speech stream has ended or could not be opened. A `naming`, a `tool_call`, a `change` or a
+question gives out a text that is held: those words led there and are not the answer. Everything
 else is drawn as it comes, a `show` too.
 
 The voice also says what the backend knows before the assistant has written it, so it is
@@ -2048,6 +2098,9 @@ the turn's text:
   when (its first two `rows`, each by its `said` where it has one), then its `title`.
 - A change made after a yes is confirmed at once with the beginning of its `outcome`'s
   `spoken`, up to the colon: "Added.". The rest is on the card.
+- A change made without asking is said at once with what nobody had said before: its `done`
+  and, for a reminder, an event or a person, its first two `rows`: "Reminder added: Call the
+  bank, tomorrow at 9 AM.". One taken back in words is said by the turn's text.
 
 No line is said twice in a turn, nor after a `decision`, `done` or a stop.
 
@@ -2093,7 +2146,7 @@ local API. Never put it in a URL or retry without it. A stale token returns
 410. An endpoint outside its scope returns 403. Private responses use
 `Cache-Control: no-store`.
 
-The token permits the matching thread's messages, take-back, decisions, events, stop,
+The token permits the matching thread's messages, take-back, decisions, Undo, events, stop,
 uploads and media, private jobs, speech and transcription, and read-only
 status, settings, features and voice. A private thread has no profile route,
 title generation, transcript traces, model call records, voice timings,

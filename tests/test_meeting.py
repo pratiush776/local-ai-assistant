@@ -521,12 +521,12 @@ def test_before_it_has_a_name_whoever_is_named_is_them(client, talk, model_serve
     assert [part["type"] for part in last_turn(client, talk.id)["parts"]] == ["text"]
 
 
-def test_somebody_else_is_asked_about_as_in_any_chat(client, talk, model_server):
+def test_somebody_else_is_saved_as_in_any_chat(client, talk, model_server):
     talk.say("Nora.", name="Nora")
     model_server.script(saving("Ada", relation="daughter"))
     talk.say("Save my daughter Ada.", says=None)
-    [card] = last_turn(client, talk.id)["parts"]
-    assert card["type"] == "decision"
+    [saved] = last_turn(client, talk.id)["parts"]
+    assert saved["type"] == "change"
 
     other = web.new_thread(client)  # they are Nora there too, at once
     model_server.script(saving("Nora", says="I will.", note="Wants it straight"))
@@ -729,6 +729,7 @@ def test_only_what_they_say_in_the_open_meeting_is_asked_about(
     assert asked_about == [LEAVES]
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_card_in_the_last_answer_is_answered_first(
     client, talk, model_server, asked_about
 ):

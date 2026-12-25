@@ -6,12 +6,13 @@ Reading and marking mail is not here: the mail tools (`find_emails`, `read_email
 (`mcp/shapers/gmail.py`), served by the user's Gmail server, or by the Gmail double
 over the demo mailbox until one is connected (`mcp/demo.py`).
 
-The assistant asks before saving, changing or deleting a draft. Only the user can
-send it. Drafts live in the `drafts` table (see `store.init_db`). Mail shows them on a
-tab of their own, where the person edits or deletes one by hand (`assistant.mail_view`);
-a draft's ref there, and on the question asked before it is changed, is `draft_ref`.
-In a chat turn `list_drafts` shows that tab and tells the model how many, and
-`draft_email` and `update_draft` open the draft they wrote there.
+Saving, changing or deleting a draft can be undone, so in a chat it asks first only
+where `agent.engine` says. Only the user can send it. Drafts live in the `drafts` table
+(see `store.init_db`). Mail shows them on a tab of their own, where the person edits or
+deletes one by hand (`assistant.mail_view`); a draft's ref there, and on the question
+asked before it is changed, is `draft_ref`. In a chat turn `list_drafts` shows that tab
+and tells the model how many, and `draft_email` and `update_draft` open the draft they
+wrote there.
 """
 
 from assistant import clock
@@ -340,7 +341,7 @@ def _card_delete(args: dict) -> Card:
         title="Delete this draft?",
         action="Delete draft",
         rows=(Row("To", row["recipient"]), Row("Subject", row["subject"])),
-        note="This can't be undone.",
+        note=None,
         done="Draft deleted",
         not_done="Not deleted",
         failed="Couldn't delete the draft",
@@ -348,7 +349,7 @@ def _card_delete(args: dict) -> Card:
     )
 
 
-def _delete_draft(draft_id) -> str:
+def _delete_draft(draft_id) -> ToolResult:
     row = _existing(draft_id)
     approval_guard.bind("delete_draft", row)
     with store.connect() as conn:
@@ -358,7 +359,10 @@ def _delete_draft(draft_id) -> str:
         ).rowcount
         if not deleted:
             raise Failure("The draft changed or is being sent. Check it in Mail.")
-    return f"Deleted draft #{row['id']} ({_head(row['recipient'], row['subject'])})."
+    return ToolResult(
+        f"Deleted draft #{row['id']} ({_head(row['recipient'], row['subject'])}).",
+        data={"changed": [draft_ref(row["id"])]},
+    )
 
 
 # ---------- the menu entries ----------
@@ -391,6 +395,7 @@ draft_email = Tool(
         "required": ["to", "subject", "body"],
     },
     run=_draft_email,
+    undo=True,
     card=_card_draft,
     check=_check_draft,
 )
@@ -420,6 +425,7 @@ update_draft = Tool(
     },
     run=_update_draft,
     destroys=True,
+    undo=True,
     card=_card_update,
     check=_check_update,
     settle=_settle_update,
@@ -436,6 +442,7 @@ delete_draft = Tool(
     run=_delete_draft,
     destroys=True,
     deletes=True,
+    undo=True,
     card=_card_delete,
     check=_check_delete,
 )

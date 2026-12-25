@@ -51,6 +51,9 @@ EventKind = Literal[
     "show",
     # The assistant changed items: their refs (`agent.snapshot.changed`).
     "changed",
+    # A change made earlier in the chat was asked to be taken back: its request, and what
+    # its receipt offers now (`agent.changes`).
+    "undone",
     # A tool started a background job (a picture): the job as the page reads it.
     "job",
     # One per model call a loop makes: the gateway's record of that call (timings,

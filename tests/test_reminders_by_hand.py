@@ -267,6 +267,7 @@ def test_the_refusals_of_a_change_by_hand_through_the_app(client):
     assert stored(rid) == ("Call the bank", "2024-05-15", "17:00", 0)
 
 
+@pytest.mark.usefixtures("asks_first")
 def test_a_question_waiting_on_a_reminder_holds_its_change_by_hand(
     client, model_server
 ):
