@@ -90,6 +90,8 @@ MOVED = {
 }
 SWITCHED = "Switched to {tab}."
 OPENED = "Opened {title}."
+# An app asked to open whose list the turn has just shown ("open my calendar for tomorrow").
+STAYS_OPEN = "{title} is open on the screen, showing what you just looked up."
 # After an item opened by its number: what the model is told (the item's text follows
 # it, as the screen shows it, `snapshot.render`) and code's answer.
 OPENED_ITEM = ("{Noun} {n} is open on the screen.", "Opened {noun} {n}.")
@@ -267,15 +269,18 @@ def _switch(seen: snapshot.Snapshot, tab: object) -> ToolResult:
 
 def _open(app: object) -> ToolResult:
     """The one app `app` names, on its first tab (an app with no tabs: its one list),
-    nothing open."""
+    nothing open. One the turn itself has put on the screen stays as it is."""
     said = " ".join(app.split()) if isinstance(app, str) else ""
     if not said:
         raise Failure(NO_APP.format(apps=app_titles()))
     named = app_named(said)
     if named is None:
         return ToolResult(UNKNOWN_APP.format(app=said, apps=app_titles()), failed=True)
+    title, seen = apps.APPS[named].title, snapshot.seen()
+    if seen is not None and seen.app == named and seen.source == "tool":
+        return ToolResult(STAYS_OPEN.format(title=title))
     first = next(iter(_moves(named)), None)
-    return show_list(named, first, OPENED.format(title=apps.APPS[named].title))
+    return show_list(named, first, OPENED.format(title=title))
 
 
 def _number(number: object) -> int | None:

@@ -351,6 +351,29 @@ def test_open_an_app_whose_list_is_empty_shows_it_empty(
     )
 
 
+def test_an_app_the_turn_has_just_put_on_the_screen_stays_as_it_is(
+    model_server, db, shelves
+):
+    # "open my calendar for tomorrow": the day is looked up, then the app is opened
+    model_server.script(
+        asked("tab", tab="Week"),
+        asked("open", app="Reminders"),
+        asked("open", app="Mail"),
+        reply("There you go."),
+    )
+
+    events = turn(db, "open my reminders for this week", screen(app="reminders"))
+
+    # the week stays; another app opens
+    assert [(s["app"], s["what"]["tab"]) for s in shows(events)] == [
+        ("reminders", "week"),
+        ("mail", "all"),
+    ]
+    assert results(db)[-2]["result"] == (
+        "Reminders is open on the screen, showing what you just looked up."
+    )
+
+
 def test_an_unknown_app_is_refused_naming_the_apps(model_server, db, shelves):
     model_server.script(asked("open", app="Photos"), reply("There is no Photos app."))
 
