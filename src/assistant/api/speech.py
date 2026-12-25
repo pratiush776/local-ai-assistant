@@ -320,6 +320,8 @@ class Speech:
         is said at the end if nothing else was."""
         if event == "delta":
             text = data["text"]
+            if data.get("after_receipt") and self.speaker.narration:
+                self.speaker.narration.after_receipt()
             if self._fresh and text.strip():
                 self.speaker.starting(message_id)
                 self._fresh = False

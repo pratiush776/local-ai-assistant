@@ -1166,6 +1166,7 @@ def test_a_reply_in_words_after_a_yes_that_says_more_or_asks_is_its_answer(
     # shown and recorded as the turn's answer, which ends the turn: no further call
     assert len(model_server.chats) == 2
     assert said(resumed) == done(resumed).text == words
+    assert [e.data for e in resumed if e.kind == "delta"] == [engine.AFTER_RECEIPT]
     assert kinds(resumed) == ["tool_call", "tool_result", "delta", "model_call", "done"]
     assert "spoken" not in done(resumed).data and "stopped" not in done(resumed).data
     assert done(resumed).data["steps"] == 2  # the first part's call and this one
@@ -1252,6 +1253,9 @@ def test_a_reply_after_a_yes_is_handed_out_from_where_it_says_more(
     events = resumed.join()
     deltas = [e.text for e in events if e.kind == "delta"]
     assert deltas == [SIXTEEN_WORDS, " Try", " one."]
+    # only the first of them follows the receipt
+    marks = [e.data for e in events if e.kind == "delta"]
+    assert marks == [engine.AFTER_RECEIPT, {}, {}]
     assert recorded_replies(db) == ["", f"{SIXTEEN_WORDS} Try one."]
     assert [kept["line"] for kept in fact_lines(db)] == [DANA_LINE]
 
@@ -1350,6 +1354,9 @@ def test_the_first_words_after_a_web_yes_are_handed_out_as_they_are_written(
     events = resumed.join()
 
     assert [e.text for e in events if e.kind == "delta"] == ["High", " tide at noon."]
+    assert not any(
+        e.data for e in events if e.kind == "delta"
+    )  # the answer, no receipt
     assert recorded_replies(db) == ["", "High tide at noon."]
 
 

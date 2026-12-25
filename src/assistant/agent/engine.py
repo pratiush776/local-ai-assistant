@@ -228,6 +228,9 @@ SOURCES = "sources"
 # question, and those that said something real were longer or asked.
 HELD_SHOWN_WORDS = 15
 HELD_SHOWN_MARK = "?"
+# What the first ``delta`` of such a reply carries: the words follow a receipt, which the
+# voice has just said, and they often begin by saying it again (`api.narration`).
+AFTER_RECEIPT = {"after_receipt": True}
 
 # ---------- the summary of the oldest turns ----------
 
@@ -2161,11 +2164,12 @@ def _stream(
 
     While the turn holds its reply back (`_Turn.held`), its text waits. As soon as what
     is written so far is certain to be shown (`_shown_so_far`), the hold is released
-    (`_release`), that text is handed out in one piece and the rest as it arrives: all
-    that is said above then holds for it. A reply still held when it ends is handed out
-    if it is to be shown (`_shown_after_yes`): it is recorded and the hold released
-    before any of its events. Any other reached nobody: it is not recorded, its call is
-    counted with the turn's calls that left no reply, and it comes back marked ``held``.
+    (`_release`), that text is handed out in one piece, marked `AFTER_RECEIPT` unless it
+    follows a web look-up, and the rest as it arrives: all that is said above then holds
+    for it. A reply still held when it ends is handed out if it is to be shown
+    (`_shown_after_yes`): it is recorded and the hold released before any of its events.
+    Any other reached nobody: it is not recorded, its call is counted with the turn's
+    calls that left no reply, and it comes back marked ``held``.
 
     A reply with no words that asks for a picture or a video is recorded, and handed
     out, with code's sentence that a prompt was written as its text (`_prompt_line`),
@@ -2217,11 +2221,13 @@ def _stream(
                         # `interrupted_after`
                         separate = False
                         yield Event("delta", text=SHOWN_SEPARATOR)
+                    data = {}
                     if hold:
                         hold = False
                         _release(turn)
+                        data = {} if after_web else AFTER_RECEIPT
                     shown.append(ready)
-                    yield Event("delta", text=ready)
+                    yield Event("delta", text=ready, data=data)
             if named := naming.read(chunk):
                 yield named
             asked = asked or bool(chunk.tool_calls)
@@ -2348,7 +2354,8 @@ def _stream(
     if (hold and text) or prompt_line:
         if separate:
             yield Event("delta", text=SHOWN_SEPARATOR)
-        yield Event("delta", text=text)
+        data = AFTER_RECEIPT if hold and not after_web else {}
+        yield Event("delta", text=text, data=data)
     yield Event("model_call", data=call)
     return _Reply(
         text, entry.payload["requests"], result.stop_reason, cut_by, entry_id=entry.id

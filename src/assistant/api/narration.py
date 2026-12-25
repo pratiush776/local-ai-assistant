@@ -334,6 +334,12 @@ class _Shortened:
         self._kind, self._count, self._kept, self._names = "", 0, [], None
 
 
+# The most words of a first sentence after a receipt that is taken for the receipt said
+# again: of 80 such replies of the built-in model, 58 began with one of at most ten words,
+# and 56 of those said nothing else; the longer ones often add something.
+_AGAIN_WORDS = 10
+
+
 class Narration:
     """One per spoken reply. Mutated by the producer, never the audio consumer."""
 
@@ -359,6 +365,7 @@ class Narration:
         self.pending: list[str] = []
         self.receipt = ""
         self.confirmed = False  # the receipt was said when the change was made
+        self.again = False  # the next sentence may say that receipt again
         self.tools: list[str] = []
 
     def segment(self, raw: str, *, more: bool = False) -> str:
@@ -380,6 +387,9 @@ class Narration:
         # but incorrect confirmation. After a no to a change no model speaks
         # (`engine.LEFT`); after a no to a look-up its answer without it is the point.
         if self.outcome == "failed":
+            return None
+        again, self.again = self.again, False
+        if again and len(sentence.split()) <= _AGAIN_WORDS and "?" not in sentence:
             return None
         if (
             _ACK.search(sentence)
@@ -434,6 +444,13 @@ class Narration:
                 self.playful = False
                 return sentence + " <chuckle>"
         return sentence
+
+    def after_receipt(self) -> None:
+        """The next words are the first the model wrote after a change that was made. Such a
+        reply begins by saying the change again ("It's in for Friday at noon. Want me to
+        invite her?"): that first sentence, when it is short, is left to the screen if the
+        receipt was said."""
+        self.again = self.confirmed
 
     def confirm(self) -> list[str]:
         """The receipt of the change just made, to be said now."""

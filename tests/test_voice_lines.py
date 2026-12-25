@@ -446,6 +446,51 @@ def test_a_reply_that_says_more_comes_after_the_receipt(stage):
     ]
 
 
+def after_receipt(at, text, message_id=9):
+    return message(at, "delta", {"text": text, "after_receipt": True}, message_id)
+
+
+ASKS = "Want me to invite her?"
+LONG = "It's in at one, but that runs into the two o'clock call."
+
+
+@pytest.mark.parametrize(
+    "written, heard",
+    [
+        (f"It's in for Friday at noon. {ASKS}", [ASKS]),
+        # more than the receipt says, a question, or a second sentence
+        (f"{LONG} {ASKS}", [LONG, ASKS]),
+        (f"Was that the right Friday? {ASKS}", ["Was that the right Friday?", ASKS]),
+        (f"It's in. It's a holiday. {ASKS}", ["It's a holiday.", ASKS]),
+    ],
+)
+def test_a_reply_that_begins_with_the_receipt_again_is_spoken_from_what_follows(
+    stage, written, heard
+):
+    made = stage.play(
+        step(0.1, "change_event"),
+        message(0.2, "change", {"change": ADDED, "outcome": "done"}),
+        after_receipt(2, written, 5),
+        done(2),
+        request="",
+    )
+    assert [text for _, text in said(made)] == [aloud.made(ADDED), *heard]
+    # the words carry their message, also when the first of them are left out
+    assert next(at for _, _, at in made if at is not None) == 5
+
+
+def test_only_the_first_words_after_a_receipt_are_the_receipt_again(stage):
+    begins = "It's in for Friday at noon."
+    # words of any other reply, and those after a change whose receipt was not said
+    for script in (
+        [words(2, begins)],
+        [outcome(1, "declined"), after_receipt(2, begins)],
+        [outcome(1, spoken=""), after_receipt(2, begins)],
+    ):
+        stage.now = 0.0
+        assert said(stage.play(*script, done(2), request=""))[-1][1] == begins
+
+
 def test_after_a_receipt_a_dropped_claim_needs_no_word(stage):
     heard = stage.play(
         step(0.1, "add_reminder"),

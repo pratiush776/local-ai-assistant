@@ -181,7 +181,8 @@ def _messages(
             if event.data.get("written"):
                 return [("delta", {"text": event.text, "ending": True})]
             return []  # the screen says how a turn ended in its own words
-        return [("delta", {"text": event.text})]
+        after = {"after_receipt": True} if event.data.get("after_receipt") else {}
+        return [("delta", {"text": event.text, **after})]
     if event.kind == "naming":
         label = labels.naming(event.text, event.data["what"])
         return [("naming", {"label": label})] if label is not None else []

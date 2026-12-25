@@ -114,6 +114,27 @@ def test_undo_leaves_what_was_changed_since(client, model_server):
     assert part["undo"] is None
 
 
+def test_the_words_after_a_change_say_that_they_follow_its_receipt(
+    client, model_server
+):
+    model_server.script(
+        final(tool_calls=[tool_call("add_reminder", BANK)]),
+        reply(pieces=["It's set. Which bank?", " Yours?"]),
+        reply("Hello."),
+    )
+    thread_id = new_thread(client)
+    messages = whole_turn(client, thread_id, "Remind me to call the bank.")
+    idle(client, thread_id)
+    assert [m["data"] for m in messages if m["event"] == "delta"] == [
+        {"text": "It's set. Which bank?", "after_receipt": True},
+        {"text": " Yours?"},
+    ]
+    messages = whole_turn(client, thread_id, "Hi.", client_id="c2")
+    assert [m["data"] for m in messages if m["event"] == "delta"] == [
+        {"text": "Hello."}
+    ]
+
+
 def test_undo_in_words_is_streamed_with_the_change_it_took_back(client, model_server):
     thread_id, messages = adding(client, model_server)
     [change] = [m["data"]["change"] for m in messages if m["event"] == "change"]
