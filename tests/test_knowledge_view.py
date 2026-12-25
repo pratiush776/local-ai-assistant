@@ -905,14 +905,14 @@ def test_the_apps_list_knowledge_last_with_its_kinds(client):
             {"id": "files", "label": "Files"},
         ],
     }
-    # the others as they were, each with its one kind; Mail's drafts are of their own
+    # the others: Mail lists drafts too, Calendar lists the reminders beside its events
     assert [
         (app["title"], app["kind"], app["kinds"], app["search"], app["open"])
         for app in listed_apps[:4]
     ] == [
         ("Mail", "mail", ["mail", "draft"], True, True),
         ("Reminders", "reminder", ["reminder"], False, False),
-        ("Calendar", "event", ["event"], False, False),
+        ("Calendar", "event", ["event", "reminder"], False, False),
         ("Clock", "reminder", ["reminder"], False, False),
     ]
     assert listed_apps[1]["actions"] == ["done", "undone", "edit", "delete"]

@@ -4,13 +4,14 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ASKING, GO_TO_CHAT, type ListFeed } from '../src/components/AppList'
 import { AppShell, type RowWait } from '../src/components/AppShell'
-import { TICK_HOLD_MS } from '../src/components/RemindersApp'
 import { ROW_CONTROLS_WIDTH } from '../src/components/RowControls'
+import { TICK_HOLD_MS } from '../src/components/useTicks'
 import { APP_CLOSE_ID, APPS, appName, failureLine, fitsContent, REFUSED_LINE } from '../src/core/apps'
 import { listName, sameRef, type ListName, type Look } from '../src/core/looks'
-import { doneChanging, focusAfterTick, reminderTickId } from '../src/core/reminders'
+import { doneChanging, reminderTickId } from '../src/core/reminders'
+import { focusAfterTick } from '../src/core/rowFocus'
 import { carriesDay, clockFace } from '../src/core/time'
-import type { AppId, AppTab, CalendarRow, ClockRow, ReminderRow, Ref, Row, Status } from '../src/core/types'
+import type { AppId, AppTab, CalendarRow, ClockRow, EventRow, ReminderRow, Ref, Row, Status } from '../src/core/types'
 import { asked, reminder, text } from './helpers'
 
 const REMINDER_TABS: AppTab[] = [
@@ -27,14 +28,14 @@ const CALENDAR_TABS: AppTab[] = [
 
 /** Today's reminders of the prototype's mockups. */
 const reminderRows: ReminderRow[] = [
-  { ref: { kind: 'reminder', id: '11' }, pos: 1, text: 'Return the library book', when: 'Saturday, December 5', date: '2026-12-06', time: null, done: false, overdue: true, note: null },
-  { ref: { kind: 'reminder', id: '12' }, pos: 2, text: 'Call the dentist', when: 'Sunday, December 6', date: '2026-12-06', time: null, done: false, overdue: false, note: null },
-  { ref: { kind: 'reminder', id: '13' }, pos: 3, text: 'Submit the receipt', when: 'Sunday, December 6 at 5:00 PM', date: '2026-12-06', time: '17:00', done: false, overdue: false, note: null },
+  { ref: { kind: 'reminder', id: 'reminder-11' }, pos: 1, text: 'Return the library book', when: 'Saturday, December 5', date: '2026-12-06', time: null, done: false, overdue: true, note: null },
+  { ref: { kind: 'reminder', id: 'reminder-12' }, pos: 2, text: 'Call the dentist', when: 'Sunday, December 6', date: '2026-12-06', time: null, done: false, overdue: false, note: null },
+  { ref: { kind: 'reminder', id: 'reminder-13' }, pos: 3, text: 'Submit the receipt', when: 'Sunday, December 6 at 5:00 PM', date: '2026-12-06', time: '17:00', done: false, overdue: false, note: null },
 ]
 
-const calendarRows: CalendarRow[] = [
+const calendarRows: EventRow[] = [
   {
-    ref: { kind: 'event', id: 'e1' },
+    ref: { kind: 'event', id: 'event-e1' },
     pos: 1,
     title: 'Team stand-up',
     when: '9:00–9:30 AM',
@@ -45,7 +46,7 @@ const calendarRows: CalendarRow[] = [
     invited_by: null,
   },
   {
-    ref: { kind: 'event', id: 'e2' },
+    ref: { kind: 'event', id: 'event-e2' },
     pos: 2,
     title: 'Happy hour',
     when: '5:30–7:00 PM',
@@ -58,9 +59,9 @@ const calendarRows: CalendarRow[] = [
 ]
 
 /** The week's events, each time with its day, as the backend writes a list of several days. */
-const weekRows: CalendarRow[] = [
+const weekRows: EventRow[] = [
   {
-    ref: { kind: 'event', id: 'e1' },
+    ref: { kind: 'event', id: 'event-e1' },
     pos: 1,
     title: 'Team stand-up',
     when: 'Monday, December 7, 9:00–9:30 AM',
@@ -71,7 +72,7 @@ const weekRows: CalendarRow[] = [
     invited_by: null,
   },
   {
-    ref: { kind: 'event', id: 'e3' },
+    ref: { kind: 'event', id: 'event-e3' },
     pos: 2,
     title: 'Late show',
     when: 'Monday, December 7 at 11:00 PM – Tuesday, December 8 at 1:00 AM',
@@ -84,8 +85,8 @@ const weekRows: CalendarRow[] = [
 ]
 
 const clockRows: ClockRow[] = [
-  { ref: { kind: 'reminder', id: '21' }, pos: 1, text: 'Lunch with Sarah', when: '12:30 PM' },
-  { ref: { kind: 'event', id: 'e9' }, pos: 2, text: 'Submit the receipt', when: '5:00 PM' },
+  { ref: { kind: 'reminder', id: 'reminder-21' }, pos: 1, text: 'Lunch with Sarah', when: '12:30 PM' },
+  { ref: { kind: 'event', id: 'event-e9' }, pos: 2, text: 'Submit the receipt', when: '5:00 PM' },
 ]
 
 const noop = () => {}
@@ -403,11 +404,11 @@ describe('Reminders in the island', () => {
     const [row] = rowsOf(
       reminders({
         chosen: 'done',
-        rows: [{ ref: { kind: 'reminder', id: '9' }, pos: 1, text: 'Water the plants', when: 'Friday, December 4', date: '2026-12-06', time: null, done: true, overdue: false, note: null }],
+        rows: [{ ref: { kind: 'reminder', id: 'reminder-9' }, pos: 1, text: 'Water the plants', when: 'Friday, December 4', date: '2026-12-06', time: null, done: true, overdue: false, note: null }],
       }),
     )
     // Each part of the tick and the text is always drawn; what shows is a fill's scale and
-    // a clip, so ticking and unticking are transitions (RemindersApp.tsx).
+    // a clip, so ticking and unticking are transitions (RowTick).
     const fill = (html = '') => /<span data-fill="" class="([^"]*)"/.exec(html)?.[1] ?? ''
     const check = (html = '') => /<span data-check="" class="([^"]*)"><svg/.exec(html)?.[1] ?? ''
     const struck = (html = '') => /<span aria-hidden="true" data-struck="([^"]*)" class="([^"]*)"><\/span>/.exec(html)
@@ -540,7 +541,7 @@ describe('Calendar in the island', () => {
   })
 
   it('tells a time that carries its day from times alone, on a 12- or 24-hour clock', () => {
-    for (const when of ['10:00–11:00 AM', '11:30 AM–12:30 PM', '14:00–15:00', '9:00 am–9:30 am']) {
+    for (const when of ['10:00–11:00 AM', '11:30 AM–12:30 PM', '14:00–15:00', '9:00 am–9:30 am', '2:00 PM', 'Any time']) {
       expect(carriesDay(when), when).toBe(false)
     }
     for (const when of ['Monday, December 7, 2:00–3:30 PM', 'Thursday 10 December, 14:00–15:00', weekRows[1].when]) {
@@ -667,7 +668,7 @@ describe('the focus after a tick', () => {
 
 describe('a ticked row on its way out', () => {
   it("is ticked by the assistant's change once its yes was given, when the question changes whether it is done", () => {
-    const dentist: Ref = { kind: 'reminder', id: '12' }
+    const dentist: Ref = { kind: 'reminder', id: 'reminder-12' }
     const status = reminder('r1', {
       title: 'Change this reminder?',
       rows: [

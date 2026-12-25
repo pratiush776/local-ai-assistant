@@ -1,15 +1,28 @@
 /*
- * A calendar event edited or deleted by hand in its row (web/API.md): its title, its day,
- * and its start and end times. Drawn by components/CalendarApp.tsx (RowEdit, RowConfirm).
+ * Calendar's events, and the events and reminders of its lists counted. An event edited or
+ * deleted by hand in its row (web/API.md): its title, its day, and its start and end times;
+ * drawn by components/CalendarApp.tsx (RowEdit, RowConfirm).
  */
 
-import { APP_CLOSE_ID, REFUSED_LINE } from './apps'
+import { REFUSED_LINE } from './apps'
 import type { ChangeOutcome } from './hand'
-import type { CalendarRow } from './types'
+import type { EventRow, Ref } from './types'
 
 /** The id of a Calendar row's Edit and of its Delete, by its position. */
 export const eventEditId = (pos: number) => `event-edit-${pos}`
 export const eventDeleteId = (pos: number) => `event-delete-${pos}`
+
+/**
+ * Rows of Calendar counted by kind, the events first: "2 events and 1 reminder", "3
+ * reminders". `more` goes before each kind's name ("20 more events").
+ */
+export function countByKind(rows: readonly { ref: Ref }[], more = ''): string {
+  return ['event', 'reminder']
+    .map((kind) => ({ kind, n: rows.filter((row) => row.ref.kind === kind).length }))
+    .filter(({ n }) => n > 0)
+    .map(({ kind, n }) => `${n} ${more}${kind}${n === 1 ? '' : 's'}`)
+    .join(' and ')
+}
 
 /** What an event edited holds: the four fields of its form, as the inputs hold them. */
 export interface EventFields {
@@ -30,7 +43,7 @@ export const EVENT_FIELDS: readonly { name: keyof EventFields; label: string; ty
 ]
 
 /** The fields of the event of `row` as it is stored. */
-export const eventFields = (row: CalendarRow): EventFields => ({
+export const eventFields = (row: EventRow): EventFields => ({
   title: row.title,
   date: row.date,
   start: row.start,
@@ -44,7 +57,7 @@ export const eventFieldId = (name: keyof EventFields) => `event-${name}`
  * The confirm that takes the row's place (or the form's buttons') before an event is
  * deleted: an invitation names who sent it.
  */
-export function deleteEventQuestion(row: CalendarRow): string {
+export function deleteEventQuestion(row: EventRow): string {
   return row.invited_by ? `Delete this invitation from ${row.invited_by}?` : 'Delete this event?'
 }
 
@@ -80,17 +93,4 @@ export function refusedEvent(action: 'edit' | 'delete', word: string | null): Ch
     default:
       return line(action === 'edit' ? "Couldn't save that just now." : "Couldn't delete that just now.")
   }
-}
-
-/**
- * Where the focus goes after the event of `row` was edited, deleted, or its form or confirm
- * closed by the backend's answer, once the list is read again (`after`, `null` when it is
- * not there): to the Edit of the row where it is now, else (it left the tab, or is gone) to
- * the Edit of the row that took its place, else of the last row, else to the close button.
- */
-export function focusAfterEventEdit(after: CalendarRow[] | null, row: CalendarRow): string {
-  if (!after || after.length === 0) return APP_CLOSE_ID
-  const now = after.find((each) => each.ref.kind === row.ref.kind && each.ref.id === row.ref.id)
-  const next = now ?? after.find((each) => each.pos === row.pos) ?? after[after.length - 1]
-  return eventEditId(next.pos)
 }

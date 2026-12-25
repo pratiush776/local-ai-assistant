@@ -42,7 +42,12 @@ def remind(conn, text, date, time=None) -> str:
     rid = conn.execute(
         "INSERT INTO reminders (text,date,time) VALUES (?,?,?)", (text, date, time)
     ).lastrowid
-    return str(rid)
+    return f"reminder-{rid}"
+
+
+def number(rid: str) -> int:
+    """The number the store holds a reminder's page id by."""
+    return int(rid.removeprefix("reminder-"))
 
 
 def event(conn, event_id, title, start, end) -> str:
@@ -50,7 +55,7 @@ def event(conn, event_id, title, start, end) -> str:
         "INSERT INTO events (id,title,start,end,location) VALUES (?,?,?,?,'')",
         (event_id, title, start, end),
     )
-    return event_id
+    return f"event-{event_id}"
 
 
 def in_a_turn(name, **args):
@@ -60,7 +65,7 @@ def in_a_turn(name, **args):
 
 def done(conn) -> dict[str, int]:
     return {
-        str(r["id"]): r["done"]
+        f"reminder-{r['id']}": r["done"]
         for r in conn.execute("SELECT id, done FROM reminders ORDER BY id")
     }
 
@@ -141,24 +146,24 @@ def test_every_reminder_change_names_the_reminder_it_changed(conn):
     assert str(added) == 'Added "Pay rent" for 2024-05-16 (Thursday).'
     assert added.data["answer"] == 'Added: "Pay rent", Thursday, May 16.'
 
-    changed = in_a_turn("update_reminder", reminder_id=int(ref.id), done=True)
+    changed = in_a_turn("update_reminder", reminder_id=number(ref.id), done=True)
     assert changed.data["changed"] == [ref]
     assert str(changed) == 'Changed "Pay rent" (marked done).'
-    deleted = in_a_turn("delete_reminder", reminder_id=int(ref.id))
+    deleted = in_a_turn("delete_reminder", reminder_id=number(ref.id))
     assert deleted.data["changed"] == [ref]
     # outside a chat turn too, with the id the model reads there
     outside = registry.run("add_reminder", {"text": "Call Sam", "date": "2024-05-16"})
-    assert outside.data["changed"] == [Ref("reminder", "2")]
+    assert outside.data["changed"] == [Ref("reminder", "reminder-2")]
 
 
 def test_every_event_change_names_the_event_it_changed(conn):
     added = in_a_turn("add_event", title="Lunch", date="2024-05-16", time="12:00")
     [ref] = added.data["changed"]
-    assert ref == Ref("event", "1")
+    assert ref == Ref("event", "event-1")
     invited = in_a_turn(
         "create_calendar_event", title="Plan", date="2024-05-16", participants="a@b.c"
     )
-    assert invited.data["changed"] == [Ref("event", "2")]
+    assert invited.data["changed"] == [Ref("event", "event-2")]
     moved = in_a_turn("update_event", event_id=1, time="13:00")
     assert moved.data["changed"] == [ref]
     assert moved.data["answer"].startswith('Changed: "Lunch", now ')
@@ -268,7 +273,7 @@ def test_mark_the_second_one_done_acts_on_that_reminder_after_the_list_changed(
 
     events = yes(db, pause)
 
-    assert done(conn) == {bank: 0, receipt: 1, "3": 0}
+    assert done(conn) == {bank: 0, receipt: 1, "reminder-3": 0}
     [result] = [e.data for e in events if e.kind == "tool_result"]
     assert (result["result"], result["ok"]) == (
         'Changed "Submit the receipt" (marked done).',
@@ -306,7 +311,7 @@ def test_cancel_the_first_event_binds_that_event(conn, db, model_server):
 
     assert pause.data["decision"]["refs"] == [{"kind": "event", "id": call}]
     yes(db, pause)
-    assert [r["id"] for r in conn.execute("SELECT id FROM events")] == [dentist]
+    assert [r["id"] for r in conn.execute("SELECT id FROM events")] == ["10"]
 
 
 def test_a_numbered_reminder_gone_before_the_yes_is_said_so(conn, db, model_server):
@@ -337,14 +342,14 @@ def test_the_id_of_a_deleted_newest_event_is_never_given_again(conn):
     first = registry.run("add_event", {"title": "A", "date": "2024-05-16"})
     second = registry.run("add_event", {"title": "B", "date": "2024-05-16"})
     assert [first.data["changed"], second.data["changed"]] == [
-        [Ref("event", "1")],
-        [Ref("event", "2")],
+        [Ref("event", "event-1")],
+        [Ref("event", "event-2")],
     ]
     registry.run("delete_event", {"event_id": 2})
 
     third = registry.run("add_event", {"title": "C", "date": "2024-05-16"})
 
-    assert third.data["changed"] == [Ref("event", "3")]
+    assert third.data["changed"] == [Ref("event", "event-3")]
     assert str(third).startswith("Added #3 'C'")
 
 
@@ -401,7 +406,7 @@ def test_an_existing_calendar_keeps_its_ids_and_counts_on_from_its_largest(
         registry.run("delete_event", {"event_id": 26})
         added = registry.run("add_event", {"title": "New", "date": "2024-05-16"})
 
-        assert added.data["changed"] == [Ref("event", "27")]
+        assert added.data["changed"] == [Ref("event", "event-27")]
         assert sorted(r["id"] for r in conn.execute("SELECT id FROM events")) == [
             "27",
             "4",
@@ -412,7 +417,7 @@ def test_the_cards_bind_the_items_named_by_id(conn):
     rid = remind(conn, "Pay rent", "2024-05-16")
     dentist = event(conn, "10", "Dentist", "2024-05-15T10:00", "2024-05-15T11:00")
 
-    assert registry.card("delete_reminder", {"reminder_id": int(rid)}).refs == (
+    assert registry.card("delete_reminder", {"reminder_id": number(rid)}).refs == (
         Ref("reminder", rid),
     )
     assert registry.card("update_event", {"event_id": 10, "time": "12:00"}).refs == (

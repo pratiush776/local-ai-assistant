@@ -87,12 +87,13 @@ export function clockFace(at: number, locale?: string, timeZone?: string): Clock
 }
 
 /**
- * Whether an event's time carries its day ("Monday, December 7, 2:00–3:30 PM"), as the
- * backend writes it in a list of several days, and not only its times ("10:00–11:00 AM",
- * "14:00–15:00"): words in it besides AM and PM.
+ * Whether when a row of Calendar is carries its day ("Monday, December 7, 2:00–3:30 PM"),
+ * as the backend writes it in a list of several days, and not only its times
+ * ("10:00–11:00 AM", "14:00–15:00") or that a reminder has none ("Any time"): words in it
+ * besides those.
  */
 export function carriesDay(when: string): boolean {
-  return /\p{L}/u.test(when.replace(/\b[AP]M\b/gi, ''))
+  return /\p{L}/u.test(when.replace(/\b[AP]M\b|^Any time$/gi, ''))
 }
 
 /** The backend names a chat after the start of its first message (web/API.md). */

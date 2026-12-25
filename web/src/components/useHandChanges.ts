@@ -2,7 +2,7 @@ import { useState, type RefObject } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ApiError, type ActResult, type ListQuery, type SendResult } from '../core/api'
 import { APP_CLOSE_ID, failureLine, REFUSED_LINE } from '../core/apps'
-import { focusAfterEventEdit, refusedEvent, type EventFields } from '../core/calendar'
+import { refusedEvent, type EventFields } from '../core/calendar'
 import type { ChangeOutcome } from '../core/hand'
 import { afterErase, ITEM_HEADING_ID, knowledgeRowId, listAfterAdding, refusedChange, refusedFile } from '../core/knowledge'
 import { sameRef, type Look } from '../core/looks'
@@ -16,9 +16,10 @@ import {
   type DraftAction,
   type DraftFields,
 } from '../core/mail'
-import { focusAfterEdit, focusAfterTick, refusedReminder, type ReminderFields } from '../core/reminders'
+import { refusedReminder, type ReminderFields } from '../core/reminders'
+import { focusAfterEdit, focusAfterTick } from '../core/rowFocus'
 import { refusedFiling, refusedSpace, type SpaceFields } from '../core/spaces'
-import type { AppInfo, AppTab, CalendarRow, OpenDraft, ReminderRow, Ref, ShownList } from '../core/types'
+import type { AppInfo, AppTab, CalendarRow, EventRow, OpenDraft, ReminderRow, Ref, ShownList } from '../core/types'
 import {
   addHandLine,
   invalidateRefs,
@@ -32,13 +33,8 @@ import {
 } from '../services'
 import { handFocusTo, handFocusToFirst } from '../theme/panel'
 
-/** A Reminders or Calendar row's app's words for a refused change, and where the focus goes after a change. */
-interface RowChange<R> {
-  refused: (action: 'edit' | 'delete', word: string | null) => ChangeOutcome
-  focusAfter: (after: R[] | null, row: R) => string
-}
-const REMINDER_CHANGE: RowChange<ReminderRow> = { refused: refusedReminder, focusAfter: focusAfterEdit }
-const EVENT_CHANGE: RowChange<CalendarRow> = { refused: refusedEvent, focusAfter: focusAfterEventEdit }
+/** The words for a refused change of a Reminders or Calendar row's item, by its kind. */
+type Refused = (action: 'edit' | 'delete', word: string | null) => ChangeOutcome
 
 /**
  * The changes made by hand in a place's island (ChatApp): a reminder ticked, a reminder or an
@@ -92,9 +88,9 @@ export function useHandChanges({
   }
 
   /**
-   * Ticks the reminder of `row` done or not done; true once it is made. The lists of
-   * reminders are read again, and the focus goes to the row that took its place (a ticked
-   * row leaves its tab).
+   * Ticks the reminder of `row` done or not done, on Reminders or on Calendar; true once it
+   * is made. The lists that hold reminders are read again, and the focus goes to the row
+   * that took its place (a ticked row leaves its tab).
    */
   async function tick(action: 'done' | 'undone', row: ReminderRow): Promise<boolean> {
     const on = look
@@ -112,31 +108,34 @@ export function useHandChanges({
       return false
     }
     drawHandLine(result)
-    // A list the assistant showed is not read again: the row ticked is ticked in it here.
-    if (shownList && looks.get(place) === on) {
-      const ticked = shownList.rows.map((each) =>
-        sameRef(each.ref, row.ref) ? { ...(each as ReminderRow), done: action === 'done' } : each,
-      )
-      looks.set(place, { ...on, list: { shown: { ...shownList, rows: ticked } } })
+    // A list the assistant showed is not read again: the row ticked is ticked in it here,
+    // and leaves a list of Calendar, which holds no reminder that is done.
+    let shownRows = shownList && (shownList.rows as CalendarRow[])
+    if (shownList && shownRows) {
+      shownRows =
+        on.app === 'calendar' && action === 'done'
+          ? shownRows.filter((each) => !sameRef(each.ref, row.ref))
+          : shownRows.map((each) => (sameRef(each.ref, row.ref) ? { ...row, done: action === 'done' } : each))
+      if (looks.get(place) === on) looks.set(place, { ...on, list: { shown: { ...shownList, rows: shownRows } } })
     }
     await invalidateRefs(queryClient, apps, result.changed)
     const after = ask && queryClient.getQueryData(itemsQuery(api, on.app, ask).queryKey)
-    const rowsAfter = shownList ? (shownList.rows as ReminderRow[]) : after ? rowsOf<ReminderRow>(after) : null
+    const rowsAfter = shownRows ?? (after ? rowsOf<CalendarRow>(after) : null)
     handFocusTo(focusAfterTick(rowsAfter, row.pos))
     return true
   }
 
   /**
    * Edits the item of a Reminders or a Calendar row (`row`) with the person's fields, or
-   * deletes it; how it was taken (`how`: the app's words for a refusal, and where the focus
-   * goes after). Made, its quiet line is drawn in the chat on the screen and the app's lists
-   * are read again (a list the assistant showed, which is not read again, lets the row go).
+   * deletes it; how it was taken (`refused`: its kind's words for a refusal). Made, its
+   * quiet line is drawn in the chat on the screen and the lists that hold its kind are read
+   * again (a list the assistant showed, which is not read again, lets the row go).
    * A question waiting on it that the page did not know of locks its row.
    */
-  async function changeRow<R extends ReminderRow | CalendarRow>(
-    how: RowChange<R>,
+  async function changeRow(
+    refused: Refused,
     action: 'edit' | 'delete',
-    row: R,
+    row: CalendarRow,
     fields?: Readonly<Record<string, string>>,
   ): Promise<ChangeOutcome> {
     const on = look
@@ -145,16 +144,20 @@ export function useHandChanges({
     try {
       result = await api.act(on.app, row.ref.id, action, threadId, undefined, fields ? { ...fields } : undefined)
     } catch (error) {
-      return rowRefused(how, on, row, action, error instanceof ApiError ? error.error : null)
+      return rowRefused(refused, on, row, action, error instanceof ApiError ? error.error : null)
     }
     if (result.kind === 'refused') {
       lockIfWaiting(result.reason)
-      return how.refused(action, result.reason)
+      return refused(action, result.reason)
     }
     drawHandLine(result)
-    if (action === 'delete') itemsGone(queryClient, on.app, result.changed)
+    if (action === 'delete') {
+      // A reminder stands on Reminders, on Calendar and on the Clock.
+      const holds = apps?.filter((info) => info.kinds.includes(row.ref.kind)).map((info) => info.app) ?? [on.app]
+      for (const app of holds) itemsGone(queryClient, app, result.changed)
+    }
     looks.dropRows(result.changed)
-    await rowSettled(how, on, row, result.changed)
+    await rowSettled(on, row, result.changed)
     return { done: true }
   }
 
@@ -163,18 +166,18 @@ export function useHandChanges({
    * answer closes it (the item as it was, changed meanwhile, or gone), said by the island,
    * the item read again.
    */
-  async function rowRefused<R extends ReminderRow | CalendarRow>(
-    how: RowChange<R>,
+  async function rowRefused(
+    refused: Refused,
     on: Look,
-    row: R,
+    row: CalendarRow,
     action: 'edit' | 'delete',
     word: string | null,
   ) {
-    const outcome = how.refused(action, word)
+    const outcome = refused(action, word)
     if (outcome.done || !outcome.close) return outcome
     if (outcome.line !== null) setSaid({ look: on, line: outcome.line })
     if (word === 'not_found') looks.dropRows([row.ref])
-    await rowSettled(how, on, row, [row.ref])
+    await rowSettled(on, row, [row.ref])
     return outcome
   }
 
@@ -182,12 +185,13 @@ export function useHandChanges({
    * The lists holding `refs` are read again after a change of the item of `row`; the focus
    * follows it to where it is now, else goes to the row that took its place.
    */
-  async function rowSettled<R extends ReminderRow | CalendarRow>(how: RowChange<R>, on: Look, row: R, refs: Ref[]) {
+  async function rowSettled(on: Look, row: CalendarRow, refs: Ref[]) {
     await invalidateRefs(queryClient, apps, refs)
     const after = ask && queryClient.getQueryData(itemsQuery(api, on.app, ask).queryKey)
     const now = looks.get(place)
-    const rowsAfter = now && 'shown' in now.list ? (now.list.shown.rows as R[]) : after ? rowsOf<R>(after) : null
-    handFocusTo(how.focusAfter(rowsAfter, row))
+    const rowsAfter =
+      now && 'shown' in now.list ? (now.list.shown.rows as CalendarRow[]) : after ? rowsOf<CalendarRow>(after) : null
+    handFocusTo(focusAfterEdit(rowsAfter, row))
   }
 
   /**
@@ -478,9 +482,9 @@ export function useHandChanges({
     adding,
     tick,
     changeReminder: (action: 'edit' | 'delete', row: ReminderRow, fields?: ReminderFields) =>
-      changeRow(REMINDER_CHANGE, action, row, fields ? { ...fields } : undefined),
-    changeEvent: (action: 'edit' | 'delete', row: CalendarRow, fields?: EventFields) =>
-      changeRow(EVENT_CHANGE, action, row, fields ? { ...fields } : undefined),
+      changeRow(refusedReminder, action, row, fields ? { ...fields } : undefined),
+    changeEvent: (action: 'edit' | 'delete', row: EventRow, fields?: EventFields) =>
+      changeRow(refusedEvent, action, row, fields ? { ...fields } : undefined),
     change,
     changeDraft,
     addFile,

@@ -751,9 +751,9 @@ shows the rows the page kept at once, then reads them again in place.
 
 ### The turn's line (what Splash did)
 One quiet `meta` line in `ink-muted` at the top of a reply, once its turn has ended: a
-summary code writes from the steps, what was shown first ("Showed 6 emails", "Opened an
-email", "Opened Calendar"), else the line of the last step done, then " · 3 steps" when
-there is more than one. With more than one step the summary is a button (2.75rem, a `tint`
+summary code writes from the steps, what was shown first ("Showed 6 emails", "Showed 2
+events and 1 reminder", "Opened an email", "Opened Calendar"), else the line of the last
+step done, then " · 3 steps" when there is more than one. With more than one step the summary is a button (2.75rem, a `tint`
 pill on hover, a chevron) that opens the list of steps, each with a tick or a cross. When
 the turn showed a list or an item, **Open** (weight 500, `ink`, its own 2.75rem control at
 the row's end) opens the last one shown in the chat's island; a list drawn in the island

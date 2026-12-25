@@ -44,7 +44,7 @@
 //                  read and not cited
 //   "ferry"        a web search, then an answer that cites nothing, and its `sources`
 //                  before `done`: the two pages it read, neither cited
-//   "what's on"    shows today's events, or tomorrow's when the message says "tomorrow",
+//   "what's on"    shows today's events and reminders, or tomorrow's when the message says "tomorrow",
 //                  or the next 30 days' (a long list, no tab) when it says "month", then
 //                  one line
 //   "time is it"   shows the Clock, then one line
@@ -94,7 +94,8 @@
 // rows (Clock: all, at most 20) with an opaque cursor; a batch after the first takes a
 // short wait. Long lists: Mail's search for "subscribed" (240 older emails) or for "Garden
 // Weekly" (30), Mail's Unread tab, Reminders' Later tab (45), and Calendar's next 30 days
-// (50, only through "what's on … month"). A search for "policy" finds a long email; one
+// (more than 50, only through "what's on … month"), which lists the events and the
+// reminders not done in the order of the day. A search for "policy" finds a long email; one
 // for "unreachable" fails as Gmail not reached (502). While Gmail is not connected
 // (`connections/gmail/signout`), Mail's reads are refused (409 `not_connected`). A reminder
 // is ticked done or not done by hand (`…/act`): the store changes at once (every chat sees
@@ -116,8 +117,8 @@
 // holds, one to an email it does not), read while Gmail is not connected too; the email a
 // reply answers shows it at its end, and its row says so (`draft`); a draft is
 // edited or deleted by hand, and `actOnDraft` lists its refusals; so is a reminder, in its
-// row, and `actOnReminder` lists its refusals, and an event, and `actOnEvent` lists its
-// refusals. A message
+// row, on Reminders or on Calendar, and `actOnReminder` lists its refusals, and an event, and
+// `actOnEvent` lists its refusals. A message
 // may carry what is on the person's screen (`screen`); it is checked (422 `screen`), its
 // unknown refs dropped, and kept as the chat's latest list (Knowledge's is read as nothing
 // open, and not kept).
@@ -704,7 +705,7 @@ const REMINDERS_AT_START = [
       done: false,
     })),
   ),
-].map((reminder, index) => Object.freeze({ id: String(index + 1), ...reminder }))
+].map((reminder, index) => Object.freeze({ id: `reminder-${index + 1}`, kind: 'reminder', ...reminder }))
 
 /** The reminders as the backend keeps them: one store for every chat, changed in place. */
 const reminders = REMINDERS_AT_START.map((reminder) => ({ ...reminder }))
@@ -820,7 +821,7 @@ const EVENTS_AT_START = [
     ][k % 11]
     return { title, day: 8 + Math.floor(k / 2), start, end, where }
   }).sort((a, b) => a.day - b.day || minutesOf(a.start) - minutesOf(b.start)),
-].map((event, index) => ({ id: String(index + 1), ...event }))
+].map((event, index) => ({ id: `event-${index + 1}`, kind: 'event', ...event }))
 
 /** The events, changed by hand (`actOnEvent`), in the order of their times. */
 const EVENTS = EVENTS_AT_START.map((event) => ({ ...event }))
@@ -830,9 +831,12 @@ function byTime(list) {
   return list.sort((a, b) => a.day - b.day || minutesOf(a.start) - minutesOf(b.start))
 }
 
-/** The Calendar tabs, in order: Today, Tomorrow, This week (the next 7 days) and Later. */
+/**
+ * The Calendar tabs, in order: Today, Tomorrow, This week (the next 7 days) and Later; of
+ * each the events and the reminders not done. Today has the overdue reminders too.
+ */
 const CALENDAR_TABS = [
-  { id: 'today', label: 'Today', words: 'today', keep: (e) => e.day === 0 },
+  { id: 'today', label: 'Today', words: 'today', keep: (e) => e.day === 0 || (e.kind === 'reminder' && e.day < 0) },
   { id: 'tomorrow', label: 'Tomorrow', words: 'tomorrow', keep: (e) => e.day === 1 },
   { id: 'week', label: 'This week', words: 'this week', keep: (e) => e.day >= 0 && e.day <= 6 },
   { id: 'later', label: 'Later', words: 'later', keep: (e) => e.day > 6 },
@@ -840,6 +844,26 @@ const CALENDAR_TABS = [
 
 /** The list the assistant shows for "this month", which is no tab: the next 30 days. */
 const NEXT_30_DAYS = { words: 'the next 30 days', keep: (e) => e.day >= 0 && e.day <= 30 }
+
+/**
+ * The events and the reminders not done that `keep` keeps, in the order of the day: by day,
+ * then time (a reminder with none first), an event before a reminder at the same time.
+ */
+function agenda(keep) {
+  const at = (item) => minutesOf(item.kind === 'event' ? item.start : item.time)
+  return [...EVENTS, ...reminders.filter((r) => !r.done)]
+    .filter(keep)
+    .sort((a, b) => a.day - b.day || at(a) - at(b) || a.kind.localeCompare(b.kind))
+}
+
+/** Rows of Calendar counted by kind, as the backend counts them: "2 events and 1 reminder". */
+function agendaCount(items) {
+  return ['event', 'reminder']
+    .map((kind) => [kind, items.filter((item) => item.kind === kind).length])
+    .filter(([, n]) => n > 0)
+    .map(([kind, n]) => `${n} ${kind}${n === 1 ? '' : 's'}`)
+    .join(' and ')
+}
 
 /**
  * Two times of day as the backend writes them: "9:00–9:30 AM" with one AM/PM when both
@@ -1332,22 +1356,30 @@ const APPS = {
   calendar: {
     title: 'Calendar',
     kind: 'event',
-    kinds: ['event'],
+    kinds: ['event', 'reminder'],
     search: false,
-    actions: ['edit', 'delete'],
+    actions: ['done', 'undone', 'edit', 'delete'],
     tabs: CALENDAR_TABS,
-    find: (id) => EVENTS.find((e) => e.id === id),
-    list: (tab) => EVENTS.filter((tab === null ? NEXT_30_DAYS : CALENDAR_TABS.find((t) => t.id === tab)).keep),
-    // A list of one day gives the times only; a list of several days gives each event's day too.
-    fields: (e, tab) => ({
-      title: e.title,
-      when: tab === 'today' || tab === 'tomorrow' ? span(e.start, e.end) : `${dayInWords(e.day)}, ${span(e.start, e.end)}`,
-      date: isoDay(e.day),
-      start: clock24(e.start),
-      end: clock24(e.end),
-      where: e.where,
-      invited_by: e.invitedBy ?? null,
-    }),
+    find: (id) => [...EVENTS, ...reminders].find((item) => item.id === id),
+    list: (tab) => agenda((tab === null ? NEXT_30_DAYS : CALENDAR_TABS.find((t) => t.id === tab)).keep),
+    // A list of one day gives the times only (an overdue reminder's its day too); a list of
+    // several days gives each one's day too.
+    fields: (item, tab) => {
+      const oneDay = tab === 'today' || tab === 'tomorrow'
+      if (item.kind === 'reminder') {
+        const fields = APPS.reminders.fields(item)
+        return oneDay && !fields.overdue ? { ...fields, when: item.time ?? 'Any time' } : fields
+      }
+      return {
+        title: item.title,
+        when: oneDay ? span(item.start, item.end) : `${dayInWords(item.day)}, ${span(item.start, item.end)}`,
+        date: isoDay(item.day),
+        start: clock24(item.start),
+        end: clock24(item.end),
+        where: item.where,
+        invited_by: item.invitedBy ?? null,
+      }
+    },
     open: null,
   },
   clock: {
@@ -2525,9 +2557,8 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     at += LOOKUP_MS
     result('list_events', 'Checked your calendar')
     show('calendar', whatOf('calendar', tab, null), () => rowsOf('calendar', listed(), tab))
-    const count = APPS.calendar.list(tab).length
     const when = tab === null ? 'in the next 30 days' : tab
-    ends(`You have ${count} ${count === 1 ? 'event' : 'events'} ${when}.`)
+    ends(`You have ${agendaCount(APPS.calendar.list(tab)) || 'nothing'} ${when}.`)
     done(null)
   } else if (text.includes('time is it')) {
     show('clock', whatOf('clock', null, null), () => rowsOf('clock', APPS.clock.list(), null))
@@ -3384,7 +3415,7 @@ const REMINDER_NOTE = 'note'
 
 
 /**
- * A reminder ticked, edited or deleted by hand (web/API.md): a tick as `act` makes it; an
+ * A reminder ticked, edited or deleted by hand, on Reminders or on Calendar (web/API.md): a tick as `act` makes it; an
  * edit or a delete changed at once, the quiet line naming the reminder by its text (as it is
  * after an edit, as it was for a delete). Refusals of an edit, in the backend's order:
  * `fields` that are not the three strings (and `note`, optional) (`fields`), an empty text (`text`), a day that is
@@ -3464,10 +3495,10 @@ const EVENT_FIELDS = ['title', 'date', 'start', 'end']
  * event first: `changed`).
  */
 async function actOnEvent(req, res, id) {
-  const item = APPS.calendar.find(id)
+  const item = EVENTS.find((event) => event.id === id)
   if (!item) return json(res, 404, { error: 'not_found' })
   const body = await readJson(req)
-  if (!APPS.calendar.actions.includes(body.action)) return json(res, 422, { error: 'action' })
+  if (body.action !== 'edit' && body.action !== 'delete') return json(res, 422, { error: 'action' })
   if (Object.hasOwn(body, 'thread_id') && typeof body.thread_id !== 'string') {
     return json(res, 422, { error: 'thread_id' })
   }
@@ -4097,7 +4128,7 @@ async function handleApps(req, res, method, parts, params) {
   if (id !== undefined && verb === 'act' && method === 'POST') {
     if (name === 'mail') return actOnDraft(req, res, id)
     if (name === 'reminders') return actOnReminder(req, res, id)
-    if (name === 'calendar') return actOnEvent(req, res, id)
+    if (name === 'calendar') return id.startsWith('reminder-') ? actOnReminder(req, res, id) : actOnEvent(req, res, id)
     return name === 'knowledge' ? actOnKnowledge(req, res, id) : act(req, res, name, id)
   }
   return json(res, 404, { error: 'not_found' })

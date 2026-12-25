@@ -151,7 +151,7 @@ def row(pos, rid, text, when, done=False, overdue=False):
     """A row of the page, its day and time as `REMINDERS` stores them."""
     [(day, at)] = [(day, at) for said, day, at, _ in REMINDERS if said == text]
     return {
-        "ref": {"kind": "reminder", "id": str(rid)},
+        "ref": {"kind": "reminder", "id": f"reminder-{rid}"},
         "pos": pos,
         "text": text,
         "when": when,
@@ -197,9 +197,9 @@ def test_a_list_shows_its_rows_and_tells_the_model_how_many(
     assert said(events) == done.text == ANSWERED and "stopped" not in done.data
     kept = snapshot.last(thread, db_path=db)
     assert [ref.id for ref, _ in kept.rows] == [
-        str(seeded["Call the bank"]),
-        str(seeded["Pay rent"]),
-        str(seeded["Pick up the parcel"]),
+        f"reminder-{seeded['Call the bank']}",
+        f"reminder-{seeded['Pay rent']}",
+        f"reminder-{seeded['Pick up the parcel']}",
     ]
     # the user's own text: nothing counted as a stranger's
     assert result.data["untrusted"] is False
@@ -277,7 +277,7 @@ def test_the_next_turn_reads_the_list_beside_its_message_as_the_store_has_it_now
     assert user_contents(model_server)[-1] == f"{TODAY_SAME}\n\nthanks"
 
     # a reminder marked done by hand: its quiet line, and its row as it is now
-    rent = str(seeded["Pay rent"])
+    rent = f"reminder-{seeded['Pay rent']}"
     changed = reminders_view.PROVIDER.act(rent, "done")
     line = snapshot.hand_line(thread, "reminders", "done", changed, db_path=db)
     assert line == 'You marked "Pay rent" done.'
@@ -471,7 +471,9 @@ def test_update_by_number_asks_about_that_reminder_and_code_says_it_after_the_ye
         "mark the second one as done",
     )
     assert asked_about(events) == "Pay rent"
-    assert refs(events) == [{"kind": "reminder", "id": str(seeded["Pay rent"])}]
+    assert refs(events) == [
+        {"kind": "reminder", "id": f"reminder-{seeded['Pay rent']}"}
+    ]
 
     after = answered(model_server, thread, db, events, True, DROPPED)
 
@@ -484,7 +486,7 @@ def test_update_by_number_asks_about_that_reminder_and_code_says_it_after_the_ye
     )
     [changed] = [e for e in after if e.kind == "changed"]
     assert changed.data == {
-        "refs": [{"kind": "reminder", "id": str(seeded["Pay rent"])}]
+        "refs": [{"kind": "reminder", "id": f"reminder-{seeded['Pay rent']}"}]
     }
     # code says which reminder changed, as the question named it; the model's reply
     # after the yes is dropped
@@ -503,7 +505,9 @@ def test_delete_by_number_asks_about_that_reminder_and_code_says_it_after_the_ye
         {"number": 1},
         "delete the first one",
     )
-    assert refs(events) == [{"kind": "reminder", "id": str(seeded["Call the bank"])}]
+    assert refs(events) == [
+        {"kind": "reminder", "id": f"reminder-{seeded['Call the bank']}"}
+    ]
 
     after = answered(model_server, thread, db, events, True, DROPPED)
 
@@ -700,7 +704,7 @@ def test_naming_by_id_still_works(seeded, model_server, thread, db):
         {"reminder_id": parcel, "time": "18:00"},
         "move the parcel to six",
     )
-    assert refs(events) == [{"kind": "reminder", "id": str(parcel)}]
+    assert refs(events) == [{"kind": "reminder", "id": f"reminder-{parcel}"}]
 
     after = answered(model_server, thread, db, events, True, DROPPED)
 
@@ -771,7 +775,7 @@ def test_the_quiet_line_of_a_change_by_hand_loses_quotes_and_is_cut(
     model_server, thread, db
 ):
     text = 'Say "happy birthday" to ' + "Grandma " * 20
-    rid = str(add(text, TODAY, done=True))
+    rid = f"reminder-{add(text, TODAY, done=True)}"
     model_server.script(reply("Hi."))
     turn(thread, db, "hi")  # the line is written under the chat's latest turn
     changed = reminders_view.PROVIDER.act(rid, "undone")

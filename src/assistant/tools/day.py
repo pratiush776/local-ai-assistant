@@ -1,10 +1,11 @@
 """`day`: what is on one day, or on several, for a question about the person's time.
 
-In a chat it shows Calendar's list of those days on the screen, as `list_events` does,
-and gives the model plain lines: the events, the reminders not done, the plan they
-accepted in Today and the free time between them; today also the idea Today suggests
-for now (`today.chat_context.suggestion`). Each line carries who is invited and the note
-(`app_view.under`). Several days have a line per item and no free time.
+In a chat it shows Calendar's list of those days on the screen, the events and the
+reminders, as `list_events` does, and gives the model plain lines: the events, the
+reminders not done, the plan they accepted in Today and the free time between them;
+today also the idea Today suggests for now (`today.chat_context.suggestion`). Each line
+carries who is invited and the note (`app_view.under`). Several days have a line per
+item and no free time.
 
 An invitation's words are others' text, as in `list_events`, and so may be what comes
 from Today: a result with either is marked (`ToolResult.outside_text`).
@@ -26,7 +27,6 @@ log = logging.getLogger(__name__)
 
 NAME = "day"
 SHOWN = 25  # lines of several days, at most
-ANY_TIME = "Any time"
 IT_IS = "It is {time} now."  # first of today: nothing else tells the model the time
 
 
@@ -95,7 +95,7 @@ def _reminders(first: Day, last: Day) -> list[_Entry]:
     for row in reminders_view.due(first, last, overdue=first == now.date()):
         day = Day.fromisoformat(row["date"])
         at = dt.time.fromisoformat(row["time"]) if row["time"] else None
-        said = when.clock_time(at) if at else ANY_TIME
+        said = when.clock_time(at) if at else calendar_view.ANY_TIME
         if day < first:
             said = f"Overdue since {when.in_words(day)}"
         note = reminders_view.under(row)

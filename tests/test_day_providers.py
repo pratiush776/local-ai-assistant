@@ -34,7 +34,12 @@ def remind(conn, text, date, time=None, done=0) -> str:
         "INSERT INTO reminders (text,date,time,done) VALUES (?,?,?,?)",
         (text, date, time, done),
     ).lastrowid
-    return str(rid)
+    return f"reminder-{rid}"
+
+
+def number(rid: str) -> int:
+    """The number the store holds a reminder's page id (`remind`) by."""
+    return int(rid.removeprefix("reminder-"))
 
 
 def event(conn, event_id, title, start, end, location="") -> str:
@@ -42,7 +47,12 @@ def event(conn, event_id, title, start, end, location="") -> str:
         "INSERT INTO events (id,title,start,end,location) VALUES (?,?,?,?,?)",
         (event_id, title, start, end, location),
     )
-    return event_id
+    return f"event-{event_id}"
+
+
+def in_store(eid: str) -> str:
+    """The id the store holds an event's page id (`event`) by."""
+    return eid.removeprefix("event-")
 
 
 def page(listed) -> list[dict]:
@@ -60,11 +70,11 @@ def test_the_three_apps_are_offered_after_mail():
     assert apps.PROVIDERS["clock"] is CLOCK
     assert (REMINDERS.kinds, CALENDAR.kinds, CLOCK.kinds) == (
         ("reminder",),
-        ("event",),
+        ("event", "reminder"),
         ("reminder",),
     )
     assert REMINDERS.actions == ("done", "undone", "edit", "delete")
-    assert CALENDAR.actions == ("edit", "delete")
+    assert CALENDAR.actions == REMINDERS.actions
     assert CLOCK.actions == ()
     assert not any(p.opens or p.search for p in (REMINDERS, CALENDAR, CLOCK))
 
@@ -143,7 +153,10 @@ def test_a_reminders_cursor_neither_skips_nor_repeats_when_the_list_changes(conn
 
     # between the batches: two already shown are done, one new comes before the
     # cursor, one new after it (by place in the list, a row would be skipped)
-    conn.execute("UPDATE reminders SET done=1 WHERE id IN (?,?)", made[:2])
+    conn.execute(
+        "UPDATE reminders SET done=1 WHERE id IN (?,?)",
+        [number(rid) for rid in made[:2]],
+    )
     before = remind(conn, "Early one", "2024-05-15", "05:00")
     after = remind(conn, "Late one", "2024-05-15", "23:00")
     second = REMINDERS.list("today", None, first.next)
@@ -164,7 +177,9 @@ def test_a_later_batchs_positions_run_on_from_the_batch_before_it(conn):
 
     remind(conn, "Early one", "2024-05-15", "05:00")  # one more before the cursor
     assert REMINDERS.list("today", None, first.next).first == 26
-    conn.execute("DELETE FROM reminders WHERE id IN (?,?)", made[:2])  # two fewer
+    conn.execute(
+        "DELETE FROM reminders WHERE id IN (?,?)", [number(rid) for rid in made[:2]]
+    )  # two fewer
     assert REMINDERS.list("today", None, first.next).first == 26
 
     events = [
@@ -178,16 +193,16 @@ def test_a_later_batchs_positions_run_on_from_the_batch_before_it(conn):
         for n in range(1, 31)
     ]
     shown = CALENDAR.list("today", None, None)
-    conn.execute("DELETE FROM events WHERE id=?", (events[0],))
+    conn.execute("DELETE FROM events WHERE id=?", (in_store(events[0]),))
     assert CALENDAR.list("today", None, shown.next).first == len(shown.items) + 1
 
 
 def test_reminders_are_read_by_id_and_a_gone_one_is_left_out(conn):
     kept = remind(conn, "Call the bank", "2024-05-15", "09:00")
     gone = remind(conn, "Pay rent", "2024-05-16")
-    conn.execute("DELETE FROM reminders WHERE id=?", (gone,))
+    conn.execute("DELETE FROM reminders WHERE id=?", (number(gone),))
 
-    found = REMINDERS.get([kept, gone, "nonsense"])
+    found = REMINDERS.get([kept, gone, str(number(kept)), "nonsense"])
 
     assert list(found) == [kept]
     assert found[kept].ref == Ref("reminder", kept)
@@ -199,9 +214,9 @@ def test_a_reminder_is_marked_done_and_not_done_by_hand(conn):
     rid = remind(conn, "Call the bank", "2024-05-15", "09:00")
 
     def done() -> int:
-        return conn.execute("SELECT done FROM reminders WHERE id=?", (rid,)).fetchone()[
-            0
-        ]
+        return conn.execute(
+            "SELECT done FROM reminders WHERE id=?", (number(rid),)
+        ).fetchone()[0]
 
     assert REMINDERS.act(rid, "done") == [Ref("reminder", rid)]
     assert done() == 1
@@ -210,7 +225,7 @@ def test_a_reminder_is_marked_done_and_not_done_by_hand(conn):
     with pytest.raises(BadRequest, match="action"):
         REMINDERS.act(rid, "archive")
     with pytest.raises(NotFound):
-        REMINDERS.act("999", "done")
+        REMINDERS.act("reminder-999", "done")
     with pytest.raises(NotFound):
         REMINDERS.act("x", "done")
     assert done() == 0
@@ -285,12 +300,14 @@ def test_a_calendar_cursor_neither_skips_nor_repeats_when_the_list_changes(conn)
     first = CALENDAR.list("today", None, None)
     assert ids(first) == made[:25] and first.next is not None
 
-    conn.execute("DELETE FROM events WHERE id IN (?,?)", made[3:5])
+    conn.execute(
+        "DELETE FROM events WHERE id IN (?,?)", [in_store(eid) for eid in made[3:5]]
+    )
     event(conn, "40", "Before", "2024-05-15T00:01", "2024-05-15T00:10")
     event(conn, "41", "After", "2024-05-15T23:00", "2024-05-15T23:30")
     second = CALENDAR.list("today", None, first.next)
 
-    assert ids(second) == [*made[25:], "41"]
+    assert ids(second) == [*made[25:], "event-41"]
     assert second.next is None
     with pytest.raises(BadRequest, match="cursor"):
         CALENDAR.list("today", None, "[]")
@@ -303,10 +320,11 @@ def test_an_invitations_row_says_who_invited_and_an_own_events_says_none(conn):
     own = event(conn, "2", "Dentist", "2024-05-15T10:00", "2024-05-15T11:00")
     quoted = event(conn, "3", "Retro", "2024-05-15T12:00", "2024-05-15T12:30")
     conn.execute(
-        "UPDATE events SET organizer='dana@northwind.example' WHERE id=?", (invited,)
+        "UPDATE events SET organizer='dana@northwind.example' WHERE id=?",
+        (in_store(invited),),
     )
     # Splash wrote it after reading someone else's text: no one invited the person
-    conn.execute("UPDATE events SET quotes=1 WHERE id=?", (quoted,))
+    conn.execute("UPDATE events SET quotes=1 WHERE id=?", (in_store(quoted),))
 
     rows = {item.ref.id: item for item in CALENDAR.list(None, None, None).items}
 
@@ -324,7 +342,7 @@ def test_an_invitations_row_says_who_invited_and_an_own_events_says_none(conn):
 def test_events_are_read_by_id_and_take_only_an_edit_or_a_delete_by_hand(conn):
     kept = event(conn, "10", "Dentist", "2024-05-15T10:00", "2024-05-15T11:00")
 
-    found = CALENDAR.get([kept, "11"])
+    found = CALENDAR.get([kept, "event-11"])
 
     assert list(found) == [kept]
     assert found[kept].fields == {
@@ -370,7 +388,7 @@ def test_clock_lists_todays_reminders_still_to_come(conn, monkeypatch):
     ]
     assert (listed.what, listed.next) == ("still to come today", None)
     assert listed.items[0].line == "Call Sam | 1:30 PM"
-    assert list(CLOCK.get([later, "999"])) == [later]
+    assert list(CLOCK.get([later, "reminder-999"])) == [later]
     for refused, word in (
         (("today", None, None), "tab"),
         ((None, "x", None), "query"),

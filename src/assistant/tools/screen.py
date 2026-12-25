@@ -17,7 +17,7 @@ it (`_named`).
 
 import logging
 
-from assistant import apps
+from assistant import apps, calendar_view, reminders_view
 from assistant.agent import snapshot
 from assistant.app_view import (
     KINDS,
@@ -240,7 +240,8 @@ def show_list(app: str, tab: str | None, answer: str) -> ToolResult:
         else:
             answer = f"You have {len(rows)} {noun}."
     return ToolResult(
-        words.shown(len(rows), label), data={"shown": shown, "answer": answer}
+        words.shown([ref for ref, _ in rows], label),
+        data={"shown": shown, "answer": answer},
     )
 
 
@@ -296,36 +297,42 @@ def _number(number: object) -> int | None:
 def _whole(provider: Provider, ref: Ref, words: App, n: int) -> ToolResult:
     """The item at position `n` of an app that opens none, with its whole note. The
     screen stays as it is."""
+    noun = words.called(ref.kind)[0]
     try:
         item = provider.whole(ref.id)
     except Unreachable as exc:
         log.warning("item %s of %s could not be read: %r", n, words.name, exc)
         return ToolResult(NOT_READ.format(title=words.title), failed=True)
     if item is None:
-        gone = GONE.format(Noun=words.noun.capitalize(), n=n)
-        return ToolResult(gone, failed=True)
+        return ToolResult(GONE.format(Noun=noun.capitalize(), n=n), failed=True)
     told = WHOLE_ITEM.format(
-        Noun=words.noun.capitalize(), n=n, line=item.line, more=item.more
+        Noun=noun.capitalize(), n=n, line=item.line, more=item.more
     )
     return ToolResult(told, outside_text=item.outside_text)
 
 
+# The ref of an item by its stored id, for the kinds that open by it (`_by_id`).
+_REFS = {
+    calendar_view.KIND: calendar_view.event_ref,
+    reminders_view.KIND: reminders_view.reminder_ref,
+}
+
+
 def _by_id(id: str, kind: object) -> ToolResult:
-    """The item `id` of `kind`, of an app that opens none: its app on the first tab that
+    """The event or the reminder (`kind`) stored as `id`: its app on the first tab that
     lists it, and the item with its whole note for the model. With no such tab (an event
     that is over) the screen stays as it is, and the model is told."""
-    for name, provider in apps.PROVIDERS.items():
-        if kind in provider.kinds and not provider.opens:
-            break
-    else:
+    if not isinstance(kind, str) or kind not in _REFS:
         raise Failure(NOT_BY_ID)
-    words = apps.APPS[name]
-    item = provider.whole(id)
-    if item is None:
-        return ToolResult(NAMED_GONE.format(noun=words.noun), failed=True)
-    told = NAMED_ITEM.format(
-        Noun=words.noun.capitalize(), line=item.line, more=item.more
+    name, provider = next(
+        (name, each) for name, each in apps.PROVIDERS.items() if kind in each.kinds
     )
+    words = apps.APPS[name]
+    noun = words.called(kind)[0]
+    item = provider.whole(_REFS[kind](id).id)
+    if item is None:
+        return ToolResult(NAMED_GONE.format(noun=noun), failed=True)
+    told = NAMED_ITEM.format(Noun=noun.capitalize(), line=item.line, more=item.more)
     for tab in provider.tabs:
         if any(row.ref == item.ref for row in provider.list(tab, None, None).items):
             shown = show_list(name, tab, OPENED.format(title=words.title))

@@ -443,9 +443,11 @@ export interface Noted {
 }
 
 /**
- * An item, by its store's own stable id (always a string on the wire). `kind` is one of
- * `mail`, `draft`, `reminder`, `event`, `memory`, `person`, `file`; Mail's Drafts tab lists
- * drafts, the Clock's rows are reminders, and Knowledge's are memories, people and files.
+ * An item, by its store's own stable id (always a string on the wire; every kind but an
+ * email carries its kind in it: `reminder-42`, `event-7`). `kind` is one of `mail`, `draft`,
+ * `reminder`, `event`, `memory`, `person`, `file`; Mail's Drafts tab lists drafts,
+ * Calendar's rows are events and reminders, the Clock's are reminders, and Knowledge's are
+ * memories, people and files.
  */
 export interface Ref {
   kind: string
@@ -525,12 +527,15 @@ export interface OpenDraft {
   unconfirmed?: string
 }
 
-/** One reminder of a Reminders list, at its position on the list. */
+/** One reminder of a Reminders or a Calendar list, at its position on the list. */
 export interface ReminderRow {
   ref: Ref
   pos: number
   text: string
-  /** Written for a person ("Monday, December 7 at 4:00 PM"). */
+  /**
+   * Written for a person ("Monday, December 7 at 4:00 PM"); on Calendar, in a list of one
+   * day, its time alone ("4:00 PM", "Any time"), but for an overdue one.
+   */
   when: string
   /** The day as stored, `YYYY-MM-DD`: what its form starts from. */
   date: string
@@ -544,7 +549,7 @@ export interface ReminderRow {
 }
 
 /** One event of a Calendar list, at its position on the list. */
-export interface CalendarRow {
+export interface EventRow {
   /** Older events have no recorded origin. */
   origin?: 'demo' | 'local'
   ref: Ref
@@ -565,6 +570,9 @@ export interface CalendarRow {
   /** The address of who invited the person, for an invitation; null for their own event. */
   invited_by: string | null
 }
+
+/** One row of a Calendar list: an event, or a reminder not done, told by its ref's kind. */
+export type CalendarRow = EventRow | ReminderRow
 
 /** One thing still to come today on the Clock, at its position on the list. */
 export interface ClockRow {
@@ -601,7 +609,7 @@ export interface KnowledgeRow {
 }
 
 /** A row of any app's list. */
-export type Row = MailRow | DraftRow | ReminderRow | CalendarRow | ClockRow | KnowledgeRow
+export type Row = MailRow | DraftRow | CalendarRow | ClockRow | KnowledgeRow
 
 /** Plain words of a Knowledge item opened. */
 export interface TextBlock {

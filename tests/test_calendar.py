@@ -599,7 +599,7 @@ def test_the_card_of_a_change_shows_the_event_as_it_will_be_and_as_it_is(calenda
         done="Event changed",
         not_done="Not changed",
         failed="Couldn't change the event",
-        refs=(Ref("event", "10"),),
+        refs=(Ref("event", "event-10"),),
     )
     # what does not change has no was; the event is named by its title, not its number
     assert card("update_event", event_id=10, time="11:00").rows == (
@@ -652,7 +652,7 @@ def test_the_card_of_a_cancel_names_the_event(calendar):
         done="Event deleted",
         not_done="Not deleted",
         failed="Couldn't delete the event",
-        refs=(Ref("event", "9"),),
+        refs=(Ref("event", "event-9"),),
     )
     # a number that names no event (the check refuses it before anybody is asked)
     assert card("delete_event", event_id=99).kind == "other"
@@ -895,8 +895,8 @@ def test_an_event_written_in_a_turn_that_read_others_text_is_marked(calendar):
         )
     [added_ref], [invite_ref] = added.data["changed"], invite.data["changed"]
 
-    assert written(calendar, added_ref.id) == (None, 1)
-    assert written(calendar, invite_ref.id) == (None, 1)
+    assert written(calendar, added_ref.id.removeprefix("event-")) == (None, 1)
+    assert written(calendar, invite_ref.id.removeprefix("event-")) == (None, 1)
     assert added.outside_text is True and invite.outside_text is True
     # its fact line names it by how many, never by its words
     assert added.data["answer"] == "Added: 1 event, Tuesday, May 21, 9:00–10:00 AM."
@@ -911,8 +911,8 @@ def test_an_event_written_in_a_clean_turn_is_the_users_own(calendar):
     outside = registry.run("add_event", {"title": "Lunch", "date": "2024-05-21"})
     [ref], [outside_ref] = added.data["changed"], outside.data["changed"]
 
-    assert written(calendar, ref.id) == (None, 0)
-    assert written(calendar, outside_ref.id) == (None, 0)
+    assert written(calendar, ref.id.removeprefix("event-")) == (None, 0)
+    assert written(calendar, outside_ref.id.removeprefix("event-")) == (None, 0)
     assert added.outside_text is False and outside.outside_text is False
     assert added.data["answer"] == 'Added: "Brunch", Tuesday, May 21, 9:00–10:00 AM.'
 

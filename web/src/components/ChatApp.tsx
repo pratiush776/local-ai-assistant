@@ -357,8 +357,8 @@ export function ChatApp({
   async function loadMore() {
     const before = rows.length
     const result = await items.fetchNextPage()
-    const count = rowsOf(result.data).length - before
-    if (count > 0) setLoaded((last) => ({ id: (last?.id ?? 0) + 1, name, line: loadedLine(look.app, count) }))
+    const batch = rowsOf(result.data).slice(before)
+    if (batch.length > 0) setLoaded((last) => ({ id: (last?.id ?? 0) + 1, name, line: loadedLine(look.app, batch) }))
   }
 
   const feed: ListFeed = {

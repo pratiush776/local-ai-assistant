@@ -33,9 +33,15 @@ describe('a long list', () => {
     expect(ceilingLine('calendar')).toBe("That's the first 200.")
   })
 
-  it("says how many of the app's rows a batch brought", () => {
-    expect(loadedLine('mail', 25)).toBe('25 more emails loaded')
-    expect(loadedLine('reminders', 1)).toBe('1 more reminder loaded')
-    expect(loadedLine('calendar', 20)).toBe('20 more events loaded')
+  const batch = (kind: string, count: number) => Array.from({ length: count }, (_, n) => ({ ref: { kind, id: `${kind}-${n}` } }))
+
+  it("says how many of the app's rows a batch brought; Calendar's events and reminders each", () => {
+    expect(loadedLine('mail', batch('mail', 25))).toBe('25 more emails loaded')
+    expect(loadedLine('reminders', batch('reminder', 1))).toBe('1 more reminder loaded')
+    expect(loadedLine('calendar', batch('event', 20))).toBe('20 more events loaded')
+    expect(loadedLine('calendar', batch('reminder', 1))).toBe('1 more reminder loaded')
+    expect(loadedLine('calendar', [...batch('reminder', 5), ...batch('event', 20)])).toBe(
+      '20 more events and 5 more reminders loaded',
+    )
   })
 })

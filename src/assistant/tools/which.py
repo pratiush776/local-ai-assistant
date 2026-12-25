@@ -2,12 +2,15 @@
 it by; and the address a name stands for.
 
 The model says "lunch with Maya", "the 5 PM reminder" or "2". A number is a row of the
-list in view (`_row`), or an id a result of the chat showed as '#12'. Words are
-compared without case, punctuation, small words and the word for the kind of thing;
-a day or a time in them narrows by when it is. What still lies ahead is looked through
-(`ahead`), the most words found wins, and at the same count an exact title wins over a
-longer one (`fitting`). One left is the one meant; several, or none, are a `Failure`
-that names what there is, so nothing is changed on a guess.
+list in view (`_row`), or an id a result of the chat showed as '#12'; asked of an event
+or a reminder, it names what stands at that row, whichever of the two it is
+(`of_other_kind`). Words are compared without case, punctuation, small words and the
+word for the kind of thing; a day or a time in them narrows by when it is. What still
+lies ahead is looked through (`ahead`), the most words found wins, and at the same count
+an exact title wins over a longer one (`fitting`). One left is the one meant; several,
+or none, are a `Failure` that names what there is, so nothing is changed on a guess.
+Words stay with the kind asked for: when nothing of it fits but something of the other
+does, the refusal names it.
 
 A change of an event, a reminder or a draft asked while the question to add one still
 waits corrects that question (`Corrects`): the tools that change one settle by it.
@@ -21,7 +24,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date as Day
 
-from assistant import clock
+from assistant import calendar_view, clock, reminders_view
 from assistant.agent import security, snapshot
 from assistant.app_view import Ref, one_line
 from assistant.tools import store, when
@@ -43,6 +46,8 @@ TO_OPEN = (
 FIT = "{n} fit"
 FIT_CUT = "{n} fit, these are the first {most}"
 NONE = '{nothing} "{said}". {next}'
+# Nothing of the kind asked for fits, but something of the other kind does.
+OF_OTHER = 'Nothing changed: no {kind} ahead fits "{said}", but {fit}: {found}'
 NOTHING = "Nothing changed: there are no {kinds} ahead."
 NO_DRAFTS = "Nothing changed: there are no drafts."
 
@@ -430,6 +435,8 @@ def _one(said: str, kind: str, things: Sequence[Thing]) -> Thing:
             ),
             outside_text=any(thing.others for thing in first),
         )
+    if kind in DATED:
+        _refuse_if_of_other(said, kind)
     if not things:
         raise Failure(NO_DRAFTS if kind == DRAFT else NOTHING.format(kinds=f"{kind}s"))
     first = things[:NEXT]
@@ -438,6 +445,33 @@ def _one(said: str, kind: str, things: Sequence[Thing]) -> Thing:
             nothing=told.nothing,
             said=" ".join(said.split()),
             next=f"{told.listing} {listed(first)}",
+        ),
+        outside_text=any(thing.others for thing in first),
+    )
+
+
+def _other(kind: str) -> str:
+    """The other of the two dated kinds."""
+    return REMINDER if kind == EVENT else EVENT
+
+
+def _refuse_if_of_other(said: str, kind: str) -> None:
+    """When `said`, which fits nothing of `kind`, fits something ahead of the other kind,
+    a `Failure` that names it (`OF_OTHER`)."""
+    other = _other(kind)
+    found, _ = fitting(said, ahead(other), _KINDS[other].words)
+    if not found:
+        return
+    first = found[:MOST]
+    if len(found) == 1:
+        fit = f"{'an' if other == EVENT else 'a'} {other} does"
+    else:
+        fit = f"{len(found)} {other}s do"
+        if len(found) > MOST:
+            fit += f", these are the first {MOST}"
+    raise Failure(
+        OF_OTHER.format(
+            kind=kind, said=" ".join(said.split()), fit=fit, found=listed(first)
         ),
         outside_text=any(thing.others for thing in first),
     )
@@ -466,6 +500,34 @@ def numbered(said: object, kind: str | None = None) -> int | None:
 def _row(n: int, kind: str) -> Ref | None:
     """The thing at row `n` of the list of `kind` in view, or None."""
     return snapshot.resolve(snapshot.numbered_list(kind), n, kind)
+
+
+def of_other_kind(said: object, kind: str) -> dict | None:
+    """When `said` is a number of a row that is of the other kind than `kind` (an event or
+    a reminder), the arguments that name that thing to its own kind's tools: the row's
+    number, or its id where that number would name another thing there. The row is of the
+    list on the screen when its app lists things of `kind` (Calendar lists both), else of
+    the list of `kind` in view. None for words, and for any other number."""
+    n = numbered(said, kind)
+    if n is None:
+        return None
+    other, ref = _other(kind), None
+    on_screen = snapshot.seen()
+    if (
+        on_screen is not None
+        and on_screen.rows
+        and kind in snapshot.kinds_of(on_screen.app)
+    ):
+        ref = snapshot.resolve(snapshot.numbered_list(), n, None)
+    if ref is None:
+        ref = snapshot.resolve(snapshot.numbered_list(kind), n, None)
+    if ref is None or ref.kind != other:
+        return None
+    if _row(n, other) == ref:
+        return {"number": n}
+    if other == REMINDER:
+        return {"reminder_id": reminders_view.reminder_id(ref.id)}
+    return {"event_id": calendar_view.event_id(ref.id)}
 
 
 def shown_id(n: int, kind: str) -> bool:

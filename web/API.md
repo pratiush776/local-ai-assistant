@@ -831,7 +831,7 @@ the saved draft, using the separate Send action in Mail.
   or `null`.
 - `refs`: the items the change acts on (see "The island's apps"), fixed when the card is
   made: a yes binds to them. Always there; `[]` for a change to nothing that exists yet
-  (the add above). A delete: `"refs": [{"kind": "reminder", "id": "42"}]`. While the
+  (the add above). A delete: `"refs": [{"kind": "reminder", "id": "reminder-42"}]`. While the
   question waits, those items are locked wherever they show.
 
 ### Outcome
@@ -892,16 +892,18 @@ is in them, says what the assistant showed and changed, and is told what is on t
 screen with each message.
 
 A **Ref** names one item: `{"kind": "mail" | "draft" | "reminder" | "event" | "memory" |
-"person" | "file" | "space", "id": "<string>"}`. A **Row** is an item as a list shows it, with its `ref` and its
-`pos`, its position on that list counting from 1 (the number the row shows, the number the
-person says).
+"person" | "file" | "space", "id": "<string>"}`. A reminder's id and an event's are the
+kind and the number in its store: `{"kind": "reminder", "id": "reminder-42"}`,
+`{"kind": "event", "id": "event-7"}`. A **Row** is an item as a list shows it, with its
+`ref` and its `pos`, its position on that list counting from 1 (the number the row shows,
+the number the person says).
 
 ### `GET /v0/apps`
 
 The apps the island can hold, in the order the page lists them. The first tab is where an
-app opens. `kinds`: the kinds of its items' refs; `kind` is the first of them (Knowledge
-holds four kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `actions`: what
-`.../act` takes. No refusals.
+app opens. `kinds`: the kinds of its items' refs; `kind` is the first of them (Calendar
+holds two kinds, Knowledge four). `search`: takes `q`. `open`: has `GET .../items/{id}`.
+`actions`: what `.../act` takes. No refusals.
 
 ```json
 {
@@ -914,8 +916,9 @@ holds four kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `actio
      "search": false, "open": false, "actions": ["done", "undone", "edit", "delete"],
      "tabs": [{"id": "today", "label": "Today"}, {"id": "week", "label": "This week"},
               {"id": "later", "label": "Later"}, {"id": "done", "label": "Done"}]},
-    {"app": "calendar", "title": "Calendar", "kind": "event", "kinds": ["event"],
-     "search": false, "open": false, "actions": ["edit", "delete"],
+    {"app": "calendar", "title": "Calendar", "kind": "event",
+     "kinds": ["event", "reminder"], "search": false, "open": false,
+     "actions": ["done", "undone", "edit", "delete"],
      "tabs": [{"id": "today", "label": "Today"}, {"id": "tomorrow", "label": "Tomorrow"},
               {"id": "week", "label": "This week"}, {"id": "later", "label": "Later"}]},
     {"app": "clock", "title": "Clock", "kind": "reminder", "kinds": ["reminder"],
@@ -949,6 +952,11 @@ whether it is archived, and its links, never a copy of what is filed: what is fi
 where it is kept, and a space deleted takes only itself and its links. A thing erased or
 deleted (a memory erased, a person or a file removed) leaves the spaces it was in. A space
 is not in `all` or its search: `all` is what Splash keeps.
+
+**Calendar** lists the events and the reminders not done, on each of its tabs, in one order:
+by day, then time, a reminder with no time first on its day, an event before a reminder at
+the same time. The overdue reminders are on Today, before the rest, and on no other tab. A
+reminder marked done leaves the list; Reminders still holds it on Done.
 
 **Mail's Drafts tab** (`drafts`) lists the person's drafts, the ones Splash wrote for them
 and kept in this Mac's store (not Gmail's drafts), most recently changed first. A draft's
@@ -1011,7 +1019,8 @@ The rows of the other apps: Reminders
 `{"ref", "pos", "text", "when", "date", "time", "done", "overdue", "note"}` (`date` the
 day as stored, `YYYY-MM-DD`, and `time` the time of day, `HH:MM` on a 24-hour clock or
 `null`: what the row's form starts from; `when` is the two as the person reads them;
-`note` the reminder's notes, its extra details, or `null` for none); Calendar
+`note` the reminder's notes, its extra details, or `null` for none); Calendar's are of
+two shapes, told apart by the ref's `kind`: a reminder's is its row on Reminders, an event's
 `{"ref", "pos", "title", "when", "date", "start", "end", "where", "invited_by"}` (`date`
 the day it starts as stored, `YYYY-MM-DD`, and `start` and `end` its times of day, `HH:MM`
 on a 24-hour clock: what the row's form starts from; `where` may be `null`; `invited_by`
@@ -1288,11 +1297,11 @@ list of at most 50 ids of other items the change acts with (Knowledge's `add` an
 answers `{"asks": {...}}` instead (Mail's `send`, below), and a change made may carry a
 `note`, a line for the person about how it went.
 
-`POST /v0/apps/reminders/items/42/act` with `{"action": "done", "thread_id": "c8a1f0e2"}`:
+`POST /v0/apps/reminders/items/reminder-42/act` with `{"action": "done", "thread_id": "c8a1f0e2"}`:
 
 ```json
 {
-  "changed": [{"kind": "reminder", "id": "42"}],
+  "changed": [{"kind": "reminder", "id": "reminder-42"}],
   "line": "You marked \"Call the bank\" done."
 }
 ```
@@ -1320,7 +1329,7 @@ Try again in a moment.", "Splash is away making a video. Try again once it's don
 
 The quiet line is recorded under the chat's latest turn and reads back as that turn's last
 part: `{"type": "hand", "line": "You marked \"Call the bank\" done.", "refs":
-[{"kind": "reminder", "id": "42"}]}`. The page draws it as one muted line, no bubble.
+[{"kind": "reminder", "id": "reminder-42"}]}`. The page draws it as one muted line, no bubble.
 
 Knowledge corrects and erases a memory, changes a space, files a memory, a person or a
 file into a space, adds several things to a space at once, and sets the spaces a thing is
@@ -1587,6 +1596,10 @@ closes the form, saying nothing; `changed` closes it with "This reminder just ch
 Look at it again." where the island says what failed, and a reminder gone (`404`) with
 "This reminder is no longer there.".
 
+Calendar takes the same four actions for a reminder, by its id
+(`POST /v0/apps/calendar/items/reminder-42/act`), with the same checks, lines and refusals.
+An event is not ticked: `done` and `undone` of one are a `422` `{"error": "action"}`.
+
 Calendar edits an event or deletes it, an invitation too, with the same checks Splash's
 own `update_event` makes. The call does not ask: the page asks the person before a delete
 ("Delete this event?"; for an invitation "Delete this invitation from
@@ -1706,7 +1719,7 @@ reads this as it opens, on focus, after each turn and when a change is refused a
 {
   "waiting": [
     {"thread_id": "c8a1f0e2", "request_id": "call_3", "title": "Delete this reminder?",
-     "thread_title": "Bank errands", "refs": [{"kind": "reminder", "id": "42"}]}
+     "thread_title": "Bank errands", "refs": [{"kind": "reminder", "id": "reminder-42"}]}
   ]
 }
 ```
@@ -1843,7 +1856,7 @@ the person's own presses do, and says so with a `show` too:
 ```
 
 - `changed`, after "Mark Call the bank done" and a yes:
-  `{"refs": [{"kind": "reminder", "id": "42"}]}`. An item just added has its new ref. The
+  `{"refs": [{"kind": "reminder", "id": "reminder-42"}]}`. An item just added has its new ref. The
   page reads again every list of an app of those kinds, and those items.
 - **What was saved opens by itself.** When the person said yes to the change in a turn they
   spoke (`voice_input`), the page opens the island where the first of the `refs` lives, on

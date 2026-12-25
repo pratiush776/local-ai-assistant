@@ -1,18 +1,21 @@
-"""Calendar as an app the island holds (`assistant.app_view`): the user's events, read by
-reference.
+"""Calendar as an app the island holds (`assistant.app_view`): the user's events and
+their reminders not done, in one list in the order of the day, read by reference.
 
-Its tabs: Today, Tomorrow, This week (the next 7 days, today first) and Later (all after
-them). A calendar holds the user's own events and invitations other people wrote: an invitation, and an
-event Splash wrote after reading someone else's text, is others' text
-(`written_by_others`, the one place that decides), its row fenced and counted as a
-stranger's, as an email's is, and its line naming who invited; the user's own events
-are neither. The page reads them through `PROVIDER` (a tab's list in batches of
-`BATCH`, by a cursor that holds the last row's place in calendar order, so an event
-added or removed between batches is neither skipped nor shown twice; events by id; an
-event edited or deleted by hand). A list `list_events` finds in a chat turn is shown to the
-person (`receipt`: the result's ``shown``), also when it is empty, and the model is told
-only how many (none: what it asked for found nothing); a list
-asked with a tab's arguments is that tab's list. A change made in a chat turn names its
+Its tabs: Today (with the overdue reminders, first), Tomorrow, This week (the next 7 days,
+today first) and Later (all after them). A reminder's row is the user's own text, and is
+read, ticked, edited and deleted as on Reminders (`reminders_view`), whose store it is in;
+a reminder marked done leaves the list. An item is told by its id: ``event-<id>``
+(`event_ref`, `event_id`) or ``reminder-<id>``. The events are the user's own and
+invitations other people wrote: an invitation, and an event Splash wrote after reading
+someone else's text, is others' text (`written_by_others`, the one place that decides),
+its row fenced and counted as a stranger's, as an email's is, and its line naming who
+invited; the user's own events are neither. The page reads them through `PROVIDER` (a tab's list in batches of
+`BATCH`, by a cursor that holds the last row's place in the order of the day, so a row
+added or removed between batches is neither skipped nor shown twice; items by id; an
+event edited or deleted by hand, a reminder also ticked). A list `list_events` finds in
+a chat turn is shown to the person (`receipt`: the result's ``shown``), also when it is
+empty, and the model is told only how many (none: what it asked for found nothing); a
+list asked with a tab's arguments is that tab's list. A change made in a chat turn names its
 event by its title, never by an id the model could take for a row's number, and brings
 its fact line, which the model reads as the turn's reply once the user said yes to it
 (`said`).
@@ -21,18 +24,20 @@ its fact line, which the model reads as the turn's reply once the user said yes 
 import datetime as dt
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date as Day
 from datetime import timedelta
 
-from assistant import app_view, clock
+from assistant import app_view, clock, reminders_view
 from assistant.app_view import BadRequest, Conflict, Item, Listed, NotFound, Ref, What
 from assistant.tools import store, when
 from assistant.tools.tool import Failure, ToolResult
 
 LIST_TOOL = "list_events"
 KIND = "event"
+REMINDER = reminders_view.KIND
 BATCH = 25  # rows a list gives at once
+ANY_TIME = "Any time"  # when a reminder with no time is, in a list of one day
 
 # The tabs along the top of the list, in order: each one's id and its label.
 TABS = {
@@ -58,11 +63,11 @@ ROWS_HEAD = (
 )
 ROWS_TAIL = (
     "The user can see this list: if they asked you to read it out, say all of it from "
-    "here; else do not. An event can be changed, or opened "
-    "for its whole note, by its number."
+    "here; else do not. An event or a reminder can be changed, or opened for its whole "
+    "note, by its number."
 )
-# What the model reads once the list on the screen is empty (every event on it was
-# moved away or deleted, or the user's tab has none). Not sampled.
+# What the model reads once the list on the screen is empty (every row on it was
+# moved away, done or deleted, or the user's tab has none). Not sampled.
 EMPTY = "Calendar is open on the screen. Its list ({what}) is empty."
 # The turn's answer when a list was shown (the result's ``answer``): code writes this
 # one line and ends the turn, unless the model's next reply asks for a tool (the rest of
@@ -97,6 +102,8 @@ INVITED = (
 )
 # Who wrote an invitation, in its line for the model. Not sampled.
 INVITED_BY = "invited by {organizer}"
+# What says, last in its line for the model, that a row is a reminder.
+IS_REMINDER = "reminder"
 
 _COLUMNS = (
     "id,title,start,end,location,participants,description,organizer,quotes,origin"
@@ -110,6 +117,19 @@ _AS_READ = (
     "title IS ? AND start IS ? AND end IS ? AND location IS ? AND participants IS ? "
     "AND description IS ? AND organizer IS ? AND quotes IS ? AND origin IS ?"
 )
+
+
+def event_ref(id: object) -> Ref:
+    """The ref of the stored event `id`: ``event-7``. A stored id is text and may hold
+    more than digits."""
+    return Ref(KIND, f"{KIND}-{id}")
+
+
+def event_id(id: str) -> str | None:
+    """An event's id as stored, from its ref's id ("event-7"); None for one that names no
+    event ("7", "reminder-7")."""
+    kind, dash, stored = id.partition("-")
+    return stored if kind == KIND and dash and stored else None
 
 
 def written_by_others(row: sqlite3.Row) -> bool:
@@ -187,15 +207,51 @@ def under(row: sqlite3.Row, *, whole: bool = False) -> str:
     )
 
 
-def _found(asked: _Asked) -> list[sqlite3.Row]:
-    """The events of the list, in calendar order (`_place`)."""
+@dataclass(frozen=True)
+class _Row:
+    """One row of a list: the kind of its item, and the item as stored."""
+
+    kind: str
+    stored: sqlite3.Row
+
+    @property
+    def place(self) -> tuple[str, str, str, int, str]:
+        """Where it sits in the order of the day: by day, then time (a reminder with
+        none first), then kind (an event before a reminder), then id (as `_place`)."""
+        row = self.stored
+        if self.kind == REMINDER:
+            return (row["date"], row["time"] or "", REMINDER, row["id"], str(row["id"]))
+        start, number, id = _place(row)
+        return (start[:10], start[11:16], KIND, number, id)
+
+    @property
+    def ref(self) -> Ref:
+        id = self.stored["id"]
+        return (
+            reminders_view.reminder_ref(id) if self.kind == REMINDER else event_ref(id)
+        )
+
+    def item(self, one_day: bool) -> Item:
+        """It as a list shows it (`one_day`: a list of one day)."""
+        return (_reminder if self.kind == REMINDER else _item)(self.stored, one_day)
+
+
+# The types of a row's place, for a cursor (`app_view.place`).
+_PLACE = (str, str, str, int, str)
+
+
+def _found(asked: _Asked, tab: str | None) -> list[_Row]:
+    """The events and the reminders not done of the list, in the order of the day
+    (`_Row.place`); Today's has the overdue reminders before today's."""
     store.ensure_ready()
     with store.connect() as conn:
-        found = conn.execute(
+        events = conn.execute(
             f"SELECT {_COLUMNS} FROM events WHERE substr(start, 1, 10) BETWEEN ? AND ?",
             (asked.first.isoformat(), asked.last.isoformat()),
         ).fetchall()
-    return sorted(found, key=_place)
+    due = reminders_view.due(asked.first, asked.last, overdue=tab == "today")
+    rows = [*(_Row(KIND, row) for row in events), *(_Row(REMINDER, row) for row in due)]
+    return sorted(rows, key=lambda row: row.place)
 
 
 def _when(start: dt.datetime, end: dt.datetime, one_day: bool) -> str:
@@ -226,7 +282,7 @@ def _item(row: sqlite3.Row, one_day: bool, *, whole: bool = False) -> Item:
     if invited_by:
         parts.append(INVITED_BY.format(organizer=invited_by))
     return Item(
-        Ref(KIND, str(row["id"])),
+        event_ref(row["id"]),
         {
             "title": row["title"],
             "when": at,
@@ -241,6 +297,21 @@ def _item(row: sqlite3.Row, one_day: bool, *, whole: bool = False) -> Item:
         outside_text=written_by_others(row),
         more=under(row, whole=whole),
     )
+
+
+def _reminder(row: sqlite3.Row, one_day: bool) -> Item:
+    """A stored reminder as a list shows it: as Reminders does (`reminders_view.item`),
+    but in a list of one day (`one_day`) by its time alone ("2:00 PM", `ANY_TIME`), save an
+    overdue one; its line for the model says last that it is a reminder: `Call the bank |
+    2:00 PM | reminder`."""
+    item = reminders_view.item(row)
+    fields, line = item.fields, item.line
+    if one_day and not fields["overdue"]:
+        time = row["time"]
+        at = when.clock_time(dt.time.fromisoformat(time)) if time else ANY_TIME
+        fields = {**fields, "when": at}
+        line = f"{row['text']} | {at if time else at.lower()}"
+    return replace(item, fields=fields, line=f"{line} | {IS_REMINDER}")
 
 
 def _what(asked: _Asked, tab: str | None) -> str:
@@ -269,11 +340,11 @@ class Calendar:
 
     app = "calendar"
     title = "Calendar"
-    kinds = (KIND,)
+    kinds = (KIND, REMINDER)
     tabs = TABS
     labels = LABELS
     search = False
-    actions = (EDIT, DELETE)
+    actions = ("done", "undone", EDIT, DELETE)
     opens = False
 
     def list(self, tab: str | None, q: str | None, cursor: str | None) -> Listed:
@@ -284,17 +355,17 @@ class Calendar:
         tab = next(iter(TABS)) if tab is None else tab
         if tab not in TABS:
             raise BadRequest("tab")
-        after, first = app_view.place(cursor, (str, int, str))
+        after, first = app_view.place(cursor, _PLACE)
         asked = _tab_asked(tab)
-        found = _found(asked)
+        found = _found(asked, tab)
         if after is not None:
-            found = [row for row in found if _place(row) > after]
+            found = [row for row in found if row.place > after]
         batch = found[:BATCH]
         more = len(found) > BATCH
         one_day = asked.first == asked.last
         return Listed(
-            tuple(_item(row, one_day) for row in batch),
-            app_view.cursor(_place(batch[-1]), first + len(batch)) if more else None,
+            tuple(row.item(one_day) for row in batch),
+            app_view.cursor(batch[-1].place, first + len(batch)) if more else None,
             LABELS[tab],
             first=first,
         )
@@ -302,17 +373,25 @@ class Calendar:
     def get(
         self, ids: Sequence[str], what: What | None = None, *, fetch: bool = True
     ) -> dict[str, Item]:
-        """The events of `ids` still there, as the list `what` shows them: in a list
-        of one day (`_one_day`) by their times alone, else each with its day (`fetch`
+        """The events and reminders of `ids` still there, as the list `what` shows them:
+        in a list of one day (`_one_day`) by their times alone, else each with its day. A
+        list holds no reminder that is done; with no `what` it is given too (`fetch`
         changes nothing: they are read from this Mac)."""
         one_day = _one_day(what)
-        return {id: _item(row, one_day) for id, row in _stored(ids).items()}
+        found = {id: _item(row, one_day) for id, row in _stored(ids).items()}
+        for id, row in reminders_view.stored(ids).items():
+            if what is None or not row["done"]:
+                found[id] = _reminder(row, one_day)
+        return found
 
     def open(self, id: str) -> None:
         """Calendar has no open item."""
 
     def whole(self, id: str) -> Item | None:
-        """The event `id` with its whole note; None when it is gone."""
+        """The event or the reminder `id` with its whole note (a reminder as Reminders
+        gives it); None when it is gone."""
+        if reminders_view.reminder_id(id) is not None:
+            return reminders_view.PROVIDER.whole(id)
         row = _stored([id]).get(id)
         return None if row is None else _item(row, False, whole=True)
 
@@ -324,9 +403,11 @@ class Calendar:
         fields: dict[str, str] | None = None,
         items: Sequence[str] | None = None,
     ) -> Sequence[Ref]:
-        """Edit the event ("edit", with its `fields` ``title``, ``date``, ``start`` and
-        ``end``, all four) or delete it ("delete"). An edit is checked by the calendar
-        tools' own checks (`tools.calendar`): an empty title (`BadRequest` "title"), a
+        """A change to a reminder is Reminders' own (`reminders_view.PROVIDER`: "done",
+        "undone", "edit", "delete"). Edit the event ("edit", with its `fields` ``title``,
+        ``date``, ``start`` and ``end``, all four) or delete it ("delete"); an event is
+        never "done" (`BadRequest` "action"). An edit is checked by the calendar tools'
+        own checks (`tools.calendar`): an empty title (`BadRequest` "title"), a
         day that is not YYYY-MM-DD ("date"), a start or an end that can not be read as a
         time of day ("start", "end"), an end not after the start ("end"), the event as it
         is already ("unchanged"); `fields` that are not those strings is "fields". An
@@ -337,19 +418,24 @@ class Calendar:
         when it is gone."""
         if action not in self.actions:
             raise BadRequest("action")
+        if reminders_view.reminder_id(id) is not None:
+            return reminders_view.PROVIDER.act(id, action, text, fields, items)
         row = _stored([id]).get(id)
         if row is None:
             raise NotFound(id)
+        if action not in (EDIT, DELETE):
+            raise BadRequest("action")
         as_read = [row[column] for column in _COLUMNS.split(",")[1:]]
         if action == DELETE:
             store.ensure_ready()
             with store.connect() as conn:
                 gone = conn.execute(
-                    f"DELETE FROM events WHERE id=? AND {_AS_READ}", [id, *as_read]
+                    f"DELETE FROM events WHERE id=? AND {_AS_READ}",
+                    [row["id"], *as_read],
                 ).rowcount
             if not gone:
                 _not_written(id)
-            return [Ref(KIND, id)]
+            return [event_ref(row["id"])]
         title, start, end = _edit(row, fields)
         with store.connect() as conn:
             written = conn.execute(
@@ -358,21 +444,21 @@ class Calendar:
                     title,
                     start.isoformat(timespec="minutes"),
                     end.isoformat(timespec="minutes"),
-                    id,
+                    row["id"],
                     *as_read,
                 ],
             ).rowcount
         if not written:
             _not_written(id)
-        return [Ref(KIND, id)]
+        return [event_ref(row["id"])]
 
 
 PROVIDER = Calendar()
 
 
 def _stored(ids: Sequence[str]) -> dict[str, sqlite3.Row]:
-    """The stored events of `ids` still there, by id."""
-    wanted = list(dict.fromkeys(ids))
+    """The stored events of `ids` (refs' ids) still there, by the id as given."""
+    wanted = {stored: id for id in ids if (stored := event_id(id)) is not None}
     if not wanted:
         return {}
     store.ensure_ready()
@@ -380,9 +466,9 @@ def _stored(ids: Sequence[str]) -> dict[str, sqlite3.Row]:
         found = conn.execute(
             f"SELECT {_COLUMNS} FROM events "
             f"WHERE id IN ({','.join('?' * len(wanted))})",
-            wanted,
+            list(wanted),
         ).fetchall()
-    return {str(row["id"]): row for row in found}
+    return {wanted[str(row["id"])]: row for row in found}
 
 
 def _edit(
@@ -432,34 +518,34 @@ def _not_written(id: str) -> None:
 
 def receipt(date: str, until: str | None = None, *, none: str) -> ToolResult:
     """What `list_events` tells the model in a chat turn (its arguments; the tab's
-    list when they are a tab's): how many it shows (`app_view.SHOWN`: how many matched
-    too, when the list was cut at `BATCH`), with one line that says so to the person
-    (``data["answer"]``) and the list shown to them (``data["shown"]``). When it finds
-    none, `none` (what the model is told) and the list shown empty. A result whose rows
-    hold an invitation holds text written by others (`ToolResult.outside_text`), as a
-    list of emails does."""
+    list when they are a tab's): how many events and reminders it shows
+    (`app_view.SHOWN`: how many matched too, when the list was cut at `BATCH`), with one
+    line that says so to the person (``data["answer"]``) and the list shown to them
+    (``data["shown"]``). When it finds none, `none` (what the model is told) and the list
+    shown empty. A result whose rows hold an invitation holds text written by others
+    (`ToolResult.outside_text`), as a list of emails does."""
     asked = _asked(date, until)
     tab = _tab(asked)
-    found = _found(asked)
-    rows = found[:BATCH]
+    rows = _found(asked, tab)
+    found = [row.ref for row in rows]
     one_day = asked.first == asked.last
-    items = [_item(row, one_day) for row in rows]
+    items = [row.item(one_day) for row in rows[:BATCH]]
+    shown = found[:BATCH]
     what = _what(asked, tab)
     listed = {
         "app": APP.name,
         "what": What(tab, None, what),
-        "rows": [(item.ref, n) for n, item in enumerate(items, 1)],
+        "rows": [(ref, n) for n, ref in enumerate(shown, 1)],
         "open": None,
     }
     if not found:
         return ToolResult(none, data={"shown": listed})
-    shown, total = len(items), len(found)
-    if total > shown:
-        answer = LISTED_CUT.format(count=APP.count(total), what=what, shown=shown)
+    if len(found) > len(shown):
+        answer = LISTED_CUT.format(count=APP.count(found), what=what, shown=len(shown))
     else:
         answer = LISTED.format(count=APP.count(shown), what=what)
     return ToolResult(
-        APP.shown(shown, what, total),
+        APP.shown(shown, what, found),
         data={"answer": answer, "shown": listed},
         outside_text=any(item.outside_text for item in items),
     )
@@ -483,7 +569,7 @@ def said(
     result, answer, unnamed = kind
     title = app_view.plain(title)
     if others:
-        event = f"event {number}" if number is not None else APP.count(len(changed))
+        event = f"event {number}" if number is not None else APP.count(changed)
         line = unnamed.format(event=event, **facts)
     else:
         line = answer.format(title=title, **facts)
@@ -498,12 +584,14 @@ APP = app_view.App(
     name="calendar",
     title=PROVIDER.title,
     noun="event",
-    nouns="events",
+    nouns="events and reminders",
+    kinds={KIND: ("event", "events"), REMINDER: ("reminder", "reminders")},
     list_tool=LIST_TOOL,
     tabs=TABS,
     rows_head=ROWS_HEAD,
     rows_tail=ROWS_TAIL,
-    # the user's own calendar; a row that is an invitation says so (`Item.outside_text`)
+    # the user's own calendar and reminders; a row that is an invitation says so
+    # (`Item.outside_text`)
     outside_text=False,
     empty=EMPTY,
     opened_by=("day",),

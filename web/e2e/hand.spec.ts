@@ -125,7 +125,7 @@ test('a list is read again when the window takes the focus', async ({ page }) =>
   await openApp(page, 'Reminders')
   await expect(tick(page, 'Call the dentist')).toBeVisible()
   // Changed elsewhere (Terminal, another window): the page is not told.
-  const changed = await page.request.post('/v0/apps/reminders/items/2/act', { data: { action: 'done' } })
+  const changed = await page.request.post('/v0/apps/reminders/items/reminder-2/act', { data: { action: 'done' } })
   expect(changed.status()).toBe(200)
   await page.waitForTimeout(300)
   await expect(tick(page, 'Call the dentist')).toBeVisible()

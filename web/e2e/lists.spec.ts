@@ -6,7 +6,7 @@ import { expect, test } from './fixtures'
 // rows are on the screen; the chats panel's items show a hover; the menus open with their
 // motion. Against the stand-in (mock/server.mjs): a search of Mail for "Garden
 // Weekly" finds 30 emails and one for "subscribed" 240 (a list stops at 200); Reminders'
-// Later tab holds 45; "What's on this month?" lists 50 events. A batch is 25.
+// Later tab holds 45; "What's on this month?" lists 50 events and 7 reminders. A batch is 25.
 
 /** A read of a list's next batch: its items, by the cursor of the batch before. */
 const MORE = /\/v0\/apps\/[^/]+\/items\?(.*&)?cursor=/
@@ -255,13 +255,13 @@ test('Reminders and Calendar load more as they scroll, and a list that is whole 
   await openNewChat(page)
   await type(page, "What's on this month?")
   await page.keyboard.press('Enter')
-  await expect(page.locator('main').getByText('You have 50 events in the next 30 days.')).toBeVisible()
+  await expect(page.locator('main').getByText('You have 50 events and 7 reminders in the next 30 days.')).toBeVisible()
   await grown(page)
   const calendar = island(page, 'Calendar')
-  // A list the assistant showed is drawn with all 50 rows, no batch read after it.
+  // A list the assistant showed is drawn with all 57 rows, no batch read after it.
   await toEnd(page)
-  await expect(rows(page)).toHaveCount(50)
-  expect(await numbers(page)).toEqual(range(1, 50))
+  await expect(rows(page)).toHaveCount(57)
+  expect(await numbers(page)).toEqual(range(1, 57))
   await expect(calendar.getByText('Loading more…')).toHaveCount(0)
 })
 
@@ -551,10 +551,10 @@ test('screenshots: long lists, the end of a list, the sidebar hovered, the Apps 
   await openNewChat(page)
   await type(page, "What's on this month?")
   await page.keyboard.press('Enter')
-  await expect(page.locator('main').getByText('You have 50 events in the next 30 days.')).toBeVisible()
+  await expect(page.locator('main').getByText('You have 50 events and 7 reminders in the next 30 days.')).toBeVisible()
   await grown(page)
   await toEnd(page)
-  await expect(rows(page)).toHaveCount(50)
+  await expect(rows(page)).toHaveCount(57)
   await atEachWidth(async (width) => {
     await toRow(page, 22)
     await still(page)

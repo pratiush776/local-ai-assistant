@@ -2,21 +2,19 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { RowConfirm } from '../src/components/RowControls'
 import { RowEdit } from '../src/components/RowEdit'
-import { APP_CLOSE_ID, REFUSED_LINE } from '../src/core/apps'
+import { REFUSED_LINE } from '../src/core/apps'
 import {
   deleteEventQuestion,
   EVENT_FIELDS,
-  eventEditId,
   eventFieldId,
   eventFields,
-  focusAfterEventEdit,
   refusedEvent,
 } from '../src/core/calendar'
-import type { CalendarRow } from '../src/core/types'
+import type { EventRow } from '../src/core/types'
 
 const noop = () => {}
 
-const row = (id: string, pos: number, title: string, invited_by: string | null = null): CalendarRow => ({
+const row = (id: string, pos: number, title: string, invited_by: string | null = null): EventRow => ({
   ref: { kind: 'event', id },
   pos,
   title,
@@ -28,10 +26,10 @@ const row = (id: string, pos: number, title: string, invited_by: string | null =
   invited_by,
 })
 
-const OWN = row('1', 1, 'Dentist')
-const INVITATION = row('2', 2, 'Team stand-up', 'dana@northwind.example')
+const OWN = row('event-1', 1, 'Dentist')
+const INVITATION = row('event-2', 2, 'Team stand-up', 'dana@northwind.example')
 
-const form = (of: CalendarRow) =>
+const form = (of: EventRow) =>
   renderToStaticMarkup(
     <RowEdit
       label={`Edit "${of.title}"`}
@@ -110,20 +108,5 @@ describe('a refused change of an event', () => {
     }
     expect(refusedEvent('edit', null)).toMatchObject({ line: "Couldn't save that just now.", close: false })
     expect(refusedEvent('delete', 'fields')).toMatchObject({ line: "Couldn't delete that just now.", close: false })
-  })
-})
-
-describe('the focus after a change of an event', () => {
-  const after = (titles: string[]) => titles.map((title, index) => row(title, index + 1, title))
-  const changed = row('b', 2, 'b')
-
-  it('follows the row to its new place', () => {
-    expect(focusAfterEventEdit(after(['a', 'c', 'b']), changed)).toBe(eventEditId(3))
-  })
-
-  it('goes to the row that took its place when it left the tab, else the last row, else the close button', () => {
-    expect(focusAfterEventEdit(after(['a', 'c']), changed)).toBe(eventEditId(2))
-    expect(focusAfterEventEdit(after(['a']), changed)).toBe(eventEditId(1))
-    expect(focusAfterEventEdit([], changed)).toBe(APP_CLOSE_ID)
   })
 })

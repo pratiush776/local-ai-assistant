@@ -1,3 +1,5 @@
+import { reminderTickId } from '../core/reminders'
+import type { ReminderRow } from '../core/types'
 import { CheckIcon } from './Icons'
 
 /** All of it shown, and none of it, from its right edge: what a wipe left to right reveals. */
@@ -32,6 +34,47 @@ export function TickMark({ done, hover }: { done: boolean; hover: boolean }) {
         <CheckIcon />
       </span>
     </span>
+  )
+}
+
+/**
+ * The tick of a reminder's row, on Reminders and on Calendar: `TickMark` in a 2.75rem
+ * target that gives under the press, named for what the press does.
+ */
+export function RowTick({
+  row,
+  locked,
+  waiting,
+  leaving,
+  onTick,
+  className = '',
+}: {
+  row: ReminderRow
+  /** It takes no press: a question waits on the row, or its form or confirm is open. */
+  locked: boolean
+  /** Its tick is out: a second press waits for it. */
+  waiting: boolean
+  /** The row has left the list and is on its way out: not a control any more. */
+  leaving: boolean
+  onTick: () => void
+  className?: string
+}) {
+  const off = locked || waiting || leaving
+  return (
+    <button
+      type="button"
+      id={leaving ? undefined : reminderTickId(row.pos)}
+      aria-label={`Mark "${row.text}" as ${row.done ? 'not done' : 'done'}`}
+      aria-disabled={locked || undefined}
+      // Excluded from the press motion of index.css while the row waits.
+      data-disabled={off ? '' : undefined}
+      onClick={off ? undefined : onTick}
+      className={`group flex size-11 shrink-0 items-center justify-center rounded-full ${
+        locked ? 'cursor-default' : 'cursor-pointer'
+      } ${off ? '' : 'active:scale-94'} ${className}`}
+    >
+      <TickMark done={row.done} hover={!off} />
+    </button>
   )
 }
 

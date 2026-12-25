@@ -145,7 +145,7 @@ test('Reminders: its tabs, an overdue row said in words, and the tick, done at o
   // tick of the row that took its number.
   await tickAnswered(page, 'Call the dentist')
   await expect(tick(page, 'Call the dentist')).toHaveCount(0)
-  expect(sent.at(-1)).toEqual({ id: '2', body: { action: 'done', thread_id: id } })
+  expect(sent.at(-1)).toEqual({ id: 'reminder-2', body: { action: 'done', thread_id: id } })
   await expect(page.getByRole('button', { name: 'No', exact: true })).toHaveCount(0)
   await expect(tick(page, 'Submit the receipt')).toBeFocused()
 
@@ -154,7 +154,7 @@ test('Reminders: its tabs, an overdue row said in words, and the tick, done at o
   await expect(tick(page, 'Call the dentist', true)).toBeVisible()
   await tickAnswered(page, 'Call the dentist', true)
   await expect(tick(page, 'Call the dentist', true)).toHaveCount(0)
-  expect(sent.at(-1)).toEqual({ id: '2', body: { action: 'undone', thread_id: id } })
+  expect(sent.at(-1)).toEqual({ id: 'reminder-2', body: { action: 'undone', thread_id: id } })
   await app.getByRole('button', { name: 'Today', exact: true }).click()
   await expect(tick(page, 'Call the dentist')).toBeVisible()
 })
@@ -293,8 +293,8 @@ test('the assistant opens Reminders out of Splash, then Calendar in its place, t
 
   // Its tabs list again; the rows are not controls.
   await app.getByRole('button', { name: 'This week', exact: true }).click()
-  await expect(app.getByRole('listitem')).toHaveCount(6)
-  await expect(app.getByRole('listitem').getByRole('button')).toHaveCount(12) // each row: Edit and Delete
+  await expect(app.getByRole('listitem')).toHaveCount(10) // six events, four reminders
+  await expect(app.getByRole('listitem').getByRole('button')).toHaveCount(24) // each: Edit and Delete; a reminder's tick
 })
 
 test('Calendar’s times at 640 and 390: a day’s are a column, each on one line, the titles lined up; a week’s go under their titles, which keep the width', async ({ page }) => {
@@ -329,10 +329,10 @@ test('Calendar’s times at 640 and 390: a day’s are a column, each on one lin
     }
 
     await app.getByRole('button', { name: 'This week', exact: true }).click()
-    await expect(rows).toHaveCount(6)
+    await expect(rows).toHaveCount(10) // the reminders stand among the events
     const titles = ['Dentist', 'Team stand-up', 'Lunch with Sarah', 'Happy hour', 'Pottery class with Maya', 'Board game night']
-    for (const [n, name] of titles.entries()) {
-      const row = rows.nth(n)
+    for (const name of titles) {
+      const row = rows.filter({ has: page.getByText(name, { exact: true }) })
       await expect(row.getByText(time)).toHaveText(/^[A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}, /)
       const when = await box(row.getByText(time))
       const title = await box(row.getByText(name, { exact: true }))
@@ -387,7 +387,7 @@ test('Calendar draws no number before its rows at every check width: a day’s l
     const rows = app.getByRole('listitem')
     for (const [tab, count, lead] of [
       ['Tomorrow', 3, /^\d{1,2}:\d{2}/],
-      ['This week', 6, /^[A-Z]/],
+      ['This week', 10, /^[A-Z]/],
     ] as const) {
       await app.getByRole('button', { name: tab, exact: true }).click()
       await expect(rows).toHaveCount(count)
@@ -406,6 +406,7 @@ test('Calendar draws no number before its rows at every check width: a day’s l
           return {
             pos: item.getAttribute('data-row'),
             first: first.text,
+            ticked: item.querySelector('[id^="reminder-tick-"]') !== null,
             indent: first.left - left - parseFloat(getComputedStyle(item).paddingLeft),
             fits: item.scrollWidth <= item.clientWidth + 1 && Math.max(...texts.map((t) => t.left)) < right,
           }
@@ -417,7 +418,8 @@ test('Calendar draws no number before its rows at every check width: a day’s l
       for (const row of drawn) {
         expect(row.first, `${width}, ${tab}: no number drawn`).not.toMatch(/^\d+$/)
         expect(row.first, `${width}, ${tab}: what leads`).toMatch(lead)
-        expect(Math.abs(row.indent), `${width}, ${tab}: no empty column before it`).toBeLessThan(0.5)
+        // A reminder's words come after its tick.
+        if (!row.ticked) expect(Math.abs(row.indent), `${width}, ${tab}: no empty column before it`).toBeLessThan(0.5)
         expect(row.fits, `${width}, ${tab}: the row fits`).toBe(true)
       }
     }
@@ -918,7 +920,7 @@ test('Calendar labels only known samples and explains the local list', async ({ 
   await page.route('**/v0/apps/calendar/items*', async (route) => {
     const response = await route.fetch()
     const data = await response.json()
-    data.rows[0].origin = 'demo'
+    data.rows.find((row: { ref: { kind: string } }) => row.ref.kind === 'event').origin = 'demo'
     await route.fulfill({ response, json: data })
   })
   await openNewChat(page)
@@ -926,7 +928,7 @@ test('Calendar labels only known samples and explains the local list', async ({ 
   const calendar = island(page, 'Calendar')
   await expect(calendar.getByText('Saved in Splash. No external calendar sync.')).toBeVisible()
   await expect(calendar.getByText('Sample event')).toHaveCount(1)
-  await expect(calendar.getByRole('listitem').first()).toContainText('Sample event')
+  await expect(calendar.getByRole('listitem').filter({ hasText: 'Sample event' })).toContainText('Dentist')
 })
 
 for (const [alerts, line] of [

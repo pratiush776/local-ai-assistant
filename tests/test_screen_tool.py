@@ -346,7 +346,9 @@ def test_open_an_app_whose_list_is_empty_shows_it_empty(
     assert show["rows"] == []
     # once the turn ended, the model reads it as the empty list it was
     kept = snapshot.last(THREAD, db_path=db)
-    assert snapshot.line(kept) == "[An empty list of events was shown here (today).]"
+    assert snapshot.line(kept) == (
+        "[An empty list of events and reminders was shown here (today).]"
+    )
 
 
 def test_an_unknown_app_is_refused_naming_the_apps(model_server, db, shelves):

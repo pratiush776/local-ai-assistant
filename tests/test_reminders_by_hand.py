@@ -38,20 +38,25 @@ def tables(tmp_path, monkeypatch):
 
 
 def remind(text, date, time=None, done=0) -> str:
+    """A reminder in the store, by its id on the page."""
     store.ensure_ready()
     with store.connect() as conn:
-        return str(
-            conn.execute(
-                "INSERT INTO reminders (text,date,time,done) VALUES (?,?,?,?)",
-                (text, date, time, done),
-            ).lastrowid
-        )
+        rid = conn.execute(
+            "INSERT INTO reminders (text,date,time,done) VALUES (?,?,?,?)",
+            (text, date, time, done),
+        ).lastrowid
+    return f"reminder-{rid}"
+
+
+def number(rid: str) -> int:
+    """The number the store holds a reminder's page id (`remind`) by."""
+    return int(rid.removeprefix("reminder-"))
 
 
 def stored(rid: str) -> tuple | None:
     with store.connect() as conn:
         row = conn.execute(
-            "SELECT text,date,time,done FROM reminders WHERE id=?", (int(rid),)
+            "SELECT text,date,time,done FROM reminders WHERE id=?", (number(rid),)
         ).fetchone()
     return None if row is None else tuple(row)
 
@@ -171,7 +176,7 @@ def test_a_reminder_changed_between_the_read_and_the_write_is_refused_as_changed
         found = real(*args)
         with store.connect() as conn:
             conn.execute(
-                "UPDATE reminders SET text='Rewritten' WHERE id=?", (int(rid),)
+                "UPDATE reminders SET text='Rewritten' WHERE id=?", (number(rid),)
             )
         return found
 
@@ -258,7 +263,7 @@ def test_the_refusals_of_a_change_by_hand_through_the_app(client):
     assert refused(action="edit", fields={"text": 1}) == (422, {"error": "fields"})
     assert refused(action="edit") == (422, {"error": "fields"})
     assert refused(action="archive") == (422, {"error": "action"})
-    assert act(client, "9999", action="delete").status_code == 404
+    assert act(client, "reminder-9999", action="delete").status_code == 404
     assert stored(rid) == ("Call the bank", "2024-05-15", "17:00", 0)
 
 
@@ -269,7 +274,7 @@ def test_a_question_waiting_on_a_reminder_holds_its_change_by_hand(
     second = remind("Pay rent", "2024-05-18")
     thread_id = new_thread(client)
     model_server.script(
-        final(tool_calls=[tool_call("delete_reminder", {"reminder_id": int(first)})])
+        final(tool_calls=[tool_call("delete_reminder", {"reminder_id": number(first)})])
     )
     messages = whole_turn(client, thread_id, "delete that reminder")
     assert messages[-1]["data"] == {"stopped": "needs_decision"}

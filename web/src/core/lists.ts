@@ -1,3 +1,6 @@
+import { countByKind } from './calendar'
+import type { Ref } from './types'
+
 /** The most rows an app's list ever holds: past them, a search finds the rest. */
 export const LIST_CEILING = 200
 
@@ -27,12 +30,16 @@ export function askingSaid(ask: ListAsk, label: string | undefined): string {
 const NOUNS: Record<string, [string, string]> = {
   mail: ['email', 'emails'],
   reminders: ['reminder', 'reminders'],
-  calendar: ['event', 'events'],
   knowledge: ['item', 'items'],
 }
 
-/** What a polite live region says once a batch of `count` rows of `app` has loaded. */
-export function loadedLine(app: string, count: number): string {
+/**
+ * What a polite live region says once a batch of `rows` of `app` has loaded; Calendar's are
+ * counted by kind ("20 more events and 5 more reminders loaded").
+ */
+export function loadedLine(app: string, rows: readonly { ref: Ref }[]): string {
+  if (app === 'calendar') return `${countByKind(rows, 'more ')} loaded`
+  const count = rows.length
   const [one, several] = NOUNS[app] ?? ['row', 'rows']
   return `${count} more ${count === 1 ? one : several} loaded`
 }

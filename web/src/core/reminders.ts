@@ -1,4 +1,4 @@
-import { APP_CLOSE_ID, REFUSED_LINE } from './apps'
+import { REFUSED_LINE } from './apps'
 import type { ChangeOutcome } from './hand'
 import type { Part, ReminderRow, Ref } from './types'
 
@@ -6,17 +6,6 @@ import type { Part, ReminderRow, Ref } from './types'
 export const reminderTickId = (pos: number) => `reminder-tick-${pos}`
 export const reminderEditId = (pos: number) => `reminder-edit-${pos}`
 export const reminderDeleteId = (pos: number) => `reminder-delete-${pos}`
-
-/**
- * Where the focus goes after the tick of the row at `pos`, once the list is read again
- * (`after`, `null` when it is not there): a ticked row leaves its tab, so to the tick of
- * the row that took its place, else of the last row, else to the close button.
- */
-export function focusAfterTick(after: ReminderRow[] | null, pos: number): string {
-  if (!after || after.length === 0) return APP_CLOSE_ID
-  const row = after.find((r) => r.pos === pos) ?? after[after.length - 1]
-  return reminderTickId(row.pos)
-}
 
 /**
  * The reminders the newest question of a turn's parts marks done or not done, once the
@@ -106,14 +95,4 @@ export function refusedReminder(action: 'edit' | 'delete', word: string | null):
     default:
       return line(action === 'edit' ? "Couldn't save that just now." : "Couldn't delete that just now.")
   }
-}
-
-/**
- * Where the focus goes after a reminder of `row` was edited, deleted, or its form closed by
- * the backend's answer, once the list is read again (`after`, `null` when it is not there):
- * to the Edit of the row where it is now, else (it left the tab, or is gone) as after a tick.
- */
-export function focusAfterEdit(after: ReminderRow[] | null, row: ReminderRow): string {
-  const now = after?.find((each) => each.ref.kind === row.ref.kind && each.ref.id === row.ref.id)
-  return now ? reminderEditId(now.pos) : focusAfterTick(after, row.pos)
 }

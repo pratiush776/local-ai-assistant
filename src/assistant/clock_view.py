@@ -51,7 +51,7 @@ def _item(row: sqlite3.Row) -> Item:
     else:
         at = when.in_words(Day.fromisoformat(row["date"]), row["time"])
     return Item(
-        Ref(KIND, str(row["id"])),
+        reminders_view.reminder_ref(row["id"]),
         {"text": row["text"], "when": at},
         f"{row['text']} | {at}",
         more=reminders_view.under(row),

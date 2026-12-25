@@ -75,6 +75,15 @@ describe('the summary of what Splash did', () => {
     expect(summaryOf([found], shownList(0, 'event', { app: 'calendar', what: null }))).toBe('Opened Calendar')
   })
 
+  it('counts events and reminders shown together each, while every row shown is still there', () => {
+    const day = shownList(3, 'event', { app: 'calendar' })
+    day.show.rows[2].ref = { kind: 'reminder', id: 'reminder-1' }
+    expect(summaryOf([found], day)).toBe('Showed 2 events and 1 reminder')
+    // One gone since: how many of each there were is not known any more.
+    expect(summaryOf([found], { ...day, count: 4 })).toBe('Showed 4 items')
+    expect(summaryOf([found], shownList(2, 'reminder', { app: 'calendar' }))).toBe('Showed 2 reminders')
+  })
+
   it('counts a list whose rows are no longer held by its app’s kind, as many as were shown', () => {
     expect(summaryOf([found], { ...shownList(0), count: 5 })).toBe('Showed 5 emails')
     expect(summaryOf([found], { ...shownList(0, 'memory', { app: 'knowledge' }), count: 3 })).toBe('Showed 3 items')

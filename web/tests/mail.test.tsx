@@ -136,7 +136,7 @@ describe('a question about an email', () => {
 describe('the show and changed events', () => {
   it('pass the stream reader', async () => {
     const show = northwind()
-    const refs = [{ kind: 'reminder', id: '42' }]
+    const refs = [{ kind: 'reminder', id: 'reminder-42' }]
     const events: TurnEvent[] = []
     for await (const event of readEvents(streamOf([sse(4, 'show', show), sse(5, 'changed', { refs })]))) {
       events.push(event)
@@ -160,7 +160,7 @@ describe('the show and changed events', () => {
   /** A chat whose stream carries a show and a change, then ends. */
   function streaming() {
     const show = northwind()
-    const refs = [{ kind: 'reminder', id: '42' }]
+    const refs = [{ kind: 'reminder', id: 'reminder-42' }]
     const stream = (from: number) =>
       new Response(
         streamOf(
@@ -266,11 +266,11 @@ describe('the app routes', () => {
   })
 
   it('post a hand change with the chat in view, and read the changed items and the quiet line', async () => {
-    const fetch = answering(200, { changed: [{ kind: 'reminder', id: '42' }], line: 'You marked "Call the bank" done.' })
+    const fetch = answering(200, { changed: [{ kind: 'reminder', id: 'reminder-42' }], line: 'You marked "Call the bank" done.' })
     const api = createApi('')
     expect(await api.act('reminders', '42', 'done', 'c8a1f0e2')).toEqual({
       kind: 'done',
-      changed: [{ kind: 'reminder', id: '42' }],
+      changed: [{ kind: 'reminder', id: 'reminder-42' }],
       line: 'You marked "Call the bank" done.',
     })
     await api.act('reminders', '42', 'undone', null)

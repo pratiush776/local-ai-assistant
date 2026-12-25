@@ -1913,7 +1913,7 @@ def test_a_chat_being_deleted_takes_no_picture_and_no_line_of_a_change_by_hand(
             ("Call the bank", "2024-05-16", None, 0),
         ).lastrowid
         acted = client.post(
-            f"/v0/apps/reminders/items/{made}/act",
+            f"/v0/apps/reminders/items/reminder-{made}/act",
             json={"action": "done", "thread_id": thread_id},
         )
     # the change is made; the chat being deleted gets no quiet line of it

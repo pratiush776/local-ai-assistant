@@ -260,9 +260,9 @@ test('several rows ticked one after another each leave; Today ticked empty says 
   await expect(app.getByText('All done for today.')).toBeVisible()
   // Each tick names its own item.
   expect(ticks).toEqual([
-    { id: '1', action: 'done' },
-    { id: '2', action: 'done' },
-    { id: '3', action: 'done' },
+    { id: 'reminder-1', action: 'done' },
+    { id: 'reminder-2', action: 'done' },
+    { id: 'reminder-3', action: 'done' },
   ])
   await expect.poll(() => cheers(page)).toEqual([4])
   await expect(page.locator('.island-wrap')).not.toHaveAttribute('data-cheer')

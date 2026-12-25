@@ -27,10 +27,15 @@ def tables(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "_db_ready", False)
 
 
-def note_of(rid) -> str | None:
+def number(ref) -> int:
+    """The number the store holds the reminder `ref` names by."""
+    return int(ref.id.removeprefix("reminder-"))
+
+
+def note_of(ref) -> str | None:
     with store.connect() as conn:
         return conn.execute(
-            "SELECT note FROM reminders WHERE id=?", (int(rid),)
+            "SELECT note FROM reminders WHERE id=?", (number(ref),)
         ).fetchone()[0]
 
 
@@ -69,12 +74,12 @@ def test_add_reminder_keeps_a_note_and_its_question_shows_it():
         ("Notes", "Ask for the PIN."),
     ]
     [ref] = added.data["changed"]
-    assert note_of(ref.id) == "Ask for the PIN."
+    assert note_of(ref) == "Ask for the PIN."
     # with none, or an empty one, the question has no Notes row and none is kept
     plain = {"text": "Pay rent", "date": "2024-05-16", "note": " "}
     assert [row.label for row in tool._card_add(plain).rows] == ["Reminder", "When"]
     [ref] = registry.run("add_reminder", plain).data["changed"]
-    assert note_of(ref.id) is None
+    assert note_of(ref) is None
 
 
 def test_update_reminder_changes_and_removes_a_note():
@@ -82,30 +87,30 @@ def test_update_reminder_changes_and_removes_a_note():
         "add_reminder", {"text": "Call the bank", "date": "2024-05-16"}
     ).data["changed"]
 
-    card = tool._card_update({"reminder_id": ref.id, "note": "Ask for the PIN."})
+    card = tool._card_update({"reminder_id": number(ref), "note": "Ask for the PIN."})
     assert (card.rows[-1].label, card.rows[-1].value, card.rows[-1].was) == (
         "Notes",
         "Ask for the PIN.",
         None,
     )
     changed = registry.run(
-        "update_reminder", {"reminder_id": ref.id, "note": "Ask for the PIN."}
+        "update_reminder", {"reminder_id": number(ref), "note": "Ask for the PIN."}
     )
     assert str(changed) == (
-        f"Reminder #{ref.id} changed (note changed). It is now 2024-05-16 (Thursday): "
+        f"Reminder #{number(ref)} changed (note changed). It is now 2024-05-16 (Thursday): "
         "Call the bank"
     )
-    assert note_of(ref.id) == "Ask for the PIN."
+    assert note_of(ref) == "Ask for the PIN."
 
-    card = tool._card_update({"reminder_id": ref.id, "note": ""})
+    card = tool._card_update({"reminder_id": number(ref), "note": ""})
     assert (card.rows[-1].label, card.rows[-1].value, card.rows[-1].was) == (
         "Notes",
         "",
         "Ask for the PIN.",
     )
-    registry.run("update_reminder", {"reminder_id": ref.id, "note": ""})
-    assert note_of(ref.id) is None
-    again = registry.run("update_reminder", {"reminder_id": ref.id, "note": ""})
+    registry.run("update_reminder", {"reminder_id": number(ref), "note": ""})
+    assert note_of(ref) is None
+    again = registry.run("update_reminder", {"reminder_id": number(ref), "note": ""})
     assert again.failed  # it reads that way already
 
 
@@ -148,10 +153,10 @@ def test_an_edit_by_hand_writes_a_note_clears_it_and_leaves_it_when_not_given():
     three = {"text": "Call the bank", "date": "2024-05-16", "time": ""}
 
     PROVIDER.act(ref.id, "edit", fields={**three, "note": " Ask for the PIN. "})
-    assert note_of(ref.id) == "Ask for the PIN."
+    assert note_of(ref) == "Ask for the PIN."
 
     PROVIDER.act(ref.id, "edit", fields={**three, "text": "Call the bank today"})
-    assert note_of(ref.id) == "Ask for the PIN."  # left out: as it was
+    assert note_of(ref) == "Ask for the PIN."  # left out: as it was
 
     with pytest.raises(BadRequest) as unchanged:
         PROVIDER.act(
@@ -162,7 +167,7 @@ def test_an_edit_by_hand_writes_a_note_clears_it_and_leaves_it_when_not_given():
     assert unchanged.value.args == ("unchanged",)
 
     PROVIDER.act(ref.id, "edit", fields={**three, "note": ""})
-    assert note_of(ref.id) is None
+    assert note_of(ref) is None
 
     with pytest.raises(BadRequest) as refused:
         PROVIDER.act(ref.id, "edit", fields={**three, "note": None})

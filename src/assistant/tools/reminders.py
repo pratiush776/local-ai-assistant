@@ -31,7 +31,7 @@ from typing import NoReturn
 
 from assistant import clock, reminders_view
 from assistant.agent import snapshot
-from assistant.app_view import Ref, one_line
+from assistant.app_view import one_line
 from assistant.tools import approval_guard, store, when, which
 from assistant.tools.tool import (
     Card,
@@ -96,10 +96,6 @@ def _note(value: object) -> str | None:
     return note or None
 
 
-def _ref(reminder_id: int) -> Ref:
-    return Ref(reminders_view.KIND, str(reminder_id))
-
-
 def _row(reminder_id) -> sqlite3.Row | None:
     """The reminder `reminder_id` names (coerced from whatever the model passed), or
     None when there is no such row."""
@@ -132,7 +128,7 @@ def _named(reminder_id, number) -> sqlite3.Row:
         if n is None:
             raise Failure(NOT_A_NUMBER)
         ref = snapshot.number(n, reminders_view.KIND)
-        stored = _row(ref.id)
+        stored = _row(reminders_view.reminder_id(ref.id))
         if stored is None:
             raise Failure(GONE.format(n=n))
         return stored
@@ -238,7 +234,7 @@ def _add_reminder(
             "INSERT INTO reminders (text,date,time,note) VALUES (?,?,?,?)",
             (text, day, at, note),
         ).lastrowid
-    changed = [_ref(rid)]
+    changed = [reminders_view.reminder_ref(rid)]
     if turn() is not None:
         return reminders_view.said(
             reminders_view.ADDED,
@@ -416,7 +412,7 @@ def _update_reminder(
         if not written:
             raise Failure("The reminder changed. Check it in Reminders.")
     now = {**dict(row), **columns}
-    changed = [_ref(row["id"])]
+    changed = [reminders_view.reminder_ref(row["id"])]
     if turn() is not None:
         return reminders_view.said(
             reminders_view.MARKED_DONE
@@ -469,7 +465,7 @@ def _card_update(args: dict) -> Card:
         done="Reminder changed",
         not_done="Not changed",
         failed="Couldn't change the reminder",
-        refs=(_ref(row["id"]),),
+        refs=(reminders_view.reminder_ref(row["id"]),),
     )
 
 
@@ -493,7 +489,7 @@ def _delete_reminder(reminder_id=None, number=None) -> str | ToolResult:
         ).rowcount
         if not deleted:
             raise Failure("The reminder changed. Check it in Reminders.")
-    changed = [_ref(row["id"])]
+    changed = [reminders_view.reminder_ref(row["id"])]
     if turn() is not None:
         return reminders_view.said(reminders_view.DELETED, row["text"], changed)
     return ToolResult(
@@ -520,7 +516,7 @@ def _card_delete(args: dict) -> Card:
         done="Reminder deleted",
         not_done="Not deleted",
         failed="Couldn't delete the reminder",
-        refs=(_ref(row["id"]),),
+        refs=(reminders_view.reminder_ref(row["id"]),),
     )
 
 

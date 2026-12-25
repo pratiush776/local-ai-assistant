@@ -249,6 +249,40 @@ def test_none_that_fits_is_refused_with_what_is_next():
     assert str(why_not("rent", which.DRAFT)) == which.NO_DRAFTS
 
 
+def test_words_that_fit_only_the_other_kind_are_refused_naming_it():
+    event("4", "Regatta", day="2026-12-24")
+    reminder("Call the bank", day="2026-12-25", time="14:00")
+    assert str(why_not("bank call")) == (
+        'Nothing changed: no event ahead fits "bank call", but a reminder does: '
+        "1. Call the bank, Friday, December 25 at 2:00 PM."
+    )
+    assert str(why_not("the regatta", which.REMINDER)) == (
+        'Nothing changed: no reminder ahead fits "the regatta", but an event does: '
+        "1. Regatta, Thursday, December 24 at 12:00 PM."
+    )
+    # what fits neither names what is next of the kind asked for
+    assert "Regatta" in str(why_not("opera"))
+    # one of the kind asked for comes first
+    event("5", "Bank call", day="2026-12-26")
+    assert meant("bank call")["event_id"] == "5"
+
+
+def test_several_of_the_other_kind_are_listed_at_most_five():
+    for n in range(6):
+        reminder(f"Call number {n}", day=f"2026-12-{23 + n}")
+    said = str(why_not("call"))
+    assert said.startswith(
+        'Nothing changed: no event ahead fits "call", but 6 reminders do, these are '
+        "the first 5: 1. Call number 0"
+    )
+    assert "Call number 4" in said and "Call number 5" not in said
+
+
+def test_an_invitation_named_for_a_reminder_is_others_text():
+    event("4", "Regatta", organizer="ann@x.org")
+    assert why_not("regatta", which.REMINDER).outside_text is True
+
+
 @pytest.mark.parametrize("said", ["sync", "dentist"])
 def test_a_refusal_that_shows_an_invitations_title_is_others_text(said):
     event("1", "Sync, all of you", organizer="ann@x.org")

@@ -101,7 +101,7 @@ export function RowEdit<F extends { [K in keyof F]: string }>({
         if (deleting) setDeleting(false)
         else onCancel()
       })}
-      className="col-span-2 flex min-w-0 flex-col gap-3 pt-2 pb-3"
+      className="col-span-2 flex min-w-0 grow flex-col gap-3 pt-2 pb-3"
     >
       <div className="flex flex-wrap gap-x-3 gap-y-3">
         {shape.map(({ name, label: named, type }) => {

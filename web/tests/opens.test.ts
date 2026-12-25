@@ -11,11 +11,11 @@ import { asked, reminder, sse, streamOf } from './helpers'
 
 /** What each tab of each app lists, after the change. */
 const LISTS: Record<string, Ref[]> = {
-  'calendar/today': [{ kind: 'event', id: 'e1' }],
-  'calendar/tomorrow': [{ kind: 'event', id: 'e2' }, { kind: 'event', id: 'e3' }],
-  'calendar/week': [{ kind: 'event', id: 'e2' }, { kind: 'event', id: 'e4' }],
+  'calendar/today': [{ kind: 'event', id: 'event-e1' }],
+  'calendar/tomorrow': [{ kind: 'event', id: 'event-e2' }, { kind: 'event', id: 'event-e3' }],
+  'calendar/week': [{ kind: 'event', id: 'event-e2' }, { kind: 'event', id: 'event-e4' }],
   'reminders/today': [],
-  'reminders/later': [{ kind: 'reminder', id: '42' }],
+  'reminders/later': [{ kind: 'reminder', id: 'reminder-42' }],
   'knowledge/people': [{ kind: 'person', id: 'p1' }],
   'knowledge/memories': [{ kind: 'memory', id: 'n1' }],
   'mail/drafts': [{ kind: 'draft', id: 'd1' }, { kind: 'draft', id: 'd2' }],
@@ -62,12 +62,12 @@ async function answered({ voice = true, answer = 'yes', outcome = 'done' }: { vo
   return { looks, live, changed, hold, queryClient }
 }
 
-const REMINDER: Ref = { kind: 'reminder', id: '42' }
+const REMINDER: Ref = { kind: 'reminder', id: 'reminder-42' }
 
 describe('what a spoken yes saved', () => {
   it.each<[Ref, Look]>([
-    [{ kind: 'event', id: 'e2' }, { app: 'calendar', list: { tab: 'tomorrow' }, open: null, lit: { kind: 'event', id: 'e2' } }],
-    [{ kind: 'event', id: 'e4' }, { app: 'calendar', list: { tab: 'week' }, open: null, lit: { kind: 'event', id: 'e4' } }],
+    [{ kind: 'event', id: 'event-e2' }, { app: 'calendar', list: { tab: 'tomorrow' }, open: null, lit: { kind: 'event', id: 'event-e2' } }],
+    [{ kind: 'event', id: 'event-e4' }, { app: 'calendar', list: { tab: 'week' }, open: null, lit: { kind: 'event', id: 'event-e4' } }],
     [REMINDER, { app: 'reminders', list: { tab: 'later' }, open: null, lit: REMINDER }],
     [{ kind: 'person', id: 'p1' }, { app: 'knowledge', list: { tab: 'people' }, open: null, lit: { kind: 'person', id: 'p1' } }],
     [{ kind: 'memory', id: 'n1' }, { app: 'knowledge', list: { tab: 'memories' }, open: null, lit: { kind: 'memory', id: 'n1' } }],
@@ -92,14 +92,14 @@ describe('what a spoken yes saved', () => {
     looks.set('t', calendar)
     expect(await changed(REMINDER)).toBe(false)
     expect(looks.get('t')).toBe(calendar)
-    expect(await changed({ kind: 'event', id: 'e3' })).toBe(true)
+    expect(await changed({ kind: 'event', id: 'event-e3' })).toBe(true)
     expect(looks.get('t')?.list).toEqual({ tab: 'tomorrow' })
   })
 
   it('opens in place of an app that opened by itself, until that one is touched', async () => {
     const { looks, changed } = await answered()
     await changed(REMINDER)
-    expect(await changed({ kind: 'event', id: 'e3' })).toBe(true)
+    expect(await changed({ kind: 'event', id: 'event-e3' })).toBe(true)
     expect(looks.get('t')?.app).toBe('calendar')
     looks.keep('t')
     expect(await changed(REMINDER)).toBe(false)
@@ -132,7 +132,7 @@ describe('what a spoken yes saved', () => {
     ['a typed turn', { voice: false }, REMINDER, {}],
     ['a no', { answer: 'no', outcome: 'declined' }, REMINDER, {}],
     ['a change that failed', { outcome: 'failed' }, REMINDER, {}],
-    ['a deletion: no list holds it', {}, { kind: 'reminder', id: '7' }, {}],
+    ['a deletion: no list holds it', {}, { kind: 'reminder', id: 'reminder-7' }, {}],
     ['a kind with no app of its own', {}, { kind: 'mail', id: 'm1' }, {}],
     ['a chat not in view', {}, REMINDER, { threadId: 'other' }],
     ['a turn joined after a reload', {}, REMINDER, { isLive: false }],

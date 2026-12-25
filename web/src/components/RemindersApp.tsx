@@ -1,21 +1,20 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useState } from 'react'
 import type { ChangeOutcome } from '../core/hand'
 import {
   DELETE_REMINDER_QUESTION,
   reminderDeleteId,
   reminderEditId,
-  reminderTickId,
   type ReminderFields,
 } from '../core/reminders'
 import type { ReminderRow, Ref, Status } from '../core/types'
 import { IslandCheer } from '../theme/island'
-import { curve, motionMs, reducedMotion, useRowsArrive } from '../theme/motion'
 import { WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { ReminderEdit } from './ReminderEdit'
 import { ROW_CONTROLS_WIDTH, RowConfirm, RowControls } from './RowControls'
 import { useRowModes, type RowMode } from './rowModes'
-import { StruckText, TickMark } from './TickMark'
+import { RowTick, StruckText } from './TickMark'
+import { useTicks } from './useTicks'
 
 /** Share the page's status query, including the pause during media work. */
 export function ReminderAlerts({ data }: { data: Status | undefined }) {
@@ -27,54 +26,8 @@ export function ReminderAlerts({ data }: { data: Status | undefined }) {
   return <p className="shrink-0 px-5 text-meta text-ink-muted @max-[32rem]:px-3.5">{line}</p>
 }
 
-/** How long a ticked row stays on its list, ticked, before it leaves (ms). */
-export const TICK_HOLD_MS = 600
-
 /** The line of the Today list once the person has ticked it empty. */
 const FINISHED = 'All done for today.'
-
-/** The ids of a leaving row's fade, and of the rows' move as they close up under it. */
-const LEAVE = 'leave'
-const CLOSE_UP = 'close-up'
-
-/** A tick of the person's own while it is out: the row is drawn as it will be. */
-interface Tick {
-  done: boolean
-  /** When it was ticked (`performance.now()`). */
-  at: number
-  /** The backend said yes: the list read again draws the row from now on. */
-  answered: boolean
-}
-
-/** A row by the id it keeps while its position changes. */
-interface KeyedRow {
-  key: string
-  row: ReminderRow
-}
-
-/** A row the list no longer holds, kept in its place, ticked, until its time is up. */
-interface Leaving extends KeyedRow {
-  /** Its place among the rows drawn when it left. */
-  index: number
-  /** When the person ticked it; `null`: the assistant's change ticked it, as it left. */
-  at: number | null
-}
-
-interface Drawn extends KeyedRow {
-  leaving: boolean
-}
-
-/** The rows as drawn: the list's, each as the person's tick has it, and the rows leaving in their places. */
-function drawnRows(list: ReminderRow[], ticks: Record<string, Tick>, leaving: Leaving[]): Drawn[] {
-  const rows: Drawn[] = list.map((row) => {
-    const key = row.ref.id
-    return { key, row: key in ticks ? { ...row, done: ticks[key].done } : row, leaving: false }
-  })
-  for (const row of [...leaving].sort((a, b) => a.index - b.index)) {
-    rows.splice(Math.min(row.index, rows.length), 0, { key: row.key, row: row.row, leaving: true })
-  }
-  return rows
-}
 
 /**
  * The reminders of the list. Each row: its position (quiet), a round tick, the text, and
@@ -134,136 +87,21 @@ export function ReminderRows({
 }) {
   const cheer = useContext(IslandCheer)
   // The row whose form or delete confirm is open, by its key; one at a time.
-  const { open, setOpen, change: edit, cancel } = useRowModes(onEdit, (mode, pos) =>
-    mode === 'edit' ? reminderEditId(pos) : reminderDeleteId(pos),
-  )
-  const [ticks, setTicks] = useState<Record<string, Tick>>({})
-  const [leaving, setLeaving] = useState<Leaving[]>([])
+  const { open, setOpen, change, cancel } = useRowModes()
   const [finished, setFinished] = useState(false)
-
-  // A new list: a row it no longer holds that was ticked (by the person, or by the
-  // assistant's change to it) stays, ticked, in its place.
-  const [seen, setSeen] = useState(list)
-  if (list !== seen) {
-    setSeen(list)
-    const holds = new Set(list.map((row) => row.ref.id))
-    const next = leaving.filter((row) => !holds.has(row.key))
-    const left = { ...ticks }
-    drawnRows(seen, ticks, leaving).forEach((item, index) => {
-      if (item.leaving || holds.has(item.key)) return
-      const tick = ticks[item.key]
-      if (tick) next.push({ ...item, index, at: tick.at })
-      else if (changing.some((ref) => ref.id === item.key)) {
-        next.push({ ...item, row: { ...item.row, done: !item.row.done }, index, at: null })
-      }
-      delete left[item.key]
-    })
-    // Once answered, the list draws the row as it is.
-    for (const row of list) if (left[row.ref.id]?.answered) delete left[row.ref.id]
-    setLeaving(next)
-    setTicks(left)
-    if (list.length > 0) setFinished(false)
-  }
-
-  const items = useRef(new Map<string, HTMLLIElement>())
-  const timers = useRef(new Map<string, number>())
-  // Where each row was drawn just before one left, so the rows under it close up from there.
-  const closeFrom = useRef<Map<string, number> | null>(null)
-  const latest = useRef({ list, tab, leaving })
-  const alive = useRef(true)
-  useEffect(() => {
-    latest.current = { list, tab, leaving }
+  const { rows, ticking, tick, place, ul } = useTicks({
+    list,
+    name,
+    changing,
+    onTick,
+    onEmptied: (byHand) => {
+      if (tab !== 'today') return
+      setFinished(true)
+      // A celebration for the person's own tick, not for the assistant's change.
+      if (byHand) cheer()
+    },
   })
-  useEffect(() => {
-    const all = timers.current
-    alive.current = true
-    return () => {
-      alive.current = false
-      for (const timer of all.values()) clearTimeout(timer)
-      all.clear()
-    }
-  }, [])
-
-  // A row leaving fades once its time is up; then it is gone and the rows close up.
-  useEffect(() => {
-    const go = (key: string) => {
-      const reduce = reducedMotion()
-      const fade = items.current.get(key)?.animate([{ opacity: 1 }, { opacity: 0 }], {
-        id: LEAVE,
-        duration: motionMs('--motion-fast'),
-        easing: curve('--ease-out'),
-        fill: 'forwards',
-      })
-      void (fade ? fade.finished : Promise.resolve()).then(
-        () => {
-          if (!alive.current) return
-          timers.current.delete(key)
-          if (!reduce) {
-            closeFrom.current = new Map(
-              [...items.current].map(([name, item]) => [name, item.getBoundingClientRect().top]),
-            )
-          }
-          const { list: now, tab: nowTab, leaving: rows } = latest.current
-          setLeaving((all) => all.filter((row) => row.key !== key))
-          if (rows.every((row) => row.key === key) && now.length === 0 && nowTab === 'today') {
-            setFinished(true)
-            // A celebration for the person's own tick, not for the assistant's change.
-            if (rows.some((row) => row.at !== null)) cheer()
-          }
-        },
-        () => {},
-      )
-    }
-    for (const row of leaving) {
-      if (timers.current.has(row.key)) continue
-      const wait = row.at === null ? TICK_HOLD_MS : Math.max(0, row.at + TICK_HOLD_MS - performance.now())
-      timers.current.set(
-        row.key,
-        window.setTimeout(() => go(row.key), wait),
-      )
-    }
-  }, [leaving, cheer])
-
-  // The rows under a row that left move from where they were into their places.
-  useLayoutEffect(() => {
-    const from = closeFrom.current
-    if (!from) return
-    closeFrom.current = null
-    for (const [key, item] of items.current) {
-      const top = from.get(key)
-      if (top === undefined) continue
-      for (const move of item.getAnimations()) if (move.id === CLOSE_UP) move.cancel()
-      const shift = top - item.getBoundingClientRect().top
-      if (Math.abs(shift) < 0.5) continue
-      item.animate([{ transform: `translateY(${shift}px)` }, { transform: 'none' }], {
-        id: CLOSE_UP,
-        duration: motionMs('--motion-base'),
-        easing: curve('--ease-in-out'),
-      })
-    }
-  }, [leaving])
-
-  const ul = useRef<HTMLUListElement>(null)
-  useRowsArrive(ul, name)
-
-  function tick(key: string, row: ReminderRow) {
-    const done = !row.done
-    setTicks((all) => ({ ...all, [key]: { done, at: performance.now(), answered: false } }))
-    void onTick(done ? 'done' : 'undone', row).then((made) =>
-      setTicks((all) => {
-        if (!(key in all)) return all
-        const { [key]: sent, ...rest } = all
-        if (!made) return rest
-        // The list drawn has the row as the tick made it already (a list the assistant
-        // showed is ticked in place; a list read again before the answer came): the tick
-        // is over, and the row takes a press again.
-        const drawn = latest.current.list.find((each) => each.ref.id === key)
-        return drawn?.done === sent.done ? rest : { ...rest, [key]: { ...sent, answered: true } }
-      }),
-    )
-  }
-
-  const rows = drawnRows(list, ticks, leaving)
+  if (finished && list.length > 0) setFinished(false)
   // A form or a confirm whose row has left the list closes.
   if (open !== null && !rows.some((each) => each.key === open.key && !each.leaving)) setOpen(null)
   if (rows.length === 0) {
@@ -286,18 +124,15 @@ export function ReminderRows({
           key={key}
           row={row}
           asking={going ? null : wait(row.ref)}
-          waiting={key in ticks}
+          waiting={ticking(key)}
           leaving={going}
           mode={open?.key === key ? open.mode : null}
           editable={open === null}
           onOpen={(mode) => setOpen({ key, mode })}
-          onCancel={(mode) => cancel(key, row.pos, mode)}
-          onEdit={(action, fields) => edit(key, row, action, fields)}
-          place={(item) => {
-            if (item) items.current.set(key, item)
-            else items.current.delete(key)
-          }}
-          onTick={() => tick(key, row)}
+          onCancel={(mode) => cancel(row, mode)}
+          onEdit={(action, fields) => change(key, () => onEdit(action, row, fields))}
+          place={place(key)}
+          onTick={() => tick(row)}
         />
       ))}
     </ul>
@@ -336,7 +171,6 @@ function Row({
 }) {
   const locked = asking !== null
   const editing = mode !== null
-  const off = locked || waiting || leaving || editing
   const canEdit = editable && !locked && !waiting && !leaving
   return (
     <li
@@ -357,20 +191,7 @@ function Row({
       >
         {row.pos}
       </span>
-      <button
-        type="button"
-        id={leaving ? undefined : reminderTickId(row.pos)}
-        aria-label={`Mark "${row.text}" as ${row.done ? 'not done' : 'done'}`}
-        aria-disabled={locked || editing || undefined}
-        // Excluded from the press motion of index.css while the row waits.
-        data-disabled={off ? '' : undefined}
-        onClick={off ? undefined : onTick}
-        className={`group flex size-11 items-center justify-center rounded-full ${
-          locked || editing ? 'cursor-default' : 'cursor-pointer'
-        } ${off ? '' : 'active:scale-94'}`}
-      >
-        <TickMark done={row.done} hover={!off} />
-      </button>
+      <RowTick row={row} locked={locked || editing} waiting={waiting} leaving={leaving} onTick={onTick} />
       {mode === 'edit' ? (
         <ReminderEdit row={row} onChange={onEdit} onCancel={() => onCancel('edit')} />
       ) : (

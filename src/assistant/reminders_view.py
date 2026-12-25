@@ -4,7 +4,8 @@ read by reference.
 Its tabs: Today (due today, and the overdue ones: not done, of a day before today), This
 week (the next 7 days, today first), Later (after them) and Done. Its rows are the
 user's own text, trusted as `list_reminders`' result is: not fenced, and never counted
-as a stranger's. The page reads them through `PROVIDER` (a tab's list in batches of
+as a stranger's; one is named ``reminder-<id>`` (`reminder_ref`, `reminder_id`), on
+Calendar and Clock too. The page reads them through `PROVIDER` (a tab's list in batches of
 `BATCH`, by a cursor that holds the last row's place in the list's order, so a reminder
 added or removed between batches is neither skipped nor shown twice; reminders by id; a
 reminder marked done or not done, edited or deleted by hand). A list `list_reminders` finds in a chat turn
@@ -80,6 +81,7 @@ DELETED = ('Deleted "{text}".', 'Deleted: "{text}".')
 ADDED = ('Added "{text}" for {stored}.', 'Added: "{text}", {when}.')
 
 _COLUMNS = "id,text,date,time,done,note"
+_ID = re.compile(rf"{KIND}-([1-9][0-9]*)")  # a ref's id (`reminder_ref`)
 
 # The changes by hand besides a tick (`Reminders.act`), and the fields of an edit (its
 # note may be left out: then it is not changed).
@@ -176,7 +178,7 @@ def under(row: sqlite3.Row, *, whole: bool = False) -> str:
     return app_view.under(None, row["note"], others=False, whole=whole)
 
 
-def _item(row: sqlite3.Row, *, whole: bool = False) -> Item:
+def item(row: sqlite3.Row, *, whole: bool = False) -> Item:
     """A stored reminder as a list shows it: its text, when it is (as the person reads
     it, and as stored, its day and time, for the form that edits it), whether it is
     done and whether it is overdue, and its note (None for none); its line for the
@@ -192,7 +194,7 @@ def _item(row: sqlite3.Row, *, whole: bool = False) -> Item:
     if done:
         parts.append("done")
     return Item(
-        Ref(KIND, str(row["id"])),
+        reminder_ref(row["id"]),
         {
             "text": text,
             "when": at,
@@ -225,9 +227,16 @@ def _what(asked: _Asked, tab: str | None) -> str:
     return f'{what}, about "{app_view.plain(asked.words)}"'
 
 
+def reminder_ref(rid: int) -> Ref:
+    """The ref of the stored reminder `rid`: ``reminder-42``."""
+    return Ref(KIND, f"{KIND}-{rid}")
+
+
 def reminder_id(id: str) -> int | None:
-    """A reminder's id as stored, from its ref's id ("42"); None when it is none."""
-    return int(id) if re.fullmatch(r"[0-9]+", id) else None
+    """A reminder's id as stored, from its ref's id ("reminder-42"); None for one written
+    any other way ("42" and "reminder-042" name nothing)."""
+    found = _ID.fullmatch(id)
+    return None if found is None else int(found[1])
 
 
 def stored(ids: Sequence[str]) -> dict[str, sqlite3.Row]:
@@ -273,7 +282,7 @@ class Reminders:
         batch = found[:BATCH]
         more = len(found) > BATCH
         return Listed(
-            tuple(_item(row) for row in batch),
+            tuple(item(row) for row in batch),
             app_view.cursor(_place(batch[-1]), first + len(batch)) if more else None,
             LABELS[tab],
             first=first,
@@ -284,7 +293,7 @@ class Reminders:
     ) -> dict[str, Item]:
         """The reminders still there, by id (`what` and `fetch` change nothing: they
         are read from this Mac, the same in every list)."""
-        return {id: _item(row) for id, row in stored(ids).items()}
+        return {id: item(row) for id, row in stored(ids).items()}
 
     def open(self, id: str) -> None:
         """Reminders has no open item."""
@@ -292,7 +301,7 @@ class Reminders:
     def whole(self, id: str) -> Item | None:
         """The reminder `id` with its whole note; None when it is gone."""
         row = stored([id]).get(id)
-        return None if row is None else _item(row, whole=True)
+        return None if row is None else item(row, whole=True)
 
     def act(
         self,
@@ -326,7 +335,7 @@ class Reminders:
             ).rowcount
         if not changed:
             raise NotFound(id)
-        return [Ref(KIND, str(rid))]
+        return [reminder_ref(rid)]
 
 
 PROVIDER = Reminders()
@@ -350,7 +359,7 @@ def _by_hand(
             ).rowcount
         if not gone:
             _not_written(id)
-        return [Ref(KIND, str(rid))]
+        return [reminder_ref(rid)]
     text, day, at, note = _edit_fields(fields)
     for word, check, value in (
         ("text", tool._text, text),
@@ -375,7 +384,7 @@ def _by_hand(
         ).rowcount
     if not written:
         _not_written(id)
-    return [Ref(KIND, str(rid))]
+    return [reminder_ref(rid)]
 
 
 def _edit_fields(
@@ -417,12 +426,12 @@ def receipt(
     asked = _asked(date, until, done, words)
     tab = _tab(asked)
     found = _found(asked, tab)
-    items = [_item(row) for row in found[:BATCH]]
+    items = [item(row) for row in found[:BATCH]]
     what = _what(asked, tab)
     shown = {
         "app": APP.name,
         "what": What(tab, None, what),
-        "rows": [(item.ref, n) for n, item in enumerate(items, 1)],
+        "rows": [(each.ref, n) for n, each in enumerate(items, 1)],
         "open": None,
     }
     if not found:

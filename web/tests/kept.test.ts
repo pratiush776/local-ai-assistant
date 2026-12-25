@@ -88,7 +88,7 @@ describe('the lists the page keeps', () => {
 
   it('are read again when a change names their items: every list of an app of that kind, and the item itself', async () => {
     const { queryClient, keys, stale } = kept()
-    await invalidateRefs(queryClient, APPS, [{ kind: 'reminder', id: '42' }])
+    await invalidateRefs(queryClient, APPS, [{ kind: 'reminder', id: 'reminder-42' }])
     // Reminders and the Clock list reminders; Mail and Calendar are left alone.
     expect([stale(keys.reminders), stale(keys.clock)]).toEqual([true, true])
     expect([stale(keys.mail), stale(keys.calendar), stale(keys.email)]).toEqual([false, false, false])
@@ -114,13 +114,13 @@ describe('the lists the page keeps', () => {
     expect(listener).toHaveBeenCalledTimes(1)
     expect(stale(keys.mail)).toBe(true)
     // A change to none of its rows leaves the list as it is.
-    await assistantChanged(queryClient, APPS, looks, [{ kind: 'reminder', id: 'm1' }])
+    await assistantChanged(queryClient, APPS, looks, [{ kind: 'reminder', id: 'reminder-m1' }])
     expect(listener).toHaveBeenCalledTimes(1)
   })
 
   it('are all read again on a change while the apps are not known', async () => {
     const { queryClient, keys, stale } = kept()
-    await invalidateRefs(queryClient, undefined, [{ kind: 'event', id: '1' }])
+    await invalidateRefs(queryClient, undefined, [{ kind: 'event', id: 'event-1' }])
     expect([stale(keys.mail), stale(keys.reminders), stale(keys.calendar), stale(keys.clock)]).toEqual([true, true, true, true])
   })
 })
@@ -361,7 +361,7 @@ describe('a change made by hand', () => {
     const key = threadQuery(api, 't').queryKey
     const turn = { turn_id: 'u1', user: 'hi', user_attachments: [], parts: [{ type: 'text', text: 'Hello.' }], jobs: [] }
     queryClient.setQueryData(key, { id: 't', turns: [turn] } as unknown as Thread)
-    const refs = [{ kind: 'reminder', id: '42' }]
+    const refs = [{ kind: 'reminder', id: 'reminder-42' }]
     addHandLine(queryClient, api, 't', 'You marked "Call the bank" done.', refs)
     expect(queryClient.getQueryData<Thread>(key)?.turns[0]?.parts).toEqual([
       { type: 'text', text: 'Hello.' },

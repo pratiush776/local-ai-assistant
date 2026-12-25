@@ -1,4 +1,5 @@
 import { appName } from './apps'
+import { countByKind } from './calendar'
 import type { ShownList, ShownPart, Step } from './types'
 
 /**
@@ -26,13 +27,16 @@ const APP_KINDS: Record<string, string> = { mail: 'mail', reminders: 'reminder',
 
 /**
  * What a list or an item shown says it was: the item open ("Opened an email"), else how
- * many rows of which kind ("Showed 6 emails"; "items" when the kinds differ; by its app's
+ * many rows of which kind ("Showed 6 emails"; "items" when the kinds differ, but events and
+ * reminders all still held are each counted, "Showed 2 events and 1 reminder"; by its app's
  * kind when none of its rows is held any more), else the app ("Opened Calendar").
  */
 function shownWords({ show, count }: ShownPart): string {
   if (show.open !== null) return `Opened ${one((NOUNS[show.open.kind] ?? ITEM)[0])}`
   if (count === 0) return `Opened ${appName(show.app)}`
   const kinds = new Set(show.rows.map((row) => row.ref.kind))
+  const mixed = kinds.size === 2 && kinds.has('event') && kinds.has('reminder')
+  if (mixed && show.rows.length === count) return `Showed ${countByKind(show.rows)}`
   if (kinds.size === 0 && APP_KINDS[show.app]) kinds.add(APP_KINDS[show.app])
   const [single, many] = kinds.size === 1 ? (NOUNS[[...kinds][0]] ?? ITEM) : ITEM
   return `Showed ${count} ${count === 1 ? single : many}`

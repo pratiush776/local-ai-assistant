@@ -316,7 +316,7 @@ def test_over_ten_turns_every_request_begins_with_the_one_before_it(
     chat.ask(
         "what is due?", call("list_reminders", date="2026-11-28"), reply("The rent.")
     )
-    changed = reminders_view.PROVIDER.act(rent, "done")
+    changed = reminders_view.PROVIDER.act(f"reminder-{rent}", "done")
     snapshot.hand_line(chat.thread, "reminders", "done", changed, db_path=chat.db)
     chat.ask("and now?", reply("All done."))
     # 9: the item open in Today

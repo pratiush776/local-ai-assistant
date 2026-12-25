@@ -351,7 +351,7 @@ def test_an_event_a_reminder_and_a_draft_are_named_by_their_words():
 
 
 def test_a_number_is_a_row_of_the_list_on_the_screen():
-    calendar = showing("calendar", "event", "4", "9")
+    calendar = showing("calendar", "event", "event-4", "event-9")
     assert became("change_event", {"event": "#2", "cancel": True}, calendar) == (
         "delete_event",
         {"number": 2},
@@ -366,6 +366,100 @@ def test_a_number_is_a_row_of_the_list_on_the_screen():
     assert became("write_email", {"discard": True}, opened) == (
         "delete_draft",
         {"draft_id": "3"},
+    )
+
+
+def on_calendar(*ids):
+    """Calendar's Today on the screen: its rows by id, of either kind."""
+    rows = tuple((Ref(id.split("-")[0], id), n) for n, id in enumerate(ids, 1))
+    return snapshot.Snapshot(
+        "s_1", "screen", None, "calendar", What("today", None, "today"), rows, None
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "operation", "given"),
+    [
+        ({"cancel": True}, "delete_reminder", {}),
+        ({"title": "Call them"}, "update_reminder", {"text": "Call them"}),
+        (
+            {"date": "2026-12-23", "time": "15:00"},
+            "update_reminder",
+            {"date": "2026-12-23", "time": "15:00"},
+        ),
+    ],
+)
+def test_the_number_of_a_reminders_row_asked_as_an_event_changes_that_reminder(
+    args, operation, given
+):
+    calendar = on_calendar("event-4", "reminder-4")
+    assert became("change_event", {"event": "2", **args}, calendar) == (
+        operation,
+        {"number": 2, **given},
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "operation", "given"),
+    [
+        ({"delete": True}, "delete_event", {}),
+        ({"text": "Lunch"}, "update_event", {"title": "Lunch"}),
+        (
+            {"date": "2026-12-23", "time": "15:00"},
+            "update_event",
+            {"date": "2026-12-23", "time": "15:00"},
+        ),
+    ],
+)
+def test_the_number_of_an_events_row_asked_as_a_reminder_changes_that_event(
+    args, operation, given
+):
+    calendar = on_calendar("event-4", "reminder-4")
+    assert became("change_reminder", {"reminder": "#1", **args}, calendar) == (
+        operation,
+        {"number": 1, **given},
+    )
+
+
+def test_what_the_other_kind_has_no_place_for_is_refused_in_one_sentence():
+    calendar = on_calendar("event-4", "reminder-4")
+    assert refused("change_event", {"event": "2", "minutes": 45}, calendar) == (
+        "Nothing changed: number 2 is a reminder, and a reminder has no length, so ask "
+        "again without minutes."
+    )
+    for args, why in (
+        ({"done": True}, "is not ticked off"),
+        ({"time": ""}, "always has a time"),
+    ):
+        assert refused("change_reminder", {"reminder": "1", **args}, calendar) == (
+            f"Nothing changed: number 1 is an event, and an event {why}, so ask again "
+            "with only a new title, day or time, or to cancel it."
+        )
+
+
+def test_the_list_on_the_screen_says_what_a_number_is_and_its_own_kind_is_as_ever():
+    calendar = on_calendar("event-4", "reminder-4")
+    assert became("change_event", {"event": "1", "cancel": True}, calendar) == (
+        "delete_event",
+        {"number": 1},
+    )
+    assert became("change_reminder", {"reminder": "2", "done": True}, calendar) == (
+        "update_reminder",
+        {"number": 2, "done": True},
+    )
+    # Reminders lists no events: its number names no event
+    reminders = showing("reminders", "reminder", "reminder-4")
+    assert "delete_reminder" not in str(
+        settled("change_event", {"event": "1", "cancel": True}, reminders)
+    )
+
+
+def test_words_never_cross_to_the_other_kind():
+    reminder(7, "Call the bank", day="2026-12-25", time="14:00")
+    said = refused("change_event", {"event": "bank call", "time": "15:00"})
+    assert said == (
+        'Nothing changed: no event ahead fits "bank call", but a reminder does: '
+        "1. Call the bank, Friday, December 25 at 2:00 PM."
     )
 
 
@@ -783,7 +877,7 @@ def test_an_event_that_was_searched_for_is_opened_on_its_tab_and_read_whole(
         "later",
         None,
     )
-    assert [row["ref"]["id"] for row in show["rows"]] == ["13", "14"]
+    assert [row["ref"]["id"] for row in show["rows"]] == ["event-13", "event-14"]
 
 
 def test_an_event_that_is_over_is_read_and_the_screen_stays(say):

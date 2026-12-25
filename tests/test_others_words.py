@@ -51,7 +51,7 @@ def _run(tool: str, **asked) -> str:
 def _event(whole: bool) -> str:
     provider = calendar_view.PROVIDER
     if whole:
-        item = provider.whole("1")
+        item = provider.whole("event-1")
         return f"1. {item.line}{item.more}"  # its number first, as a list writes it
     [item] = provider.list("today", None, None).items
     return f"1. {item.line}{item.more}"

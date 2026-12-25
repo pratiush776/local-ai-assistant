@@ -46,8 +46,8 @@ TOMORROW_SHOWN = (
     "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
     "2. Team sync | 2:00–2:30 PM\n"
     "The user can see this list: if they asked you to read it out, say all of it from "
-    "here; else do not. An event can be changed, or opened "
-    "for its whole note, by its number."
+    "here; else do not. An event or a "
+    "reminder can be changed, or opened for its whole note, by its number."
 )
 NOT_NAMED = (
     "Say which event: words of its title, or its number in the list on the screen."
@@ -149,7 +149,7 @@ def row(pos, event_id, title, when, span, where=None, invited_by=None):
     """A row as the page is sent it; `span` is its (date, start, end) as stored."""
     date, start, end = span
     return {
-        "ref": {"kind": "event", "id": event_id},
+        "ref": {"kind": "event", "id": f"event-{event_id}"},
         "pos": pos,
         "title": title,
         "when": when,
@@ -170,7 +170,7 @@ def on_screen(thread, db, tab, ids):
             "app": "calendar",
             "what": {"tab": tab},
             "rows": [
-                {"ref": {"kind": "event", "id": i}, "pos": n}
+                {"ref": {"kind": "event", "id": f"event-{i}"}, "pos": n}
                 for n, i in enumerate(ids, 1)
             ],
         },
@@ -196,7 +196,7 @@ def test_a_list_shows_its_rows_and_tells_the_model_how_many(
     [done] = [e for e in events if e.kind == "done"]
     assert said(events) == done.text == ANSWERED and "stopped" not in done.data
     kept = snapshot.last(thread, db_path=db)
-    assert [ref.id for ref, _ in kept.rows] == ["3", "4"]
+    assert [ref.id for ref, _ in kept.rows] == ["event-3", "event-4"]
     # the user's own calendar: nothing counted as a stranger's
     assert result.data["untrusted"] is False
     turn_id = record.entries(thread, db_path=db)[0].turn_id
@@ -335,7 +335,7 @@ def test_nothing_found_opens_the_empty_list_and_the_model_answers(
     assert tool_contents(model_server) == ["No events on 2026-12-05 (Saturday)."]
     shorten(thread, db)
     turn(thread, db, "bye")
-    empty = "[An empty list of events was shown here (tomorrow).]"
+    empty = "[An empty list of events and reminders was shown here (tomorrow).]"
     assert tool_contents(model_server) == [
         f"No events on 2026-12-05 (Saturday).\n\n{empty}"
     ]
@@ -486,7 +486,7 @@ def test_move_the_second_one_reads_the_rows_asks_about_it_and_code_says_it(
     sent = last_request(model_server)
     assert not any("#" in m["content"] for m in sent if m["role"] == "tool")
     assert asked_about(events) == "Team sync"
-    assert refs(events) == [{"kind": "event", "id": "4"}]
+    assert refs(events) == [{"kind": "event", "id": "event-4"}]
     when = [r for r in events[-1].data["decision"]["rows"] if r["label"] == "When"]
     assert when[0]["value"] == "Saturday, December 5, 3:00–3:30 PM"
 
@@ -500,7 +500,7 @@ def test_move_the_second_one_reads_the_rows_asks_about_it_and_code_says_it(
         True,
     )
     [changed] = [e for e in after if e.kind == "changed"]
-    assert changed.data == {"refs": [{"kind": "event", "id": "4"}]}
+    assert changed.data == {"refs": [{"kind": "event", "id": "event-4"}]}
     # code says which event changed, as the question named it; the model's reply
     # after the yes is dropped
     assert fact_line(after) == (
@@ -524,7 +524,7 @@ def test_delete_by_number_asks_about_that_event_and_code_says_it_after_the_yes(
         model_server, thread, db, "delete_event", {"number": 1}, "cancel the first one"
     )
     assert asked_about(events) == "Dentist"
-    assert refs(events) == [{"kind": "event", "id": "3"}]
+    assert refs(events) == [{"kind": "event", "id": "event-3"}]
 
     after = answered(model_server, thread, db, events, True, DROPPED)
 
@@ -552,7 +552,7 @@ def test_an_add_is_said_by_code(seeded, model_server, thread, db):
     )
     assert fact_line(after) == 'Added: "Brunch", Saturday, December 5, 12:00–1:00 PM.'
     [changed] = [e for e in after if e.kind == "changed"]
-    assert changed.data == {"refs": [{"kind": "event", "id": "7"}]}
+    assert changed.data == {"refs": [{"kind": "event", "id": "event-7"}]}
 
 
 def test_an_invite_is_said_by_code(seeded, model_server, thread, db, monkeypatch):
@@ -693,7 +693,7 @@ def test_naming_by_id_with_no_list_asks_and_code_says_it(
         {"event_id": 4, "time": "16:00"},
         "move the team sync to four",
     )
-    assert refs(events) == [{"kind": "event", "id": "4"}]
+    assert refs(events) == [{"kind": "event", "id": "event-4"}]
     after = answered(model_server, thread, db, events, True, DROPPED)
 
     [result] = results(after)
@@ -844,7 +844,7 @@ def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_rows(
         "2. Team sync | 2:00–2:30 PM\n"
         f"{PRESENTATION}\n"
         "The user can see this list: if they asked you to read it out, say all of it "
-        "from here; else do not. An event can be changed, or opened "
+        "from here; else do not. An event or a reminder can be changed, or opened "
         "for its whole note, by its number.\n\nthanks"
     )
 
@@ -1018,7 +1018,7 @@ def test_a_change_after_an_invitation_on_the_screen_carries_the_warning(
     ) in rest
     assert rest.endswith(
         "The user can see this list: if they asked you to read it out, say all of it "
-        "from here; else do not. An event can be changed, or "
+        "from here; else do not. An event or a reminder can be changed, or "
         "opened for its whole note, by its number.\n\ncancel the first"
     )
 

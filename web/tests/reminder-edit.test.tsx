@@ -4,11 +4,10 @@ import type { RowWait } from '../src/components/AppShell'
 import { ReminderEdit } from '../src/components/ReminderEdit'
 import { ReminderRows } from '../src/components/RemindersApp'
 import { ROW_CONTROLS_WIDTH, RowConfirm } from '../src/components/RowControls'
-import { APP_CLOSE_ID, REFUSED_LINE } from '../src/core/apps'
+import { REFUSED_LINE } from '../src/core/apps'
 import { escapeKey, ownPress } from '../src/core/hand'
 import {
   DELETE_REMINDER_QUESTION,
-  focusAfterEdit,
   reminderDeleteId,
   reminderEditId,
   reminderFields,
@@ -33,7 +32,7 @@ const row = (id: string, pos: number, text: string, time: string | null = null, 
 })
 
 const NOTE = 'Ask about moving the cleaning to the morning & bring the card'
-const ROWS = [row('11', 1, 'Call the dentist', null, NOTE), row('12', 2, 'Submit the receipt', '17:00')]
+const ROWS = [row('reminder-11', 1, 'Call the dentist', null, NOTE), row('reminder-12', 2, 'Submit the receipt', '17:00')]
 
 const rows = (wait: RowWait = free) =>
   renderToStaticMarkup(
@@ -71,7 +70,7 @@ describe('a reminder row edited by hand', () => {
   })
 
   it('has no Edit on a row a waiting question is about; the others keep theirs', () => {
-    const html = rows((ref) => (ref.id === '12' ? { onGoTo: noop } : null))
+    const html = rows((ref) => (ref.id === 'reminder-12' ? { onGoTo: noop } : null))
     expect(html).toContain(`id="${reminderEditId(1)}"`)
     expect(html).not.toContain(`id="${reminderEditId(2)}"`)
   })
@@ -90,7 +89,7 @@ describe('a reminder row edited by hand', () => {
   })
 
   it('has no Delete on a row a waiting question is about; the others keep theirs', () => {
-    const html = rows((ref) => (ref.id === '12' ? { onGoTo: noop } : null))
+    const html = rows((ref) => (ref.id === 'reminder-12' ? { onGoTo: noop } : null))
     expect(html).toContain(`id="${reminderDeleteId(1)}"`)
     expect(html).not.toContain(`id="${reminderDeleteId(2)}"`)
   })
@@ -220,20 +219,5 @@ describe('a refused change of a reminder', () => {
     }
     expect(refusedReminder('edit', null)).toMatchObject({ line: "Couldn't save that just now.", close: false })
     expect(refusedReminder('delete', 'fields')).toMatchObject({ line: "Couldn't delete that just now.", close: false })
-  })
-})
-
-describe('the focus after a change of a reminder', () => {
-  const after = (texts: string[]) => texts.map((text, index) => row(text, index + 1, text))
-  const changed = row('b', 2, 'b')
-
-  it('follows the row to its new place', () => {
-    expect(focusAfterEdit(after(['a', 'c', 'b']), changed)).toBe(reminderEditId(3))
-  })
-
-  it('goes to the row that took its place when it left the tab, else the last row, else the close button', () => {
-    expect(focusAfterEdit(after(['a', 'c']), changed)).toBe(reminderTickId(2))
-    expect(focusAfterEdit(after(['a']), changed)).toBe(reminderTickId(1))
-    expect(focusAfterEdit([], changed)).toBe(APP_CLOSE_ID)
   })
 })

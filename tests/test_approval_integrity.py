@@ -160,7 +160,7 @@ def test_the_list_number_wins_over_id_and_the_selected_row_must_still_match(
         None,
         "reminders",
         What("today", None, "today"),
-        ((Ref("reminder", "2"), 1), (Ref("reminder", "1"), 2)),
+        ((Ref("reminder", "reminder-2"), 1), (Ref("reminder", "reminder-1"), 2)),
         None,
     )
     request = ask(

@@ -576,7 +576,7 @@ def test_the_card_of_a_change_shows_each_change_with_what_it_is_now(db):
         done="Reminder changed",
         not_done="Not changed",
         failed="Couldn't change the reminder",
-        refs=(Ref("reminder", "1"),),
+        refs=(Ref("reminder", "reminder-1"),),
     )
     # named by its number, it shows as what it is; what does not change has no was
     assert card("update_reminder", reminder_id=1, time="").rows == (
@@ -600,7 +600,7 @@ def test_the_card_of_a_delete_names_the_reminder(db):
         done="Reminder deleted",
         not_done="Not deleted",
         failed="Couldn't delete the reminder",
-        refs=(Ref("reminder", "1"),),
+        refs=(Ref("reminder", "reminder-1"),),
     )
     # a number that names no reminder (the check refuses it before anybody is asked)
     assert card("delete_reminder", reminder_id=99).kind == "other"
@@ -999,7 +999,7 @@ def _two_on_the_screen() -> snapshot.Snapshot:
         None,
         "reminders",
         What("today", None, "today"),
-        ((Ref("reminder", "1"), 1), (Ref("reminder", "2"), 2)),
+        ((Ref("reminder", "reminder-1"), 1), (Ref("reminder", "reminder-2"), 2)),
         None,
     )
 

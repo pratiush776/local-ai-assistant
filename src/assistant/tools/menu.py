@@ -257,7 +257,38 @@ def _add_event(args: dict, waiting: dict | None) -> tuple[str, dict]:
 NEVER_ADDED = "Nothing changed: that {kind} was only asked about, it was not added."
 
 
+# A change of a row by its number asks for what the thing that stands there has no place
+# for. Not sampled.
+NO_LENGTH = (
+    "Nothing changed: number {n} is a reminder, and a reminder has no length, so ask "
+    "again without minutes."
+)
+NOT_FOR_EVENT = (
+    "Nothing changed: number {n} is an event, and an event {why}, so ask again with only "
+    "a new title, day or time, or to cancel it."
+)
+
+
+def _not_for_event(args: dict) -> str | None:
+    """Why the change of a reminder that `args` asks for can not be made to an event."""
+    if args.get("done") is True:
+        return "is not ticked off"
+    if args.get("time") is not None and _text(args, "time") is None:
+        return "always has a time"
+    return None
+
+
 def _change_event(args: dict, waiting: dict | None) -> tuple[str, dict]:
+    """The number of a row that is a reminder changes that reminder."""
+    reminder = which.of_other_kind(args["event"], which.EVENT)
+    if reminder is not None:
+        if args.get("cancel") is True:
+            return _there("delete_reminder"), reminder
+        if _text(args, "minutes") is not None:
+            n = which.numbered(args["event"], which.EVENT)
+            raise Failure(NO_LENGTH.format(n=n))
+        new = _taken(args, title="text") | _time(args) | _days(args, date="date")
+        return _there("update_reminder"), {**reminder, **new}
     named = which.named(args["event"], which.EVENT, waiting)
     if args.get("cancel") is True:
         if not named:
@@ -292,6 +323,16 @@ def _add_reminder(args: dict, waiting: dict | None) -> tuple[str, dict]:
 
 
 def _change_reminder(args: dict, waiting: dict | None) -> tuple[str, dict]:
+    """The number of a row that is an event changes that event."""
+    event = which.of_other_kind(args["reminder"], which.REMINDER)
+    if event is not None:
+        if args.get("delete") is True:
+            return _there("delete_event"), event
+        if (why := _not_for_event(args)) is not None:
+            n = which.numbered(args["reminder"], which.REMINDER)
+            raise Failure(NOT_FOR_EVENT.format(n=n, why=why))
+        new = _taken(args, text="title") | _time(args) | _days(args, date="date")
+        return _there("update_event"), {**event, **new}
     named = which.named(args["reminder"], which.REMINDER, waiting)
     if args.get("delete") is True:
         if not named:

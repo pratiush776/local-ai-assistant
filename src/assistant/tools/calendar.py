@@ -28,7 +28,7 @@ from dataclasses import replace
 
 from assistant import calendar_view
 from assistant.agent import snapshot
-from assistant.app_view import Ref, one_line
+from assistant.app_view import one_line
 from assistant.calendar_view import written_by_others
 from assistant.tools import store, when, which
 from assistant.tools.tool import (
@@ -160,7 +160,8 @@ def _named(event_id: object, number: object):
         ref = snapshot.number(n, calendar_view.KIND)
         with store.connect() as conn:
             row = conn.execute(
-                f"SELECT {_COLUMNS} FROM events WHERE id=?", (ref.id,)
+                f"SELECT {_COLUMNS} FROM events WHERE id=?",
+                (calendar_view.event_id(ref.id),),
             ).fetchone()
         if row is None:
             raise Failure(GONE.format(n=n))
@@ -229,10 +230,6 @@ def _listing(rows: list, more: str, *, whole: bool = True) -> ToolResult:
 
 
 # ---------- the tools' bodies ----------
-
-
-def _ref(event_id: object) -> Ref:
-    return Ref(calendar_view.KIND, str(event_id))
 
 
 def _list_events(date: str, until: str | None = None) -> str | ToolResult:
@@ -324,7 +321,7 @@ def _add_event(
     start, end = _new_span(date, time, duration_min)
     new_id = _insert(title, start, end, None)
     others = written_by_others(_event(new_id))
-    changed = [_ref(new_id)]
+    changed = [calendar_view.event_ref(new_id)]
     if turn() is not None:
         return calendar_view.said(
             calendar_view.ADDED,
@@ -359,7 +356,7 @@ def _create_calendar_event(
     start, end = _new_span(date, time, duration_min)
     new_id = _insert(title, start, end, participants)
     others = written_by_others(_event(new_id))
-    changed = [_ref(new_id)]
+    changed = [calendar_view.event_ref(new_id)]
     if turn() is not None:
         return calendar_view.said(
             calendar_view.INVITED if participants else calendar_view.ADDED,
@@ -452,7 +449,7 @@ def _update_event(
             ),
         )
     others = written_by_others(_event(row["id"]))
-    changed = [_ref(row["id"])]
+    changed = [calendar_view.event_ref(row["id"])]
     if turn() is not None:
         return calendar_view.said(
             calendar_view.CHANGED,
@@ -480,7 +477,7 @@ def _delete_event(
     with store.connect() as conn:
         conn.execute("DELETE FROM events WHERE id=?", (row["id"],))
     others = written_by_others(row)
-    changed = [_ref(row["id"])]
+    changed = [calendar_view.event_ref(row["id"])]
     if turn() is not None:
         return calendar_view.said(
             calendar_view.DELETED,
@@ -588,7 +585,7 @@ def _card_update(args: dict) -> Card:
         done="Event changed",
         not_done="Not changed",
         failed="Couldn't change the event",
-        refs=(_ref(row["id"]),),
+        refs=(calendar_view.event_ref(row["id"]),),
     )
 
 
@@ -608,7 +605,7 @@ def _card_delete(args: dict) -> Card:
         done="Event deleted",
         not_done="Not deleted",
         failed="Couldn't delete the event",
-        refs=(_ref(row["id"]),),
+        refs=(calendar_view.event_ref(row["id"]),),
     )
 
 

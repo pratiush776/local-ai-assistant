@@ -73,6 +73,8 @@ const FIELDS = {
   knowledge: ['kind', 'title', 'line', 'date', 'progress'],
 }
 const KIND = { mail: 'mail', reminders: 'reminder', calendar: 'event', clock: 'reminder' }
+/** The app whose rows `row` of `app` is shaped as: Calendar's reminders have the fields they have on Reminders. */
+const shapeOf = (app, row) => (app === 'calendar' && row.ref.kind === 'reminder' ? 'reminders' : app)
 const KNOWLEDGE_KINDS = ['memory', 'person', 'file', 'space']
 
 function rows(list, app, where, from = 1) {
@@ -80,7 +82,7 @@ function rows(list, app, where, from = 1) {
   list.forEach((row, index) => {
     // A space's row says whether it is archived too.
     const more = app === 'knowledge' && row.kind === 'space' ? ['archived'] : []
-    keys(row, ['ref', 'pos', ...FIELDS[app], ...more], `${where}[${index}]`)
+    keys(row, ['ref', 'pos', ...FIELDS[shapeOf(app, row)], ...more], `${where}[${index}]`)
     if (more.length > 0) assert.equal(typeof row.archived, 'boolean', `${where}[${index}].archived`)
     if (app === 'knowledge') {
       // One shape whatever the kind: the row's kind is its ref's.
@@ -89,7 +91,7 @@ function rows(list, app, where, from = 1) {
       assert.ok(row.date === null || !Number.isNaN(Date.parse(row.date)), `${where}[${index}].date`)
       if (row.progress !== null) keys(row.progress, ['done', 'of'], `${where}[${index}].progress`)
     } else {
-      ref(row.ref, KIND[app], `${where}[${index}]`)
+      ref(row.ref, KIND[shapeOf(app, row)], `${where}[${index}]`)
     }
     assert.equal(row.pos, from + index, `${where}[${index}].pos`)
   })
@@ -170,8 +172,8 @@ function show(data, app, where) {
   assert.match(data.id, /^s_/, `${where}.id`)
   if (data.what !== null) keys(data.what, ['tab', 'q', 'label'], `${where}.what`)
   for (const [index, row] of data.rows.entries()) {
-    keys(row, ['ref', 'pos', ...FIELDS[app]], `${where}.rows[${index}]`)
-    ref(row.ref, KIND[app], `${where}.rows[${index}]`)
+    keys(row, ['ref', 'pos', ...FIELDS[shapeOf(app, row)]], `${where}.rows[${index}]`)
+    ref(row.ref, KIND[shapeOf(app, row)], `${where}.rows[${index}]`)
   }
 }
 
@@ -207,9 +209,10 @@ try {
           actions: ['done', 'undone', 'edit', 'delete'],
           tabs: [{ id: 'today', label: 'Today' }, { id: 'week', label: 'This week' },
             { id: 'later', label: 'Later' }, { id: 'done', label: 'Done' }] },
-        { app: 'calendar', title: 'Calendar', kind: 'event', kinds: ['event'], search: false, open: false,
-          actions: ['edit', 'delete'],
-          tabs: [{ id: 'today', label: 'Today' }, { id: 'tomorrow', label: 'Tomorrow' }, { id: 'week', label: 'This week' }] },
+        { app: 'calendar', title: 'Calendar', kind: 'event', kinds: ['event', 'reminder'], search: false, open: false,
+          actions: ['done', 'undone', 'edit', 'delete'],
+          tabs: [{ id: 'today', label: 'Today' }, { id: 'tomorrow', label: 'Tomorrow' }, { id: 'week', label: 'This week' },
+            { id: 'later', label: 'Later' }] },
         { app: 'clock', title: 'Clock', kind: 'reminder', kinds: ['reminder'], search: false, open: false, actions: [],
           tabs: [] },
         { app: 'knowledge', title: 'Knowledge', kind: 'memory', kinds: ['memory', 'person', 'file', 'space'], search: true,
@@ -321,7 +324,7 @@ try {
   await check('act refusals', async () => {
     const [row] = (await get('/v0/apps/reminders/items?tab=today')).body.rows
     const path = `/v0/apps/reminders/items/${row.ref.id}/act`
-    await refused(post('/v0/apps/reminders/items/9999/act', { action: 'done' }), 404, 'not_found', 'no such item')
+    await refused(post('/v0/apps/reminders/items/reminder-9999/act', { action: 'done' }), 404, 'not_found', 'no such item')
     await refused(post('/v0/apps/notes/items/1/act', { action: 'done' }), 404, 'not_found', 'no such app')
     await refused(post(path, { action: 'archive' }), 422, 'action', 'unknown action')
     const [email] = (await get('/v0/apps/mail/items')).body.rows
@@ -348,7 +351,7 @@ try {
       ['unknown app', { ...good, app: 'notes' }],
       ['21 rows', { ...good, rows: Array.from({ length: 21 }, (_, i) => ({ ref: mailRows[0].ref, pos: i + 1 })) }],
       ['a kind not on the allowlist', { ...good, rows: [{ ref: { kind: 'note', id: '1' }, pos: 1 }] }],
-      ['a kind of another app', { ...good, rows: [{ ref: { kind: 'reminder', id: '1' }, pos: 1 }] }],
+      ['a kind of another app', { ...good, rows: [{ ref: { kind: 'reminder', id: 'reminder-1' }, pos: 1 }] }],
       ['pos 0', { ...good, rows: [{ ref: mailRows[0].ref, pos: 0 }] }],
       ['pos twice', { ...good, rows: [mailRows[0], { ...mailRows[1], pos: 1 }] }],
       ['what with no key', { ...good, what: {} }],
@@ -357,7 +360,7 @@ try {
       ['tab null for an app with tabs', { ...good, what: { tab: null } }],
       ['q to an app with no search', { app: 'reminders', what: { q: 'bank' }, rows: [], open: null }],
       ['an unknown shown id', { ...good, what: { shown: 's_ffff' } }],
-      ['open to an app with no open item', { app: 'reminders', what: { tab: 'today' }, rows: [], open: { kind: 'reminder', id: '1' } }],
+      ['open to an app with no open item', { app: 'reminders', what: { tab: 'today' }, rows: [], open: { kind: 'reminder', id: 'reminder-1' } }],
       ['a field too many', { ...good, title: 'x' }],
     ]
     for (const [where, screen] of bad) {
@@ -907,7 +910,7 @@ try {
     await refused(act(train, { action: 'edit', fields: { ...now, time: null } }), 422, 'fields', 'a field not a string')
     await refused(act(train, { action: 'edit', fields: { ...now, text: 'Changed meanwhile' } }), 409, 'changed', 'Splash changed it meanwhile')
     await refused(act(train, { action: 'edit', fields: now, thread_id: 7 }), 422, 'thread_id', 'thread_id not a string')
-    await refused(post('/v0/apps/reminders/items/9999/act', { action: 'delete' }), 404, 'not_found', 'no such reminder')
+    await refused(post('/v0/apps/reminders/items/reminder-9999/act', { action: 'delete' }), 404, 'not_found', 'no such reminder')
 
     const deleted = await act(insurance, { action: 'delete', thread_id: id })
     assert.deepEqual(deleted.body, { changed: [insurance.ref], line: 'You deleted the reminder "Renew the car insurance".' })
@@ -945,9 +948,9 @@ try {
     await refused(act(games, { action: 'edit', fields: { ...fields, end: null } }), 422, 'fields', 'a field not a string')
     await refused(act(games, { action: 'edit', fields: { ...fields, title: 'Changed meanwhile' } }), 409, 'changed', 'Splash changed it meanwhile')
     await refused(act(games, { action: 'done' }), 422, 'action', 'no tick')
-    await refused(post('/v0/apps/calendar/items/9999/act', { action: 'delete' }), 404, 'not_found', 'no such event')
+    await refused(post('/v0/apps/calendar/items/event-9999/act', { action: 'delete' }), 404, 'not_found', 'no such event')
 
-    const pottery = week.find((row) => row.invited_by !== null)
+    const pottery = week.find((row) => row.ref.kind === 'event' && row.invited_by !== null)
     const invited = await act(pottery, {
       action: 'edit',
       fields: { title: 'Pottery', date: pottery.date, start: pottery.start, end: pottery.end },
@@ -964,6 +967,36 @@ try {
     await refused(act(games, { action: 'delete' }), 404, 'not_found', 'deleted')
     const left = (await get('/v0/apps/calendar/items?tab=week')).body.rows
     assert.ok(!left.some((row) => [games.ref.id, pottery.ref.id].includes(row.ref.id)), 'off the tab')
+  })
+
+  await check('Calendar: the reminders beside the events; one ticked, edited and deleted there as on Reminders', async () => {
+    const read = async (app, tab) => (await get(`/v0/apps/${app}/items?tab=${tab}`)).body.rows
+    const act = (row, body) => post(`/v0/apps/calendar/items/${row.ref.id}/act`, body)
+    const train = (await read('calendar', 'week')).find((row) => row.ref.kind === 'reminder')
+    const due = (date, time) => ({ text: train.text, date, time })
+    const today = (await read('calendar', 'today')).find((row) => row.ref.kind === 'event').date
+
+    // one order: overdue first, then no time, an event before a reminder at its time
+    assert.equal((await act(train, { action: 'edit', fields: due(today, '15:30') })).status, 200)
+    const rows = await read('calendar', 'today')
+    assert.ok(rows.every((row) => row.done !== true), 'none that is done')
+    const late = rows.map((row) => row.overdue === true)
+    assert.deepEqual(late, late.toSorted((a, b) => Number(b) - Number(a)), 'the overdue first')
+    const at = rows.findIndex((row) => row.ref.id === train.ref.id)
+    assert.deepEqual([rows[at - 1].title, rows[at].when], ['Dentist', '3:30 PM'])
+    assert.equal((await act(train, { action: 'edit', fields: due(today, '') })).status, 200)
+    const untimed = (await read('calendar', 'today')).find((row) => row.ref.id === train.ref.id)
+    assert.equal(untimed.when, 'Any time')
+
+    // an id says its kind
+    const event = (await read('calendar', 'today')).find((row) => row.ref.kind === 'event')
+    await refused(act({ ref: { id: event.ref.id.replace('event-', '') } }, { action: 'delete' }), 404, 'not_found', 'an id with no kind')
+
+    assert.deepEqual((await act(train, { action: 'done' })).body.changed, [train.ref])
+    assert.ok(!(await read('calendar', 'today')).some((row) => row.ref.id === train.ref.id), 'ticked, it leaves')
+    assert.ok((await read('reminders', 'done')).some((row) => row.ref.id === train.ref.id), 'done on Reminders')
+    assert.deepEqual((await act(train, { action: 'delete' })).body.changed, [train.ref])
+    assert.ok(!(await read('reminders', 'done')).some((row) => row.ref.id === train.ref.id), 'gone')
   })
 
   await check('Mail with Gmail signed out: 409 not_connected', async () => {

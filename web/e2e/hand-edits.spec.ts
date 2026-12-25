@@ -577,7 +577,7 @@ test('a reminder edited by hand in its row: a quiet Edit, the form in place, sav
   await expect(page.locator('main').getByText('You changed the reminder "Call the dentist about the crown".')).toBeVisible()
   expect(sent).toEqual([
     {
-      id: '2',
+      id: 'reminder-2',
       body: expect.objectContaining({
         action: 'edit',
         fields: { text: 'Call the dentist about the crown', date: day, time: '18:00', note: expect.any(String) },
@@ -666,7 +666,7 @@ test('a reminder deleted by hand: the confirm in place, Escape keeps it, then De
   await expect(reminders(page).getByText('Call the dentist')).toHaveCount(0)
   await expect(reminders(page).getByRole('button', { name: 'Mark "Submit the receipt" as done' })).toBeFocused()
   await expect(page.locator('main').getByText('You deleted the reminder "Call the dentist".')).toBeVisible()
-  expect(sent).toEqual([{ id: '2', body: expect.objectContaining({ action: 'delete' }) }])
+  expect(sent).toEqual([{ id: 'reminder-2', body: expect.objectContaining({ action: 'delete' }) }])
 })
 
 /**
@@ -768,7 +768,7 @@ test("a reminder deleted from its row: a filled bin and a cross in the controls'
   await expect(reminderRows(page)).toHaveCount(2)
   await expect(reminders(page).getByText('Call the dentist')).toHaveCount(0)
   await expect(page.locator('main').getByText('You deleted the reminder "Call the dentist".')).toBeVisible()
-  expect(sent).toEqual([{ id: '2', body: expect.objectContaining({ action: 'delete' }) }])
+  expect(sent).toEqual([{ id: 'reminder-2', body: expect.objectContaining({ action: 'delete' }) }])
 })
 
 test("an event's row confirm in a list of one day: its column of controls does not widen, and no row moves", async ({ page }) => {

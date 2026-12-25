@@ -621,49 +621,62 @@ def in_view(kind: str) -> tuple[tuple[Ref, ...], ...]:
 
 def numbered_list(kind: str | None = None) -> Snapshot | None:
     """Under `request` or `settling`: the list whose rows a number of the request names,
-    of items of `kind` (None: of any). It is the one on the screen the reply was written
-    from (`seen`), with the rows of it the chat was shown before that are out of sight
-    now; with no row of that kind there, the newest list of it the model still has in
-    view: closed since, or behind another app. None when there is none.
+    with items of `kind` among them (None: of any). It is the one on the screen the reply
+    was written from (`seen`), with the rows of it the chat was shown before that are out
+    of sight now; with no row of that kind there, the newest list with one that the model
+    still has in view: closed since, or behind another app. None when there is none."""
 
-    What was shown of the same list before counts while no position in it holds another
-    item by now; what a ``shortened`` note or a summary covers is no longer in view."""
-
-    def of_kind(shown: Snapshot | None) -> bool:
-        return shown is not None and any(
-            kind in (None, ref.kind) for ref, _ in shown.rows
+    def of_kind(listed: Snapshot | None) -> bool:
+        return listed is not None and any(
+            kind in (None, ref.kind) for ref, _ in listed.rows
         )
 
-    on_screen = seen()
-    found = on_screen if of_kind(on_screen) else None
+    on_screen, before = seen(), _lists_in_view()
+    if on_screen is not None and on_screen.rows:
+        whole = _whole_list(on_screen, before)
+        if of_kind(whole):
+            return whole
+        before = [
+            shown
+            for shown in before
+            if (shown.app, shown.what) != (on_screen.app, on_screen.what)
+        ]
+    for at, shown in enumerate(before):
+        if of_kind(shown):
+            return _whole_list(shown, before[at + 1 :])
+    return None
+
+
+def _lists_in_view() -> list[Snapshot]:
+    """Under `request` or `settling`: what the chat was shown before the reply, newest
+    first, without what a ``shortened`` note or a summary covers."""
     place, chat = _running.get(), current_chat()
     if place is not None:
         entries, _ = _before_reply(*place)
     elif chat is not None:
         entries = thread_record.entries(chat[0], db_path=chat[1])
     else:
-        return found
+        return []
     through = max(builder.shortened_through(entries), _summarised(entries))
-    rows = {} if found is None else {pos: ref for ref, pos in found.rows}
-    for entry in reversed(entries):
-        if entry.id <= through:
-            break
-        if not _is(entry, NOTE):
-            continue
-        shown = Snapshot.of(entry.payload["data"])
-        if not of_kind(shown):
-            continue
-        if found is None:
-            found = shown
-        if (shown.app, shown.what) != (found.app, found.what):
+    return [
+        Snapshot.of(entry.payload["data"])
+        for entry in reversed(entries)
+        if entry.id > through and _is(entry, NOTE)
+    ]
+
+
+def _whole_list(listed: Snapshot, before: Iterable[Snapshot]) -> Snapshot:
+    """The list `listed` with the rows of it shown `before` (newest first), as long as no
+    position in it holds another item by now."""
+    rows = {pos: ref for ref, pos in listed.rows}
+    for shown in before:
+        if (shown.app, shown.what) != (listed.app, listed.what):
             continue
         earlier = {pos: ref for ref, pos in shown.rows}
         if any(rows.get(pos, ref) != ref for pos, ref in earlier.items()):
             break
         rows |= earlier
-    if found is None:
-        return None
-    return replace(found, rows=tuple((rows[pos], pos) for pos in sorted(rows)))
+    return replace(listed, rows=tuple((rows[pos], pos) for pos in sorted(rows)))
 
 
 def listed_before(app: str, what: What) -> Snapshot | None:
@@ -714,9 +727,13 @@ def number(n: int, kind: str | None) -> Ref:
         return ref
     if listed is not None:
         words = _words_of(listed)
-        noun = words.noun if words else kind or "item"
-        rows = len(listed.rows)
-        count = words.count(rows) if words else str(rows)
+        refs = [ref for ref, _ in listed.rows]
+        named = {kind} if kind is not None else {ref.kind for ref in refs}
+        if words is not None and (len(named) == 1 or not words.kinds):
+            noun = words.called(next(iter(named), None))[0]
+        else:
+            noun = kind or "item"
+        count = words.count(refs) if words else str(len(refs))
         raise Failure(NO_SUCH_ROW.format(noun=noun, n=n, count=count))
     if kind is None:
         on_screen = seen()
@@ -724,19 +741,24 @@ def number(n: int, kind: str | None) -> Ref:
         nouns = words.nouns if words else "items"
     else:
         nouns = next(
-            (app.nouns for app in apps.APPS.values() if kind in _kinds_of(app.name)),
+            (
+                app.called(kind)[1]
+                for app in apps.APPS.values()
+                if kind in kinds_of(app.name)
+            ),
             "items",
         )
     shown = None if chat is None else _last_of(chat[0], kind, db_path=chat[1])
     if shown is None:
         raise Failure(NOTHING_AT_ALL.format(nouns=nouns, n=n))
     words = _words(shown.app)
+    refs = [ref for ref, _ in shown.rows]
     said = NOTHING_OPENED if shown.source == "screen" else NOTHING_NAMED
     raise Failure(
         said.format(
             nouns=nouns,
             n=n,
-            count=words.count(len(shown.rows)) if words else len(shown.rows),
+            count=words.count(refs) if words else len(refs),
             label=shown.what.label if shown.what is not None else shown.app,
         )
     )
@@ -753,7 +775,8 @@ def _last_of(thread_id: str, kind: str | None, *, db_path: Path) -> Snapshot | N
     return None
 
 
-def _kinds_of(app: str) -> tuple[str, ...]:
+def kinds_of(app: str) -> tuple[str, ...]:
+    """The kinds of the items the lists of `app` hold; none for an app not offered."""
     provider = apps.PROVIDERS.get(app)
     return provider.kinds if provider is not None else ()
 
@@ -798,7 +821,8 @@ def render(snapshot: Snapshot) -> Rendered:
         item = found.get(ref.id)
         if item is None or item.ref.kind != ref.kind:
             gone.append(ref)
-            gone_lines.append(GONE_ROW.format(noun=words.noun.capitalize(), pos=pos))
+            noun = words.called(ref.kind)[0].capitalize()
+            gone_lines.append(GONE_ROW.format(noun=noun, pos=pos))
             read[pos] = (ref, gone_lines[-1])
         else:
             shown.append((pos, item))
@@ -818,7 +842,9 @@ def render(snapshot: Snapshot) -> Rendered:
         if not shown and words.empty is not None and snapshot.what is not None:
             listed = words.empty.format(what=snapshot.what.label)
         else:
-            head = words.rows_head.format(count=words.count(len(shown)))
+            head = words.rows_head.format(
+                count=words.count([item.ref for _, item in shown])
+            )
             lines = "\n".join(read[pos][1] for pos, _ in shown)
             opening, closing = _fence(source, lines) if outside else ("", "")
             listed = f"{head}\n{opening}{lines}{closing}\n{words.rows_tail}"
@@ -908,7 +934,8 @@ def line(snapshot: Snapshot) -> str:
     if not snapshot.rows or (snapshot.source == "tool" and snapshot.open is not None):
         # an item a tool opened: the list it was opened from has a line of its own
         return LINE_OPEN.format(noun=words.noun if words else "item")
-    count = words.count(len(snapshot.rows)) if words else f"{len(snapshot.rows)} items"
+    refs = [ref for ref, _ in snapshot.rows]
+    count = words.count(refs) if words else f"{len(refs)} items"
     return LINE.format(count=count, what=f" ({label})" if label else "")
 
 
@@ -1159,9 +1186,10 @@ def _same_rows(
     `read` it: of all those rows, or which of them are in sight; else ""."""
     if words is None or not part.rows or not part.rows.items() <= read.items():
         return ""
+    refs = [ref for ref, _ in read.values()]
     if len(part.rows) == len(read):
-        return SAME_ROWS.format(count=words.count(len(read)))
-    return SAME_SOME.format(nouns=words.nouns, numbers=_runs(part.rows))
+        return SAME_ROWS.format(count=words.count(refs))
+    return SAME_SOME.format(nouns=words.many(refs), numbers=_runs(part.rows))
 
 
 def _runs(positions: Iterable[int]) -> str:

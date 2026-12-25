@@ -12,6 +12,7 @@ import type {
   AppId,
   AppTab,
   CalendarRow,
+  EventRow,
   DraftRow,
   KnowledgeRow,
   MailRow,
@@ -96,12 +97,12 @@ interface Props {
   onFollow: (ref: Ref, from: string) => void
   /** Goes to a chat (a memory's "Open chat"). */
   onOpenChat: (threadId: string) => void
-  /** Ticks a Reminders row done or not done; true once the backend has made it. */
+  /** Ticks a reminder's row, on Reminders or on Calendar, done or not done; true once the backend has made it. */
   onTick: (action: 'done' | 'undone', row: ReminderRow) => Promise<boolean>
-  /** Edits or deletes a Reminders row's reminder by hand, answered with how it was taken. */
+  /** Edits or deletes a row's reminder by hand, on Reminders or on Calendar, answered with how it was taken. */
   onReminder: (action: 'edit' | 'delete', row: ReminderRow, fields?: ReminderFields) => Promise<ChangeOutcome>
   /** Edits or deletes a Calendar row's event by hand, answered with how it was taken. */
-  onEvent: (action: 'edit' | 'delete', row: CalendarRow, fields?: EventFields) => Promise<ChangeOutcome>
+  onEvent: (action: 'edit' | 'delete', row: EventRow, fields?: EventFields) => Promise<ChangeOutcome>
   /** Corrects or erases the memory open by hand, answered with how it was taken. */
   onChange: (action: 'correct' | 'erase', text?: string) => Promise<ChangeOutcome>
   /** Edits, deletes or sends a draft by hand (the one open, or one in the conversation open), answered with how it was taken. */
@@ -328,9 +329,21 @@ export function AppShell({
               Saved in Splash. No external calendar sync.
             </p>
           }
-          empty={none ? 'Nothing on.' : null}
+          // The rows say themselves when there are none, as Reminders' do.
+          empty={null}
         >
-          {rowsIn && <CalendarRows rows={rows as CalendarRow[]} name={name} wait={wait} onEdit={onEvent} />}
+          {rowsIn && (
+            <CalendarRows
+              rows={rows as CalendarRow[]}
+              name={name}
+              empty={none ? 'Nothing on.' : null}
+              wait={wait}
+              changing={changing}
+              onTick={onTick}
+              onReminder={onReminder}
+              onEvent={onEvent}
+            />
+          )}
         </AppList>
       )
       break

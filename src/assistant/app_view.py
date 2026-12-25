@@ -17,6 +17,7 @@ Imports nothing of the package, so the app modules, the conversation
 
 import json
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -40,13 +41,23 @@ ITEM_CHARS = 80  # an item's text or subject, at most, in a line code writes abo
 @dataclass(frozen=True)
 class Ref:
     """An item, by its store's own stable id: `kind` one of `KINDS`; `id` always a
-    string (a reminder's integer id 42 is "42")."""
+    string, with the kind before the store's id for every kind but an email (a reminder's
+    integer id 42 is "reminder-42"), so an app of several kinds is asked by id alone."""
 
     kind: str
     id: str
 
     def page(self) -> dict:
         return {"kind": self.kind, "id": self.id}
+
+
+# Rows to be counted: how many, or, of an app whose lists hold several kinds
+# (`App.kinds`), the refs, whose kinds the count names.
+Rows = int | Sequence[Ref]
+
+
+def _size(rows: Rows) -> int:
+    return rows if isinstance(rows, int) else len(rows)
 
 
 @dataclass(frozen=True)
@@ -70,7 +81,7 @@ class Item:
     number ("Call the bank | Friday, December 4 at 5:00 PM | overdue"), with what is
     written under it for the model alone (`more`: who is invited, its note; `under`).
     `outside_text`: its row is text written by others, though its kind's need not be
-    (an invitation among the user's own events)."""
+    (an invitation among the user's own events and reminders)."""
 
     ref: Ref
     fields: dict
@@ -182,12 +193,13 @@ class NotConnected(Exception):
 class Provider(Protocol):
     """What one app offers to read and change its items. `app` is its name, `title`
     its name as the page shows it ("Mail"), `kinds` the kinds of its items (the first
-    is the one the page is told as the app's `kind`), `tabs` its tabs in order (id:
-    label; the first is where it opens), `labels` each tab's list in the app's own
-    words ("unread emails", the `What.label` of that tab's list), `search` whether it
-    takes the person's search words, `actions` the changes by hand it takes, `opens`
-    whether it has an open item. One that has none has `whole` instead: the item of an
-    id with its whole note for the model, or None when it is gone."""
+    is the one the page is told as the app's `kind`; Calendar holds events and
+    reminders), `tabs` its tabs in order (id: label; the first is where it opens),
+    `labels` each tab's list in the app's own words ("unread emails", the `What.label`
+    of that tab's list), `search` whether it takes the person's search words, `actions`
+    the changes by hand it takes, `opens` whether it has an open item. One that has none
+    has `whole` instead: the item of an id with its whole note for the model, or None
+    when it is gone."""
 
     app: str
     title: str
@@ -326,9 +338,12 @@ class App:
     `open_head` (with ``{n}``) and `open_tail` the lines around its open item's text,
     and `empty` (with ``{what}``) what the model reads for an empty list (None: the
     rows' lines say it). `outside_text`: its rows, and what it opens, are text written
-    by others. `lists`: the words of a tab whose items are of another kind (Mail's
-    drafts), by the tab's id (`of`). `opened_by`: the tools besides `open_tool` whose
-    result holds what they show (the draft `draft_email` opens, the events of `day`)."""
+    by others. `kinds`: for an app whose lists hold items of several kinds side by side,
+    each counted by its own name, the noun and the nouns of each kind, in the order they
+    are counted (Calendar's events and reminders). `lists`: the words of a tab whose items
+    are of another kind (Mail's drafts), by the tab's id (`of`). `opened_by`: the tools
+    besides `open_tool` whose result holds what they show (the draft `draft_email` opens,
+    the rows of `day`)."""
 
     name: str  # its id, as the page receives it
     title: str
@@ -346,6 +361,7 @@ class App:
     open_tool: str | None = None
     open_head: str = ""
     open_tail: str = ""
+    kinds: dict[str, tuple[str, str]] = field(default_factory=dict)
     lists: dict[str, "App"] = field(default_factory=dict)
     opened_by: tuple[str, ...] = ()
 
@@ -356,19 +372,44 @@ class App:
             return self.lists[what.tab]
         return self
 
-    def count(self, n: int) -> str:
-        """`n` rows in words: "1 email", "3 emails"."""
+    def called(self, kind: str | None) -> tuple[str, str]:
+        """What an item of `kind` is called, one and several."""
+        return self.kinds.get(kind, (self.noun, self.nouns))
+
+    def _held(self, rows: Rows) -> list[tuple[int, str]]:
+        """How many of `rows` are of each kind of `kinds`, with what so many are called;
+        a kind there is none of is left out."""
+        if isinstance(rows, int):
+            return []
+        held = Counter(ref.kind for ref in rows)
+        return [
+            (n, self.called(kind)[n > 1]) for kind in self.kinds if (n := held[kind])
+        ]
+
+    def many(self, rows: Rows) -> str:
+        """What several `rows` are called: "emails", "events and reminders"."""
+        held = set() if isinstance(rows, int) else {ref.kind for ref in rows}
+        kinds = [many for kind, (_, many) in self.kinds.items() if kind in held]
+        return " and ".join(kinds) or self.nouns
+
+    def count(self, rows: Rows) -> str:
+        """`rows` in words: "1 email", "3 emails", "2 events and 1 reminder"."""
+        held = self._held(rows)
+        if held:
+            return " and ".join(f"{n} {called}" for n, called in held)
+        n = _size(rows)
         return f"1 {self.noun}" if n == 1 else f"{n} {self.nouns}"
 
-    def counted(self, shown: int, total: int | None) -> str:
-        """The `shown` rows of a list in words, and, when more matched (`total`; None
-        when it is not known), how many: "3 reminders", "the first 20 of 34
-        reminders"."""
-        if total is None or total <= shown:
-            return self.count(shown)
-        return f"the first {shown} of {self.count(total)}"
+    def counted(self, rows: Rows, total: Rows | None) -> str:
+        """The `rows` of a list in words, and, when more matched (`total`; None when it
+        is not known), how many: "3 reminders", "the first 20 of 34 reminders", "the
+        first 25 of 34 events and reminders"."""
+        if total is None or _size(total) <= _size(rows):
+            return self.count(rows)
+        return f"the first {_size(rows)} of {_size(total)} {self.many(total)}"
 
-    def shown(self, n: int, what: str, total: int | None = None) -> str:
-        """What its list tool tells the model after showing `n` rows of the `total`
-        that matched (`SHOWN`, `counted`)."""
-        return SHOWN.format(title=self.title, count=self.counted(n, total), what=what)
+    def shown(self, rows: Rows, what: str, total: Rows | None = None) -> str:
+        """What its list tool tells the model after showing `rows` of the `total` that
+        matched (`SHOWN`, `counted`)."""
+        count = self.counted(rows, total)
+        return SHOWN.format(title=self.title, count=count, what=what)

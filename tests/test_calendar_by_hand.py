@@ -45,6 +45,7 @@ def tables(tmp_path, monkeypatch):
 
 
 def add(event_id, title, start, end, organizer=None, quotes=0, location=None) -> str:
+    """An event in the store, by its id on the page."""
     store.ensure_ready()
     with store.connect() as conn:
         conn.execute(
@@ -52,14 +53,19 @@ def add(event_id, title, start, end, organizer=None, quotes=0, location=None) ->
             "VALUES (?,?,?,?,?,?,?)",
             (event_id, title, start, end, location, organizer, quotes),
         )
-    return event_id
+    return f"event-{event_id}"
+
+
+def in_store(eid: str) -> str:
+    """The id the store holds an event's page id (`add`) by."""
+    return eid.removeprefix("event-")
 
 
 def stored(event_id: str) -> tuple | None:
     with store.connect() as conn:
         row = conn.execute(
             "SELECT title,start,end,organizer,quotes FROM events WHERE id=?",
-            (event_id,),
+            (in_store(event_id),),
         ).fetchone()
     return None if row is None else tuple(row)
 
@@ -75,8 +81,8 @@ def fields(title="Dentist", date="2024-05-15", start="10:00", end="11:00") -> di
 # ---------- the provider ----------
 
 
-def test_the_calendar_takes_an_edit_and_a_delete():
-    assert PROVIDER.actions == ("edit", "delete")
+def test_the_calendar_takes_a_reminders_ticks_an_edit_and_a_delete():
+    assert PROVIDER.actions == ("done", "undone", "edit", "delete")
 
 
 def test_a_row_carries_its_day_and_times_as_stored_and_its_line_is_the_same():
@@ -221,7 +227,9 @@ def test_an_event_changed_between_the_read_and_the_write_is_refused_as_changed(
     def meanwhile(*args):
         found = real(*args)
         with store.connect() as conn:
-            conn.execute("UPDATE events SET location='Elsewhere' WHERE id=?", (eid,))
+            conn.execute(
+                "UPDATE events SET location='Elsewhere' WHERE id=?", (in_store(eid),)
+            )
         return found
 
     monkeypatch.setattr(calendar_view, "_edit", meanwhile)
@@ -238,7 +246,9 @@ def test_a_delete_of_an_event_changed_meanwhile_is_refused_as_changed(monkeypatc
     def meanwhile(ids):
         found = real(ids)
         with store.connect() as conn:
-            conn.execute("UPDATE events SET title='Rewritten' WHERE id=?", (eid,))
+            conn.execute(
+                "UPDATE events SET title='Rewritten' WHERE id=?", (in_store(eid),)
+            )
         return found
 
     with monkeypatch.context() as patched:
@@ -373,7 +383,7 @@ def test_the_refusals_of_a_change_by_hand_through_the_app(client):
     assert refused(action="edit", fields={"title": 1}) == (422, {"error": "fields"})
     assert refused(action="edit") == (422, {"error": "fields"})
     assert refused(action="done") == (422, {"error": "action"})
-    assert act(client, "9999", action="delete").status_code == 404
+    assert act(client, "event-9999", action="delete").status_code == 404
     assert stored(eid) == ("Dentist", "2024-05-15T10:00", "2024-05-15T11:00", None, 0)
 
 
@@ -386,7 +396,9 @@ def test_an_event_changed_meanwhile_is_a_409_changed_through_the_app(
     def meanwhile(*args):
         found = real(*args)
         with store.connect() as conn:
-            conn.execute("UPDATE events SET title='Rewritten' WHERE id=?", (eid,))
+            conn.execute(
+                "UPDATE events SET title='Rewritten' WHERE id=?", (in_store(eid),)
+            )
         return found
 
     monkeypatch.setattr(calendar_view, "_edit", meanwhile)
@@ -412,12 +424,42 @@ def test_a_change_by_hand_is_held_while_splash_is_away_or_the_chat_is_busy(
     assert stored(eid) == ("Dentist", "2024-05-15T10:00", "2024-05-15T11:00", None, 0)
 
 
+def test_a_question_waiting_on_a_reminder_holds_it_on_calendar_and_on_reminders(
+    client, model_server
+):
+    # the event has the reminder's number, and its own changes go on
+    store.ensure_ready()
+    with store.connect() as conn:
+        conn.execute(
+            "INSERT INTO reminders (id,text,date) VALUES (1,'Call the bank','2024-05-15')"
+        )
+    first = add("1", "Dentist", "2024-05-15T10:00", "2024-05-15T11:00")
+    thread_id = new_thread(client)
+    model_server.script(
+        final(tool_calls=[tool_call("delete_reminder", {"reminder_id": 1})])
+    )
+    whole_turn(client, thread_id, "delete that reminder")
+    [asked] = client.get("/v0/waiting").json()["waiting"]
+    assert asked["refs"] == [{"kind": "reminder", "id": "reminder-1"}]
+
+    on_calendar = act(client, "reminder-1", action="done")
+    on_reminders = client.post(
+        "/v0/apps/reminders/items/reminder-1/act", json={"action": "done"}
+    )
+
+    for held in (on_calendar, on_reminders):
+        assert (held.status_code, held.json()) == (409, {"error": "waiting"})
+    assert act(client, first, action="delete").status_code == 200
+
+
 def test_a_question_waiting_on_an_event_holds_its_change_by_hand(client, model_server):
     first = add("1", "Dentist", "2024-05-15T10:00", "2024-05-15T11:00")
     second = add("2", "Standup", "2024-05-15T09:00", "2024-05-15T09:30")
     thread_id = new_thread(client)
     model_server.script(
-        final(tool_calls=[tool_call("delete_event", {"event_id": int(first)})])
+        final(
+            tool_calls=[tool_call("delete_event", {"event_id": int(in_store(first))})]
+        )
     )
     messages = whole_turn(client, thread_id, "delete the dentist")
     assert messages[-1]["data"] == {"stopped": "needs_decision"}
