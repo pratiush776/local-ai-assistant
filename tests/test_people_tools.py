@@ -310,11 +310,10 @@ def test_the_card_of_a_change_has_a_row_for_each_change_in_words(db):
         title="Change Maya in People?",
         action="Save changes",
         rows=(
-            Row("Person", "Maya"),
+            Row("Person", "Maya Chen", "Maya"),
             Row("Email", "maya@example.com"),
             Row("Label", "my sister"),
             Row("Note", "Moved to Lisbon"),
-            Row("Name", "Maya Chen", "Maya"),
             Row("Link", "Sam is Maya's husband"),
             Row("Remove note", "Allergic to peanuts"),
             Row("Remove email", "old@example.com"),

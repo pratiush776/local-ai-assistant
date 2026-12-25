@@ -374,9 +374,10 @@ def _given(value) -> str | None:
 
 
 def _card_update(args: dict) -> Card:
-    """The question before a person is changed. Adding an address and nothing else is
-    saving whose mail it is; any other change is one row each, in words, a removed
-    note, address or link shown as it is now."""
+    """The question before a person is changed: who it is, by the new name when that
+    changes. Adding an address and nothing else is saving whose mail it is; any other
+    change is one row each, in words, a removed note, address or link shown as it is
+    now."""
     pid, _ = _planned_update(
         args.get("person_id"),
         args.get("handle"),
@@ -398,7 +399,8 @@ def _card_update(args: dict) -> Card:
         args.get(key)
         for key in ("remove_note_id", "remove_handle_id", "remove_relation_id")
     ]
-    person = Row("Person", name)
+    new_name = _given(args.get("new_name"))
+    person = Row("Person", new_name or name, name if new_name else None)
     if handle is not None and all(value is None for value in others):
         return Card(
             kind="person",
@@ -418,8 +420,6 @@ def _card_update(args: dict) -> Card:
         rows.append(Row("Label", _given(args.get("label"))))
     if _given(args.get("note")) is not None:
         rows.append(Row("Note", _given(args.get("note"))))
-    if _given(args.get("new_name")) is not None:
-        rows.append(Row("Name", _given(args.get("new_name")), name))
     if _given(args.get("relation")) is not None:
         other = people.display_name(int(args["related_to"]))
         rows.append(Row("Link", f"{other} is {name}'s {_given(args['relation'])}"))
