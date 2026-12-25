@@ -381,7 +381,7 @@ test('typed too, what was saved opens by itself: the tour; it is gone when the t
   await expect(page).toHaveURL(/\/today$/)
   await page.goBack()
   await expect(page).toHaveURL(chat)
-  await expect(page.getByRole('main').getByText(/Reminder added/)).toBeVisible()
+  await expect(page.locator('main [data-receipt]')).toContainText('Reminder added')
   await expect(reminders).toHaveCount(0)
 })
 

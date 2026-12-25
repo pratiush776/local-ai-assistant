@@ -146,12 +146,12 @@ test('a press on the chat keeps it open: a card answered beside it, and the answ
   await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
 
   // The answer, pressed: still open.
-  await page.locator('main .answer').click()
+  await page.locator('main .answer').last().click()
   await page.waitForTimeout(400)
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
 
   // The page beside the turn: closed.
-  const turn = (await page.locator('main .turn').boundingBox())!
+  const turn = (await page.locator('main .turn').last().boundingBox())!
   const beside = { x: turn.x - 12, y: turn.y + turn.height / 2 }
   expect(
     await page.evaluate(({ x, y }) => {
