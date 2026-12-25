@@ -69,8 +69,7 @@ export function ReceiptLine({ receipt, undo, press, onUndo, motion, holdsFocus, 
   const undone = offers === 'done'
   return (
     <div {...focus} className={`reply-control ${place} text-status leading-[1.45] font-normal`}>
-      {/* As high as two lines, so nothing moves when the words of its end change. */}
-      <div className={`flex min-h-[max(var(--spacing-11),2lh)] items-center ${undone ? 'text-ink-muted' : 'text-ink'}`}>
+      <div className={`flex min-h-11 items-center ${undone ? 'text-ink-muted' : 'text-ink'}`}>
         {undone ? (
           <span className="mr-2.5 flex shrink-0">
             <UndoIcon />
@@ -88,7 +87,8 @@ export function ReceiptLine({ receipt, undo, press, onUndo, motion, holdsFocus, 
             <DoneIcon />
           </span>
         )}
-        <p className="line-clamp-2 min-w-0">
+        {/* Two lines keep one beat to what stands above and under them. */}
+        <p className="my-beat line-clamp-2 min-w-0">
           <span className={undone ? '' : 'font-semibold'}>{receipt.words}</span>
           <span className="text-ink-muted"> · {receipt.values}</span>
         </p>

@@ -699,10 +699,11 @@ once a card is answered (the words are web/API.md's Outcome table):
 | declined, left, replaced | One `meta` line in `ink-muted`, like an ending line |
 | failed, uncertain | A circled "!" in `ink`, then the sentence in `status` size, `ink` |
 
-- **Two lines at most**, then an ellipsis. The tick and Undo are centred on the words, and
-  Undo follows them directly: after a long text it stands at the right end.
-- **Undo** is weight 500, `ink`, its own 2.75rem control, there while the change can be
-  taken back. "Undo that", said or typed, does the same.
+- **Two lines at most**, then an ellipsis; they keep one beat to what stands above and
+  under them. The tick and Undo are centred on the words, and Undo follows them directly:
+  after a long text it stands at the right end.
+- **Undo** is weight 500, `ink`, its own 2.75rem control as wide as "Undone", there while
+  the change can be taken back. "Undo that", said or typed, does the same.
 - **Undone**, the line stays where it is, as high as it was: all of it `ink-muted` at
   weight 400, an undo arrow in the tick's place, and "Undone" as words where Undo was. So
   it is drawn at the press, before the backend has answered, and in every earlier turn when

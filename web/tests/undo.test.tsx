@@ -72,9 +72,6 @@ describe('the receipt line', () => {
       expect(html).not.toContain('<button')
       expect(html).not.toContain('font-semibold')
     }
-    // As high in every state.
-    const height = /min-h-\[[^\]]+\]/
-    expect(draw('done').match(height)![0]).toBe(draw('open').match(height)![0])
   })
 
   it('says under it why it was not undone, and drops that once it was', () => {

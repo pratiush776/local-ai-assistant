@@ -40,6 +40,12 @@ const reminders = (page: Page) => page.getByRole('region', { name: 'Reminders' }
 const receipts = (page: Page) => page.locator('main [data-receipt]')
 const undo = (page: Page, line: string) => page.locator('main').getByRole('button', { name: `Undo: ${line}` })
 
+/** Where the one receipt stands. Undone it is a little narrower: none of its words is bold. */
+async function place(page: Page) {
+  const { x, y, height } = (await receipts(page).boundingBox())!
+  return { x, y, height }
+}
+
 /** The list on the screen holds these, in this order, and nothing else. */
 async function listed(page: Page, texts: string[]) {
   await expect(reminders(page).locator('li:not([aria-hidden="true"])')).toHaveCount(texts.length)
@@ -66,7 +72,7 @@ test('a reminder is added at once: its line with Undo, and the list with it; Und
   page.on('request', (request) => {
     if (request.url().endsWith('/undo')) sent.push(request.url())
   })
-  const before = await receipts(page).boundingBox()
+  const before = await place(page)
   // Held until the line was seen undone: it does not wait for the answer.
   let answer = () => {}
   const held = new Promise<void>((resolve) => { answer = resolve })
@@ -82,7 +88,7 @@ test('a reminder is added at once: its line with Undo, and the list with it; Und
   answer()
   await expect(added).toHaveCount(1)
   await expect(page.locator(':focus')).toHaveText('Undone')
-  expect(await receipts(page).boundingBox()).toEqual(before)
+  expect(await place(page)).toEqual(before)
   expect(sent).toHaveLength(1)
 
   await page.reload()
